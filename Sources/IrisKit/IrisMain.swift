@@ -22,7 +22,7 @@ import Foundation
 /// registration, which is why this path calls it explicitly first instead of relying on that. Nothing
 /// else in this process registers an atexit handler (checked), so nothing but that plist and stdio
 /// buffering would otherwise be lost.
-private func exitAfterPossibleGGMLLoad(_ code: Int32) -> Never {
+func exitAfterPossibleGGMLLoad(_ code: Int32) -> Never {
     IrisDefaults.removeVolatileCopy()
     fflush(stdout)
     fflush(stderr)

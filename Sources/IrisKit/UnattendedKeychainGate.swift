@@ -25,6 +25,8 @@ enum UnattendedKeychainGate {
     static func checkRealAccess() {
         guard declared.withLock({ $0 }) else { return }
         FileHandle.standardError.write(Data("iris: \(message)\n".utf8))
-        exit(78)   // EX_CONFIG
+        // `_exit` through the probe's own exit, not `exit`: a probe that loaded ggml would hit #1007's assert in the
+        // static destructors and die with 134 (dev-1's #1461 review).
+        exitAfterPossibleGGMLLoad(78)   // EX_CONFIG
     }
 }
