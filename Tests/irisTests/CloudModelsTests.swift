@@ -30,6 +30,17 @@ struct CloudModelsTests {
         #expect(CloudModels.parse(ModelPriceSnapshot.asOf) != nil)
     }
 
+    /// #1351 and dev-2's #1468 review: the probe measures the guard at the level the product's tier 3 would send.
+    @Test("the probe's canary: a named level wins, else the row's guard level, else none; never the bench agent's")
+    func probeThinkingLevel() {
+        #expect(GuardProbeFixtures.probeThinkingLevel(named: nil, model: "gemini-4-hydrogen") == "low")
+        #expect(GuardProbeFixtures.probeThinkingLevel(named: "medium", model: "gemini-4-hydrogen") == "medium")
+        let benchOnly = CloudModels.Catalog(rows: [CloudModels.Row(provider: .gemini, id: "gemini-x", bench: .primary, thinkingLevel: "medium")],
+                                            asOf: CloudModels.shipped.asOf, prices: CloudModels.shipped.prices)
+        #expect(GuardProbeFixtures.probeThinkingLevel(named: nil, model: "gemini-x", catalog: benchOnly) == nil)
+        #expect(GuardProbeFixtures.probeThinkingLevel(named: nil, model: "not-listed") == nil)
+    }
+
     @Test("the bench takes gemini-4-hydrogen (primary, at medium), gemini-3.8-flash (#1351's baseline) and claude-opus-5-5")
     func benchModels() {
         #expect(BenchCloudTarget.allowed == ["gemini-4-hydrogen": .gemini, "gemini-3.8-flash": .gemini, "claude-opus-5-5": .anthropic])
