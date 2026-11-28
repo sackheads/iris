@@ -476,6 +476,10 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
     /// `IrisEngine` (`markReadUntrusted`), never by matching on text. A conversation whose history
     /// predates the flag reads as true: nothing says what it read.
     var hasUntrustedToolOutput: Bool = false
+    /// #1420: true while every taint so far came from another fleet role's work on a collaborators-only repository
+    /// (`VCSTool.FleetProbe`). It only ever relaxes `IrisEngine.fleetBuildPrefixes` on an unattended loop turn, and any
+    /// other outside text clears it for good. Every other reader of `hasUntrustedToolOutput` ignores it.
+    var taintIsFleetCodeOnly: Bool = false
 
     /// #812: the outbound tools the person allowed in this conversation from the approval card
     /// ("Allow in This Conversation"), part of their exemption list. It covers this conversation
@@ -542,7 +546,7 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, messages, workspacePath, history, tokenUsage, activeGoal, messageCountSinceReflection, mainAgentSandbox, isSubagent, isArchived, isBackground, isPinned, jobProfile, sandboxGrant, goalContract, lastGoalCompletionReport, lastGoalEvaluation, subagentResult, checkpointHistory, sessionCard, updatedAt, hasUnattendedInput, hasUntrustedToolOutput, outboundAllowedTools, jobOutboundExemptions, prefixMismatchBehavior, role, homeWritableOptIn, agentProfile, agentProfileSnapshot, loop, modelTier, lastTouchedAt, archivedAutomaticallyAt, inSessions, additionalRoots, vibecopGuidance, accessProfileId, hasGuestInput, hasPeerInput, sidebarGroupId
+        case id, title, messages, workspacePath, history, tokenUsage, activeGoal, messageCountSinceReflection, mainAgentSandbox, isSubagent, isArchived, isBackground, isPinned, jobProfile, sandboxGrant, goalContract, lastGoalCompletionReport, lastGoalEvaluation, subagentResult, checkpointHistory, sessionCard, updatedAt, hasUnattendedInput, hasUntrustedToolOutput, outboundAllowedTools, jobOutboundExemptions, prefixMismatchBehavior, role, homeWritableOptIn, agentProfile, agentProfileSnapshot, loop, modelTier, lastTouchedAt, archivedAutomaticallyAt, inSessions, additionalRoots, vibecopGuidance, accessProfileId, hasGuestInput, hasPeerInput, sidebarGroupId, taintIsFleetCodeOnly
     }
 
     init(from decoder: Decoder) throws {
@@ -614,6 +618,7 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
         // Invariant 1, and #813's narrow direction: absent means persisted before the flag, with
         // nothing to say what the model read, so it reads as tainted.
         hasUntrustedToolOutput = try container.decodeIfPresent(Bool.self, forKey: .hasUntrustedToolOutput) ?? true
+        taintIsFleetCodeOnly = try container.decodeIfPresent(Bool.self, forKey: .taintIsFleetCodeOnly) ?? false
         // Invariant 1: absent means nothing was ever allowed here, so every tainted send asks.
         outboundAllowedTools = try container.decodeIfPresent([String].self, forKey: .outboundAllowedTools) ?? []
         jobOutboundExemptions = try container.decodeIfPresent([String].self, forKey: .jobOutboundExemptions) ?? []
@@ -4440,13 +4445,23 @@ class AppState {
     }
 
     /// #813: marks `conversationId` as having read untrusted output. Called only from `IrisEngine`
-    /// (`markReadUntrusted`); a no-op once set, since the flag never clears.
-    func markConversationReadUntrusted(_ conversationId: UUID) {
-        guard let idx = conversations.firstIndex(where: { $0.id == conversationId }),
-              !conversations[idx].hasUntrustedToolOutput else { return }
+    /// (`markReadUntrusted`); the flag never clears. #1420: `fleetCode` makes a clean conversation fleet-code-only,
+    /// and keeps one that already is; anything else ends fleet-code-only for good.
+    func markConversationReadUntrusted(_ conversationId: UUID, fleetCode: Bool = false) {
+        guard let idx = conversations.firstIndex(where: { $0.id == conversationId }) else { return }
+        let wasTainted = conversations[idx].hasUntrustedToolOutput
+        let fleetOnly = fleetCode ? (!wasTainted || conversations[idx].taintIsFleetCodeOnly) : false
+        guard !wasTainted || conversations[idx].taintIsFleetCodeOnly != fleetOnly else { return }
         conversations[idx].hasUntrustedToolOutput = true
+        conversations[idx].taintIsFleetCodeOnly = fleetOnly
         markChanged(conversationId, .metadata)
     }
+
+    /// #1420: whether the lapsed collaborators-only notice is still due in `conversationId` (true once per launch).
+    func noteLapsedCollaboratorsOnly(_ conversationId: UUID) -> Bool {
+        lapsedCollaboratorsOnlyNoted.insert(conversationId).inserted
+    }
+    @ObservationIgnored private var lapsedCollaboratorsOnlyNoted: Set<UUID> = []
 
     /// Which part of the person's exemption list let an outbound call through, for its pill.
     enum OutboundExemption: String, Equatable, Sendable { case conversation, job }
@@ -5638,11 +5653,14 @@ class AppState {
         // #1425 fork 2: on an unattended loop's turn, Always-allow prefixes and directory rules count only while the
         // conversation hasn't read outside text; once it has, only exact rules do, as for a job run.
         // A delegate counts as tainted when it or the turn's root conversation has read outside text.
-        let exactRulesOnly = loopUnattended && (conversationId.map { id in
-            [id, delegationRoot(of: id)].contains { cid in conversations.first { $0.id == cid }?.hasUntrustedToolOutput ?? true }
-        } ?? true)
+        let chain = conversationId.map { id in [id, delegationRoot(of: id)].map { cid in conversations.first { $0.id == cid } } } ?? [nil]
+        let exactRulesOnly = loopUnattended && chain.contains { $0?.hasUntrustedToolOutput ?? true }
+        // #1420 (Brian): a turn whose only outside reading was another fleet role's work on a collaborators-only
+        // repository still uses its saved build and test prefixes, and nothing else.
+        let fleetCodeOnly = chain.allSatisfy { c in c.map { !$0.hasUntrustedToolOutput || $0.taintIsFleetCodeOnly } ?? false }
         if let match = permissions.match(toolName: toolName, details: details, workspace: workspace, isBackground: exactRulesOnly,
-                                         isGuestOrigin: guestOrigin, isOwner: isOwner) {
+                                         isGuestOrigin: guestOrigin, isOwner: isOwner,
+                                         backgroundPrefixes: exactRulesOnly && fleetCodeOnly ? IrisEngine.fleetBuildPrefixes : []) {
             return .allowlist(match)
         }
         // Deterministic too, and only for the grader, never the agent or subagents: exactly a check

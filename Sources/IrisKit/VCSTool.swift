@@ -128,9 +128,47 @@ enum VCSTool {
     /// Set where every turn starts (`IrisEngine.processInput`): whether the owner typed this one (source `UI`).
     @TaskLocal static var ownerTypedTurn = false
 
+    /// #1420: what one `vcs` call found about the code or text it brought: `fleetCode` when all of it came from another
+    /// fleet role's `agent/<role>/` branch, in this repository (not a fork), on a repository only collaborators can
+    /// write to (`VCSPolicyStore.Policy.collaboratorsOnly`). The engine binds one per call and reads it to choose the
+    /// taint's kind (`AppState.markConversationReadUntrusted`). `lapsedRepo` names a repository marked
+    /// collaborators-only whose limit date has passed, for a notice.
+    final class FleetProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _fleetCode = false, _lapsedRepo: String?
+        var fleetCode: Bool { lock.withLock { _fleetCode } }
+        var lapsedRepo: String? { lock.withLock { _lapsedRepo } }
+        func mark(fleetCode: Bool, lapsedRepo: String?) { lock.withLock { _fleetCode = fleetCode; _lapsedRepo = lapsedRepo } }
+    }
+    @TaskLocal static var fleetProbe: FleetProbe?
+
+    /// Another fleet role's branch: `agent/<role>/<name>` for a role that isn't the caller's own. The owner has no role,
+    /// and a fleet relaxation is for role sessions only.
+    static func isOtherFleetBranch(_ ref: String, caller: Caller) -> Bool {
+        guard case .role(let own) = caller, ref.hasPrefix("agent/"), isBranchName(ref) else { return false }
+        let parts = ref.split(separator: "/", omittingEmptySubsequences: false)
+        return parts.count >= 3 && !parts[1].isEmpty && !parts[2].isEmpty && String(parts[1]) != own
+    }
+
+    /// Records on the call's probe whether what `action` brings is fleet code only (`FleetProbe`).
+    static func probeFleet(repo: String, caller: Caller, client: GitHubProxyClient, policy: VCSPolicyStore,
+                                   branch: String?, pr: Int?) async {
+        guard let probe = fleetProbe else { return }
+        guard case .policy(let rules) = policy.load() else { return probe.mark(fleetCode: false, lapsedRepo: nil) }
+        let lapsed = rules.collaboratorsOnlyLapsed(repo) ? repo : nil
+        guard rules.collaboratorsOnly(repo), branch != nil || pr != nil else { return probe.mark(fleetCode: false, lapsedRepo: lapsed) }
+        if let branch, !isOtherFleetBranch(branch, caller: caller) { return probe.mark(fleetCode: false, lapsedRepo: nil) }
+        if let pr {
+            guard let head = await client.prHead(repo: repo, pr: pr), head.sameRepo, isOtherFleetBranch(head.ref, caller: caller) else {
+                return probe.mark(fleetCode: false, lapsedRepo: nil)
+            }
+        }
+        probe.mark(fleetCode: true, lapsedRepo: nil)
+    }
+
     /// A test's client and mirror for a whole turn through the engine, as `CoreMLEvaluator.$scopedModel` does for a
     /// guard tier. Nil everywhere but a test.
-    struct Scoped: Sendable { let client: GitHubProxyClient; let mirror: VCSMirror }
+    struct Scoped: Sendable { let client: GitHubProxyClient; let mirror: VCSMirror; var policy: VCSPolicyStore? = nil }
     @TaskLocal static var scoped: Scoped?
 
     static func execute(args: [String: JSONValue], client: GitHubProxyClient, workspace: String? = nil,
@@ -138,6 +176,7 @@ enum VCSTool {
         guard let caller else { return noCallerRefusal }
         let client = scoped?.client ?? client
         let mirror = scoped?.mirror ?? mirror
+        let policy = scoped?.policy ?? policy
         guard let raw = args["action"]?.stringValue, let action = Action(rawValue: raw) else {
             return "Error: vcs needs an action: " + Action.allCases.map(\.rawValue).joined(separator: ", ")
         }
@@ -154,6 +193,7 @@ enum VCSTool {
                     guard let number = ToolExecutor.positiveInt(args["pr"]) else { return "Error: vcs fetch's pr must be a positive number" }
                     pr = number
                 }
+                await probeFleet(repo: repo, caller: caller, client: client, policy: policy, branch: args["branch"]?.stringValue, pr: pr)
                 return await mirror.fetch(repo: repo, branch: args["branch"]?.stringValue, pr: pr, workspace: workspace)
             }
             guard let branch = args["branch"]?.stringValue else { return "Error: vcs push needs repo and branch" }
@@ -197,9 +237,12 @@ enum VCSTool {
             return await client.ready(repo: repo, pr: pr) { readyRefusal(head: $0, caller: caller) }
         case .prView:
             guard let pr = ToolExecutor.positiveInt(args["pr"]) else { return "Error: vcs pr_view needs a positive pr number" }
+            // #1420 (planner): on a collaborators-only repository a fleet PR's description is a fleet role's own words.
+            await probeFleet(repo: repo, caller: caller, client: client, policy: policy, branch: nil, pr: pr)
             return await client.viewPR(repo: repo, pr: pr)
         case .prChecks:
             guard let pr = ToolExecutor.positiveInt(args["pr"]) else { return "Error: vcs pr_checks needs a positive pr number" }
+            await probeFleet(repo: repo, caller: caller, client: client, policy: policy, branch: nil, pr: pr)
             return await client.checks(repo: repo, pr: pr)
         case .issueView:
             guard let issue = ToolExecutor.positiveInt(args["issue"]) else { return "Error: vcs issue_view needs a positive issue number" }

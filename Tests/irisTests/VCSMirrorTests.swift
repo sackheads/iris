@@ -328,6 +328,11 @@ struct VCSMirrorTests {
 @Suite("vcs fetch taint through a turn (#1435 slice 2)", .timeLimit(.minutes(1)))
 struct VCSFetchTaintTests {
     private func turn(fetching args: [String: JSONValue], role: String?) async throws -> Bool {
+        try await taint(fetching: args, role: role).tainted
+    }
+
+    /// The turn's taint and, #1420, whether it is fleet code only, under `policy` (nil: the defaults).
+    func taint(fetching args: [String: JSONValue], role: String?, policy: VCSPolicyStore? = nil) async throws -> (tainted: Bool, fleetOnly: Bool) {
         let fixtures = VCSMirrorTests()
         let w = try await fixtures.world()
         try await VCSMirrorTests.sh(["push", "-q", w.github, "main:refs/heads/agent/author/x", "main:refs/heads/feature"], in: w.workspace)
@@ -348,14 +353,14 @@ struct VCSFetchTaintTests {
                                 protectionEnabled: false, sessionPeerCount: 0, githubToolsEnabled: true)
         let scoped = VCSTool.Scoped(client: GitHubProxyClient(keychain: KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)"),
                                                               isRepoAllowed: { $0 == "a/b" }),
-                                    mirror: fixtures.mirror(w))
+                                    mirror: fixtures.mirror(w), policy: policy)
         try await VCSTool.$scoped.withValue(scoped) {
             let task = Task { await engine.processInput("go", source: "UI", conversationId: id) }
             try await value(of: task)
         }
         let results = app.conversations[idx].history.flatMap { $0.parts }.compactMap { $0.functionResponse?.response["result"]?.stringValue }
         #expect(results.contains { $0.contains("Fetched origin/main") }, "\(results)")
-        return app.conversations[idx].hasUntrustedToolOutput
+        return (app.conversations[idx].hasUntrustedToolOutput, app.conversations[idx].taintIsFleetCodeOnly)
     }
 
     @Test("a role fetching main, or its own branch, stays untainted")
@@ -366,6 +371,26 @@ struct VCSFetchTaintTests {
     @Test("a reviewer role fetching the author's branch is tainted")
     func reviewerFetchTaints() async throws {
         #expect(try await turn(fetching: ["branch": .string("agent/author/x")], role: "pilot"))
+    }
+
+    /// #1420: through a real turn, another role's branch on a collaborators-only repository taints as fleet code only.
+    @Test("a turn's fetch of another fleet role's branch is fleet-only taint on a collaborators-only repository, full otherwise")
+    func fleetFetchThroughATurn() async throws {
+        func policy(strangersCanWrite: Bool) throws -> VCSPolicyStore {
+            var p = VCSPolicyStore.Policy.defaults
+            p.repos = ["a/b": .init(strangersCanWrite: strangersCanWrite, collaboratorsOnlyUntil: "2099-01-01")]
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1420-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let file = dir.appendingPathComponent("vcs-policy.json")
+            try JSONEncoder().encode(p).write(to: file)
+            return VCSPolicyStore(file: file)
+        }
+        let fleet = try await taint(fetching: ["branch": .string("agent/author/x")], role: "pilot", policy: try policy(strangersCanWrite: false))
+        #expect(fleet.tainted && fleet.fleetOnly)
+        let open = try await taint(fetching: ["branch": .string("agent/author/x")], role: "pilot", policy: try policy(strangersCanWrite: true))
+        #expect(open.tainted && !open.fleetOnly)
+        let feature = try await taint(fetching: ["branch": .string("feature")], role: "pilot", policy: try policy(strangersCanWrite: false))
+        #expect(feature.tainted && !feature.fleetOnly, "not an agent's branch")
     }
 
     @Test("the owner's typed fetch of a branch is tainted; of main, not")

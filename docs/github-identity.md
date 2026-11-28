@@ -75,6 +75,20 @@ happens: a repo not on the list sends nothing.
     started, they're refused and the result says it needs you. `fetch`, `pr_view`, `pr_checks`, `issue_view` and
     `issue_list` are reads and always run. What `pr_view`, `pr_checks` and the issue actions return taints the conversation, and so does a `fetch` of
     someone else's code (above).
+  - **Fleet code (#1420):** on a repository marked collaborators-only, another fleet role's work is a milder
+    taint. That covers a `fetch` of its `agent/<role>/` branch, or of a PR whose head is one in the same repository
+    (not a fork), and `pr_view` or `pr_checks` of such a PR. Its only effect: on an unattended loop's turn, the saved
+    prefix rules for `swift build`, `swift test`, `scripts/test-filter.sh` and `scripts/check-warnings.sh` still count,
+    so a reviewer can build and test the branch it fetched. Every other consequence of taint stays: the outbound
+    gates, Vibecop's host approve, the secret-read rules, and every other prefix. Any other outside text makes it
+    full taint for good. The main defence is upstream: a tainted author can't `vcs push` unattended, so a poisoned
+    fleet branch needs you to approve it into existence. The mark is the backstop.
+    - **The mark:** in `vcs-policy.json`, `"repos": {"owner/name": {"strangersCanWrite": false,
+      "collaboratorsOnlyUntil": "2027-04-28"}}`. GitHub's collaborators-only interaction limit expires (the most it
+      lasts is six months), and Iris's account can't read it without admin rights. So the mark carries the limit's
+      end date and holds only strictly before it, from midnight UTC on that day. Past it, or with no date, the repository
+      counts as open, and the conversation says so once. Renew the limit on GitHub (sackheads/iris's ends
+      2027-04-28), then update the date.
 - **`github_approve(repo, pr)`**: attended, non-guest-origin main conversation only. It submits an `APPROVE` review as the account, but only if the PR
   is open and every changed file (including a rename's source path) is under `docs/` or `assets/`
   and not inside a `plans/` or `specs/` folder of `docs/` at any depth (those are instructions that

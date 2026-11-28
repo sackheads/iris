@@ -17,6 +17,44 @@ final class VCSPolicyStore: @unchecked Sendable {
             "docs/plans/", "docs/specs/", ".gitmodules",
         ])
 
+        /// #1420: per repository (`owner/name`, compared ignoring case). Absent in older files.
+        var repos: [String: RepoPolicy]? = nil
+
+        struct RepoPolicy: Codable, Equatable, Sendable {
+            /// false says only collaborators can write to the repository: its issues, pull requests and comments.
+            var strangersCanWrite: Bool?
+            /// The day GitHub's collaborators-only interaction limit ends (`yyyy-MM-dd`). That limit expires, so
+            /// `strangersCanWrite: false` holds only strictly before this day, from midnight UTC on it.
+            var collaboratorsOnlyUntil: String?
+        }
+
+        private func entry(_ repo: String) -> RepoPolicy? {
+            repos?.first { $0.key.lowercased() == repo.lowercased() }?.value
+        }
+
+        /// Whether only collaborators can write to `repo` now: marked so, with a limit date still ahead. Anything
+        /// else, a missing date, a past one, or one that doesn't read, is the cautious answer, no.
+        func collaboratorsOnly(_ repo: String, now: Date = Date()) -> Bool {
+            guard let entry = entry(repo), entry.strangersCanWrite == false,
+                  let until = entry.collaboratorsOnlyUntil.flatMap(Self.day) else { return false }
+            return now < until
+        }
+
+        /// Marked collaborators-only, but the limit's date has passed or is missing: the person should renew it.
+        func collaboratorsOnlyLapsed(_ repo: String, now: Date = Date()) -> Bool {
+            guard let entry = entry(repo), entry.strangersCanWrite == false else { return false }
+            return !collaboratorsOnly(repo, now: now)
+        }
+
+        static func day(_ text: String) -> Date? {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(identifier: "UTC")
+            formatter.dateFormat = "yyyy-MM-dd"
+            formatter.isLenient = false
+            return formatter.date(from: text)
+        }
+
         func protects(_ path: String) -> Bool {
             let p = path.lowercased()
             return protectedPaths.contains { entry in

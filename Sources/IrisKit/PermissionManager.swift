@@ -118,8 +118,10 @@ struct PermissionManager: Sendable {
     }
 
     /// `isAllowed`, saying which part of the allowlist let the call run (#599).
+    /// `backgroundPrefixes`: prefix rules that still count when `isBackground` makes the rest exact-only, by their exact
+    /// text (#1420: a reviewer's build and test after fetching only fleet code, `IrisEngine.fleetBuildPrefixes`).
     func match(toolName: String, details: String, workspace: String?, isBackground: Bool = false, isGuestOrigin: Bool = false,
-               isOwner: Bool) -> AllowMatch? {
+               isOwner: Bool, backgroundPrefixes: Set<String> = []) -> AllowMatch? {
         let isWrite = (toolName == "write_file")
         // A write that grants permissions must not come from an auto-allow. `IrisPaths`
         // enumerates the directories that qualify (`config/`, `plugins/`) and resolves case and
@@ -171,10 +173,10 @@ struct PermissionManager: Sendable {
         // global rule and another a project one. Attended only (a guest-origin turn returned above):
         // an unattended run has its grant, and a standing rule widened for a person's convenience is
         // not one to read unwatched.
-        if toolName == "run_command", !isBackground {
+        if toolName == "run_command", !isBackground || !backgroundPrefixes.isEmpty {
             let prefixRules = (globalRules.filter { !$0.isScriptPrefix }.map { ($0, AllowMatch.Scope.global) }
                                + projectRules.map { ($0, AllowMatch.Scope.project) })
-                .filter { $0.0.toolName == toolName && $0.0.isPrefix }
+                .filter { $0.0.toolName == toolName && $0.0.isPrefix && (!isBackground || backgroundPrefixes.contains($0.0.details)) }
             let prefixes = prefixRules.map { $0.0.details.split(separator: " ").map(String.init) }
             if let used = CommandPattern.matchedPrefixes(details, prefixes: prefixes, workspace: workspace) {
                 var seen: [Int] = []
