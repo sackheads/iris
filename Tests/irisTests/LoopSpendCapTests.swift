@@ -126,8 +126,12 @@ struct LoopSpendCapTests {
         state.updateTokenUsage(for: child, usage: usage)
         let turn = try #require(state.beginLoopSpendTurn(id, source: "peer:iris-dev-1"))
         state.updateTokenUsage(for: child, usage: usage)
+        // A routed subagent's round names no model: its output still weighs as output (dev-1's #1470 review).
+        state.updateTokenUsage(for: child, usage: UsageMetadata(promptTokenCount: 0, candidatesTokenCount: 100, totalTokenCount: 100))
         state.endLoopSpendTurn(turn)
-        #expect(loop(state, id)?.spentToday == 3_000, "only the spend inside the counted turn")
+        let output = CostWeights.weighted(UsageComponents(output: 100), provider: ConfigManager.shared.primaryProvider, model: nil)
+        #expect(output == 500)
+        #expect(loop(state, id)?.spentToday == 3_000 + output, "only the spend inside the counted turn, output weighted")
         #expect(state.beginLoopSpendTurn(id, source: "UI") == nil && state.beginLoopSpendTurn(child, source: "peer:x") == nil,
                 "a typed turn and a delegate's own turn aren't counted")
     }

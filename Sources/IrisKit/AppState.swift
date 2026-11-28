@@ -4714,13 +4714,16 @@ class AppState {
             markChanged(conversationId, .metadata)
         }
         // #1425 B: a delegate's spend during its root's counted loop turn counts toward that loop's cap, at its own model.
+        // A routed subagent's rounds name none here, so they weigh at the primary's provider, never at unweighted output
+        // (dev-1's #1470 review).
         let root = delegationRoot(of: conversationId)
         if root != conversationId, let counted = loopDelegatedSpend[root] {
             let spent = UsageComponents(prompt: usage.promptTokenCount ?? 0,
                                         output: max(usage.candidatesTokenCount ?? 0, (usage.totalTokenCount ?? 0) - (usage.promptTokenCount ?? 0)),
                                         cacheRead: usage.cacheReadTokens ?? 0, cacheWrite: usage.cacheWriteTokens ?? 0,
                                         cacheWrite1h: usage.cacheWrite1hTokens ?? 0)
-            loopDelegatedSpend[root] = counted + CostWeights.weighted(spent, provider: model?.provider, model: model?.model)
+            loopDelegatedSpend[root] = counted + CostWeights.weighted(spent, provider: model?.provider ?? ConfigManager.shared.primaryProvider,
+                                                                     model: model?.model)
         }
         // A descendant of an active background run is also charged to that run (#313). Keyed by
         // the run, never by the descendant, so each token lands on exactly one run row.
