@@ -156,15 +156,15 @@ struct FleetTaintTests {
     // MARK: what a vcs call finds
 
     final class PRRecorder: GitHubTransport, @unchecked Sendable {
-        let headRef: String, headRepo: String, status: Int
-        init(headRef: String = "agent/dev-b/fix-1", headRepo: String = "sackheads/iris", status: Int = 200) {
-            self.headRef = headRef; self.headRepo = headRepo; self.status = status
+        let headRef: String, headRepo: String, baseRepo: String, status: Int
+        init(headRef: String = "agent/dev-b/fix-1", headRepo: String = "sackheads/iris", baseRepo: String = "sackheads/iris", status: Int = 200) {
+            self.headRef = headRef; self.headRepo = headRepo; self.baseRepo = baseRepo; self.status = status
         }
         func send(_ request: URLRequest, bearer: String) async throws -> (Data, HTTPURLResponse) {
             let sha = String(repeating: "a", count: 40)
             let reply: [String: Any] = ["number": 5, "title": "t", "state": "open", "draft": true, "body": "b",
                                         "head": ["ref": headRef, "sha": sha, "repo": ["full_name": headRepo]],
-                                        "base": ["ref": "main", "sha": sha, "repo": ["full_name": "sackheads/iris"]]]
+                                        "base": ["ref": "main", "sha": sha, "repo": ["full_name": baseRepo]]]
             return (try JSONSerialization.data(withJSONObject: reply),
                     HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
         }
@@ -204,6 +204,8 @@ struct FleetTaintTests {
     @Test("a fork's PR, a non-agent head, one's own branch, the owner, an open repository, a lapsed mark and an API error are full taint")
     func fullTaint() async throws {
         #expect(!(try await probe(pr: 5, transport: PRRecorder(headRepo: "stranger/iris")).fleetCode), "a fork")
+        #expect(!(try await probe(pr: 5, transport: PRRecorder(headRepo: "other/iris", baseRepo: "other/iris")).fleetCode),
+                "GitHub answered for another repository (a rename's redirect): not this repository's PR")
         #expect(!(try await probe(pr: 5, transport: PRRecorder(headRef: "feature")).fleetCode), "not an agent's branch")
         #expect(!(try await probe(branch: "feature").fleetCode))
         #expect(!(try await probe(branch: "agent/dev-a/mine").fleetCode), "its own role's branch")
