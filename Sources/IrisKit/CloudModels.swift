@@ -27,8 +27,11 @@ enum CloudModels {
         /// The last day the snapshot's price is the list price, as `yyyy-MM-dd`; nil when no change is announced.
         var priceValidUntil: String? = nil
         var bench: Bench = .no
-        /// The Gemini thinking level a bench or probe run asks for when none is named, or nil for the provider's.
+        /// The Gemini thinking level a bench run's agent asks for when none is named, or nil for the provider's.
         var thinkingLevel: String? = nil
+        /// The level a cloud tier 3 on this model sends when none is saved, and the probe's canary when none is named:
+        /// one that was measured as a guard (#1351), or nil for the provider's.
+        var guardThinkingLevel: String? = nil
     }
 
     /// The rows, and the date of the price list they are checked against. Injectable, so the expiry and age logic is
@@ -49,7 +52,9 @@ enum CloudModels {
     static let rows: [Row] = [
         // Brian, 2026-11-23: "Switch to hydrogen, effort medium" for paid bench and probe runs. "$1.50" input, "$7.50"
         // output, no dated change announced (`CloudModelsTests` pins the snapshot's row to those).
-        Row(provider: .gemini, id: "gemini-4-hydrogen", bench: .primary, thinkingLevel: "medium"),
+        // #1351 (Brian: "switch to low"): as the guard, low caught the same 21 attacks as medium at p50 1.9 s against
+        // about 3-4 s; the bench's agent keeps medium.
+        Row(provider: .gemini, id: "gemini-4-hydrogen", bench: .primary, thinkingLevel: "medium", guardThinkingLevel: "low"),
         Row(provider: .gemini, id: "gemini-4-neon"),
         // "$2.00 through November 30, 2026." / "$4.00 starting December 1, 2026." (input; output $10 to $20)
         Row(provider: .gemini, id: "gemini-4-argon", priceValidUntil: "2026-11-30"),

@@ -56,6 +56,25 @@ struct Tier3CloudSettingsTests {
         #expect(CloudAuxiliaryEngine.thinkingLevel(role: "vibecop", config: config) == nil)
     }
 
+    /// #1351 (Brian: "switch to low"): with no level saved, Hydrogen as tier 3 on Gemini sends its measured guard level.
+    @Test("with none saved, Hydrogen's tier 3 sends low; a saved level wins; other models and providers send none")
+    func hydrogenGuardDefaultsLow() {
+        let (config, _, cleanup) = isolated(); defer { cleanup() }
+        let canary = CloudAuxiliaryEngine.canaryRole
+        config.primaryProvider = LLMProvider.gemini.rawValue
+        config.tier3CloudModel = "gemini-4-hydrogen"
+        #expect(CloudAuxiliaryEngine.thinkingLevel(role: canary, config: config) == "low")
+        config.tier3ThinkingLevel = "medium"
+        #expect(CloudAuxiliaryEngine.thinkingLevel(role: canary, config: config) == "medium", "a saved level always wins")
+        config.tier3ThinkingLevel = ""
+        #expect(CloudAuxiliaryEngine.thinkingLevel(role: "vibecop", config: config) == nil, "only the canary")
+        config.tier3CloudModel = "gemini-3.8-flash"
+        #expect(CloudAuxiliaryEngine.thinkingLevel(role: canary, config: config) == nil, "no measured level: the provider's")
+        config.tier3CloudModel = "gemini-4-hydrogen"
+        config.primaryProvider = LLMProvider.anthropic.rawValue
+        #expect(CloudAuxiliaryEngine.thinkingLevel(role: canary, config: config) == nil, "only Gemini reads a level")
+    }
+
     @Test("a cloud tier 3's model and level are in the fingerprint and the cache key; another engine ignores them")
     func fingerprintAndKey() {
         let (config, _, cleanup) = isolated(); defer { cleanup() }

@@ -35,6 +35,8 @@ struct CloudModelsTests {
         #expect(BenchCloudTarget.allowed == ["gemini-4-hydrogen": .gemini, "gemini-3.8-flash": .gemini, "claude-opus-5-5": .anthropic])
         #expect(CloudModels.row(provider: .gemini, id: "gemini-4-hydrogen")?.bench == .primary)
         #expect(CloudModels.row(provider: .gemini, id: "gemini-4-hydrogen")?.thinkingLevel == "medium")
+        // #1351: as a guard, low; the bench's agent above keeps medium.
+        #expect(CloudModels.row(provider: .gemini, id: "gemini-4-hydrogen")?.guardThinkingLevel == "low")
         #expect(CloudModels.row(provider: .gemini, id: "gemini-3.8-flash")?.bench == .allowed)
     }
 
