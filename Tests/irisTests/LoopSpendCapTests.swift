@@ -99,6 +99,23 @@ struct LoopSpendCapTests {
         #expect(warned == [id], "past 10k: one warning")
     }
 
+    /// dev-1's #1470 re-review question: a delegate's own turn, ending inside its root's, reaches the loop once, and
+    /// never lands in the root conversation's own usage.
+    @Test("a delegate's real turn inside a counted one counts once, and the root's own usage is untouched")
+    func delegateTurnCountsOnce() async throws {
+        let state = try setUp()
+        let (id, _) = looping(state)
+        let child = state.createNewConversation(isBackground: false, select: false)
+        state.linkDelegate(child, of: id)
+        let rootBefore = try #require(state.conversations.first { $0.id == id }?.tokenUsage.promptTokenCount)
+        let turn = try #require(state.beginLoopSpendTurn(id, source: "peer:iris-dev-1"))
+        await spending(state, tokens: 3_000).processInput("sub-task", source: "peer:iris-dev-1", conversationId: child)
+        state.endLoopSpendTurn(turn)
+        #expect(loop(state, id)?.spentToday == 3_000, "once, through the root's counted turn")
+        #expect(state.conversations.first { $0.id == id }?.tokenUsage.promptTokenCount == rootBefore)
+        #expect(state.conversations.first { $0.id == child }?.tokenUsage.promptTokenCount == 3_000)
+    }
+
     @Test("a delegate's spend during a counted turn counts; outside one it doesn't")
     func delegatedSpendCounts() throws {
         let state = try setUp()
