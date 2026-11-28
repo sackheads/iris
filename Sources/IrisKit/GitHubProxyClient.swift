@@ -305,6 +305,12 @@ extension GitHubProxyClient {
     static let issueCommentsShown = 10
     static let issuesListed = 50
 
+    /// Every line of someone's text with `> ` in front, so the only unquoted lines are Iris's own: a body can't forge
+    /// a `--- author date` line that reads as another person's comment (dev-2's #1463 review).
+    static func quoted(_ text: String) -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n")
+    }
+
     /// A label `issue_list` filters by: what GitHub's own labels use, sent percent-encoded.
     static func isLabel(_ label: String) -> Bool {
         (1...50).contains(label.count) && label.unicodeScalars.allSatisfy {
@@ -329,7 +335,7 @@ extension GitHubProxyClient {
             text = sanitize(lines.joined(separator: " "), token: token)
             let body = SecretScrub.scrub(json["body"] as? String ?? "", token.map { [$0] } ?? [])
             if !body.isEmpty {
-                text += "\n\n" + (body.count > Self.maxIssueBodyShown ? String(body.prefix(Self.maxIssueBodyShown)) + "\n[description cut]" : body)
+                text += "\n\n" + Self.quoted(body.count > Self.maxIssueBodyShown ? String(body.prefix(Self.maxIssueBodyShown)) + "\n[description cut]" : body)
             }
             guard (json["comments"] as? Int ?? 0) > 0 else { return text }
         }
@@ -351,7 +357,7 @@ extension GitHubProxyClient {
                 let date = (comment["createdAt"] as? String).map { String($0.prefix(10)) } ?? ""
                 let body = SecretScrub.scrub(comment["body"] as? String ?? "", token.map { [$0] } ?? [])
                 let capped = body.count > Self.maxCommentShown ? String(body.prefix(Self.maxCommentShown)) + "\n[comment cut]" : body
-                text += "\n\n--- " + sanitize("\(author) \(date)", token: token) + "\n" + capped
+                text += "\n\n--- " + sanitize("\(author) \(date)", token: token) + "\n" + Self.quoted(capped)
             }
             return text
         }
