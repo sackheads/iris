@@ -138,6 +138,25 @@ struct DelegatedChargeTests {
         #expect(!pricing("https://api.deepseek.com/v1").loopback)
     }
 
+    /// The planner on #1429: a localhost proxy forwarding to a paid API (a LiteLLM-style forwarder) is local, not free.
+    @Test("an explicit price family beats loopback; a loopback with none is local; a remote host is unchanged")
+    func priceFamilyBeatsLoopback() {
+        func pricing(_ url: String, family: String? = nil) -> DelegatedPricing {
+            let endpoint = ProviderEndpoint(id: "e", name: "E", baseURL: url, models: ["m"], priceFamily: family)
+            return DelegatedPricing(route: ProviderRoute(providerId: "e", target: .endpoint(baseURL: url, apiKey: ""), model: "m"),
+                                    endpoints: [endpoint])
+        }
+        let proxy = pricing("http://127.0.0.1:4000/v1", family: "anthropic")
+        #expect(!proxy.loopback && proxy.family == "anthropic", "priced at its family")
+        let proxied = ModelPricing.resolve(family: proxy.family, model: "claude-sonnet-5-5", side: .delegated,
+                                           loopback: proxy.loopback, fetched: nil)
+        #expect(proxied.source != .loopback && proxied.rates.input > 0)
+        let local = pricing("http://localhost:11434/v1")
+        #expect(local.loopback && local.family == nil, "a plain local server")
+        let remote = pricing("https://api.deepseek.com/v1")
+        #expect(!remote.loopback && remote.family == "deepseek")
+    }
+
     @Test("an endpoint saved before 3b decodes with no price family")
     func endpointDecodesWithoutFamily() throws {
         let json = #"{"id":"e","name":"E","baseURL":"https://x.example/v1","models":["m"],"needsKey":true}"#
