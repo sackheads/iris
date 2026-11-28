@@ -1445,6 +1445,10 @@ class AppState {
             // showed before this turn starts (#583 review).
             commitStreams(in: conversationId)
         }
+        // #1424: a turn in a loop that resumes on launch is marked in flight until it ends (`LoopLaunchGuard`).
+        if conversations.first(where: { $0.id == conversationId })?.loop?.resumeOnLaunch == true {
+            loopLaunchGuard.turnStarted(conversationId)
+        }
         engineTurnCounts[conversationId, default: 0] += 1
         // A second turn beside a reflection appends its own replies inside the capture window, so
         // it ends the window the way a steer does (5b §0.6). A subagent's post-back no longer
@@ -1470,6 +1474,7 @@ class AppState {
         // A stream whose turn ended without its final write (a cancelled or abandoned task) keeps
         // what it showed, and leaves no box behind (#541).
         if engineTurnCounts[conversationId] == nil {
+            loopLaunchGuard.turnEnded(conversationId)
             commitStreams(in: conversationId)
             markUnreadIfReplied(conversationId)
             // #696: no turn is left that a topic message started; a drain below sets it again.
@@ -2107,6 +2112,7 @@ class AppState {
         // Where a launch notice goes, or nowhere. One expression rather than a condition on each
         // of the six below, so a notice added later cannot miss the switch.
         let noticeTarget = emitLaunchNotices ? selectedConversationId : nil
+        launchResumesLoops = emitLaunchNotices
         // #678: what the guarded settings' launch found (an upgrade reset, a defaults write that
         // was ignored, a missing or unreadable item).
         if let target = noticeTarget { postGuardedNotices(guardedConfig.takeGuardedNotices(), to: target) }
@@ -4055,6 +4061,7 @@ class AppState {
     func start() {
         engineStarted = true
         launchEngine(engine)
+        if launchResumesLoops { resumeLoopsAfterLaunch() }
     }
     
     func sendMessage(_ text: String, attachments: [FileAttachment] = [], queue: Bool = false) {
@@ -6541,7 +6548,8 @@ class AppState {
                 loaded[i].lastGoalEvaluation = nil
             }
             loaded[i].messages = loaded[i].messages.map(LLMErrorMessage.migrateLegacy)
-            // #190: a loop comes back paused, so nothing fires at launch that the person stopped
+            // #190: a loop comes back paused, so nothing fires at launch that the person stopped (one marked
+            // `resumeOnLaunch` is resumed after, by `start`, #1424)
             // looking at, and never on Iris, where it is refused.
             if loaded[i].isPinned || loaded[i].isBackground || loaded[i].isSubagent { loaded[i].loop = nil }
             else { loaded[i].loop?.paused = true }
@@ -7457,7 +7465,7 @@ class AppState {
     /// the tick itself waits on uptime (`UptimeWait`).
     var loopNextTick: [UUID: Date] = [:]
     /// A self-paced loop's next delay, set by `schedule_next_tick` and taken when the next tick is
-    /// armed (#190 PR 2). Transient: a loop comes back paused after a relaunch anyway.
+    /// armed (#190 PR 2). Transient: a loop comes back paused after a relaunch, or resumes with a fresh first tick (#1424).
     @ObservationIgnored var loopRequestedDelay: [UUID: Double] = [:]
 
     /// #1423 (planner's ruling): when each conversation's next loop tick is due, on uptime. An interval loop's is its last
@@ -7466,7 +7474,7 @@ class AppState {
     /// the end of the turn that asked. A turn that isn't a tick keeps it: a peer writing more often than the interval used
     /// to push every tick back, so the loop's own prompt never ran. Cleared to be taken afresh at the next arm (a
     /// self-paced tick, `schedule_next_tick`, resume). Not for an alarm, which keeps its own early return in
-    /// `armLoopTick`. Transient, as the loop comes back paused.
+    /// `armLoopTick`. Transient: a relaunched loop comes back paused, or resumes with its first tick set afresh (#1424).
     @ObservationIgnored var loopDue: [UUID: (loopId: UUID, at: SuspendingClock.Instant)] = [:]
     /// An interval loop's tick that has started and whose end hasn't armed the next one yet (#1423).
     @ObservationIgnored var loopTickStarted: [UUID: (loopId: UUID, at: SuspendingClock.Instant)] = [:]
@@ -7558,21 +7566,22 @@ class AppState {
         case .resume:
             guard conv.loop != nil else { appendMessage(role: .system, content: "No loop is running here. " + ConversationLoop.usage, to: convId); return }
             resumeLoop(for: convId)
-        case .start(let interval, let prompt, let unattended, let ticks):
+        case .start(let interval, let prompt, let unattended, let ticks, let resumeOnLaunch):
             if let refusal = loopRefusal(conv) {
                 appendMessage(role: .system, content: refusal, to: convId)
                 return
             }
             let loop = ConversationLoop(prompt: prompt, intervalSeconds: interval, cap: ticks ?? max(1, ConfigManager.shared.loopTickCap),
-                                        unattended: unattended)
+                                        unattended: unattended, resumeOnLaunch: resumeOnLaunch)
             startLoop(loop, in: convId)
-        case .startSelfPaced(let prompt, let unattended, let ticks):
+        case .startSelfPaced(let prompt, let unattended, let ticks, let resumeOnLaunch):
             if let refusal = loopRefusal(conv) {
                 appendMessage(role: .system, content: refusal, to: convId)
                 return
             }
             let loop = ConversationLoop(prompt: prompt, intervalSeconds: ConversationLoop.selfPacedMinimum,
-                                        cap: ticks ?? max(1, ConfigManager.shared.loopTickCap), selfPaced: true, unattended: unattended)
+                                        cap: ticks ?? max(1, ConfigManager.shared.loopTickCap), selfPaced: true, unattended: unattended,
+                                        resumeOnLaunch: resumeOnLaunch)
             startLoop(loop, in: convId)
         case .setTicks(let n):
             // Typed only (`sendMessage`): N more ticks from now, the count so far kept, so a tick's number reads on.
@@ -7597,7 +7606,56 @@ class AppState {
             }
             setLoopDailyCap(tokens, in: convId)
             appendMessage(role: .system, content: "This loop now warns you in the Inbox once it spends more than \(ConversationLoop.describe(tokens: tokens)) weighted tokens in a day. It never stops the loop.", to: convId)
+        case .setResumeOnLaunch(let on):
+            // Typed only: a tick, a peer or a tool never reaches `handleLoopCommand` (#1424).
+            guard conversations[idx].loop?.isAlarm == false else {
+                appendMessage(role: .system, content: "No loop is running here. " + ConversationLoop.usage, to: convId); return
+            }
+            conversations[idx].loop?.resumeOnLaunch = on
+            markChanged(convId, .metadata)
+            appendMessage(role: .system, content: on ? LoopResume.turnedOnNotice : LoopResume.turnedOffNotice, to: convId)
         }
+    }
+
+    /// #1424: what `LoopLaunchGuard` records; injectable so a test keeps its own file.
+    @ObservationIgnored lazy var loopLaunchGuard = LoopLaunchGuard()
+
+    /// #1424: only a launch that announces itself (the app's window, never `--run-job`) resumes loops.
+    @ObservationIgnored private(set) var launchResumesLoops = false
+
+    /// `applicationWillTerminate`'s save: the pending write, and then the mark that this quit was clean, so a loop that
+    /// resumes on launch isn't held back as if Iris had crashed mid-turn (#1424).
+    func flushSaveForTermination() {
+        flushSave()
+        loopLaunchGuard.cleanQuit()
+    }
+
+    /// #1424: after a launch, resumes every loop marked to, each first tick staggered (`firstTickAfterLaunch`). A loop
+    /// whose conversation had a turn running when the previous launch ended uncleanly stays paused and says why: the
+    /// crash-loop guard (planner). Returns how many resumed.
+    @discardableResult
+    func resumeLoopsAfterLaunch(unfinished: Set<UUID>? = nil) -> Int {
+        let unfinished = unfinished ?? loopLaunchGuard.takeUnfinished()
+        var resumed = 0
+        for c in conversations {
+            guard let loop = c.loop, loop.resumeOnLaunch, loop.paused, !loop.isAlarm else { continue }
+            if unfinished.contains(c.id) {
+                appendMessage(role: .system, content: LoopResume.notResumedNotice, to: c.id)
+                continue
+            }
+            guard loopRefusal(c) == nil, let idx = conversations.firstIndex(where: { $0.id == c.id }) else { continue }
+            let first = loop.firstTickAfterLaunch(index: resumed)
+            conversations[idx].loop?.paused = false
+            loopDue[c.id] = (loop.id, SuspendingClock().now + .seconds(first))
+            markChanged(c.id, .metadata)
+            appendMessage(role: .system, content: LoopResume.resumedNotice(firstTickIn: first), to: c.id)
+            armLoopIfIdle(c.id)
+            resumed += 1
+        }
+        if resumed > 0, let target = selectedConversationId {
+            appendLaunchNotice("↻ \(resumed) loop\(resumed == 1 ? "" : "s") resumed after relaunch (resume on launch is on).", to: target)
+        }
+        return resumed
     }
 
     /// #1425 B: sets the loop's daily cap. A cap above today's spend lets that cap warn again today.
@@ -7770,7 +7828,7 @@ class AppState {
     private func loopStatus(_ loop: ConversationLoop?) -> String {
         guard let loop else { return "No loop is running here. " + ConversationLoop.usage }
         if loop.isAlarm { return "⏰ \(loop.cadence.prefix(1).uppercased() + loop.cadence.dropFirst())\(loop.paused ? " (paused)" : ""): \(loop.prompt)" }
-        return "↻ \(loop.cadence.prefix(1).uppercased() + loop.cadence.dropFirst()), \(loop.ticksLeft) of \(loop.cap) ticks left\(loop.paused ? ", paused" : "")\(loop.unattended ? ", unattended" : ""), \(loop.spendLine()): \(loop.prompt)"
+        return "↻ \(loop.cadence.prefix(1).uppercased() + loop.cadence.dropFirst()), \(loop.ticksLeft) of \(loop.cap) ticks left\(loop.paused ? ", paused" : "")\(loop.unattended ? ", unattended" : "")\(loop.resumeOnLaunch ? ", resumes on launch" : ""), \(loop.spendLine()): \(loop.prompt)"
     }
 
     /// The tier `id` runs on, and why (#667): its own (`/model`), else its agent profile's, else

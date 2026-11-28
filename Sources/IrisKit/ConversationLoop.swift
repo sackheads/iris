@@ -13,7 +13,8 @@ struct ConversationLoop: Codable, Equatable, Sendable {
     /// Ticks still to run before the loop stops; `cap` is what `/loop` started it with.
     var ticksLeft: Int
     var cap: Int
-    /// Paused loops schedule nothing. Every loop comes back paused after a relaunch.
+    /// Paused loops schedule nothing. Every loop comes back paused after a relaunch; one marked `resumeOnLaunch` is
+    /// then resumed by the app's launch (`AppState.resumeLoopsAfterLaunch`, #1424).
     var paused: Bool
     /// Self-paced (#190 PR 2): the model sets each next delay with `schedule_next_tick`;
     /// `intervalSeconds` is then the first tick's delay only.
@@ -39,10 +40,15 @@ struct ConversationLoop: Codable, Equatable, Sendable {
     /// Retuned from #1439's log once a pilot has ticks.
     static let defaultDailyCap = 2_500_000
 
+    /// #1424: after a relaunch this loop resumes by itself instead of coming back paused (#190's default), its first
+    /// tick staggered, unless Iris quit uncleanly during its last turn (`LoopLaunchGuard`). Set only by the person.
+    var resumeOnLaunch: Bool
+
     init(prompt: String, intervalSeconds: Double, cap: Int, paused: Bool = false, selfPaced: Bool = false, isAlarm: Bool = false,
-         unattended: Bool = false) {
+         unattended: Bool = false, resumeOnLaunch: Bool = false) {
         self.id = UUID()
         self.unattended = unattended
+        self.resumeOnLaunch = resumeOnLaunch
         self.selfPaced = selfPaced
         self.isAlarm = isAlarm
         self.prompt = prompt
@@ -69,6 +75,14 @@ struct ConversationLoop: Codable, Equatable, Sendable {
         spentToday = try c.decodeIfPresent(Int.self, forKey: .spentToday) ?? 0
         spentDay = try c.decodeIfPresent(Date.self, forKey: .spentDay)
         warnedDay = try c.decodeIfPresent(Date.self, forKey: .warnedDay)
+        resumeOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .resumeOnLaunch) ?? false
+    }
+
+    /// #1424: the k-th loop resumed at launch first ticks 1 min + 30 s × k in (none at launch, so a fleet's sessions
+    /// don't all tick at once), never later than its own interval; a self-paced loop's is its default.
+    func firstTickAfterLaunch(index: Int) -> Double {
+        let interval = selfPaced ? Self.selfPacedDefault : intervalSeconds
+        return min(Self.minimumInterval + 30 * Double(max(0, index)), interval)
     }
 
     /// "1.2M of 2.5M today", for the chip and `/loop`'s status.
@@ -142,23 +156,27 @@ struct ConversationLoop: Codable, Equatable, Sendable {
     /// alone for a self-paced loop.
     enum Parsed: Equatable {
         /// `ticks`: `--ticks N` (#1422), else the Loop tick limit setting.
-        case start(intervalSeconds: Double, prompt: String, unattended: Bool = false, ticks: Int? = nil)
-        case startSelfPaced(prompt: String, unattended: Bool = false, ticks: Int? = nil)
+        case start(intervalSeconds: Double, prompt: String, unattended: Bool = false, ticks: Int? = nil, resumeOnLaunch: Bool = false)
+        case startSelfPaced(prompt: String, unattended: Bool = false, ticks: Int? = nil, resumeOnLaunch: Bool = false)
         /// #1422: `/loop ticks N` gives a running loop N more ticks from now.
         case setTicks(Int)
         case stop, pause, resume, status
         case setUnattended(Bool)
+        /// #1424: `/loop resume-on-launch on|off`.
+        case setResumeOnLaunch(Bool)
         /// #1425 B: `/loop cap 3M` sets the loop's daily spend cap.
         case setDailyCap(Int)
         case invalid(String)
     }
 
-    static let usage = "Usage: `/loop <interval> <prompt>`, for example `/loop 10m check my open PRs`, or `/loop <prompt>` to let Iris pick each next tick. Put `--unattended` first to run its ticks without approval dialogs, and `--ticks N` (1 to 10000) to set how many it runs. Also `/loop stop`, `/loop pause`, `/loop resume`, `/loop unattended on|off`, `/loop ticks N` for N more ticks, `/loop cap 3M` for the spend a day past which it warns you, and `/loop` alone for its status."
+    static let usage = "Usage: `/loop <interval> <prompt>`, for example `/loop 10m check my open PRs`, or `/loop <prompt>` to let Iris pick each next tick. Put `--unattended` first to run its ticks without approval dialogs, `--ticks N` (1 to 10000) to set how many it runs, and `--resume` to have it resume by itself after Iris relaunches. Also `/loop stop`, `/loop pause`, `/loop resume`, `/loop unattended on|off`, `/loop resume-on-launch on|off`, `/loop ticks N` for N more ticks, `/loop cap 3M` for the spend a day past which it warns you, and `/loop` alone for its status."
 
     /// #1425: the word that starts a loop unattended (`/loop --unattended 10m check the board`).
     static let unattendedFlag = "--unattended"
     /// #1422: `/loop --ticks 2000 10m …` sets this loop's tick limit, instead of the setting's (planner: no unlimited).
     static let ticksFlag = "--ticks"
+    /// #1424: the word that has a loop resume by itself after a relaunch (`/loop --resume 10m check the board`).
+    static let resumeFlag = "--resume"
 
     /// A word meant as a number, right or wrong (`3M`, `-5`, `.5`), so `cap`/`ticks` before it is the command, not a prompt.
     static func looksLikeAmount(_ word: String) -> Bool {
@@ -173,6 +191,8 @@ struct ConversationLoop: Codable, Equatable, Sendable {
         switch trimmed.lowercased() {
         case "unattended on": return .setUnattended(true)
         case "unattended off": return .setUnattended(false)
+        case "resume-on-launch on": return .setResumeOnLaunch(true)
+        case "resume-on-launch off": return .setResumeOnLaunch(false)
         default: break
         }
         let words = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
@@ -191,13 +211,16 @@ struct ConversationLoop: Codable, Equatable, Sendable {
             return .setTicks(n)
         }
         // The flags, in either order, before the interval or prompt.
-        var unattended = false
+        var unattended = false, resumeOnLaunch = false
         var ticks: Int?
         while true {
             let lower = trimmed.lowercased()
             if !unattended, lower == unattendedFlag || lower.hasPrefix(unattendedFlag + " ") {
                 unattended = true
                 trimmed = String(trimmed.dropFirst(unattendedFlag.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if !resumeOnLaunch, lower == resumeFlag || lower.hasPrefix(resumeFlag + " ") {
+                resumeOnLaunch = true
+                trimmed = String(trimmed.dropFirst(resumeFlag.count)).trimmingCharacters(in: .whitespacesAndNewlines)
             } else if ticks == nil, lower == ticksFlag || lower.hasPrefix(ticksFlag + " ") {
                 let words = trimmed.split(maxSplits: 2, whereSeparator: \.isWhitespace).map(String.init)
                 guard words.count >= 2, let n = Int(words[1]), (1...maximumTicks).contains(n) else { return .invalid(ticksUsage) }
@@ -209,7 +232,7 @@ struct ConversationLoop: Codable, Equatable, Sendable {
             guard !trimmed.isEmpty else { return .invalid("Say what the loop should do after its flags. " + usage) }
         }
         // A flag given twice, or one `/loop` doesn't know, isn't the start of a prompt.
-        if trimmed.hasPrefix("--") { return .invalid("`\(trimmed.split(separator: " ").first ?? "")` isn't a `/loop` flag here: it takes `--unattended` and `--ticks N`, once each. " + usage) }
+        if trimmed.hasPrefix("--") { return .invalid("`\(trimmed.split(separator: " ").first ?? "")` isn't a `/loop` flag here: it takes `--unattended`, `--resume` and `--ticks N`, once each. " + usage) }
         // `Stop.` and `stop!` are the command with punctuation (#684 review).
         switch trimmed.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".!?,;:")) {
         case "", "status": return .status
@@ -231,7 +254,7 @@ struct ConversationLoop: Codable, Equatable, Sendable {
             if stopWords.contains(first) || (parts.count == 1 && controlWords.contains(first)) {
                 return .invalid("`/loop \(trimmed)` reads as a command, so no loop was started. `/loop stop` ends a loop and `/loop pause` pauses it. " + usage)
             }
-            return .startSelfPaced(prompt: trimmed, unattended: unattended, ticks: ticks)
+            return .startSelfPaced(prompt: trimmed, unattended: unattended, ticks: ticks, resumeOnLaunch: resumeOnLaunch)
         }
         guard parts.count == 2, !parts[1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .invalid("Say what each tick should do after the interval. " + usage)
@@ -240,7 +263,7 @@ struct ConversationLoop: Codable, Equatable, Sendable {
             return .invalid("A loop runs at most once a minute and at least once a day; \(parts[0]) is outside that.")
         }
         return .start(intervalSeconds: seconds, prompt: parts[1].trimmingCharacters(in: .whitespacesAndNewlines), unattended: unattended,
-                      ticks: ticks)
+                      ticks: ticks, resumeOnLaunch: resumeOnLaunch)
     }
 
     /// `5m` as seconds, or nil.
