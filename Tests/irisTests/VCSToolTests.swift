@@ -55,7 +55,7 @@ struct VCSToolTests {
     /// known reads, so it can't ship outside the taint gate.
     @Test("every action but the known reads is a write")
     func everythingButReadsWrites() {
-        let reads: Set<String> = ["pr_view", "pr_checks", "fetch"]
+        let reads: Set<String> = ["pr_view", "pr_checks", "fetch", "issue_view", "issue_list"]
         for action in VCSTool.Action.allCases {
             #expect(action.writes == !reads.contains(action.rawValue), "\(action.rawValue)")
         }
@@ -89,11 +89,11 @@ struct VCSToolTests {
         #expect(!FileManager.default.fileExists(atPath: root.path))
     }
 
-    @Test("only pr_view's and pr_checks' results taint; a write's and fetch's don't")
+    @Test("only pr_view's, pr_checks' and the issue actions' results taint; a write's and fetch's don't")
     func resultTaint() {
         for action in VCSTool.Action.allCases {
             let taints = IrisEngine.resultCarriesOutsideContent(VCSTool.name, args: ["action": .string(action.rawValue)])
-            #expect(taints == ["pr_view", "pr_checks"].contains(action.rawValue), "\(action)")
+            #expect(taints == ["pr_view", "pr_checks", "issue_view", "issue_list"].contains(action.rawValue), "\(action)")
         }
         #expect(IrisEngine.resultCarriesOutsideContent(VCSTool.name, args: [:]), "no action: taints, the safe side")
     }
@@ -256,6 +256,83 @@ struct VCSToolTests {
         }
         #expect(checks.contains("test: success"), Comment(rawValue: checks))
         #expect(recorder.sent.allSatisfy { $0.method == "GET" })
+    }
+}
+
+/// #1420: `vcs issue_view` and `issue_list`, read-only, for the pilot's planner, which has no gh.
+@Suite("vcs tool: issues (#1420)")
+struct VCSIssueTests {
+    final class IssueRecorder: GitHubTransport, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _sent: [(method: String, url: String, body: String)] = []
+        var sent: [(method: String, url: String, body: String)] { lock.withLock { _sent } }
+        func send(_ request: URLRequest, bearer: String) async throws -> (Data, HTTPURLResponse) {
+            let url = request.url?.absoluteString ?? ""
+            let path = request.url?.path ?? ""
+            lock.withLock { _sent.append((request.httpMethod ?? "", url, String(decoding: request.httpBody ?? Data(), as: UTF8.self))) }
+            let reply: Any
+            if path.hasSuffix("/graphql") {
+                let nodes: [[String: Any]] = (1...3).map { ["author": ["login": "peer\($0)"], "createdAt": "2026-11-2\($0)T10:00:00Z", "body": "ruling \($0)"] }
+                reply = ["data": ["repository": ["issueOrPullRequest": ["comments": ["totalCount": 12, "nodes": nodes]]]]]
+            } else if path.hasSuffix("/issues") {
+                reply = [["number": 5, "title": "Tick cap", "labels": [["name": "fleet"]]],
+                         ["number": 6, "title": "A pull request", "pull_request": ["url": "x"]],
+                         ["number": 7, "title": "Resume after relaunch", "labels": []]]
+            } else {
+                reply = ["number": 7, "title": "Resume after relaunch", "state": "open", "comments": 12,
+                         "labels": [["name": "fleet"], ["name": "loops"]], "body": "What to do.\nAnd why.",
+                         "html_url": "https://github.com/sackheads/iris/issues/7"]
+            }
+            let data = try JSONSerialization.data(withJSONObject: reply)
+            return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+    }
+
+    private func client(_ recorder: IssueRecorder) -> GitHubProxyClient {
+        let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)")
+        keychain.replaceSecrets(["token": "ghp_TestToken1234567890abcdef"], service: KeychainManager.githubService)
+        return GitHubProxyClient(keychain: keychain, isRepoAllowed: { $0 == "sackheads/iris" }, transport: recorder)
+    }
+
+    private func run(_ args: [String: JSONValue], _ recorder: IssueRecorder) async -> String {
+        let c = client(recorder)
+        return await VCSTool.$caller.withValue(.role("planner")) { await VCSTool.execute(args: args, client: c) }
+    }
+
+    @Test("issue_view shows the title, state, labels, description and the latest comments, saying how many are earlier")
+    func view() async {
+        let recorder = IssueRecorder()
+        let text = await run(["action": .string("issue_view"), "repo": .string("sackheads/iris"), "issue": .int(7)], recorder)
+        #expect(text.hasPrefix("#7 Resume after relaunch [open] labels: fleet, loops https://github.com/sackheads/iris/issues/7"), Comment(rawValue: text))
+        #expect(text.contains("What to do.\nAnd why."))
+        #expect(text.contains("[9 earlier comments not shown]"), Comment(rawValue: text))
+        #expect(text.contains("--- peer3 2026-11-23\nruling 3"), Comment(rawValue: text))
+        #expect(recorder.sent.contains { $0.url.hasSuffix("/repos/sackheads/iris/issues/7") })
+        #expect(recorder.sent.contains { $0.url.hasSuffix("/graphql") && $0.body.contains("comments(last: 10)") }, "the latest ten, not the oldest page")
+        #expect(recorder.sent.allSatisfy { $0.method == "GET" || $0.url.hasSuffix("/graphql") }, "nothing but reads")
+    }
+
+    @Test("issue_list lists open issues by default, one line each, leaving pull requests out; a label narrows it")
+    func list() async {
+        let recorder = IssueRecorder()
+        let text = await run(["action": .string("issue_list"), "repo": .string("sackheads/iris")], recorder)
+        #expect(text == "#5 Tick cap [fleet]\n#7 Resume after relaunch", Comment(rawValue: text))
+        #expect(recorder.sent.last?.url.contains("issues?state=open&per_page=50") == true)
+        _ = await run(["action": .string("issue_list"), "repo": .string("sackheads/iris"), "state": .string("all"), "label": .string("needs review")], recorder)
+        #expect(recorder.sent.last?.url.contains("state=all") == true && recorder.sent.last?.url.contains("labels=needs%20review") == true,
+                Comment(rawValue: recorder.sent.last?.url ?? ""))
+    }
+
+    @Test("issue_list refuses a bad state or label, and both refuse a repository not on the list, sending nothing")
+    func refusals() async {
+        let recorder = IssueRecorder()
+        let state = await run(["action": .string("issue_list"), "repo": .string("sackheads/iris"), "state": .string("merged")], recorder)
+        let label = await run(["action": .string("issue_list"), "repo": .string("sackheads/iris"), "label": .string("a&state=closed")], recorder)
+        let number = await run(["action": .string("issue_view"), "repo": .string("sackheads/iris"), "issue": .int(0)], recorder)
+        let repo = await run(["action": .string("issue_view"), "repo": .string("someone/else"), "issue": .int(7)], recorder)
+        #expect(state.hasPrefix("Error:") && label.hasPrefix("Error:") && number.hasPrefix("Error:"), Comment(rawValue: [state, label, number].joined(separator: " | ")))
+        #expect(repo.contains("not allowed"), Comment(rawValue: repo))
+        #expect(recorder.sent.isEmpty)
     }
 }
 

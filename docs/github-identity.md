@@ -47,6 +47,9 @@ happens: a repo not on the list sends nothing.
       the same account's. Your own typed turn may ready any.
     - `pr_view`: state, branches and description.
     - `pr_checks`: the CI checks on the head.
+    - `issue_view`: an issue's title, state, labels, description and its latest ten comments (#1420).
+    - `issue_list`: issues by `state` (open by default, closed or all) and an optional `label`, one line each, at
+      most 50, pull requests left out.
   - **Who gets it:**
     - A `.main` session with a `/role`, attended or not. It opens PRs only from branches starting
       `agent/<role>/`.
@@ -69,8 +72,8 @@ happens: a repo not on the list sends nothing.
       refuses every `pr_create`.
   - **The taint gate:** on a conversation that has read outside text, `push`, `pr_create`, `pr_comment` and
     `pr_ready` run only on your own attended turn, where you see the call. Unattended, or on a turn a peer
-    started, they're refused and the result says it needs you. `fetch`, `pr_view` and `pr_checks` are reads
-    and always run. What `pr_view` and `pr_checks` return taints the conversation, and so does a `fetch` of
+    started, they're refused and the result says it needs you. `fetch`, `pr_view`, `pr_checks`, `issue_view` and
+    `issue_list` are reads and always run. What `pr_view`, `pr_checks` and the issue actions return taints the conversation, and so does a `fetch` of
     someone else's code (above).
 - **`github_approve(repo, pr)`**: attended, non-guest-origin main conversation only. It submits an `APPROVE` review as the account, but only if the PR
   is open and every changed file (including a rename's source path) is under `docs/` or `assets/`
