@@ -513,6 +513,34 @@ final class InboxStore: Sendable {
         }
     }
 
+    /// #1425 A2: binds the call an unattended loop held to the item that asks about it.
+    func bindLoopCall(itemId: String, conversationId: UUID, call: BlockedCall) throws {
+        let json = String(decoding: try JSONEncoder().encode(call), as: UTF8.self)
+        try writer.write { db in
+            try db.execute(sql: "INSERT INTO inbox_loop_calls (itemId, conversationId, callJSON) VALUES (?, ?, ?)",
+                           arguments: [itemId, conversationId.uuidString, json])
+        }
+    }
+
+    /// The call bound to `itemId`, if it is a loop's approval item, and whether it has run.
+    func loopCall(itemId: String) throws -> (conversationId: UUID, call: BlockedCall, ran: Bool)? {
+        try writer.read { db in
+            guard let row = try Row.fetchOne(db, sql: "SELECT * FROM inbox_loop_calls WHERE itemId = ?", arguments: [itemId]),
+                  let id = UUID(uuidString: row["conversationId"] as String? ?? ""),
+                  let data = (row["callJSON"] as String?)?.data(using: .utf8),
+                  let call = try? JSONDecoder().decode(BlockedCall.self, from: data) else { return nil }
+            return (id, call, (row["ranAt"] as Date?) != nil)
+        }
+    }
+
+    /// Claims the bound call's one run: true exactly once, so a second answer, a race or a replay can't run it again.
+    func claimLoopCallRun(itemId: String, at: Date) throws -> Bool {
+        try writer.write { db in
+            try db.execute(sql: "UPDATE inbox_loop_calls SET ranAt = ? WHERE itemId = ? AND ranAt IS NULL", arguments: [at, itemId])
+            return db.changesCount > 0
+        }
+    }
+
     func item(id: String) throws -> InboxItem? {
         try writer.read { db in
             try Row.fetchOne(db, sql: "SELECT * FROM inbox_items WHERE id = ?", arguments: [id]).flatMap(Self.decode)
