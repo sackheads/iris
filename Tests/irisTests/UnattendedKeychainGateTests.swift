@@ -36,6 +36,10 @@ struct UnattendedKeychainGateTests {
         let setters = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".swift") }
             .filter { (try? String(contentsOf: dir.appendingPathComponent($0), encoding: .utf8))?.contains("UnattendedKeychainGate.declareNoKeychain()") == true }
         #expect(setters == ["IrisMain.swift"])
+        // It exits as the probe does, `_exit` after a flush: `exit` would run ggml's static destructors (#1007).
+        let gate = try String(contentsOf: dir.appendingPathComponent("UnattendedKeychainGate.swift"), encoding: .utf8)
+        #expect(gate.contains("exitAfterPossibleGGMLLoad(78)"))
+        #expect(gate.range(of: #"(^|[^A-Za-z_])exit\("#, options: .regularExpression) == nil, "no bare exit(")
     }
 
     /// Work's 12-hour hang: `--fixtures` checks its arm's price before it turns the Keychain bypass on, and pricing a
