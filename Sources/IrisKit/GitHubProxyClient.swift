@@ -298,6 +298,89 @@ extension GitHubProxyClient {
         }
     }
 
+    /// Where `perform` keeps a list endpoint's array.
+    static let itemsKey = "_items"
+    static let maxIssueBodyShown = 4_000
+    static let maxCommentShown = 1_500
+    static let issueCommentsShown = 10
+    static let issuesListed = 50
+
+    /// A label `issue_list` filters by: what GitHub's own labels use, sent percent-encoded.
+    static func isLabel(_ label: String) -> Bool {
+        (1...50).contains(label.count) && label.unicodeScalars.allSatisfy {
+            CharacterSet.alphanumerics.contains($0) || " ._:-".unicodeScalars.contains($0)
+        } && label.unicodeScalars.allSatisfy(\.isASCII)
+    }
+
+    /// #1420: `GET /issues/{n}` and its latest comments: number, title, state, labels, the description and up to
+    /// `issueCommentsShown` comments, each capped. All of it is others' words: the caller taints the conversation.
+    func viewIssue(repo: String, issue: Int) async -> String {
+        guard issue > 0 else { return "Refused: an issue number must be positive." }
+        let token = Self.token(keychain: keychain)
+        var text: String
+        switch await perform(method: "GET", repo: repo, path: "issues/\(issue)") {
+        case .refused(let message): return message
+        case .done(let json, _):
+            let kind = json["pull_request"] != nil ? "pull request, " : ""
+            let labels = (json["labels"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+            var lines = ["#\(issue) \(json["title"] as? String ?? "") [\(kind)\(json["state"] as? String ?? "?")]"]
+            if !labels.isEmpty { lines.append("labels: " + labels.joined(separator: ", ")) }
+            if let url = Self.githubURL(json["html_url"]) { lines.append(url) }
+            text = sanitize(lines.joined(separator: " "), token: token)
+            let body = SecretScrub.scrub(json["body"] as? String ?? "", token.map { [$0] } ?? [])
+            if !body.isEmpty {
+                text += "\n\n" + (body.count > Self.maxIssueBodyShown ? String(body.prefix(Self.maxIssueBodyShown)) + "\n[description cut]" : body)
+            }
+            guard (json["comments"] as? Int ?? 0) > 0 else { return text }
+        }
+        // The latest comments, newest last: REST lists them oldest first, so GraphQL's `last:` instead.
+        let parts = repo.split(separator: "/", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return text }
+        let query = "query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { issueOrPullRequest(number: $n) { ... on Issue { comments(last: \(Self.issueCommentsShown)) { totalCount nodes { author { login } createdAt body } } } ... on PullRequest { comments(last: \(Self.issueCommentsShown)) { totalCount nodes { author { login } createdAt body } } } } } }"
+        switch await graphQL(repo: repo, query: query, variables: ["owner": parts[0], "name": parts[1], "n": issue]) {
+        case .refused(let message): return text + "\n\n[comments not read: \(message)]"
+        case .done(let json, _):
+            let item = ((json["data"] as? [String: Any])?["repository"] as? [String: Any])?["issueOrPullRequest"] as? [String: Any]
+            guard let comments = item?["comments"] as? [String: Any], let nodes = comments["nodes"] as? [[String: Any]] else {
+                return text + "\n\n[comments not read: GitHub did not list them]"
+            }
+            let total = comments["totalCount"] as? Int ?? nodes.count
+            if total > nodes.count { text += "\n\n[\(total - nodes.count) earlier comments not shown]" }
+            for comment in nodes {
+                let author = ((comment["author"] as? [String: Any])?["login"] as? String) ?? "?"
+                let date = (comment["createdAt"] as? String).map { String($0.prefix(10)) } ?? ""
+                let body = SecretScrub.scrub(comment["body"] as? String ?? "", token.map { [$0] } ?? [])
+                let capped = body.count > Self.maxCommentShown ? String(body.prefix(Self.maxCommentShown)) + "\n[comment cut]" : body
+                text += "\n\n--- " + sanitize("\(author) \(date)", token: token) + "\n" + capped
+            }
+            return text
+        }
+    }
+
+    /// #1420: `GET /issues`, one line each: number, title and labels, pull requests left out. At most `issuesListed`.
+    func listIssues(repo: String, state: String, label: String?) async -> String {
+        var query = "state=\(state)&per_page=\(Self.issuesListed)"
+        if let label {
+            guard Self.isLabel(label), let encoded = label.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else {
+                return "Refused: not a label issue_list accepts."
+            }
+            query += "&labels=\(encoded)"
+        }
+        switch await perform(method: "GET", repo: repo, path: "issues", query: query) {
+        case .refused(let message): return message
+        case .done(let json, let link):
+            let token = Self.token(keychain: keychain)
+            let issues = (json[Self.itemsKey] as? [[String: Any]] ?? []).filter { $0["pull_request"] == nil }
+            guard !issues.isEmpty else { return "No \(state == "all" ? "" : state + " ")issues\(label.map { " labelled \($0)" } ?? "")." }
+            let lines = issues.map { issue -> String in
+                let labels = (issue["labels"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+                let suffix = labels.isEmpty ? "" : " [" + labels.joined(separator: ", ") + "]"
+                return sanitize("#\(issue["number"] as? Int ?? 0) \(issue["title"] as? String ?? "")\(suffix)", token: token)
+            }
+            return lines.joined(separator: "\n") + (Self.hasNextPage(link) ? "\n[more issues: this lists the newest \(Self.issuesListed)]" : "")
+        }
+    }
+
     enum IdentityCheck: Equatable, Sendable {
         /// The token belongs to the configured login.
         case match
@@ -399,7 +482,9 @@ extension GitHubProxyClient {
 
         do {
             let (responseData, response) = try await transport.send(request, bearer: token)
-            let json = (try? JSONSerialization.jsonObject(with: responseData)) as? [String: Any] ?? [:]
+            let decoded = try? JSONSerialization.jsonObject(with: responseData)
+            // A list endpoint answers with an array (#1420's issue_list); it is kept under `Self.itemsKey`.
+            let json = decoded as? [String: Any] ?? (decoded as? [Any]).map { [Self.itemsKey: $0] } ?? [:]
             guard (200..<300).contains(response.statusCode) else {
                 let message = (json["message"] as? String).map { ": \($0)" } ?? ""
                 return .refused(sanitize("GitHub returned HTTP \(response.statusCode)\(message)", token: token))
