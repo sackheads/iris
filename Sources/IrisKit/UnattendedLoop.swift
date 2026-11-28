@@ -48,10 +48,34 @@ enum UnattendedLoop {
         return "Run `\(tool)` \(shown)?"
     }
 
-    static func itemSituation(tool: String, details: String, cwd: String?, why: String, loop: String) -> String {
+    static func itemSituation(tool: String, details: String, arguments: String, cwd: String?, why: String, loop: String,
+                              runnable: Bool) -> String {
         "The unattended loop in \"\(loop)\" wants to run `\(tool)`:\n\n\(details)\n\n"
+            + (arguments.isEmpty ? "" : "With:\n\n\(arguments)\n\n")
             + (cwd.map { "In \($0).\n\n" } ?? "")
-            + "It wasn't run. \(why) If you choose to run it, Iris runs exactly this call and sends the loop the result."
+            + "It wasn't run. \(why)"
+            + (runnable ? " If you choose to run it, Iris runs exactly this call and sends the loop the result." : "")
+    }
+
+    /// Past this, the call's arguments aren't shown in full, so the item offers no run: Brian approves only what he read.
+    static let argumentsShownLimit = 20_000
+    static let tooLongToShowReason = "Its arguments are too long to show here in full, so it can't be run from the Inbox."
+
+    /// Every argument besides the one the title already shows (`IrisEngine.approvalDetails`), in full: a file write's
+    /// content, an MCP tool's input. Run it once runs exactly these (dev-1's #1462 review).
+    static func argumentsText(_ call: BlockedCall) -> String {
+        let shown = call.args["command"] != nil ? "command" : call.args["path"] != nil ? "path" : nil
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return call.args.keys.sorted().filter { $0 != shown }.compactMap { key in
+            guard let value = call.args[key] else { return nil }
+            switch value {
+            case .object, .array:
+                return "\(key):\n" + ((try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? value.stringValue)
+            default:
+                return "\(key):\n\(value.stringValue)"
+            }
+        }.joined(separator: "\n\n")
     }
 
     /// The tool result of an approved call, delivered to the loop as its own event, never as Brian's words.

@@ -5652,14 +5652,17 @@ class AppState {
         // A prefix rule that would allow this, were the conversation clean: Always allow then won't help (planner).
         let suspendedByTaint = !personOnly && c.hasUntrustedToolOutput
             && permissions.match(toolName: call.toolName, details: details, workspace: call.cwd, isOwner: true) != nil
-        var options = [InboxOption(id: UnattendedLoop.runOnceOption, label: "Run it once", pros: [], cons: [])]
-        if !personOnly, offer.withheld == nil, !offer.rules.isEmpty {
+        let arguments = UnattendedLoop.argumentsText(call)
+        let runnable = details.count + arguments.count <= UnattendedLoop.argumentsShownLimit
+        var options = runnable ? [InboxOption(id: UnattendedLoop.runOnceOption, label: "Run it once", pros: [], cons: [])] : []
+        if runnable, !personOnly, offer.withheld == nil, !offer.rules.isEmpty {
             let rules = offer.rules.map { "`\($0.details)`" }.joined(separator: ", ")
             options.append(InboxOption(id: UnattendedLoop.alwaysOption, label: "Run it and always allow \(rules)",
                                        pros: [], cons: suspendedByTaint || c.hasUntrustedToolOutput ? [UnattendedLoop.ruleWontApplyWhileTainted] : []))
         }
         options.append(InboxOption(id: UnattendedLoop.dontRunOption, label: "Don't run it", pros: [], cons: []))
-        let why = personOnly ? UnattendedLoop.personOnlyReason
+        let why = !runnable ? UnattendedLoop.tooLongToShowReason
+            : personOnly ? UnattendedLoop.personOnlyReason
             : suspendedByTaint ? UnattendedLoop.ruleSuspendedReason : UnattendedLoop.noRuleReason
         let now = Date()
         let chain = inboxOwnerChain(for: id)
@@ -5667,8 +5670,9 @@ class AppState {
             let item = InboxItem(id: try store.inbox.newItemId(), threadId: try store.inbox.newThreadId(ownerChain: chain),
                                  ownerChain: chain, emitter: id, emitterLabel: Self.inboxEmitterLabel(for: c),
                                  title: UnattendedLoop.itemTitle(tool: call.toolName, details: details),
-                                 situation: UnattendedLoop.itemSituation(tool: call.toolName, details: details, cwd: call.cwd,
-                                                                         why: why, loop: c.title),
+                                 situation: UnattendedLoop.itemSituation(tool: call.toolName, details: details,
+                                                                         arguments: runnable ? arguments : "", cwd: call.cwd,
+                                                                         why: why, loop: c.title, runnable: runnable),
                                  options: options, responseMode: .optionsAndFreeform, routeBack: [], notify: [],
                                  deadline: nil, vetoDefaultOptionId: nil, emitterTainted: c.hasUntrustedToolOutput,
                                  state: .open, createdAt: now, lastActivityAt: now, answer: nil)
