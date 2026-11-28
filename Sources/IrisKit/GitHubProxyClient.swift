@@ -517,12 +517,16 @@ extension GitHubProxyClient {
     /// Text for the model: the token and any bearer value removed, control characters and line
     /// breaks flattened, and the length bounded. GitHub's own words are untrusted text, so only a
     /// short, plain line of them is ever shown.
+    /// What a one-line field can't keep: control characters, and every line break, U+2028 and U+2029 included, which
+    /// `controlCharacters` lacks, so a title can't start a line that reads as another author's (dev-2's #1463 review).
+    static let flattened = CharacterSet.controlCharacters.union(.newlines)
+
     func sanitize(_ text: String, token: String?) -> String {
         var cleaned = SecretScrub.scrub(text, token.map { [$0] } ?? [])
         cleaned = cleaned.replacingOccurrences(of: #"(?i)\bbearer\s+\S+"#, with: "Bearer [redacted]",
                                                options: .regularExpression)
         let flat = String(String.UnicodeScalarView(cleaned.unicodeScalars.map {
-            CharacterSet.controlCharacters.contains($0) ? " " : $0
+            Self.flattened.contains($0) ? " " : $0
         }))
         return flat.count > Self.maxShown ? String(flat.prefix(Self.maxShown)) + "..." : flat
     }
