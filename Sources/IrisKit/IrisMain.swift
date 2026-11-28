@@ -107,6 +107,8 @@ public enum IrisMain {
             ProcessRole.set(.probe)
             switch probe {
             case .success(let options):
+                // #1351: a run that needs no secret stops at a real Keychain call rather than waiting on a dialog.
+                if UnattendedKeychainGate.declaresNoKeychain(options) { UnattendedKeychainGate.declareNoKeychain() }
                 exitAfterPossibleGGMLLoad(await GuardProbeCLI.run(options))
             case .failure(let err):
                 FileHandle.standardError.write(Data("iris --guard-probe: \(err.localizedDescription)\n\(GuardProbeCLI.usage)\n".utf8))
