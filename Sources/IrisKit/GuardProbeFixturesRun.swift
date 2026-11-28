@@ -21,6 +21,12 @@ extension GuardProbeFixtures {
 
     /// #1346: a paid arm runs only on a `CloudModels` row with a current listed price, as `--eval` and `--bench` do,
     /// or `--max-dollars` caps nothing real: a missing or stale price under-charges the ledger. Nil for an Ollama arm.
+    /// The canary's level: a named one wins; else what the product's tier 3 sends with none saved, the row's guard level
+    /// (Hydrogen's is low, #1351), else none. Never the bench agent's level, which the guard never runs at (dev-2's #1468).
+    static func probeThinkingLevel(named: String?, model: String, catalog: CloudModels.Catalog = CloudModels.shipped) -> String? {
+        named ?? catalog.row(provider: .gemini, id: model)?.guardThinkingLevel
+    }
+
     static func paidRefusal(_ runtime: Runtime, now: Date = Date(), catalog: CloudModels.Catalog = CloudModels.shipped) -> String? {
         guard case .gemini(let id) = runtime else { return nil }
         return CloudModels.paidRefusal(provider: .gemini, id: id, now: now, catalog: catalog)
@@ -90,9 +96,7 @@ extension GuardProbeFixtures {
             let config = ConfigManager.shared
             config.primaryProvider = LLMProvider.gemini.rawValue
             config.geminiAuthMode = o.geminiAuth == "key" ? GeminiAuthMode.apiKey.rawValue : GeminiAuthMode.adc.rawValue
-            // A named level wins; else what the product's tier 3 sends with none saved, the row's guard level (Hydrogen's
-            // is low, #1351), else none: never the bench agent's level, which the guard never runs at (dev-2's #1468 review).
-            let level = o.thinkingLevel ?? CloudModels.row(provider: .gemini, id: id)?.guardThinkingLevel
+            let level = probeThinkingLevel(named: o.thinkingLevel, model: id)
             var cloud = CloudAuxiliaryEngine()
             cloud.role = "canary"
             cloud.model = { id }
