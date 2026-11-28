@@ -2332,7 +2332,43 @@ actor IrisEngine {
         if let choice, !item.options.contains(where: { $0.id == choice }) { return .refused("That option is not on this item.") }
 
         let answer = InboxAnswer(chosenOptionId: choice, freeText: freeText, at: Date())
-        return await recordAndDeliverInboxAnswer(item: item, answer: answer, store: store, deliver: deliver)
+        let outcome = await recordAndDeliverInboxAnswer(item: item, answer: answer, store: store, deliver: deliver)
+        // #1425 A2: Brian chose to run a call an unattended loop held. His answer is delivered above as his words;
+        // the call runs after it, in a task of its own (a command can take minutes), and its result arrives as an event.
+        if let choice, choice == UnattendedLoop.runOnceOption || choice == UnattendedLoop.alwaysOption {
+            let task = Task { await self.runLoopApproval(itemId: item.id, saveRule: choice == UnattendedLoop.alwaysOption, store: store) }
+            loopApprovalRunForTesting = task
+        }
+        return outcome
+    }
+
+    /// The last approved loop call's run, so a test can wait for it.
+    private(set) var loopApprovalRunForTesting: Task<Void, Never>?
+
+    /// #1425 A2: runs the one call bound to `itemId` (`InboxStore.bindLoopCall`), exactly as it was held: its stored
+    /// arguments and directory, never anything read from the item's text. Only Brian's answer in the Inbox reaches
+    /// here (`submitInboxAnswer`), and the row's one-run claim means a second answer can't run it again. With
+    /// `saveRule`, the rule Always allow would save is saved first, in the project when the call has a workspace.
+    func runLoopApproval(itemId: String, saveRule: Bool, store: ConversationStore) async {
+        guard let bound = (try? store.inbox.loopCall(itemId: itemId)) ?? nil, !bound.ran,
+              (try? store.inbox.claimLoopCallRun(itemId: itemId, at: Date())) == true else { return }
+        let call = bound.call
+        let details = Self.approvalDetails(for: call)
+        let localState = state
+        if saveRule {
+            await MainActor.run { localState?.saveLoopApprovalRule(toolName: call.toolName, details: details, workspace: call.cwd) }
+        }
+        let result = await executeApprovedCall(call, conversationId: bound.conversationId, allowHost: true)
+        // Tool output, not Brian's words: guarded and tainting on the post-back path a background subagent uses.
+        await handleSystemEvent(UnattendedLoop.resultEvent(tool: call.toolName, details: details, result: result),
+                                source: Self.loopApprovalResultSource, conversationId: bound.conversationId)
+    }
+
+    nonisolated static let loopApprovalResultSource = "Approved call"
+
+    /// What the held call showed as its subject: the command, or a file tool's path.
+    nonisolated static func approvalDetails(for call: BlockedCall) -> String {
+        call.args["command"]?.stringValue ?? call.args["path"]?.stringValue ?? call.toolName
     }
 
     /// #920 slice 4 (Brian, F2): Brian vetoes a timed veto's default. Delivered on the answer's own path as
@@ -8662,7 +8698,9 @@ actor IrisEngine {
     /// sanitized by `AppState.deliverEvent`, and `get_job_run` guards the row when it reads it
     /// back. Guarding here as well would put an `<untrusted_context>` wrapper in the outcome the
     /// card shows a human.
-    func executeApprovedCall(_ call: BlockedCall, conversationId: UUID) async -> String {
+    /// `allowHost` (#1425 A2, fork 6): an unattended loop's approved call may run a command on the host, as the
+    /// person's own attended turn could; a job run's never may (R20). Only `runLoopApproval` passes it.
+    func executeApprovedCall(_ call: BlockedCall, conversationId: UUID, allowHost: Bool = false) async -> String {
         // R13 as a backstop. A `.profile` denial was not refused for want of a human — the job is
         // `readOnly` — so no click widens it: the card hides the button, `JobRunner.runApproved`
         // refuses the click and `JobLedger.markApproved` refuses the claim. This is the fourth
@@ -8685,7 +8723,7 @@ actor IrisEngine {
         // conversation is pinned `.sandboxed` for exactly this call, so `false` here means the
         // resolution found no container to honour the pin with — the runtime uninstalled, or
         // sandboxing switched off — and the answer is not "run it anyway".
-        guard call.toolName != "run_command" || useSandbox else {
+        guard call.toolName != "run_command" || useSandbox || allowHost else {
             return Self.sandboxUnavailableRefusal(tool: call.toolName)
         }
         // The grant, though, is the run's whatever the origin (#282 §0.10): the approved command

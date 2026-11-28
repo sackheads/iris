@@ -5505,7 +5505,7 @@ class AppState {
         let loopUnattended = UnattendedLoop.turn
         if irisWrite || policyWrite || (humanOnly && !yoloMayBypass) {
             if loopUnattended { recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace,
-                                                           conversationId: conversationId); return nil }
+                                                           conversationId: conversationId, personOnly: true); return nil }
             return await enqueueUserApproval(toolName: toolName, details: details, workspace: workspace,
                                              conversationId: conversationId, origin: origin, humanOnly: true,
                                              offersConversationAllow: offersConversationAllow) ? .person : nil
@@ -5536,7 +5536,7 @@ class AppState {
         // policy-store write never even reaches the YOLO check.
         if humanOnly || irisWrite {
             if loopUnattended { recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace,
-                                                           conversationId: conversationId); return nil }
+                                                           conversationId: conversationId, personOnly: true); return nil }
             return await enqueueUserApproval(toolName: toolName, details: details, workspace: workspace,
                                              conversationId: conversationId, origin: origin, humanOnly: true,
                                              offersConversationAllow: offersConversationAllow) ? .person : nil
@@ -5608,7 +5608,7 @@ class AppState {
         // nil — Vibecop off, failed or timed out — decides nothing: the user prompt does (#334).
 
         if loopUnattended { recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace,
-                                                       conversationId: conversationId); return nil }
+                                                       conversationId: conversationId, personOnly: false); return nil }
         return await enqueueUserApproval(toolName: toolName, details: details, workspace: workspace,
                                          conversationId: conversationId, origin: origin,
                                          offersAlwaysAllow: offersAlwaysAllow) ? .person : nil
@@ -5620,7 +5620,7 @@ class AppState {
 
     /// Records a call an unattended loop's turn may not run, and notes it in the transcript the first time.
     func recordUnattendedLoopDenial(toolName: String, details: String, args: [String: JSONValue], workspace: String?,
-                                    conversationId: UUID?) {
+                                    conversationId: UUID?, personOnly: Bool = false) {
         LoopApprovalProbe.current?.noteHeld()
         // A delegate's call is held on the loop of the conversation it works for, where the person sees it.
         guard let child = conversationId else { return }
@@ -5632,6 +5632,52 @@ class AppState {
         entry.calls.append(call)
         unattendedLoopDenials[id] = entry
         appendMessage(role: .system, content: UnattendedLoop.notice(tool: toolName, details: details), to: id)
+        raiseLoopApprovalItem(call: call, details: details, in: id, personOnly: personOnly)
+    }
+
+    /// #1425 A2: saves what Always allow on this call saves, as the dialog's "in project" does when there's a workspace,
+    /// else globally; a workspace script's rule only ever in its project (#1434). Brian's Inbox answer is the only caller.
+    func saveLoopApprovalRule(toolName: String, details: String, workspace: String?) {
+        let offer = PermissionRule.alwaysAllowOffer(toolName: toolName, details: details, workspace: workspace)
+        guard offer.withheld == nil, !offer.rules.isEmpty else { return }
+        if let workspace { permissions.allowInProject(offer.rules, workspace: workspace) }
+        else if !offer.rules.contains(where: \.isScriptPrefix) { permissions.allowGlobally(offer.rules) }
+    }
+
+    /// #1425 A2: one Inbox item asking Brian about a call an unattended loop held, with the exact call bound to it
+    /// (`InboxStore.bindLoopCall`). Options: run it once, run it and save the rule Always allow would, or don't.
+    private func raiseLoopApprovalItem(call: BlockedCall, details: String, in id: UUID, personOnly: Bool) {
+        guard let c = conversations.first(where: { $0.id == id }) else { return }
+        let offer = PermissionRule.alwaysAllowOffer(toolName: call.toolName, details: details, workspace: call.cwd)
+        // A prefix rule that would allow this, were the conversation clean: Always allow then won't help (planner).
+        let suspendedByTaint = !personOnly && c.hasUntrustedToolOutput
+            && permissions.match(toolName: call.toolName, details: details, workspace: call.cwd, isOwner: true) != nil
+        var options = [InboxOption(id: UnattendedLoop.runOnceOption, label: "Run it once", pros: [], cons: [])]
+        if !personOnly, offer.withheld == nil, !offer.rules.isEmpty {
+            let rules = offer.rules.map { "`\($0.details)`" }.joined(separator: ", ")
+            options.append(InboxOption(id: UnattendedLoop.alwaysOption, label: "Run it and always allow \(rules)",
+                                       pros: [], cons: suspendedByTaint || c.hasUntrustedToolOutput ? [UnattendedLoop.ruleWontApplyWhileTainted] : []))
+        }
+        options.append(InboxOption(id: UnattendedLoop.dontRunOption, label: "Don't run it", pros: [], cons: []))
+        let why = personOnly ? UnattendedLoop.personOnlyReason
+            : suspendedByTaint ? UnattendedLoop.ruleSuspendedReason : UnattendedLoop.noRuleReason
+        let now = Date()
+        let chain = inboxOwnerChain(for: id)
+        do {
+            let item = InboxItem(id: try store.inbox.newItemId(), threadId: try store.inbox.newThreadId(ownerChain: chain),
+                                 ownerChain: chain, emitter: id, emitterLabel: Self.inboxEmitterLabel(for: c),
+                                 title: UnattendedLoop.itemTitle(tool: call.toolName, details: details),
+                                 situation: UnattendedLoop.itemSituation(tool: call.toolName, details: details, cwd: call.cwd,
+                                                                         why: why, loop: c.title),
+                                 options: options, responseMode: .optionsAndFreeform, routeBack: [], notify: [],
+                                 deadline: nil, vetoDefaultOptionId: nil, emitterTainted: c.hasUntrustedToolOutput,
+                                 state: .open, createdAt: now, lastActivityAt: now, answer: nil)
+            guard case .success(let created) = try store.inbox.createItem(item, question: item.situation) else { return }
+            try store.inbox.bindLoopCall(itemId: created.id, conversationId: id, call: call)
+            bumpInboxRevision()
+        } catch {
+            print("[Inbox] couldn't raise the approval item for an unattended loop's call: \(error)")
+        }
     }
 
     /// The guidance the person typed for exactly this conversation (#1005). Not the delegation

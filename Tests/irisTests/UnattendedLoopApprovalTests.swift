@@ -1,0 +1,126 @@
+import Testing
+import Foundation
+@testable import IrisKit
+
+/// #1425 A2: a call an unattended loop held becomes one Inbox item with the exact call bound to it. Brian's answer
+/// there runs that bound call, once, in its own directory, and its result reaches the loop as an event; "don't run"
+/// runs nothing.
+@MainActor
+@Suite("Unattended loops ask Brian in the Inbox (#1425 A2)", .serialized, .timeLimit(.minutes(1)))
+struct UnattendedLoopApprovalTests {
+    private func setUp() throws -> (AppState, URL) {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("iris-1425b-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let state = AppState(store: try ConversationStore.inMemory(), tier2Provisioning: .provisioned, tier3Provisioning: .provisioned,
+                             createIfEmpty: false, emitLaunchNotices: false)
+        state.permissions = PermissionManager(paths: IrisPaths(root: root.appendingPathComponent("iris-home")))
+        state.autoApproveTools = false
+        state.vibecopEnabledOverride = false
+        return (state, URL(fileURLWithPath: IrisPaths.realPath(root.path)))
+    }
+
+    private func looping(_ state: AppState, tainted: Bool = false) -> UUID {
+        let id = state.createNewConversation(isBackground: false, select: false)
+        let idx = state.conversations.firstIndex { $0.id == id }!
+        state.conversations[idx].loop = ConversationLoop(prompt: "check the board", intervalSeconds: 600, cap: 5, unattended: true)
+        state.conversations[idx].hasUntrustedToolOutput = tainted
+        return id
+    }
+
+    private func hold(_ state: AppState, _ id: UUID, _ command: String, cwd: URL, humanOnly: Bool = false) async {
+        _ = await UnattendedLoop.$turn.withValue(true) {
+            await state.requestApprovalSource(toolName: "run_command", details: command, args: ["command": .string(command)],
+                                              workspace: cwd.path, conversationId: id, humanOnly: humanOnly, isOwner: true)
+        }
+    }
+
+    private func items(_ state: AppState) throws -> [InboxItem] { try state.store.inbox.openItems() }
+
+    @Test("a held call raises one Inbox item with the exact call bound to it, however often it's held")
+    func oneItemPerCall() async throws {
+        let (state, root) = try setUp(); defer { try? FileManager.default.removeItem(at: root) }
+        let id = looping(state)
+        for _ in 0..<3 { await hold(state, id, "git push origin pilot/x", cwd: root) }
+        let open = try items(state)
+        #expect(open.count == 1)
+        let item = try #require(open.first)
+        #expect(item.options.map(\.id) == [UnattendedLoop.runOnceOption, UnattendedLoop.alwaysOption, UnattendedLoop.dontRunOption])
+        #expect(item.situation.contains("git push origin pilot/x") && item.situation.contains(UnattendedLoop.noRuleReason))
+        #expect(item.deadline == nil && item.responseMode == .optionsAndFreeform, "nothing runs on silence")
+        let bound = try #require(try state.store.inbox.loopCall(itemId: item.id))
+        #expect(bound.conversationId == id && bound.call.args["command"] == .string("git push origin pilot/x") && bound.call.cwd == root.path)
+        #expect(!bound.ran)
+    }
+
+    @Test("a person-only call offers no Always allow, and a rule the conversation's taint suspends says so")
+    func reasonsAndOptions() async throws {
+        let (state, root) = try setUp(); defer { try? FileManager.default.removeItem(at: root) }
+        let personOnly = looping(state)
+        await hold(state, personOnly, "configure it", cwd: root, humanOnly: true)
+        state.permissions.allowGlobally([PermissionRule(toolName: "run_command", details: "swift test", match: .prefix)])
+        let tainted = looping(state, tainted: true)
+        await hold(state, tainted, "swift test --filter X", cwd: root)
+        let byEmitter = Dictionary(grouping: try items(state), by: \.emitter)
+        let a = try #require(byEmitter[personOnly]?.first), b = try #require(byEmitter[tainted]?.first)
+        #expect(!a.options.contains { $0.id == UnattendedLoop.alwaysOption })
+        #expect(a.situation.contains(UnattendedLoop.personOnlyReason))
+        #expect(b.situation.contains(UnattendedLoop.ruleSuspendedReason))
+        #expect(b.options.first { $0.id == UnattendedLoop.alwaysOption }?.cons == [UnattendedLoop.ruleWontApplyWhileTainted])
+        #expect(b.emitterTainted, "a tainted loop's item counts as tainted (#813)")
+    }
+
+    private func engine(_ state: AppState) -> IrisEngine {
+        IrisEngine(state: state, tier: .medium, principal: .main, client: FakeLLMClient(responses: [reply("ok"), reply("ok")]),
+                   retryDelays: [], protectionEnabled: false, sessionPeerCount: 0)
+    }
+
+    private func reply(_ text: String) -> GeminiResponse {
+        GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [Part(text: text)]))], usageMetadata: nil)
+    }
+
+    private func transcript(_ state: AppState, _ id: UUID) -> String {
+        state.conversations.first { $0.id == id }?.messages.map(\.content).joined(separator: "\n") ?? ""
+    }
+
+    @Test("Run it once runs exactly the bound call, in its own directory, and the loop gets its result as an event")
+    func runOnceRunsTheBoundCall() async throws {
+        let (state, root) = try setUp(); defer { try? FileManager.default.removeItem(at: root) }
+        let id = looping(state)
+        // The marker is built by the command, so it's in the transcript only if the command really ran.
+        await hold(state, id, "pwd; printf '%s-%s' ran 1425b", cwd: root)
+        let item = try #require(try items(state).first)
+        let e = engine(state)
+        _ = await e.submitInboxAnswer(itemId: item.id, choice: UnattendedLoop.runOnceOption, freeText: nil, deliver: { _, _, _ in .delivered })
+        let run = try #require(await e.loopApprovalRunForTesting)
+        try await value(of: run)
+        let text = transcript(state, id)
+        #expect(text.contains("ran-1425b"), "the bound command ran")
+        #expect(text.contains(root.path), "in the directory it was held in")
+        #expect(try state.store.inbox.loopCall(itemId: item.id)?.ran == true)
+        // A second run (a replay, a race) does nothing: the claim is spent.
+        await e.runLoopApproval(itemId: item.id, saveRule: false, store: state.store)
+        #expect(text.components(separatedBy: "ran-1425b").count == transcript(state, id).components(separatedBy: "ran-1425b").count)
+    }
+
+    @Test("Don't run it runs nothing, and Always allow saves the rule in the project before running")
+    func dontRunAndAlways() async throws {
+        let (state, root) = try setUp(); defer { try? FileManager.default.removeItem(at: root) }
+        let a = looping(state), b = looping(state)
+        await hold(state, a, "printf '%s-%s' never 1425b", cwd: root)
+        await hold(state, b, "swift --version", cwd: root)
+        let byEmitter = Dictionary(grouping: try items(state), by: \.emitter)
+        let dont = try #require(byEmitter[a]?.first), always = try #require(byEmitter[b]?.first)
+        let e = engine(state)
+        _ = await e.submitInboxAnswer(itemId: dont.id, choice: UnattendedLoop.dontRunOption, freeText: nil, deliver: { _, _, _ in .delivered })
+        #expect(await e.loopApprovalRunForTesting == nil, "no run is started")
+        #expect(try state.store.inbox.loopCall(itemId: dont.id)?.ran == false)
+        #expect(!transcript(state, a).contains("never-1425b"))
+        #expect(state.permissions.match(toolName: "run_command", details: "swift --version", workspace: root.path, isOwner: true) == nil,
+                "control: no rule yet")
+        _ = await e.submitInboxAnswer(itemId: always.id, choice: UnattendedLoop.alwaysOption, freeText: nil, deliver: { _, _, _ in .delivered })
+        if let run = await e.loopApprovalRunForTesting { try await value(of: run) }
+        guard case .project? = state.permissions.match(toolName: "run_command", details: "swift --version", workspace: root.path, isOwner: true)?.scope else {
+            Issue.record("Always allow saves the rule in the project"); return
+        }
+    }
+}

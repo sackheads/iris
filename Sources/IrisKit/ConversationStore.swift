@@ -900,6 +900,16 @@ final class ConversationStore: Sendable {
         m.registerMigration("v47_inbox_archived") { db in
             try db.alter(table: "inbox_items") { t in t.add(column: "archivedAt", .datetime) }
         }
+        // #1425 A2: the exact call an unattended loop held, bound to the Inbox item that asks Brian about it. The
+        // answer runs this row's call, never anything read back from the item's own text.
+        m.registerMigration("v48_inbox_loop_calls") { db in
+            try db.create(table: "inbox_loop_calls") { t in
+                t.column("itemId", .text).primaryKey().references("inbox_items", onDelete: .cascade)
+                t.column("conversationId", .text).notNull()
+                t.column("callJSON", .text).notNull()
+                t.column("ranAt", .datetime)
+            }
+        }
         return m
     }
 
