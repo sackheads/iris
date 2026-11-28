@@ -72,6 +72,27 @@ struct LoopSpendCapTests {
         #expect(state.noteLoopSpend(200_000, in: id, loopId: loopId, now: at("2026-11-29T06:00:00Z"), calendar: cal), "and warns again")
     }
 
+    @Test("a tick's recorded spend is what counts toward the cap, and passing it warns through the sink")
+    func tickRecordCounts() throws {
+        let state = try setUp()
+        let (id, loopId) = looping(state, dailyCap: 10_000)
+        state.loopTickSink = { _ in }
+        var warned: [UUID] = []
+        state.loopCapWarningSink = { conversation, _ in warned.append(conversation) }
+        let idx = state.conversations.firstIndex { $0.id == id }!
+        let before = state.conversations[idx].tokenUsage
+        state.conversations[idx].tokenUsage = TokenUsage(promptTokenCount: before.promptTokenCount + 8_000,
+                                                         candidatesTokenCount: before.candidatesTokenCount + 1_000,
+                                                         totalTokenCount: before.totalTokenCount + 9_000)
+        state.recordLoopTick(conversationId: id, loopId: loopId, before: before, seconds: 1)
+        #expect(loop(state, id)?.spentToday == 9_000 && warned.isEmpty)
+        let mid = state.conversations[idx].tokenUsage
+        state.conversations[idx].tokenUsage.promptTokenCount += 2_000
+        state.conversations[idx].tokenUsage.totalTokenCount += 2_000
+        state.recordLoopTick(conversationId: id, loopId: loopId, before: mid, seconds: 1)
+        #expect(warned == [id], "11k passes the 10k cap: one warning")
+    }
+
     @Test("a tick's spend is weighted per model, as a job budget weighs it")
     func weighsPerModel() {
         let before = TokenUsage(promptTokenCount: 1_000, candidatesTokenCount: 100, totalTokenCount: 1_100)
@@ -124,9 +145,10 @@ struct LoopSpendCapTests {
     @Test("keep going changes no cap and spends the answer; an answer for a replaced loop changes nothing")
     func keepGoingAndReplaced() async throws {
         let state = try setUp()
-        let (a, loopA) = looping(state), (b, loopB) = looping(state)
+        // `b` warns at 2M, so a raise would set 4M: above the new loop's default, so a stray raise shows.
+        let (a, loopA) = looping(state), (b, loopB) = looping(state, dailyCap: 2_000_000)
         _ = state.noteLoopSpend(1_500_000, in: a, loopId: loopA)
-        _ = state.noteLoopSpend(1_500_000, in: b, loopId: loopB)
+        _ = state.noteLoopSpend(2_500_000, in: b, loopId: loopB)
         state.raiseLoopCapItem(in: a, loopId: loopA)
         state.raiseLoopCapItem(in: b, loopId: loopB)
         let byEmitter = Dictionary(grouping: try state.store.inbox.openItems(), by: \.emitter)
