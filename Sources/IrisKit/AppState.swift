@@ -4713,6 +4713,15 @@ class AppState {
             }
             markChanged(conversationId, .metadata)
         }
+        // #1425 B: a delegate's spend during its root's counted loop turn counts toward that loop's cap, at its own model.
+        let root = delegationRoot(of: conversationId)
+        if root != conversationId, let counted = loopDelegatedSpend[root] {
+            let spent = UsageComponents(prompt: usage.promptTokenCount ?? 0,
+                                        output: max(usage.candidatesTokenCount ?? 0, (usage.totalTokenCount ?? 0) - (usage.promptTokenCount ?? 0)),
+                                        cacheRead: usage.cacheReadTokens ?? 0, cacheWrite: usage.cacheWriteTokens ?? 0,
+                                        cacheWrite1h: usage.cacheWrite1hTokens ?? 0)
+            loopDelegatedSpend[root] = counted + CostWeights.weighted(spent, provider: model?.provider, model: model?.model)
+        }
         // A descendant of an active background run is also charged to that run (#313). Keyed by
         // the run, never by the descendant, so each token lands on exactly one run row.
         // Only into a registered run: a subagent orphaned by a drain can still link a child of
@@ -5394,8 +5403,39 @@ class AppState {
         loopTickSink(LoopTickRecord(at: Date(), conversationId: conversationId, loopId: loopId, seconds: seconds,
                                     inputTokens: spent.input, outputTokens: spent.output, cacheReadTokens: spent.read,
                                     cacheWrite5mTokens: spent.write5m, cacheWrite1hTokens: spent.write1h))
-        if noteLoopSpend(LoopTickRecord.weightedSpent(from: before ?? TokenUsage(), to: c.tokenUsage), in: conversationId, loopId: loopId) {
-            loopCapWarningSink(conversationId, loopId)
+    }
+
+    /// #1425 B: one counted turn in a looping conversation: its loop, the usage it started from, and the spend its
+    /// delegates add meanwhile (`loopDelegatedSpend`).
+    struct LoopSpendTurn: Sendable {
+        let conversationId: UUID
+        let loopId: UUID
+        let before: TokenUsage
+    }
+
+    /// Delegated spend charged to a looping conversation during its counted turn, by that conversation (#1425 B): a
+    /// subagent's or grader's own conversation keeps its usage, and is unlinked when it ends, so it's added here as it's
+    /// spent. Transient.
+    @ObservationIgnored private(set) var loopDelegatedSpend: [UUID: Int] = [:]
+
+    /// Starts counting a turn toward its loop's spend cap: a turn the person didn't type (not "UI"), in a user-facing
+    /// conversation with a loop that isn't an alarm. Nil for every other turn, a delegate's own included.
+    func beginLoopSpendTurn(_ id: UUID, source: String) -> LoopSpendTurn? {
+        guard source != "UI", delegationParent(of: id) == nil,
+              let c = conversations.first(where: { $0.id == id }), !c.isBackground, !c.isSubagent,
+              let loop = c.loop, !loop.isAlarm else { return nil }
+        loopDelegatedSpend[id] = 0
+        return LoopSpendTurn(conversationId: id, loopId: loop.id, before: c.tokenUsage)
+    }
+
+    /// Ends a counted turn: its own weighted spend plus its delegates', toward the loop's day, and the one warning when
+    /// that passes the cap. A delegate still spending after the turn ends isn't counted.
+    func endLoopSpendTurn(_ turn: LoopSpendTurn) {
+        let delegated = loopDelegatedSpend.removeValue(forKey: turn.conversationId) ?? 0
+        guard let c = conversations.first(where: { $0.id == turn.conversationId }) else { return }
+        let own = LoopTickRecord.weightedSpent(from: turn.before, to: c.tokenUsage)
+        if noteLoopSpend(own + delegated, in: turn.conversationId, loopId: turn.loopId) {
+            loopCapWarningSink(turn.conversationId, turn.loopId)
         }
     }
 
