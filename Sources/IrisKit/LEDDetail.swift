@@ -95,7 +95,9 @@ extension ModelLEDBar {
     /// tier, its profile's, or the default, #667), then the configured defaults.
     func primaryModelFacts() -> [LEDDetail.Fact] {
         var facts: [LEDDetail.Fact] = [.init(label: "Provider", value: config.primaryProvider)]
-        if let conversationTier {
+        if let conversationModel {
+            facts.append(.init(label: "This conversation", value: "\(conversationModel.model.text) (\(conversationModel.source))"))
+        } else if let conversationTier {
             facts.append(.init(label: "This conversation",
                                value: "\(orNotSet(config.getModel(for: conversationTier.tier))) (\(conversationTier.tier.rawValue), \(conversationTier.source))"))
         }

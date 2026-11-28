@@ -7372,6 +7372,10 @@ class AppState {
         return max(due, now + .seconds(notBefore))
     }
 
+    /// #1429: the loops whose profile's model was unavailable and that have already said so in the Inbox, so a loop
+    /// paused, resumed and paused again for the same reason raises one item, not one per tick. Transient.
+    @ObservationIgnored var loopModelNoticesRaised: Set<UUID> = []
+
     /// `schedule_next_tick`: records the clamped delay for this conversation's self-paced loop, or
     /// nil when it has none (the dispatcher's refusal).
     func scheduleNextLoopTick(for id: UUID, requested: Double) -> String? {
@@ -7609,6 +7613,14 @@ class AppState {
 
     /// The tier `id` runs on, and why (#667): its own (`/model`), else its agent profile's, else
     /// the engine's default. What the engine resolves each turn; read here for display.
+    /// #1429: the model this conversation's turns run on when its profile names one and it has no `/model` of its own
+    /// (Fork A), with where that came from; nil when its tier decides, as `effectiveTier` says.
+    func profileModel(for id: UUID) -> (model: ModelRef, source: String)? {
+        guard let conv = conversations.first(where: { $0.id == id }), conv.modelTier == nil, !conv.isPinned,
+              let name = conv.agentProfile, let model = conv.agentProfileSnapshot?.profile.model else { return nil }
+        return (model, "from agent profile `\(name)`")
+    }
+
     func effectiveTier(for id: UUID) -> (tier: ModelTier, source: String) {
         let conv = conversations.first { $0.id == id }
         if let tier = conv?.modelTier { return (tier, "set by /model") }
@@ -7628,8 +7640,10 @@ class AppState {
         switch arg {
         case "":
             let (current, source) = effectiveTier(for: convId)
+            let this = profileModel(for: convId).map { "`\($0.model.text)`, \($0.source)" }
+                ?? "\(name(current)) (`\(config.getModel(for: current))`), \(source)"
             let body = """
-            **This conversation:** \(name(current)) (`\(config.getModel(for: current))`), \(source).
+            **This conversation:** \(this).
 
             - **Easy:** `\(config.getModel(for: .easy))`
             - **Medium:** `\(config.getModel(for: .medium))`
@@ -7652,8 +7666,9 @@ class AppState {
         conversations[idx].modelTier = tier
         markChanged(convId, .metadata)
         let (now, source) = effectiveTier(for: convId)
+        let cleared = profileModel(for: convId).map { "`\($0.model.text)`, \($0.source)" } ?? "\(name(now)) (`\(config.getModel(for: now))`), \(source)"
         emitCommandOutput(tier == nil
-            ? "This conversation's tier is cleared: from its next turn it runs on \(name(now)) (`\(config.getModel(for: now))`), \(source)."
+            ? "This conversation's tier is cleared: from its next turn it runs on \(cleared)."
             : "From its next turn this conversation runs on **\(name(now))** (`\(config.getModel(for: now))`).",
             format: .markdown, to: convId)
     }
