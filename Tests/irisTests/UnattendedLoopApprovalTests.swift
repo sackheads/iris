@@ -102,6 +102,37 @@ struct UnattendedLoopApprovalTests {
         #expect(text.components(separatedBy: "ran-1425b").count == transcript(state, id).components(separatedBy: "ran-1425b").count)
     }
 
+    /// The planner's #1425 A2 ruling: Brian's answer survives compaction as his words (#1446), and the approved call's
+    /// result, which reaches the loop as its own event, never does: it's tool output, not his decision.
+    @Test("compaction keeps Brian's decision on an approval item, and never the run's result, as his words")
+    func compactionQuotesTheDecisionNotTheResult() async throws {
+        let (state, root) = try setUp(); defer { try? FileManager.default.removeItem(at: root) }
+        let id = looping(state)
+        await hold(state, id, "make release", cwd: root)
+        let item = try #require(try items(state).first)
+        let answer = InboxAnswer(chosenOptionId: UnattendedLoop.runOnceOption, freeText: "go ahead", at: Date())
+        _ = try state.store.inbox.recordAnswer(itemId: item.id, answer: answer)
+        let stored = try #require(try state.store.inbox.item(id: item.id))
+        let frame = IrisEngine.inboxAnswerFrame(item: stored, answer: answer, echoed: stored.situation)
+        let delivered = Content(role: "user", parts: [Part(text: "System Event [\(IrisEngine.inboxAnswerSource)]: \(frame)")])
+        let result = Content(role: "user", parts: [Part(text: "System Event [\(IrisEngine.loopApprovalResultSource)]: "
+            + UnattendedLoop.resultEvent(tool: "run_command", details: "make release", result: "RESULT-OUTPUT-1425"))])
+        let big = String(repeating: "x", count: 4_000)
+        var history: [Content] = [Content(role: "user", parts: [Part(text: "Loop tick 1 of 50. Do it")]),
+                                  Content(role: "model", parts: [Part(text: big)]), delivered,
+                                  Content(role: "model", parts: [Part(text: "ok")]), result,
+                                  Content(role: "model", parts: [Part(text: big)])]
+        for i in 2..<8 { history += [Content(role: "user", parts: [Part(text: "Loop tick \(i) of 50. Do it")]),
+                                     Content(role: "model", parts: [Part(text: big)])] }
+        let plan = try #require(HistoryCompaction.plan(history, ownerTexts: [], inboxItems: [item.id],
+                                                       settings: .init(budget: 4_000, tail: 3_000), contextWindow: 128_000))
+        #expect(plan.cut > 4, "both entries are in the compacted span")
+        let owner = plan.ownerParts.joined(separator: "\n")
+        #expect(owner.contains("go ahead"), "Brian's words are kept: \(owner)")
+        #expect(!owner.contains("RESULT-OUTPUT-1425"), "the run's result is never quoted as his")
+        #expect(!owner.contains("The unattended loop in"), "only his decision lines, not the item's own text")
+    }
+
     @Test("Don't run it runs nothing, and Always allow saves the rule in the project before running")
     func dontRunAndAlways() async throws {
         let (state, root) = try setUp(); defer { try? FileManager.default.removeItem(at: root) }
