@@ -169,6 +169,9 @@ enum InboxError: Error, Equatable {
     /// follow-up reopens the item and so takes it out of `redeliverAwaitingInbox`'s queue; the
     /// answer Brian gave would never arrive (dev-3's #1028 review).
     case awaitingDelivery
+    /// `appendFollowup`/`resolve` on an item that asks Brian about a call an unattended loop was refused
+    /// (#1425 A2): its text is what he approves, so no chain may rewrite or close it (dev-3's #1462 review).
+    case loopApproval
 }
 
 /// The `inbox_items` + `inbox_thread` tables: items and their thread entries, independent of any
@@ -242,6 +245,7 @@ final class InboxStore: Sendable {
                 return .failure(.unknownThread)
             }
             guard storedOwner == ownerChain else { return .failure(.notOwner) }
+            guard try !Self.isLoopApproval(itemId, db: db) else { return .failure(.loopApproval) }
             guard !InboxItemState.isFinished(stateRaw) else { return .failure(.itemClosed) }
             guard stateRaw != InboxItemState.awaitingDelivery.rawValue else { return .failure(.awaitingDelivery) }
 
@@ -275,6 +279,7 @@ final class InboxStore: Sendable {
                 return .failure(.unknownThread)
             }
             guard storedOwner == ownerChain else { return .failure(.notOwner) }
+            guard try !Self.isLoopApproval(itemId, db: db) else { return .failure(.loopApproval) }
             guard !InboxItemState.isFinished(stateRaw) else { return .failure(.itemClosed) }
             guard stateRaw != InboxItemState.awaitingDelivery.rawValue else { return .failure(.awaitingDelivery) }
             try Self.appendEntry(itemId: itemId, kind: "resolved", author: ownerChain, body: note, at: at, db: db)
@@ -534,6 +539,10 @@ final class InboxStore: Sendable {
     }
 
     /// Claims the bound call's one run: true exactly once, so a second answer, a race or a replay can't run it again.
+    private static func isLoopApproval(_ itemId: String, db: Database) throws -> Bool {
+        try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM inbox_loop_calls WHERE itemId = ?)", arguments: [itemId]) ?? false
+    }
+
     func claimLoopCallRun(itemId: String, at: Date) throws -> Bool {
         try writer.write { db in
             try db.execute(sql: "UPDATE inbox_loop_calls SET ranAt = ? WHERE itemId = ? AND ranAt IS NULL", arguments: [at, itemId])

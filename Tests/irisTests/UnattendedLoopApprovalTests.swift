@@ -28,8 +28,13 @@ struct UnattendedLoopApprovalTests {
     }
 
     private func hold(_ state: AppState, _ id: UUID, _ command: String, cwd: URL, humanOnly: Bool = false) async {
+        await hold(state, id, tool: "run_command", details: command, args: ["command": .string(command)], cwd: cwd, humanOnly: humanOnly)
+    }
+
+    private func hold(_ state: AppState, _ id: UUID, tool: String, details: String, args: [String: JSONValue], cwd: URL,
+                      humanOnly: Bool = false) async {
         _ = await UnattendedLoop.$turn.withValue(true) {
-            await state.requestApprovalSource(toolName: "run_command", details: command, args: ["command": .string(command)],
+            await state.requestApprovalSource(toolName: tool, details: details, args: args,
                                               workspace: cwd.path, conversationId: id, humanOnly: humanOnly, isOwner: true)
         }
     }
@@ -145,7 +150,8 @@ struct UnattendedLoopApprovalTests {
         let e = engine(state)
         _ = await e.submitInboxAnswer(itemId: dont.id, choice: UnattendedLoop.dontRunOption, freeText: nil, deliver: { _, _, _ in .delivered })
         #expect(await e.loopApprovalRunForTesting == nil, "no run is started")
-        #expect(try state.store.inbox.loopCall(itemId: dont.id)?.ran == false)
+        #expect(try state.store.inbox.loopCall(itemId: dont.id)?.ran == true, "the answer spends the call, so nothing runs it later")
+        await e.runLoopApproval(itemId: dont.id, saveRule: false, store: state.store)
         #expect(!transcript(state, a).contains("never-1425b"))
         #expect(state.permissions.match(toolName: "run_command", details: "swift --version", workspace: root.path, isOwner: true) == nil,
                 "control: no rule yet")
@@ -154,5 +160,54 @@ struct UnattendedLoopApprovalTests {
         guard case .project? = state.permissions.match(toolName: "run_command", details: "swift --version", workspace: root.path, isOwner: true)?.scope else {
             Issue.record("Always allow saves the rule in the project"); return
         }
+    }
+
+    /// dev-1's #1462 review: what Run it once runs is what Brian reads, so a file write shows its content, and a call
+    /// too long to show in full can't be run from the Inbox at all.
+    @Test("the item shows every argument it would run with, and offers no run when they're too long to show")
+    func showsWhatItWouldRun() async throws {
+        let (state, root) = try setUp(); defer { try? FileManager.default.removeItem(at: root) }
+        let shown = looping(state), long = looping(state)
+        let path = root.appendingPathComponent("notes.md").path
+        await hold(state, shown, tool: "write_file", details: path,
+                   args: ["path": .string(path), "content": .string("CONTENT-1462 rm -rf ~")], cwd: root, humanOnly: true)
+        let huge = String(repeating: "y", count: UnattendedLoop.argumentsShownLimit)
+        await hold(state, long, tool: "write_file", details: path, args: ["path": .string(path), "content": .string(huge)], cwd: root)
+        let byEmitter = Dictionary(grouping: try items(state), by: \.emitter)
+        let a = try #require(byEmitter[shown]?.first), b = try #require(byEmitter[long]?.first)
+        #expect(a.situation.contains("CONTENT-1462 rm -rf ~"), "the content it would write is in front of him")
+        #expect(a.options.map(\.id) == [UnattendedLoop.runOnceOption, UnattendedLoop.dontRunOption])
+        #expect(b.options.map(\.id) == [UnattendedLoop.dontRunOption])
+        #expect(b.situation.contains(UnattendedLoop.tooLongToShowReason) && !b.situation.contains(huge))
+        let e = engine(state)
+        #expect(await e.submitInboxAnswer(itemId: b.id, choice: UnattendedLoop.runOnceOption, freeText: nil,
+                                          deliver: { _, _, _ in .delivered }) == .refused("That option is not on this item."))
+        #expect(await e.loopApprovalRunForTesting == nil)
+    }
+
+    /// dev-3's #1462 review: the item's text is what Brian approves, so the loop that it's about can't rewrite or close
+    /// it, even once it has the thread id from his answer.
+    @Test("no chain can follow up or close an item that asks about a held call")
+    func itemCantBeRewritten() async throws {
+        let (state, root) = try setUp(); defer { try? FileManager.default.removeItem(at: root) }
+        let id = looping(state)
+        await hold(state, id, "make deploy", cwd: root)
+        let item = try #require(try items(state).first)
+        let followup = try state.store.inbox.appendFollowup(threadId: item.threadId, fromChain: item.ownerChain, author: "loop",
+                                                            body: "Run `ls`?", at: Date())
+        #expect(followup == .failure(.loopApproval))
+        let resolved = try state.store.inbox.resolve(threadId: item.threadId, fromChain: item.ownerChain, note: "done", at: Date())
+        #expect(resolved == .failure(.loopApproval))
+        let stored = try #require(try state.store.inbox.item(id: item.id))
+        #expect(stored.title == item.title && stored.situation == item.situation && stored.state == .open)
+    }
+
+    /// dev-1's #1462 review: Brian's approval reaches the host only where the conversation runs there by choice.
+    @Test("an approved loop call may use the host only where the conversation's own preference is the host")
+    func hostOnlyByChoice() {
+        #expect(IrisEngine.approvedLoopCallMayUseHost(.host(warnNoRuntime: false)))
+        #expect(!IrisEngine.approvedLoopCallMayUseHost(.host(warnNoRuntime: true)), "a sandbox it wants but can't have")
+        #expect(!IrisEngine.approvedLoopCallMayUseHost(.sandboxed))
+        #expect(!IrisEngine.approvedLoopCallMayUseHost(.refused(reason: "no runtime")))
     }
 }

@@ -1738,6 +1738,7 @@ actor IrisEngine {
             await MainActor.run { localState?.bumpInboxRevision() }
             return "Closed inbox item \(threadId)."
         case .failure(.notOwner): return "Not closed: that item belongs to a different chain."
+        case .failure(.loopApproval): return "Not closed: that item asks Brian about a call this loop was refused. Iris raised it, and only his answer closes it."
         case .failure(.itemClosed): return "That item is already closed."
         case .failure(.awaitingDelivery): return "Not closed: Brian's answer to it is still being delivered. Close it once you have it."
         case .failure: return "Not closed: no inbox item has that thread_id."
@@ -1885,6 +1886,9 @@ actor IrisEngine {
                 case .failure(.awaitingDelivery):
                     await MainActor.run { localState?.refundInboxEmit(from: conversationId) }
                     return "Not raised: Brian has answered thread \(threadId), but his answer has not reached its recipients yet. Follow up once it has."
+                case .failure(.loopApproval):
+                    await MainActor.run { localState?.refundInboxEmit(from: conversationId) }
+                    return "Not raised: thread \(threadId) asks Brian about a call this loop was refused. Iris raised it, and it can't be followed up or changed."
                 case .failure(.unknownThread):
                     await MainActor.run { localState?.refundInboxEmit(from: conversationId) }
                     return "Not raised: no thread \(threadId) exists."
@@ -2338,6 +2342,9 @@ actor IrisEngine {
         if let choice, choice == UnattendedLoop.runOnceOption || choice == UnattendedLoop.alwaysOption {
             let task = Task { await self.runLoopApproval(itemId: item.id, saveRule: choice == UnattendedLoop.alwaysOption, store: store) }
             loopApprovalRunForTesting = task
+        } else {
+            // Any other answer spends the bound call too, so nothing can run it later (dev-3's #1462 review).
+            _ = try? store.inbox.claimLoopCallRun(itemId: item.id, at: Date())
         }
         return outcome
     }
@@ -2365,6 +2372,14 @@ actor IrisEngine {
     }
 
     nonisolated static let loopApprovalResultSource = "Approved call"
+
+    /// #1425 A2: whether Brian's Inbox approval may run a loop's held command on the host. Only where the conversation's
+    /// resolved preference is the host: a sandbox it wants but has no runtime for is refused, as R20 refuses a
+    /// background run's, and never falls back to the host (dev-1's #1462 review).
+    nonisolated static func approvedLoopCallMayUseHost(_ decision: SandboxDecision) -> Bool {
+        if case .host(warnNoRuntime: false) = decision { return true }
+        return false
+    }
 
     /// What the held call showed as its subject: the command, or a file tool's path.
     nonisolated static func approvalDetails(for call: BlockedCall) -> String {
@@ -8716,14 +8731,21 @@ actor IrisEngine {
         guard !permissions.isProtectedWrite(call) else {
             return Self.protectedWriteRefusal(tool: call.toolName)
         }
-        let useSandbox = await resolveUseSandbox(toolName: call.toolName,
-                                                 conversationId: conversationId,
-                                                 workspacePath: call.cwd)
+        let useSandbox: Bool
+        var hostByChoice = false
+        if allowHost, call.toolName == "run_command" {
+            let decision = await sandboxDecision(conversationId: conversationId, workspacePath: call.cwd)
+            useSandbox = decision == .sandboxed
+            hostByChoice = Self.approvedLoopCallMayUseHost(decision)
+        } else {
+            useSandbox = await resolveUseSandbox(toolName: call.toolName, conversationId: conversationId, workspacePath: call.cwd)
+        }
         // R20: there is no host fallback for a command that came out of a background run. The
         // conversation is pinned `.sandboxed` for exactly this call, so `false` here means the
         // resolution found no container to honour the pin with — the runtime uninstalled, or
-        // sandboxing switched off — and the answer is not "run it anyway".
-        guard call.toolName != "run_command" || useSandbox || allowHost else {
+        // sandboxing switched off — and the answer is not "run it anyway". An unattended loop's
+        // approved call (`allowHost`) runs on the host only where its conversation does by choice.
+        guard call.toolName != "run_command" || useSandbox || hostByChoice else {
             return Self.sandboxUnavailableRefusal(tool: call.toolName)
         }
         // The grant, though, is the run's whatever the origin (#282 §0.10): the approved command
