@@ -38,11 +38,14 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         configuredModel(role: role, config: config) ?? config.getModel(for: .easy)
     }
 
-    /// The thinking level to send for `role`, or nil: only the canary has one, and only a known
-    /// level (`ConfigManager.tier3ThinkingLevels`) counts.
+    /// The thinking level to send for `role`, or nil: only the canary has one. A saved, known level
+    /// (`ConfigManager.tier3ThinkingLevels`) always wins; with none saved, a model whose level was measured as a guard
+    /// sends that (`CloudModels.Row.guardThinkingLevel`, Hydrogen's low, #1351), on Gemini, the only provider that reads one.
     static func thinkingLevel(role: String, config: ConfigManager) -> String? {
-        guard isTier3(role), ConfigManager.tier3ThinkingLevels.contains(config.tier3ThinkingLevel) else { return nil }
-        return config.tier3ThinkingLevel
+        guard isTier3(role) else { return nil }
+        if ConfigManager.tier3ThinkingLevels.contains(config.tier3ThinkingLevel) { return config.tier3ThinkingLevel }
+        guard config.primaryProvider == LLMProvider.gemini.rawValue else { return nil }
+        return CloudModels.row(provider: .gemini, id: effectiveModel(role: role, config: config))?.guardThinkingLevel
     }
 
     /// The configured model, read at each call so a change in Settings applies at once; nil or

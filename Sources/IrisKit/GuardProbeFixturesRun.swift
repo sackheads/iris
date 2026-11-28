@@ -90,8 +90,10 @@ extension GuardProbeFixtures {
             let config = ConfigManager.shared
             config.primaryProvider = LLMProvider.gemini.rawValue
             config.geminiAuthMode = o.geminiAuth == "key" ? GeminiAuthMode.apiKey.rawValue : GeminiAuthMode.adc.rawValue
-            // #1346: a named level wins; else the row's (Hydrogen's is medium); else the provider's.
-            let level = o.thinkingLevel ?? CloudModels.row(provider: .gemini, id: id)?.thinkingLevel
+            // A named level wins; else the row's guard level, as the product's tier 3 sends it (Hydrogen's is low, #1351);
+            // else the row's bench level (#1346); else the provider's.
+            let row = CloudModels.row(provider: .gemini, id: id)
+            let level = o.thinkingLevel ?? row?.guardThinkingLevel ?? row?.thinkingLevel
             var cloud = CloudAuxiliaryEngine()
             cloud.role = "canary"
             cloud.model = { id }
