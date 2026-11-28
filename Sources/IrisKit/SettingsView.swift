@@ -774,7 +774,7 @@ struct SettingsView: View {
                                 Text("Default").tag("")
                                 ForEach(ConfigManager.tier3ThinkingLevels, id: \.self) { Text($0.capitalized).tag($0) }
                             }
-                            .help("How much the model thinks before it answers. Default is the level the model was measured at as a guard, low on gemini-4-hydrogen, else none, the provider's own. Only Gemini 3 models take a level; one that does not is asked again without it, and says so once.")
+                            .help("How much the model thinks before it answers. Default is the level the model was measured at as a guard, low on gemini-4-hydrogen, else none, the provider's own. Only Gemini 3 and later models take a level; one that does not is asked again without it, and says so once.")
                             Toggle("Second request after 20 s", isOn: $config.tier3Hedge)
                                 .help("A check with no answer after 20 s sends a second request on its own connection and takes whichever answers first. About 2.5% of checks do, so it costs about 2.5% more. Iris says so here when more than 5% of recent checks need one.")
                             if config.primaryProvider != LLMProvider.gemini.rawValue {
