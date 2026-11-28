@@ -3983,6 +3983,9 @@ actor IrisEngine {
                 if c.isSubagent || state.delegationParent(of: conversationId) != nil { return inherited }
                 return source != "UI" && !c.isBackground && c.loop?.unattended == true
             }
+            // #1425 B (planner, dev-1's #1470 review): every turn the person didn't type in a looping conversation counts
+            // toward its daily spend cap, with what its delegates spend meanwhile (`AppState.beginLoopSpendTurn`).
+            let loopSpend = await MainActor.run { [state] in state?.beginLoopSpendTurn(conversationId, source: source) }
             await UnattendedLoop.$turn.withValue(unattendedLoopTurn) {
             await GuardUsage.$sink.withValue(guardSink) {
             await Self.$isReflectionTurn.withValue(false) {
@@ -4000,6 +4003,7 @@ actor IrisEngine {
             }
             }
             }
+            if let loopSpend { await MainActor.run { [state] in state?.endLoopSpendTurn(loopSpend) } }
             PerformanceProfiler.shared.endTurn(turnID, totalMs: UptimeClock.live.seconds(since: turnStart) * 1000.0)
         }
     }

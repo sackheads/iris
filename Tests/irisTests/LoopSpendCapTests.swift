@@ -72,25 +72,47 @@ struct LoopSpendCapTests {
         #expect(state.noteLoopSpend(200_000, in: id, loopId: loopId, now: at("2026-11-29T06:00:00Z"), calendar: cal), "and warns again")
     }
 
-    @Test("a tick's recorded spend is what counts toward the cap, and passing it warns through the sink")
-    func tickRecordCounts() throws {
+    private func spending(_ state: AppState, tokens: Int) -> IrisEngine {
+        let usage = UsageMetadata(promptTokenCount: tokens, candidatesTokenCount: 0, totalTokenCount: tokens)
+        return IrisEngine(state: state, tier: .medium, principal: .main,
+                          client: FakeLLMClient(responses: [GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [Part(text: "ok")]))],
+                                                                           usageMetadata: usage)]),
+                          retryDelays: [], protectionEnabled: false, sessionPeerCount: 0)
+    }
+
+    /// The planner's ruling on dev-1's #1470 review: every turn the person didn't type counts (a tick, a peer's message,
+    /// an Inbox answer, an event), not just ticks, since a fleet session's spend is mostly arrivals. Typed turns don't.
+    @Test("a peer's turn and a tick count toward the cap; the person's typed turn doesn't")
+    func nonTypedTurnsCount() async throws {
         let state = try setUp()
-        let (id, loopId) = looping(state, dailyCap: 10_000)
+        let (id, _) = looping(state, dailyCap: 10_000)
         state.loopTickSink = { _ in }
         var warned: [UUID] = []
         state.loopCapWarningSink = { conversation, _ in warned.append(conversation) }
-        let idx = state.conversations.firstIndex { $0.id == id }!
-        let before = state.conversations[idx].tokenUsage
-        state.conversations[idx].tokenUsage = TokenUsage(promptTokenCount: before.promptTokenCount + 8_000,
-                                                         candidatesTokenCount: before.candidatesTokenCount + 1_000,
-                                                         totalTokenCount: before.totalTokenCount + 9_000)
-        state.recordLoopTick(conversationId: id, loopId: loopId, before: before, seconds: 1)
-        #expect(loop(state, id)?.spentToday == 9_000 && warned.isEmpty)
-        let mid = state.conversations[idx].tokenUsage
-        state.conversations[idx].tokenUsage.promptTokenCount += 2_000
-        state.conversations[idx].tokenUsage.totalTokenCount += 2_000
-        state.recordLoopTick(conversationId: id, loopId: loopId, before: mid, seconds: 1)
-        #expect(warned == [id], "11k passes the 10k cap: one warning")
+        await spending(state, tokens: 4_000).processInput("hello", source: "UI", conversationId: id)
+        #expect(loop(state, id)?.spentToday == 0, "a typed turn isn't the loop's spend")
+        await spending(state, tokens: 4_000).processInput("a report", source: "peer:iris-dev-1", conversationId: id)
+        let afterPeer = try #require(loop(state, id)?.spentToday)
+        #expect(afterPeer >= 4_000 && warned.isEmpty, "a peer-started turn counts")
+        await spending(state, tokens: 8_000).processInput("tick", source: IrisEngine.loopSource, conversationId: id)
+        #expect(try #require(loop(state, id)?.spentToday) > afterPeer)
+        #expect(warned == [id], "past 10k: one warning")
+    }
+
+    @Test("a delegate's spend during a counted turn counts; outside one it doesn't")
+    func delegatedSpendCounts() throws {
+        let state = try setUp()
+        let (id, _) = looping(state)
+        let child = UUID()
+        state.linkDelegate(child, of: id)
+        let usage = UsageMetadata(promptTokenCount: 3_000, candidatesTokenCount: 0, totalTokenCount: 3_000)
+        state.updateTokenUsage(for: child, usage: usage)
+        let turn = try #require(state.beginLoopSpendTurn(id, source: "peer:iris-dev-1"))
+        state.updateTokenUsage(for: child, usage: usage)
+        state.endLoopSpendTurn(turn)
+        #expect(loop(state, id)?.spentToday == 3_000, "only the spend inside the counted turn")
+        #expect(state.beginLoopSpendTurn(id, source: "UI") == nil && state.beginLoopSpendTurn(child, source: "peer:x") == nil,
+                "a typed turn and a delegate's own turn aren't counted")
     }
 
     @Test("a tick's spend is weighted per model, as a job budget weighs it")
