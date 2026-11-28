@@ -68,6 +68,35 @@ struct LoopTests {
         #expect(ConversationLoop.describe(seconds: 90) == "90s")
     }
 
+    @Test("--ticks N sets a loop's tick limit, in either order with --unattended; ticks N gives a running one N more (#1422)")
+    func ticksFlag() {
+        #expect(ConversationLoop.parse("--ticks 2000 10m check") == .start(intervalSeconds: 600, prompt: "check", ticks: 2000))
+        #expect(ConversationLoop.parse("--ticks 900 --unattended 10m check")
+                == .start(intervalSeconds: 600, prompt: "check", unattended: true, ticks: 900))
+        #expect(ConversationLoop.parse("--unattended --ticks 900 check the board")
+                == .startSelfPaced(prompt: "check the board", unattended: true, ticks: 900))
+        #expect(ConversationLoop.parse("--ticks 10000 10m x") == .start(intervalSeconds: 600, prompt: "x", ticks: 10_000))
+        #expect(ConversationLoop.parse("ticks 500") == .setTicks(500))
+        #expect(ConversationLoop.parse("10m check") == .start(intervalSeconds: 600, prompt: "check"), "no flag: the setting's")
+        for bad in ["--ticks 10m x", "--ticks 0 10m x", "--ticks 10001 10m x", "--ticks none 10m x", "--ticks 50", "ticks", "ticks lots",
+                    "ticks 0", "ticks 10001", "--ticks 5 --ticks 6 10m x"] {
+            guard case .invalid = ConversationLoop.parse(bad) else { Issue.record("\(bad) should be refused"); continue }
+        }
+        #expect(ConversationLoop.parse("tickets to buy") == .startSelfPaced(prompt: "tickets to buy"), "a prompt, not the command")
+    }
+
+    @Test("a typed --ticks starts the loop with that limit, and ticks N on a running loop keeps its count")
+    func ticksApplied() throws {
+        let (state, id) = try app()
+        state.sendMessage("/loop --ticks 2000 10m check")
+        #expect(conversation(state, id)?.loop?.cap == 2000 && conversation(state, id)?.loop?.ticksLeft == 2000)
+        state.conversations[state.conversations.firstIndex { $0.id == id }!].loop?.ticksLeft = 1995   // five ticks spent
+        state.sendMessage("/loop ticks 300")
+        #expect(conversation(state, id)?.loop?.ticksLeft == 300)
+        #expect(conversation(state, id)?.loop?.cap == 305, "the next tick reads as tick 6 of 305")
+        state.pauseLoop(for: id)
+    }
+
     @Test("refused in Iris, in a background or subagent conversation, and while a goal runs")
     func refusals() throws {
         let (state, id) = try app()

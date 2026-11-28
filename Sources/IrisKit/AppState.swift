@@ -7558,22 +7558,31 @@ class AppState {
         case .resume:
             guard conv.loop != nil else { appendMessage(role: .system, content: "No loop is running here. " + ConversationLoop.usage, to: convId); return }
             resumeLoop(for: convId)
-        case .start(let interval, let prompt, let unattended):
+        case .start(let interval, let prompt, let unattended, let ticks):
             if let refusal = loopRefusal(conv) {
                 appendMessage(role: .system, content: refusal, to: convId)
                 return
             }
-            let loop = ConversationLoop(prompt: prompt, intervalSeconds: interval, cap: max(1, ConfigManager.shared.loopTickCap),
+            let loop = ConversationLoop(prompt: prompt, intervalSeconds: interval, cap: ticks ?? max(1, ConfigManager.shared.loopTickCap),
                                         unattended: unattended)
             startLoop(loop, in: convId)
-        case .startSelfPaced(let prompt, let unattended):
+        case .startSelfPaced(let prompt, let unattended, let ticks):
             if let refusal = loopRefusal(conv) {
                 appendMessage(role: .system, content: refusal, to: convId)
                 return
             }
             let loop = ConversationLoop(prompt: prompt, intervalSeconds: ConversationLoop.selfPacedMinimum,
-                                        cap: max(1, ConfigManager.shared.loopTickCap), selfPaced: true, unattended: unattended)
+                                        cap: ticks ?? max(1, ConfigManager.shared.loopTickCap), selfPaced: true, unattended: unattended)
             startLoop(loop, in: convId)
+        case .setTicks(let n):
+            // Typed only (`sendMessage`): N more ticks from now, the count so far kept, so a tick's number reads on.
+            guard let loop = conversations[idx].loop, !loop.isAlarm else {
+                appendMessage(role: .system, content: "No loop is running here. " + ConversationLoop.usage, to: convId); return
+            }
+            conversations[idx].loop?.cap = (loop.cap - loop.ticksLeft) + n
+            conversations[idx].loop?.ticksLeft = n
+            markChanged(convId, .metadata)
+            appendMessage(role: .system, content: "This loop now runs \(n) more tick\(n == 1 ? "" : "s").", to: convId)
         case .setUnattended(let on):
             guard conversations[idx].loop?.isAlarm == false else {
                 appendMessage(role: .system, content: "No loop is running here. " + ConversationLoop.usage, to: convId); return
@@ -7649,7 +7658,7 @@ class AppState {
         markChanged(id, .metadata)
         appendMessage(role: .system, content: """
             ↻ Looping \(loop.cadence): \(loop.prompt)\(replaced.map { "\nThis replaces the loop that was running (\($0.cadence): \($0.prompt))." } ?? "")
-            Up to \(loop.cap) ticks (Settings → Advanced → Agent Limits → Loop tick limit). Each tick sends the whole conversation so far, so each costs a little more than the last. Talk to it any time; `/loop pause`, `/loop resume` and `/loop stop` control it.
+            Up to \(loop.cap) ticks (`--ticks N` when you start it, else Settings → Advanced → Agent Limits → Loop tick limit; `/loop ticks N` gives a running loop N more). Each tick sends the whole conversation so far, so each costs a little more than the last. Talk to it any time; `/loop pause`, `/loop resume` and `/loop stop` control it.
             """, to: id)
         armLoopIfIdle(id)
     }

@@ -141,8 +141,11 @@ struct ConversationLoop: Codable, Equatable, Sendable {
     /// `/loop`'s arguments: an interval (`30s`, `5m`, `2h`, `1d`) then the prompt, or the prompt
     /// alone for a self-paced loop.
     enum Parsed: Equatable {
-        case start(intervalSeconds: Double, prompt: String, unattended: Bool = false)
-        case startSelfPaced(prompt: String, unattended: Bool = false)
+        /// `ticks`: `--ticks N` (#1422), else the Loop tick limit setting.
+        case start(intervalSeconds: Double, prompt: String, unattended: Bool = false, ticks: Int? = nil)
+        case startSelfPaced(prompt: String, unattended: Bool = false, ticks: Int? = nil)
+        /// #1422: `/loop ticks N` gives a running loop N more ticks from now.
+        case setTicks(Int)
         case stop, pause, resume, status
         case setUnattended(Bool)
         /// #1425 B: `/loop cap 3M` sets the loop's daily spend cap.
@@ -150,10 +153,14 @@ struct ConversationLoop: Codable, Equatable, Sendable {
         case invalid(String)
     }
 
-    static let usage = "Usage: `/loop <interval> <prompt>`, for example `/loop 10m check my open PRs`, or `/loop <prompt>` to let Iris pick each next tick. Put `--unattended` first to run its ticks without approval dialogs. Also `/loop stop`, `/loop pause`, `/loop resume`, `/loop unattended on|off`, `/loop cap 3M` for the spend a day past which it warns you, and `/loop` alone for its status."
+    static let usage = "Usage: `/loop <interval> <prompt>`, for example `/loop 10m check my open PRs`, or `/loop <prompt>` to let Iris pick each next tick. Put `--unattended` first to run its ticks without approval dialogs, and `--ticks N` (1 to 10000) to set how many it runs. Also `/loop stop`, `/loop pause`, `/loop resume`, `/loop unattended on|off`, `/loop ticks N` for N more ticks, `/loop cap 3M` for the spend a day past which it warns you, and `/loop` alone for its status."
 
     /// #1425: the word that starts a loop unattended (`/loop --unattended 10m check the board`).
     static let unattendedFlag = "--unattended"
+    /// #1422: `/loop --ticks 2000 10m …` sets this loop's tick limit, instead of the setting's (planner: no unlimited).
+    static let ticksFlag = "--ticks"
+    static let ticksUsage = "The tick limit is a whole number from 1 to 10000: `/loop --ticks 2000 10m check the board`, or `/loop ticks 500` for a running loop."
+    static let maximumTicks = 10_000
 
     static func parse(_ arguments: String) -> Parsed {
         var trimmed = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -169,11 +176,29 @@ struct ConversationLoop: Codable, Equatable, Sendable {
             }
             return .setDailyCap(tokens)
         }
+        // `ticks N` is the command; `ticks` then anything but a number is a prompt that starts with the word (dev-3's
+        // #1474 review): `/loop ticks and fleas: check the traps`.
+        if words.first?.lowercased() == "ticks", words.count == 1 || (words.count == 2 && Int(words[1]) != nil) {
+            guard words.count == 2, let n = Int(words[1]), (1...maximumTicks).contains(n) else { return .invalid(ticksUsage) }
+            return .setTicks(n)
+        }
+        // The flags, in either order, before the interval or prompt.
         var unattended = false
-        if trimmed.lowercased() == unattendedFlag || trimmed.lowercased().hasPrefix(unattendedFlag + " ") {
-            unattended = true
-            trimmed = String(trimmed.dropFirst(unattendedFlag.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return .invalid("Say what the loop should do after `\(unattendedFlag)`. " + usage) }
+        var ticks: Int?
+        while true {
+            let lower = trimmed.lowercased()
+            if !unattended, lower == unattendedFlag || lower.hasPrefix(unattendedFlag + " ") {
+                unattended = true
+                trimmed = String(trimmed.dropFirst(unattendedFlag.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if ticks == nil, lower == ticksFlag || lower.hasPrefix(ticksFlag + " ") {
+                let words = trimmed.split(maxSplits: 2, whereSeparator: \.isWhitespace).map(String.init)
+                guard words.count >= 2, let n = Int(words[1]), (1...maximumTicks).contains(n) else { return .invalid(ticksUsage) }
+                ticks = n
+                trimmed = words.count == 3 ? words[2].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            } else {
+                break
+            }
+            guard !trimmed.isEmpty else { return .invalid("Say what the loop should do after its flags. " + usage) }
         }
         // `Stop.` and `stop!` are the command with punctuation (#684 review).
         switch trimmed.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".!?,;:")) {
@@ -196,7 +221,7 @@ struct ConversationLoop: Codable, Equatable, Sendable {
             if stopWords.contains(first) || (parts.count == 1 && controlWords.contains(first)) {
                 return .invalid("`/loop \(trimmed)` reads as a command, so no loop was started. `/loop stop` ends a loop and `/loop pause` pauses it. " + usage)
             }
-            return .startSelfPaced(prompt: trimmed, unattended: unattended)
+            return .startSelfPaced(prompt: trimmed, unattended: unattended, ticks: ticks)
         }
         guard parts.count == 2, !parts[1].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .invalid("Say what each tick should do after the interval. " + usage)
@@ -204,7 +229,8 @@ struct ConversationLoop: Codable, Equatable, Sendable {
         guard seconds >= minimumInterval, seconds <= maximumInterval else {
             return .invalid("A loop runs at most once a minute and at least once a day; \(parts[0]) is outside that.")
         }
-        return .start(intervalSeconds: seconds, prompt: parts[1].trimmingCharacters(in: .whitespacesAndNewlines), unattended: unattended)
+        return .start(intervalSeconds: seconds, prompt: parts[1].trimmingCharacters(in: .whitespacesAndNewlines), unattended: unattended,
+                      ticks: ticks)
     }
 
     /// `5m` as seconds, or nil.
