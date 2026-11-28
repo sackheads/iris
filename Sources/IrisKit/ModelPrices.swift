@@ -194,9 +194,12 @@ struct DelegatedPricing: Equatable, Sendable {
             self.init(providerId: route.providerId, model: route.model, family: PriceFamily.of(provider, openAIBaseURL: openAIBaseURL))
         case .endpoint(let baseURL, _):
             let endpoint = endpoints.first { $0.id == route.providerId }
+            // An explicit price family beats loopback (#1429 slice 3, planner): a localhost proxy forwarding to a paid
+            // API is local but not free, so only a loopback endpoint with no family set is priced as one.
             self.init(providerId: route.providerId, model: route.model,
                       family: endpoint?.priceFamily ?? PriceFamily.forHost(of: baseURL),
-                      loopback: PriceFamily.isLoopback(baseURL), endpointName: endpoint?.name ?? route.providerId)
+                      loopback: endpoint?.priceFamily == nil && PriceFamily.isLoopback(baseURL),
+                      endpointName: endpoint?.name ?? route.providerId)
         }
     }
 }
