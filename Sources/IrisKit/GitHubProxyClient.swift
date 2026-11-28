@@ -371,7 +371,14 @@ extension GitHubProxyClient {
         case .done(let json, let link):
             let token = Self.token(keychain: keychain)
             let issues = (json[Self.itemsKey] as? [[String: Any]] ?? []).filter { $0["pull_request"] == nil }
-            guard !issues.isEmpty else { return "No \(state == "all" ? "" : state + " ")issues\(label.map { " labelled \($0)" } ?? "")." }
+            // GitHub lists pull requests here too, so a page of only them leaves nothing, though issues may follow
+            // (dev-3's #1463 review): say so rather than "none".
+            guard !issues.isEmpty else {
+                let what = "\(state == "all" ? "" : state + " ")issues\(label.map { " labelled \($0)" } ?? "")"
+                return Self.hasNextPage(link)
+                    ? "No \(what) among the newest \(Self.issuesListed) items, which were all pull requests; older issues may exist (narrow it with a label)."
+                    : "No \(what)."
+            }
             let lines = issues.map { issue -> String in
                 let labels = (issue["labels"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
                 let suffix = labels.isEmpty ? "" : " [" + labels.joined(separator: ", ") + "]"
