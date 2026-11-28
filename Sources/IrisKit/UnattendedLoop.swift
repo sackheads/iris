@@ -29,7 +29,7 @@ enum UnattendedLoop {
     /// The transcript line for a call that wasn't run, once per call (`AppState.recordUnattendedLoopDenial`).
     static func notice(tool: String, details: String) -> String {
         let shown = String(details.replacingOccurrences(of: "\n", with: " ").prefix(160))
-        return "Not run (unattended loop): `\(tool)` \(shown) needs your approval. It's in your Inbox: run it once, run it and always allow it, or don't."
+        return "Not run (unattended loop): `\(tool)` \(shown) needs your approval. It's in your Inbox, with everything it would run with, for you to decide."
     }
 
     // MARK: the Inbox item (A2)
