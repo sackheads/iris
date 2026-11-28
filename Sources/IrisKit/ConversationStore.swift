@@ -1543,8 +1543,10 @@ final class ConversationStore: Sendable {
                     print("WARNING: unreadable hasUntrustedToolOutput for conversation \(id); defaulting to tainted")
                     c.hasUntrustedToolOutput = true
                 }
-                // #1420: false, full taint, is the cautious side, for an older row and an unreadable one alike.
-                if case .value(let v) = Self.readBool(row, "taintIsFleetCodeOnly") { c.taintIsFleetCodeOnly = v }
+                // #1420: false, full taint, is the cautious side, for an older row and an unreadable one alike. Read only
+                // when the taint itself read cleanly: a garbled taint loads tainted, and then fully (dev-2's #1466 review).
+                if case .value = Self.readBool(row, "hasUntrustedToolOutput"),
+                   case .value(let v) = Self.readBool(row, "taintIsFleetCodeOnly") { c.taintIsFleetCodeOnly = v }
                 // #812: an unreadable list is none. That fails toward asking, which is the safe side.
                 if let s = outboundAllowed {
                     do { c.outboundAllowedTools = try decoder.decode([String].self, from: Data(s.utf8)) }

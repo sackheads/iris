@@ -89,6 +89,11 @@ struct FleetTaintTests {
         try store.rawWrite("UPDATE conversations SET taintIsFleetCodeOnly = NULL WHERE id = ?", arguments: [id.uuidString])
         let reloaded = try store.loadAll().conversations.first { $0.id == id }
         #expect(reloaded?.hasUntrustedToolOutput == true && reloaded?.taintIsFleetCodeOnly == false)
+        // A taint value that doesn't read loads tainted, and fully, whatever the fleet column says (dev-2's review).
+        try store.rawWrite("UPDATE conversations SET taintIsFleetCodeOnly = 1, hasUntrustedToolOutput = 'garbled' WHERE id = ?",
+                           arguments: [id.uuidString])
+        let garbled = try store.loadAll().conversations.first { $0.id == id }
+        #expect(garbled?.hasUntrustedToolOutput == true && garbled?.taintIsFleetCodeOnly == false)
     }
 
     // MARK: what it relaxes
