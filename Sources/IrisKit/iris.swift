@@ -3764,7 +3764,9 @@ actor IrisEngine {
     /// with a visible notice and a count on the session card.
     func compactHistoryIfNeeded(conversationId: UUID, useSandbox: Bool = false) async {
         guard principal == .main, let localState = state else { return }
-        let provider = providerOverride ?? ConfigManager.shared.primaryProvider
+        // #1429: the window is the routed model's, since that model is sent the history; the summary itself stays on the
+        // primary (`compactionSummary` calls `self.client`), cheap and never the profile's possibly costly model.
+        let provider = providerOverride ?? Self.turnRoute.map(SubagentManager.familyLabel) ?? ConfigManager.shared.primaryProvider
         let model = turnModel()
         let snapshot = await MainActor.run { () -> (history: [Content], tainted: Bool, omitted: Int, owner: Set<String>, store: ConversationStore)? in
             guard let c = localState.conversations.first(where: { $0.id == conversationId }),
@@ -3915,7 +3917,19 @@ actor IrisEngine {
             // bound to this turn's task tree (its tool dispatch included), so a turn running beside
             // it, or a reprompt it schedules, never reads or changes this turn's scope.
             let reflecting = Self.isReflectionTurn
-            let (agentProfile, scope, tier) = await turnAgentProfile(for: conversationId, reflecting: reflecting)
+            let (agentProfile, scope, tier, profileModel) = await turnAgentProfile(for: conversationId, reflecting: reflecting)
+            // #1429 slice 2: a profile's model routes this turn, by the checks a subagent's provider gets, re-taken every
+            // turn (a key removed mid-conversation refuses the next one). A refusal never falls back to another model.
+            var route: ProviderRoute?
+            var refusal: String?
+            if let profileModel {
+                // Through the same config a subagent's provider is resolved by, read on the main actor as it is there.
+                let resolved = await MainActor.run { [subagentConfig] in subagentConfig.route(for: profileModel, tier: tier) }
+                switch resolved {
+                case .success(let r): route = r
+                case .failure(let why): refusal = ProfileRouteRefusal.line(profile: agentProfile?.name ?? "", model: profileModel, reason: why.message)
+                }
+            }
             // #689: a cloud guard call during this turn (Vibecop on an approval, the tier-3 canary
             // on a tool's output) is charged to this conversation, and so to its job run.
             let guardSink = await MainActor.run { [state] in GuardUsage.charging(conversationId, in: state) }
@@ -3933,14 +3947,21 @@ actor IrisEngine {
             await GuardUsage.$sink.withValue(guardSink) {
             await Self.$isReflectionTurn.withValue(false) {
                 await Self.$turnTier.withValue(tier) {
+                // nil for every principal and turn without one, so nothing upstream leaks in (see `turnRoute`).
+                await Self.$turnRoute.withValue(route) {
                 await Self.$agentToolScope.withValue(scope) {
                     await PerformanceProfiler.$currentTurnID.withValue(turnID) {
                         // #1435 (dev-2's review): only a turn the owner typed is the owner's; a tick, an alarm,
                         // an event or an answer in their own conversation isn't.
                         await VCSTool.$ownerTypedTurn.withValue(source == "UI") {
-                            await processInputBody(input, source: source, conversationId: conversationId, inlineParts: inlineParts, restrictToGoalComplete: restrictToGoalComplete, turnBudget: turnBudget, usageSink: usageSink, goalFacts: goalFacts, agentProfile: agentProfile)
+                            if let refusal, let profileModel {
+                                await refuseProfileRoutedTurn(refusal, model: profileModel, source: source, conversationId: conversationId)
+                            } else {
+                                await processInputBody(input, source: source, conversationId: conversationId, inlineParts: inlineParts, restrictToGoalComplete: restrictToGoalComplete, turnBudget: turnBudget, usageSink: usageSink, goalFacts: goalFacts, agentProfile: agentProfile)
+                            }
                         }
                     }
+                }
                 }
                 }
             }
@@ -3998,17 +4019,37 @@ actor IrisEngine {
     /// turn, started inside its parent's, binds its own engine tier rather than inheriting.
     @TaskLocal static var turnTier: ModelTier?
 
+    /// #1429 slice 2: the route of a `.main` turn whose agent profile names a model and whose conversation has no
+    /// `/model` of its own: the client, model and provider its calls use. Bound per turn by `processInput`, and bound
+    /// nil for every other principal and turn, because a `Task {}` carries task-locals: a subagent's or a grader's turn
+    /// started inside a routed one must never inherit it. Read only here in the engine, never by `LLMClient`, so the
+    /// guards, which build their own clients, stay on the primary.
+    @TaskLocal static var turnRoute: ProviderRoute?
+
+    /// A turn whose profile's model can't be used: no model is called. The chat says why; a loop tick also pauses the
+    /// loop and raises one Inbox notice for it (the planner's ruling), so it never stops silently. A job's run is refused
+    /// before its first round by `JobRunner`, with the same reason.
+    func refuseProfileRoutedTurn(_ line: String, model: ModelRef, source: String, conversationId: UUID) async {
+        await MainActor.run { [state] in
+            state?.appendMessage(role: .system, content: line, to: conversationId)
+            if source == Self.loopSource { state?.pauseLoopForUnavailableModel(conversationId, model: model, line: line) }
+        }
+    }
+
+    /// The client this turn's model calls go to: its route's, else this engine's own.
+    var turnClient: any LLMClientProtocol { Self.turnRoute.map(routedClient) ?? client }
+
     /// The tier this turn runs on.
     var currentTier: ModelTier { Self.turnTier ?? modelTier }
 
     /// The model this turn's calls name: one seam for every read of it (the profiler, Anthropic's
     /// output cap), so a later route (#239 half 2) changes how it is computed, not each site.
-    func turnModel() -> String { subagentRoute?.model ?? ConfigManager.shared.getModel(for: currentTier) }
+    func turnModel() -> String { Self.turnRoute?.model ?? subagentRoute?.model ?? ConfigManager.shared.getModel(for: currentTier) }
 
     /// The profile a turn of `conversationId` runs with (main principal only), and the tool scope
     /// its `tools:` list sets. A subagent takes the scope of the conversation it works for, so
     /// delegation cannot widen it; the evaluator keeps its own toolset.
-    private func turnAgentProfile(for conversationId: UUID, reflecting: Bool) async -> (AgentProfile?, AgentToolScope?, ModelTier) {
+    private func turnAgentProfile(for conversationId: UUID, reflecting: Bool) async -> (AgentProfile?, AgentToolScope?, ModelTier, ModelRef?) {
         let localState = state
         let principal = self.principal
         let (own, scoped, ownTier) = await MainActor.run { () -> (AgentProfile?, AgentProfile?, ModelTier?) in
@@ -4023,8 +4064,11 @@ actor IrisEngine {
         }
         // A subagent's and the evaluator's tier is their engine's own (its `effort`).
         let tier = ownTier ?? own?.tier ?? modelTier
-        guard let scoped, scoped.tools != nil else { return (own, nil, tier) }
-        return (own, AgentToolScope(profile: scoped, reflecting: reflecting && principal == .main), tier)
+        // #1429 (Fork A): the conversation's own `/model` beats the profile's `model:`, as it beats its `tier`. Only a
+        // `.main` turn has `own`, so no other principal is ever routed by a profile.
+        let model = ownTier == nil ? own?.model : nil
+        guard let scoped, scoped.tools != nil else { return (own, nil, tier, model) }
+        return (own, AgentToolScope(profile: scoped, reflecting: reflecting && principal == .main), tier, model)
     }
 
     /// Top-k cap on the facts JIT injects into one turn.
@@ -4912,7 +4956,8 @@ actor IrisEngine {
         var turnRequest = TurnRequest(context: turnContext, stateHistory: stateHistory, initialHistory: history)
         // Resolved once per turn, this engine's own provider — never the global, so a test or a
         // future per-conversation provider never mislabels a pill with the wrong name (#394).
-        let effectiveProvider = providerOverride ?? ConfigManager.shared.primaryProvider
+        // #1429: a routed turn names the family its route speaks.
+        let effectiveProvider = providerOverride ?? Self.turnRoute.map(SubagentManager.familyLabel) ?? ConfigManager.shared.primaryProvider
         // #314 Phase 1: no reply before this turn's entry sends its blocks again. Only Anthropic
         // has blocks to send, so on any other provider the check never runs (it encodes the whole
         // history each round) and every request goes without blocks. Decided once per turn, so a
@@ -5064,9 +5109,9 @@ actor IrisEngine {
                 // flip after this point cannot change what THIS call does, but the next call
                 // re-resolves and sees it — never mid-stream.
                 let streamResponses = streamResponsesOverride ?? ConfigManager.shared.streamResponses
-                let streamed = streamResponses && client.supportsStreaming
+                let streamed = streamResponses && turnClient.supportsStreaming
                 // #1452: who answers this call, read before it: the primary may be switched while the reply streams.
-                let producer = client.producerId
+                let producer = turnClient.producerId
                 // `roundForDump` is a `let` snapshot: `modelRound` only advances after `outcome`
                 // resolves, so every attempt below (the original call and any retry) belongs to
                 // this same round.
@@ -5683,8 +5728,9 @@ actor IrisEngine {
         guard !provider.isEmpty else {
             if let model, !model.isEmpty { return .refused("Name a `provider` with `model`; without one, the subagent runs on this conversation's own model.") }
             // A routed subagent's own delegation stays on its route (#697 review): its approvals,
-            // its "Ran on" note and its model all follow, and its grader stays on the primary.
-            return .route(subagentRoute)
+            // its "Ran on" note and its model all follow, and its grader stays on the primary. A profiled turn's
+            // subagent runs on what its parent runs on (#1429 Fork B), not the primary.
+            return .route(Self.turnRoute ?? subagentRoute)
         }
         let tier: ModelTier = effort.lowercased() == "easy" ? .easy : effort.lowercased() == "hard" ? .hard : .medium
         let config = subagentConfig
@@ -9374,7 +9420,7 @@ actor IrisEngine {
     func consumeModelStream(request: GeminiRequest, streamed: Bool, streamer: MessageStreamer, conversationId: UUID? = nil) async throws -> StreamOutcome {
         let start = MonotonicClock.nowMs()
         var assembler = StreamAssembler()
-        let client = self.client, tier = currentTier
+        let client = turnClient, tier = currentTier
         let stream = streamed
             ? client.streamContent(request: request, tier: tier)
             : LLMStreamEvent.replay { try await client.generateContent(request: request, tier: tier) }

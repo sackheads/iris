@@ -136,6 +136,8 @@ struct ModelLEDBar: View {
     var openSettings: (SettingsTab) -> Void = { _ in }
     /// The conversation's tier and why, for PRI's details (#667). Nil: show only the defaults.
     var conversationTier: (tier: ModelTier, source: String)? = nil
+    /// The model its agent profile names, when that decides instead of the tier (#1429).
+    var conversationModel: (model: ModelRef, source: String)? = nil
     /// The light whose details popover is open, if any (#88).
     @State private var shown: LEDKind?
 
