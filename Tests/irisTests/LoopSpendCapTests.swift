@@ -177,4 +177,20 @@ struct LoopSpendCapTests {
         state.sendMessage("/loop cap 3M")
         #expect(loop(state, id)?.dailyCap == 3_000_000)
     }
+
+    /// A2's lock, extended (dev-3's #1462 review): the warning's text is what Brian answers, so no chain, the loop
+    /// included, can rewrite or close it.
+    @Test("no chain can follow up or close a spend-cap warning")
+    func warningCantBeRewritten() throws {
+        let state = try setUp()
+        let (id, loopId) = looping(state)
+        _ = state.noteLoopSpend(1_500_000, in: id, loopId: loopId)
+        state.raiseLoopCapItem(in: id, loopId: loopId)
+        let item = try #require(try state.store.inbox.openItems().first)
+        #expect(try state.store.inbox.appendFollowup(threadId: item.threadId, fromChain: item.ownerChain, author: "loop",
+                                                     body: "Raise it to 100M?", at: Date()) == .failure(.loopApproval))
+        #expect(try state.store.inbox.resolve(threadId: item.threadId, fromChain: item.ownerChain, note: "done", at: Date())
+                == .failure(.loopApproval))
+        #expect(try state.store.inbox.item(id: item.id)?.title == item.title)
+    }
 }
