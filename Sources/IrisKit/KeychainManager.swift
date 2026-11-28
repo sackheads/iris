@@ -124,6 +124,7 @@ public final class KeychainManager: @unchecked Sendable {
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
         var dataTypeRef: AnyObject?
+        UnattendedKeychainGate.checkRealAccess()   // #1351
         let status = SecItemCopyMatching(query as CFDictionary, &dataTypeRef)
         guard status == errSecSuccess, let data = dataTypeRef as? Data else { return [:] }
         return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
@@ -181,10 +182,12 @@ public final class KeychainManager: @unchecked Sendable {
             kSecAttrAccount as String: account
         ]
         let attributes: [String: Any] = [kSecValueData as String: data]
+        UnattendedKeychainGate.checkRealAccess()   // #1351
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
             var newQuery = query
             newQuery[kSecValueData as String] = data
+            UnattendedKeychainGate.checkRealAccess()   // #1351
             SecItemAdd(newQuery as CFDictionary, nil)
         } else if status != errSecSuccess {
             print("Failed to save secrets to keychain service \(service): \(status)")
@@ -237,6 +240,7 @@ public final class KeychainManager: @unchecked Sendable {
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
         var dataTypeRef: AnyObject?
+        UnattendedKeychainGate.checkRealAccess()   // #1351
         let status = SecItemCopyMatching(query as CFDictionary, &dataTypeRef)
         switch Self.outcome(for: status) {
         case .notFound: return [:]
@@ -272,10 +276,12 @@ public final class KeychainManager: @unchecked Sendable {
             kSecAttrAccount as String: account
         ]
         let attributes: [String: Any] = [kSecValueData as String: data]
+        UnattendedKeychainGate.checkRealAccess()   // #1351
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
             var newQuery = query
             newQuery[kSecValueData as String] = data
+            UnattendedKeychainGate.checkRealAccess()   // #1351
             let addStatus = SecItemAdd(newQuery as CFDictionary, nil)
             guard addStatus == errSecSuccess else { throw SecretsError.status(addStatus) }
         } else if status != errSecSuccess {
@@ -294,6 +300,7 @@ public final class KeychainManager: @unchecked Sendable {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
+        UnattendedKeychainGate.checkRealAccess()   // #1351
         SecItemDelete(query as CFDictionary)
     }
 
@@ -319,6 +326,7 @@ public final class KeychainManager: @unchecked Sendable {
                 kSecMatchLimit as String: kSecMatchLimitAll
             ]
             var result: AnyObject?
+            UnattendedKeychainGate.checkRealAccess()   // #1351
             let status = SecItemCopyMatching(query as CFDictionary, &result)
             names = try Self.listedServiceNames(status: status, result: result)
         }

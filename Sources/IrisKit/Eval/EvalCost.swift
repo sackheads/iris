@@ -39,8 +39,12 @@ enum EvalCost {
     /// The listed rate for a provider's model, or nil when #239's list has none. The OpenAI provider's family is
     /// its host's (#1355): a canary sent through it to DeepSeek is priced from DeepSeek's rows.
     static func rates(provider: LLMProvider, model: String, table: PriceTable = .snapshot,
-                      openAIBaseURL: String = ConfigManager.shared.openAIBaseURL) -> TokenRates? {
-        table.rate(family: PriceFamily.of(provider, openAIBaseURL: openAIBaseURL), model: model)
+                      openAIBaseURL: String? = nil) -> TokenRates? {
+        // Only OpenAI's base URL picks a family (#1355), so only an OpenAI price reads the settings. A Gemini or
+        // Anthropic one touches none: `--guard-probe --fixtures` checks its arm's price before it turns the Keychain
+        // bypass on, and the default argument used to load `ConfigManager.shared` there, reading the real Keychain (#1351).
+        let base = provider == .openai ? (openAIBaseURL ?? ConfigManager.shared.openAIBaseURL) : ""
+        return table.rate(family: PriceFamily.of(provider, openAIBaseURL: base), model: model)
     }
 
     /// Dollars for `tokens` at `rates`; nil when there is no rate.
