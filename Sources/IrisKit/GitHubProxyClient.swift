@@ -307,8 +307,10 @@ extension GitHubProxyClient {
 
     /// Every line of someone's text with `> ` in front, so the only unquoted lines are Iris's own: a body can't forge
     /// a `--- author date` line that reads as another person's comment (dev-2's #1463 review).
+    /// Split on every newline a reader could see, `\r`, `\r\n` and U+2028 included, so none starts an unquoted line.
+    /// Iris's own markers (`[comment cut]`) go after the quoted text, unquoted.
     static func quoted(_ text: String) -> String {
-        text.split(separator: "\n", omittingEmptySubsequences: false).map { "> " + $0 }.joined(separator: "\n")
+        text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map { "> " + $0 }.joined(separator: "\n")
     }
 
     /// A label `issue_list` filters by: what GitHub's own labels use, sent percent-encoded.
@@ -335,7 +337,8 @@ extension GitHubProxyClient {
             text = sanitize(lines.joined(separator: " "), token: token)
             let body = SecretScrub.scrub(json["body"] as? String ?? "", token.map { [$0] } ?? [])
             if !body.isEmpty {
-                text += "\n\n" + Self.quoted(body.count > Self.maxIssueBodyShown ? String(body.prefix(Self.maxIssueBodyShown)) + "\n[description cut]" : body)
+                let cut = body.count > Self.maxIssueBodyShown
+                text += "\n\n" + Self.quoted(cut ? String(body.prefix(Self.maxIssueBodyShown)) : body) + (cut ? "\n[description cut]" : "")
             }
             guard (json["comments"] as? Int ?? 0) > 0 else { return text }
         }
@@ -356,8 +359,9 @@ extension GitHubProxyClient {
                 let author = ((comment["author"] as? [String: Any])?["login"] as? String) ?? "?"
                 let date = (comment["createdAt"] as? String).map { String($0.prefix(10)) } ?? ""
                 let body = SecretScrub.scrub(comment["body"] as? String ?? "", token.map { [$0] } ?? [])
-                let capped = body.count > Self.maxCommentShown ? String(body.prefix(Self.maxCommentShown)) + "\n[comment cut]" : body
-                text += "\n\n--- " + sanitize("\(author) \(date)", token: token) + "\n" + Self.quoted(capped)
+                let cut = body.count > Self.maxCommentShown
+                text += "\n\n--- " + sanitize("\(author) \(date)", token: token) + "\n"
+                    + Self.quoted(cut ? String(body.prefix(Self.maxCommentShown)) : body) + (cut ? "\n[comment cut]" : "")
             }
             return text
         }
