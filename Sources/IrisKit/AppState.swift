@@ -5394,6 +5394,55 @@ class AppState {
         loopTickSink(LoopTickRecord(at: Date(), conversationId: conversationId, loopId: loopId, seconds: seconds,
                                     inputTokens: spent.input, outputTokens: spent.output, cacheReadTokens: spent.read,
                                     cacheWrite5mTokens: spent.write5m, cacheWrite1hTokens: spent.write1h))
+        if noteLoopSpend(LoopTickRecord.weightedSpent(from: before ?? TokenUsage(), to: c.tokenUsage), in: conversationId, loopId: loopId) {
+            loopCapWarningSink(conversationId, loopId)
+        }
+    }
+
+    /// #1425 B: one Inbox item saying the loop passed its daily cap. It's still running: the item offers keeping on
+    /// for today, or doubling the cap, and only that answer changes the cap (`applyLoopCapAnswer`).
+    func raiseLoopCapItem(in id: UUID, loopId: UUID, now: Date = Date()) {
+        guard let c = conversations.first(where: { $0.id == id }), let loop = c.loop, loop.id == loopId else { return }
+        let spent = ConversationLoop.describe(tokens: loop.spentToday), cap = ConversationLoop.describe(tokens: loop.dailyCap)
+        let raised = ConversationLoop.describe(tokens: LoopSpendCap.raised(loop.dailyCap))
+        let chain = inboxOwnerChain(for: id)
+        do {
+            let item = InboxItem(id: try store.inbox.newItemId(), threadId: try store.inbox.newThreadId(ownerChain: chain),
+                                 ownerChain: chain, emitter: id, emitterLabel: Self.inboxEmitterLabel(for: c),
+                                 title: "A loop passed its daily cap: \(spent) of \(cap)",
+                                 situation: LoopSpendCap.situation(loop: c.title, cadence: loop.cadence, prompt: loop.prompt,
+                                                                   spent: spent, cap: cap, raised: raised),
+                                 options: [InboxOption(id: LoopSpendCap.keepGoingOption, label: "Keep going today", pros: [], cons: []),
+                                           InboxOption(id: LoopSpendCap.raiseOption, label: "Raise its cap to \(raised) a day", pros: [], cons: [])],
+                                 responseMode: .optionsAndFreeform, routeBack: [], notify: [],
+                                 deadline: nil, vetoDefaultOptionId: nil, emitterTainted: c.hasUntrustedToolOutput,
+                                 state: .open, createdAt: now, lastActivityAt: now, answer: nil)
+            guard case .success(let created) = try store.inbox.createItem(item, question: item.situation) else { return }
+            try store.inbox.bindLoopCap(itemId: created.id, conversationId: id, loopId: loopId, cap: loop.dailyCap)
+            bumpInboxRevision()
+        } catch {
+            print("[Inbox] couldn't raise a loop's spend-cap warning: \(error)")
+        }
+    }
+
+    /// #1425 B: Brian's answer to a spend-cap warning, the only thing besides his typed `/loop cap` that changes a cap.
+    /// Any answer spends it; "raise" doubles the cap it warned at, for the loop it warned about, if that loop still runs.
+    func applyLoopCapAnswer(itemId: String, choice: String?, now: Date = Date()) {
+        guard let bound = (try? store.inbox.loopCap(itemId: itemId)) ?? nil, !bound.answered,
+              (try? store.inbox.claimLoopCapAnswer(itemId: itemId, at: now)) == true,
+              let loop = conversations.first(where: { $0.id == bound.conversationId })?.loop, loop.id == bound.loopId else { return }
+        if choice == LoopSpendCap.raiseOption {
+            let raised = max(loop.dailyCap, LoopSpendCap.raised(bound.cap))
+            setLoopDailyCap(raised, in: bound.conversationId, now: now)
+            appendMessage(role: .system, content: "Daily spend cap raised to \(ConversationLoop.describe(tokens: raised)) (your Inbox answer).", to: bound.conversationId)
+        } else if choice == LoopSpendCap.keepGoingOption {
+            appendMessage(role: .system, content: "Keeping going today past the daily spend cap (your Inbox answer). It warns again tomorrow if it passes it.", to: bound.conversationId)
+        }
+    }
+
+    /// #1425 B: where a loop's over-the-cap warning goes, the Inbox; a test hands its own.
+    @ObservationIgnored lazy var loopCapWarningSink: @MainActor (UUID, UUID) -> Void = { [weak self] id, loopId in
+        self?.raiseLoopCapItem(in: id, loopId: loopId)
     }
 
     private func decideApprovalSource(toolName: String, details: String, args: [String: JSONValue],
@@ -7460,7 +7509,39 @@ class AppState {
             conversations[idx].loop?.unattended = on
             markChanged(convId, .metadata)
             appendMessage(role: .system, content: on ? UnattendedLoop.turnedOnNotice : UnattendedLoop.turnedOffNotice, to: convId)
+        case .setDailyCap(let tokens):
+            // Reached only from the composer (`sendMessage`): a tick, a peer or a tool never sets a cap (planner, #1425 B).
+            guard conversations[idx].loop?.isAlarm == false else {
+                appendMessage(role: .system, content: "No loop is running here. " + ConversationLoop.usage, to: convId); return
+            }
+            setLoopDailyCap(tokens, in: convId)
+            appendMessage(role: .system, content: "This loop now warns you in the Inbox once it spends more than \(ConversationLoop.describe(tokens: tokens)) weighted tokens in a day. It never stops the loop.", to: convId)
         }
+    }
+
+    /// #1425 B: sets the loop's daily cap. A cap above today's spend lets that cap warn again today.
+    func setLoopDailyCap(_ tokens: Int, in id: UUID, now: Date = Date(), calendar: Calendar = .current) {
+        guard let idx = conversations.firstIndex(where: { $0.id == id }), var loop = conversations[idx].loop else { return }
+        loop.dailyCap = tokens
+        if loop.spent(on: calendar.startOfDay(for: now)) <= tokens { loop.warnedDay = nil }
+        conversations[idx].loop = loop
+        markChanged(id, .metadata)
+    }
+
+    /// #1425 B: adds a tick's weighted spend to its loop's day, starting a new day at local midnight. Returns true the
+    /// first time that day's spend passes the cap, when the one warning is due. Warn-only: nothing here stops a tick.
+    @discardableResult
+    func noteLoopSpend(_ weighted: Int, in id: UUID, loopId: UUID, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        guard let idx = conversations.firstIndex(where: { $0.id == id }), var loop = conversations[idx].loop,
+              loop.id == loopId, !loop.isAlarm else { return false }
+        let day = calendar.startOfDay(for: now)
+        if loop.spentDay != day { loop.spentDay = day; loop.spentToday = 0 }
+        loop.spentToday += max(0, weighted)
+        let warn = loop.spentToday > loop.dailyCap && loop.warnedDay != day
+        if warn { loop.warnedDay = day }
+        conversations[idx].loop = loop
+        markChanged(id, .metadata)
+        return warn
     }
 
     /// Why `/loop` cannot start in `conv`, or nil. An alarm (#1022) is one tick, so the pinned
@@ -7608,7 +7689,7 @@ class AppState {
     private func loopStatus(_ loop: ConversationLoop?) -> String {
         guard let loop else { return "No loop is running here. " + ConversationLoop.usage }
         if loop.isAlarm { return "⏰ \(loop.cadence.prefix(1).uppercased() + loop.cadence.dropFirst())\(loop.paused ? " (paused)" : ""): \(loop.prompt)" }
-        return "↻ \(loop.cadence.prefix(1).uppercased() + loop.cadence.dropFirst()), \(loop.ticksLeft) of \(loop.cap) ticks left\(loop.paused ? ", paused" : "")\(loop.unattended ? ", unattended" : ""): \(loop.prompt)"
+        return "↻ \(loop.cadence.prefix(1).uppercased() + loop.cadence.dropFirst()), \(loop.ticksLeft) of \(loop.cap) ticks left\(loop.paused ? ", paused" : "")\(loop.unattended ? ", unattended" : ""), \(loop.spendLine()): \(loop.prompt)"
     }
 
     /// The tier `id` runs on, and why (#667): its own (`/model`), else its agent profile's, else

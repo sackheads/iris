@@ -169,8 +169,8 @@ enum InboxError: Error, Equatable {
     /// follow-up reopens the item and so takes it out of `redeliverAwaitingInbox`'s queue; the
     /// answer Brian gave would never arrive (dev-3's #1028 review).
     case awaitingDelivery
-    /// `appendFollowup`/`resolve` on an item that asks Brian about a call an unattended loop was refused
-    /// (#1425 A2): its text is what he approves, so no chain may rewrite or close it (dev-3's #1462 review).
+    /// `appendFollowup`/`resolve` on an item Iris raised about a loop: a call an unattended loop was refused (#1425 A2)
+    /// or its spend cap (B). Its text is what he answers, so no chain may rewrite or close it (dev-3's #1462 review).
     case loopApproval
 }
 
@@ -538,14 +538,45 @@ final class InboxStore: Sendable {
         }
     }
 
-    /// Claims the bound call's one run: true exactly once, so a second answer, a race or a replay can't run it again.
+    /// An item Iris raised about a loop (#1425): a held call (A2) or a spend-cap warning (B). Its text is what Brian
+    /// answers, so no chain may follow it up or close it.
     private static func isLoopApproval(_ itemId: String, db: Database) throws -> Bool {
-        try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM inbox_loop_calls WHERE itemId = ?)", arguments: [itemId]) ?? false
+        try Bool.fetchOne(db, sql: """
+            SELECT EXISTS(SELECT 1 FROM inbox_loop_calls WHERE itemId = ?) OR EXISTS(SELECT 1 FROM inbox_loop_caps WHERE itemId = ?)
+            """, arguments: [itemId, itemId]) ?? false
     }
 
+    /// Claims the bound call's one run: true exactly once, so a second answer, a race or a replay can't run it again.
     func claimLoopCallRun(itemId: String, at: Date) throws -> Bool {
         try writer.write { db in
             try db.execute(sql: "UPDATE inbox_loop_calls SET ranAt = ? WHERE itemId = ? AND ranAt IS NULL", arguments: [at, itemId])
+            return db.changesCount > 0
+        }
+    }
+
+    /// #1425 B: binds a loop's spend-cap warning to the loop and the cap it passed.
+    func bindLoopCap(itemId: String, conversationId: UUID, loopId: UUID, cap: Int) throws {
+        try writer.write { db in
+            try db.execute(sql: "INSERT INTO inbox_loop_caps (itemId, conversationId, loopId, cap) VALUES (?, ?, ?, ?)",
+                           arguments: [itemId, conversationId.uuidString, loopId.uuidString, cap])
+        }
+    }
+
+    /// The loop and cap bound to `itemId`, if it is a spend-cap warning, and whether it has been answered.
+    func loopCap(itemId: String) throws -> (conversationId: UUID, loopId: UUID, cap: Int, answered: Bool)? {
+        try writer.read { db in
+            guard let row = try Row.fetchOne(db, sql: "SELECT * FROM inbox_loop_caps WHERE itemId = ?", arguments: [itemId]),
+                  let id = UUID(uuidString: row["conversationId"] as String? ?? ""),
+                  let loopId = UUID(uuidString: row["loopId"] as String? ?? ""),
+                  let cap = row["cap"] as Int? else { return nil }
+            return (id, loopId, cap, (row["answeredAt"] as Date?) != nil)
+        }
+    }
+
+    /// Spends the warning's one answer: true for exactly one caller.
+    func claimLoopCapAnswer(itemId: String, at: Date) throws -> Bool {
+        try writer.write { db in
+            try db.execute(sql: "UPDATE inbox_loop_caps SET answeredAt = ? WHERE itemId = ? AND answeredAt IS NULL", arguments: [at, itemId])
             return db.changesCount > 0
         }
     }

@@ -74,6 +74,26 @@ struct LoopTickRecord: Codable, Equatable, Sendable {
     var cacheWrite5mTokens: Int?
     var cacheWrite1hTokens: Int?
 
+    /// #1425 B: the tick's spend as a job budget weighs it: each model's share at that model's rates
+    /// (`TokenUsage.byModel`), and what no model is named for (a guard call) as plain prompt plus output.
+    static func weightedSpent(from before: TokenUsage, to after: TokenUsage) -> Int {
+        func change(_ a: UsageComponents, _ b: UsageComponents) -> UsageComponents {
+            UsageComponents(prompt: b.prompt - a.prompt, output: b.output - a.output, cacheRead: b.cacheRead - a.cacheRead,
+                            cacheWrite: b.cacheWrite - a.cacheWrite, cacheWrite1h: b.cacheWrite1h - a.cacheWrite1h)
+        }
+        var total = 0
+        var named = UsageComponents()
+        for bucket in after.byModel {
+            let prior = before.byModel.first { $0.provider == bucket.provider && $0.model == bucket.model }?.usage.components
+            let d = change(prior ?? UsageComponents(), bucket.usage.components)
+            total += CostWeights.weighted(d, provider: bucket.provider, model: bucket.model)
+            named = UsageComponents(prompt: named.prompt + d.prompt, output: named.output + d.output, cacheRead: named.cacheRead + d.cacheRead,
+                                    cacheWrite: named.cacheWrite + d.cacheWrite, cacheWrite1h: named.cacheWrite1h + d.cacheWrite1h)
+        }
+        total += CostWeights.weighted(change(named, change(before.components, after.components)), provider: nil, model: nil)
+        return max(0, total)
+    }
+
     static func spent(from before: TokenUsage, to after: TokenUsage) -> (input: Int, output: Int, read: Int?, write5m: Int?, write1h: Int?) {
         func change(_ a: Int?, _ b: Int?) -> Int? { b.map { $0 - (a ?? 0) } }
         let write = change(before.cacheWriteTokenCount, after.cacheWriteTokenCount)

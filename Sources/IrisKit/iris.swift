@@ -1738,7 +1738,7 @@ actor IrisEngine {
             await MainActor.run { localState?.bumpInboxRevision() }
             return "Closed inbox item \(threadId)."
         case .failure(.notOwner): return "Not closed: that item belongs to a different chain."
-        case .failure(.loopApproval): return "Not closed: that item asks Brian about a call this loop was refused. Iris raised it, and only his answer closes it."
+        case .failure(.loopApproval): return "Not closed: Iris raised that item to ask Brian about this loop (a call it was refused, or its spend cap), and only his answer closes it."
         case .failure(.itemClosed): return "That item is already closed."
         case .failure(.awaitingDelivery): return "Not closed: Brian's answer to it is still being delivered. Close it once you have it."
         case .failure: return "Not closed: no inbox item has that thread_id."
@@ -1888,7 +1888,7 @@ actor IrisEngine {
                     return "Not raised: Brian has answered thread \(threadId), but his answer has not reached its recipients yet. Follow up once it has."
                 case .failure(.loopApproval):
                     await MainActor.run { localState?.refundInboxEmit(from: conversationId) }
-                    return "Not raised: thread \(threadId) asks Brian about a call this loop was refused. Iris raised it, and it can't be followed up or changed."
+                    return "Not raised: Iris raised thread \(threadId) to ask Brian about this loop (a call it was refused, or its spend cap), and it can't be followed up or changed."
                 case .failure(.unknownThread):
                     await MainActor.run { localState?.refundInboxEmit(from: conversationId) }
                     return "Not raised: no thread \(threadId) exists."
@@ -2346,6 +2346,9 @@ actor IrisEngine {
             // Any other answer spends the bound call too, so nothing can run it later (dev-3's #1462 review).
             _ = try? store.inbox.claimLoopCallRun(itemId: item.id, at: Date())
         }
+        // #1425 B: an answer to a loop's spend-cap warning changes that loop's cap, and only such an answer does.
+        let localState = state
+        await MainActor.run { localState?.applyLoopCapAnswer(itemId: item.id, choice: choice) }
         return outcome
     }
 
