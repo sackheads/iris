@@ -40,15 +40,16 @@ struct UnattendedLoopApprovalTests {
     func oneItemPerCall() async throws {
         let (state, root) = try setUp(); defer { try? FileManager.default.removeItem(at: root) }
         let id = looping(state)
-        for _ in 0..<3 { await hold(state, id, "git push origin pilot/x", cwd: root) }
+        // Not `git push`: since #1453 it's the person's every time (person-only, so no Always allow is offered).
+        for _ in 0..<3 { await hold(state, id, "npm install lodash", cwd: root) }
         let open = try items(state)
         #expect(open.count == 1)
         let item = try #require(open.first)
         #expect(item.options.map(\.id) == [UnattendedLoop.runOnceOption, UnattendedLoop.alwaysOption, UnattendedLoop.dontRunOption])
-        #expect(item.situation.contains("git push origin pilot/x") && item.situation.contains(UnattendedLoop.noRuleReason))
+        #expect(item.situation.contains("npm install lodash") && item.situation.contains(UnattendedLoop.noRuleReason))
         #expect(item.deadline == nil && item.responseMode == .optionsAndFreeform, "nothing runs on silence")
         let bound = try #require(try state.store.inbox.loopCall(itemId: item.id))
-        #expect(bound.conversationId == id && bound.call.args["command"] == .string("git push origin pilot/x") && bound.call.cwd == root.path)
+        #expect(bound.conversationId == id && bound.call.args["command"] == .string("npm install lodash") && bound.call.cwd == root.path)
         #expect(!bound.ran)
     }
 
