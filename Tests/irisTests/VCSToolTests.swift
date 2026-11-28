@@ -263,6 +263,8 @@ struct VCSToolTests {
 @Suite("vcs tool: issues (#1420)")
 struct VCSIssueTests {
     final class IssueRecorder: GitHubTransport, @unchecked Sendable {
+        /// A list page holding only pull requests, with a next page after it.
+        var onlyPullRequestsThenMore = false
         private let lock = NSLock()
         private var _sent: [(method: String, url: String, body: String)] = []
         var sent: [(method: String, url: String, body: String)] { lock.withLock { _sent } }
@@ -274,6 +276,11 @@ struct VCSIssueTests {
             if path.hasSuffix("/graphql") {
                 let nodes: [[String: Any]] = (1...3).map { ["author": ["login": "peer\($0)"], "createdAt": "2026-11-2\($0)T10:00:00Z", "body": "ruling \($0)"] }
                 reply = ["data": ["repository": ["issueOrPullRequest": ["comments": ["totalCount": 12, "nodes": nodes]]]]]
+            } else if path.hasSuffix("/issues"), onlyPullRequestsThenMore {
+                reply = [["number": 9, "title": "A pull request", "pull_request": ["url": "x"]]]
+                let link = "<https://api.github.com/repos/sackheads/iris/issues?page=2>; rel=\"next\""
+                return (try JSONSerialization.data(withJSONObject: reply),
+                        HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Link": link])!)
             } else if path.hasSuffix("/issues") {
                 reply = [["number": 5, "title": "Tick cap", "labels": [["name": "fleet"]]],
                          ["number": 6, "title": "A pull request", "pull_request": ["url": "x"]],
@@ -323,6 +330,14 @@ struct VCSIssueTests {
         _ = await run(["action": .string("issue_list"), "repo": .string("sackheads/iris"), "state": .string("all"), "label": .string("needs review")], recorder)
         #expect(recorder.sent.last?.url.contains("state=all") == true && recorder.sent.last?.url.contains("labels=needs%20review") == true,
                 Comment(rawValue: recorder.sent.last?.url ?? ""))
+    }
+
+    @Test("a first page of only pull requests, with more after it, doesn't claim there are no issues (dev-3's review)")
+    func pageOfOnlyPullRequests() async {
+        let recorder = IssueRecorder()
+        recorder.onlyPullRequestsThenMore = true
+        let text = await run(["action": .string("issue_list"), "repo": .string("sackheads/iris")], recorder)
+        #expect(text.contains("older issues may exist") && !text.hasPrefix("No open issues."), Comment(rawValue: text))
     }
 
     @Test("issue_list refuses a bad state or label, and both refuse a repository not on the list, sending nothing")
