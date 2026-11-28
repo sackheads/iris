@@ -5402,12 +5402,17 @@ actor IrisEngine {
                                     }
 
                                     let cmdStart = UptimeClock.live.now()   // uptime: a sleep is not time spent (#608)
-                                    let rawResult = await self.executeFunctionCall(call, conversationId: conversationId, workspacePath: workspacePath, restrictToGoalComplete: restrictToGoalComplete, offeredTools: offeredTools, pillId: pillId)
+                                    // #1420: a `vcs` call says whether what it brought is fleet code only, for the taint's kind.
+                                    let fleetProbe = call.name == VCSTool.name ? VCSTool.FleetProbe() : nil
+                                    let rawResult = await VCSTool.$fleetProbe.withValue(fleetProbe) {
+                                        await self.executeFunctionCall(call, conversationId: conversationId, workspacePath: workspacePath, restrictToGoalComplete: restrictToGoalComplete, offeredTools: offeredTools, pillId: pillId)
+                                    }
+                                    if let repo = fleetProbe?.lapsedRepo { await self.noteCollaboratorsOnlyLapsed(repo, conversationId: conversationId) }
                                     // #974 Task 14: a result on a turn that is not the owner's has the owner's secret values removed before the model reads it.
                                     let result = await self.scrubbedForBinding(rawResult, conversationId: conversationId)
                                     // #813: before the model reads it, so a write later in this turn sees the taint.
                                     if Self.resultCarriesOutsideContent(call.name, args: call.args) {
-                                        await self.markReadUntrusted(conversationId)
+                                        await self.markReadUntrusted(conversationId, fleetCode: fleetProbe?.fleetCode == true)
                                     }
                                     let elapsed = UptimeClock.live.seconds(since: cmdStart)
                                     if let id = timingId {
@@ -6405,11 +6410,30 @@ actor IrisEngine {
         return .approved(ToolApproval(source))
     }
 
-    /// #813: sets the conversation's sticky untrusted-output taint, in one main-actor hop.
-    func markReadUntrusted(_ conversationId: UUID?) async {
+    /// #813: sets the conversation's sticky untrusted-output taint, in one main-actor hop. `fleetCode` (#1420) is a
+    /// fetch or read of another fleet role's work on a collaborators-only repository; anything else is full taint.
+    func markReadUntrusted(_ conversationId: UUID?, fleetCode: Bool = false) async {
         guard let conversationId else { return }
         let localState = state
-        await MainActor.run { localState?.markConversationReadUntrusted(conversationId) }
+        await MainActor.run { localState?.markConversationReadUntrusted(conversationId, fleetCode: fleetCode) }
+    }
+
+    /// #1420: a repository marked collaborators-only whose limit date has passed is treated as open to anyone, and
+    /// the person is told once per conversation, so the relaxation doesn't quietly stop.
+    func noteCollaboratorsOnlyLapsed(_ repo: String, conversationId: UUID?) async {
+        guard let conversationId else { return }
+        let first = await MainActor.run { [state] in state?.noteLapsedCollaboratorsOnly(conversationId) ?? false }
+        guard first else { return }
+        await pushToUI(role: .system, text: Self.collaboratorsOnlyLapsedNotice(repo), conversationId: conversationId)
+    }
+
+    /// #1420 (Brian): the saved prefix rules a fleet-code-only turn may still use: building and testing the code it
+    /// fetched. Exact rule texts, fixed here rather than configurable.
+    nonisolated static let fleetBuildPrefixes: Set<String> = ["swift build", "swift test", "scripts/test-filter.sh", "scripts/check-warnings.sh"]
+
+    nonisolated static func collaboratorsOnlyLapsedNotice(_ repo: String) -> String {
+        "\(repo) is marked collaborators-only in config/vcs-policy.json, but its collaboratorsOnlyUntil date has passed or is missing, "
+            + "so a fetched fleet branch counts as anyone's code and its builds need exact rules. Renew the limit on GitHub, then update the date."
     }
 
     /// #874: a tier-2/3 block of `name`'s result on `conversationId`: a file read's real path is
@@ -9249,7 +9273,7 @@ actor IrisEngine {
         if let vcsCaller, result.hasPrefix("Fetched"),
            (execArgs["action"]?.stringValue) == VCSTool.Action.fetch.rawValue,
            VCSTool.fetchTaints(branch: execArgs["branch"]?.stringValue, pr: ToolExecutor.positiveInt(execArgs["pr"]), caller: vcsCaller) {
-            await markReadUntrusted(conversationId)
+            await markReadUntrusted(conversationId, fleetCode: VCSTool.fleetProbe?.fleetCode == true)
         }
 
         if name == "write_file", result.hasPrefix("Successfully wrote to "),

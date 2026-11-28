@@ -396,6 +396,15 @@ extension GitHubProxyClient {
             }
             return lines.joined(separator: "\n") + (Self.hasNextPage(link) ? "\n[more issues: this lists the newest \(Self.issuesListed)]" : "")
         }
+    /// #1420: a PR's head branch and whether it lives in the base repository itself (not a fork), from
+    /// `GET /pulls/{pr}`. Nil when GitHub doesn't say, which the caller treats as not a fleet PR.
+    func prHead(repo: String, pr: Int) async -> (ref: String, sameRepo: Bool)? {
+        guard pr > 0, case .done(let json, _) = await perform(method: "GET", repo: repo, path: "pulls/\(pr)") else { return nil }
+        let head = json["head"] as? [String: Any], base = json["base"] as? [String: Any]
+        guard let ref = head?["ref"] as? String,
+              let headRepo = (head?["repo"] as? [String: Any])?["full_name"] as? String,
+              let baseRepo = (base?["repo"] as? [String: Any])?["full_name"] as? String else { return nil }
+        return (ref, headRepo.lowercased() == baseRepo.lowercased() && baseRepo.lowercased() == repo.lowercased())
     }
 
     enum IdentityCheck: Equatable, Sendable {
