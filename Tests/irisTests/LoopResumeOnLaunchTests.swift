@@ -59,9 +59,11 @@ struct LoopResumeOnLaunchTests {
             let d = before.duration(to: at)
             return Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18
         }
-        #expect(abs(try due(a) - 60) < 2 && abs(try due(b) - 90) < 2, "1 min, then 30 s later")
-        #expect(abs(try due(c) - 60) < 2, "a 1m loop's third slot (2 min) is capped at its own interval")
+        let (dueA, dueB, dueC) = (try due(a), try due(b), try due(c))
+        #expect(abs(dueA - 60) < 2 && abs(dueB - 90) < 2, "1 min, then 30 s later")
+        #expect(abs(dueC - 60) < 2, "a 1m loop's third slot (2 min) is capped at its own interval")
         #expect(transcript(state, a).contains("Resumed after relaunch"))
+        #expect(!state.launchResumesLoops, "a launch that announces nothing (`--run-job`) never resumes a loop from `start`")
     }
 
     /// The planner's crash-loop row: a loop whose turn was running when Iris died stays paused and says why.
