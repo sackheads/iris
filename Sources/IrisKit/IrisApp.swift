@@ -40,6 +40,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             LaunchGate.shared.willTerminate {
                 AppState.shared.flushURLRefusalLines()
                 AppState.shared.flushSave()
+                AppState.shared.loopLaunchGuard.cleanQuit()   // #1424: a clean quit isn't a crash
                 Tier2Scores.shared.save()   // #238: the debounced write's last few seconds
             }
         }

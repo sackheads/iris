@@ -2381,7 +2381,7 @@ struct LoopChip: View {
             HStack(spacing: 8) {
                 Image(systemName: "arrow.triangle.2.circlepath").foregroundColor(.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: loop.isAlarm ? "Alarm set: \(loop.cadence)" : "Looping \(loop.cadence) · \(loop.ticksLeft) of \(loop.cap) ticks left · \(loop.spendLine())")
+                    Text(verbatim: loop.isAlarm ? "Alarm set: \(loop.cadence)" : "Looping \(loop.cadence) · \(loop.ticksLeft) of \(loop.cap) ticks left · \(loop.spendLine())\(loop.resumeOnLaunch ? " · resumes on launch" : "")")
                         .font(.caption.bold())
                     Text(verbatim: loop.prompt)
                         .font(.caption2).foregroundColor(.secondary).lineLimit(2)
