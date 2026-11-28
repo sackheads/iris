@@ -111,6 +111,19 @@ struct ProfileTurnRouteTests {
         #expect(r.routed.calls == 0 && !r.primary.requests.isEmpty)
     }
 
+    @Test("compaction sizes a routed turn's budget by the smaller of its model's window and the primary's, which summarises")
+    func compactionWindow() {
+        let gemini = LLMProvider.gemini.rawValue, anthropic = LLMProvider.anthropic.rawValue
+        // A 1M-window route over a 200k primary: the primary must still be able to read what it summarises.
+        #expect(IrisEngine.compactionWindow(routed: true, provider: gemini, model: "gemini-4-hydrogen",
+                                            primaryProvider: anthropic, summaryModel: "claude-haiku-5-5") == 200_000)
+        #expect(IrisEngine.compactionWindow(routed: true, provider: anthropic, model: "claude-sonnet-5-5",
+                                            primaryProvider: gemini, summaryModel: "gemini-4-flash") == 200_000)
+        // An unrouted turn is unchanged: its own model's window.
+        #expect(IrisEngine.compactionWindow(routed: false, provider: gemini, model: "gemini-4-hydrogen",
+                                            primaryProvider: anthropic, summaryModel: "claude-haiku-5-5") == 1_000_000)
+    }
+
     @Test("a model that can't be used refuses the turn: no client is called, and the chat says why")
     func refusal() async throws {
         let r = try rig(profileModel: "deepseek/deepseek-v4-pro"); defer { r.tearDown() }

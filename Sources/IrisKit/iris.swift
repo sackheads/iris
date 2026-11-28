@@ -3813,6 +3813,15 @@ actor IrisEngine {
     /// tier 3 and stays wrapped, and the conversation stays tainted: a summary can't launder outside text. If no summary
     /// can be had, nothing is compacted, unless the history is past the hard limit, when the oldest turns are dropped
     /// with a visible notice and a count on the session card.
+    /// The context window compaction sizes its budget by: the model the history goes to, and for a routed turn no more
+    /// than the primary's, which writes the summary (#1429, dev-2's #1464 review).
+    nonisolated static func compactionWindow(routed: Bool, provider: String, model: String, primaryProvider: String,
+                                             summaryModel: String) -> Int {
+        let window = HistoryCompaction.contextWindow(provider: provider, model: model)
+        guard routed else { return window }
+        return min(window, HistoryCompaction.contextWindow(provider: primaryProvider, model: summaryModel))
+    }
+
     func compactHistoryIfNeeded(conversationId: UUID, useSandbox: Bool = false) async {
         guard principal == .main, let localState = state else { return }
         // #1429: the window is the routed model's, since that model is sent the history; the summary itself stays on the
@@ -3835,7 +3844,11 @@ actor IrisEngine {
         }
         var settings = compactionOverride ?? HistoryCompaction.Settings()
         if compactionOverride == nil { settings.budget = ConfigManager.shared.historyCompactionBudget }
-        let window = HistoryCompaction.contextWindow(provider: provider, model: model)
+        // A routed turn's history goes to its model, but the summary goes to the primary (`compactionSummary`), so the
+        // window is the smaller of the two: the budget never asks the primary to read more than it can (dev-2's #1464).
+        let window = Self.compactionWindow(routed: Self.turnRoute != nil, provider: provider, model: model,
+                                           primaryProvider: ConfigManager.shared.primaryProvider,
+                                           summaryModel: ConfigManager.shared.getModel(for: .easy))
         guard let plan = HistoryCompaction.plan(snapshot.history, ownerTexts: snapshot.owner, inboxItems: inboxItems,
                                                 settings: settings, contextWindow: window) else { return }
 
