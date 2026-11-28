@@ -308,7 +308,9 @@ struct VCSIssueTests {
         #expect(text.contains("[9 earlier comments not shown]"), Comment(rawValue: text))
         #expect(text.contains("--- peer3 2026-11-23\nruling 3"), Comment(rawValue: text))
         #expect(recorder.sent.contains { $0.url.hasSuffix("/repos/sackheads/iris/issues/7") })
-        #expect(recorder.sent.contains { $0.url.hasSuffix("/graphql") && $0.body.contains("comments(last: 10)") }, "the latest ten, not the oldest page")
+        let graph = recorder.sent.first { $0.url.hasSuffix("/graphql") }?.body ?? ""
+        #expect(graph.components(separatedBy: "comments(last: 10)").count == 3 && !graph.contains("first:"),
+                "the latest ten for an issue and for a pull request, not the oldest page")
         #expect(recorder.sent.allSatisfy { $0.method == "GET" || $0.url.hasSuffix("/graphql") }, "nothing but reads")
     }
 
