@@ -1,0 +1,158 @@
+import Testing
+import Foundation
+@testable import IrisKit
+
+/// #1425 B: a loop's daily spend cap (Brian, 11-27: "configurable or overridable"). It only warns: past the cap the
+/// loop raises one Inbox item a day and keeps running. Only the person's `/loop cap` or his answer there changes it.
+@MainActor
+@Suite("A loop's daily spend cap warns in the Inbox and never stops it (#1425 B)", .serialized, .timeLimit(.minutes(1)))
+struct LoopSpendCapTests {
+    private func setUp() throws -> AppState {
+        let state = AppState(store: try ConversationStore.inMemory(), tier2Provisioning: .provisioned, tier3Provisioning: .provisioned,
+                             createIfEmpty: false, emitLaunchNotices: false)
+        state.autoApproveTools = false
+        state.vibecopEnabledOverride = false
+        return state
+    }
+
+    private func looping(_ state: AppState, dailyCap: Int = 1_000_000) -> (UUID, UUID) {
+        let id = state.createNewConversation(isBackground: false, select: false)
+        let idx = state.conversations.firstIndex { $0.id == id }!
+        var loop = ConversationLoop(prompt: "check the board", intervalSeconds: 600, cap: 50)
+        loop.dailyCap = dailyCap
+        state.conversations[idx].loop = loop
+        return (id, loop.id)
+    }
+
+    private func loop(_ state: AppState, _ id: UUID) -> ConversationLoop? { state.conversations.first { $0.id == id }?.loop }
+
+    /// A fixed zone, so local midnight is the same wherever the suite runs.
+    private var calendar: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "America/New_York")!
+        return c
+    }
+
+    private func at(_ text: String) -> Date { ISO8601DateFormatter().date(from: text)! }
+
+    @Test("/loop cap takes a token count with k or M, within its bounds")
+    func parsesTheCap() {
+        #expect(ConversationLoop.parse("cap 3M") == .setDailyCap(3_000_000))
+        #expect(ConversationLoop.parse("CAP 800k") == .setDailyCap(800_000))
+        #expect(ConversationLoop.parse("cap 2.5m") == .setDailyCap(2_500_000))
+        #expect(ConversationLoop.parse("cap 1,200,000") == .setDailyCap(1_200_000))
+        for bad in ["cap", "cap 0", "cap 5", "cap -3M", "cap 1e30", "cap lots", "cap 3M now"] {
+            guard case .invalid = ConversationLoop.parse(bad) else { Issue.record("\(bad) should be refused"); continue }
+        }
+        #expect(ConversationLoop.describe(tokens: 2_500_000) == "2.5M" && ConversationLoop.describe(tokens: 800_000) == "800k")
+    }
+
+    @Test("a loop stored before the cap decodes with the default cap and nothing spent")
+    func oldLoopDecodes() throws {
+        let old = #"{"id":"\#(UUID().uuidString)","prompt":"p","intervalSeconds":600,"cap":50,"ticksLeft":50,"paused":false}"#
+        let loop = try JSONDecoder().decode(ConversationLoop.self, from: Data(old.utf8))
+        #expect(loop.dailyCap == ConversationLoop.defaultDailyCap && loop.spentToday == 0 && loop.spentDay == nil && loop.warnedDay == nil)
+    }
+
+    @Test("past the cap it warns once that day, keeps running, and starts again at local midnight")
+    func warnsOnceADay() throws {
+        let state = try setUp()
+        let (id, loopId) = looping(state)
+        let cal = calendar
+        #expect(!state.noteLoopSpend(600_000, in: id, loopId: loopId, now: at("2026-11-28T15:00:00Z"), calendar: cal))
+        #expect(state.noteLoopSpend(600_000, in: id, loopId: loopId, now: at("2026-11-28T16:00:00Z"), calendar: cal), "1.2M passes 1M")
+        #expect(!state.noteLoopSpend(600_000, in: id, loopId: loopId, now: at("2026-11-28T17:00:00Z"), calendar: cal), "once a day")
+        let l = try #require(loop(state, id))
+        #expect(!l.paused && l.ticksLeft == 50, "a warning, never a stop")
+        #expect(l.spentToday == 1_800_000)
+        // 04:59Z is 23:59 on the 28th in New York; 05:01Z is the 29th.
+        #expect(!state.noteLoopSpend(100, in: id, loopId: loopId, now: at("2026-11-29T04:59:00Z"), calendar: cal))
+        #expect(!state.noteLoopSpend(900_000, in: id, loopId: loopId, now: at("2026-11-29T05:01:00Z"), calendar: cal))
+        #expect(loop(state, id)?.spentToday == 900_000, "a new day starts from nothing")
+        #expect(state.noteLoopSpend(200_000, in: id, loopId: loopId, now: at("2026-11-29T06:00:00Z"), calendar: cal), "and warns again")
+    }
+
+    @Test("a tick's spend is weighted per model, as a job budget weighs it")
+    func weighsPerModel() {
+        let before = TokenUsage(promptTokenCount: 1_000, candidatesTokenCount: 100, totalTokenCount: 1_100)
+        #expect(LoopTickRecord.weightedSpent(from: before, to: TokenUsage(promptTokenCount: 5_000, candidatesTokenCount: 600,
+                                                                           totalTokenCount: 5_600)) == 4_500,
+                "no model named: plain prompt plus output")
+        var after = before
+        after.promptTokenCount += 4_000
+        after.candidatesTokenCount += 500
+        after.totalTokenCount += 4_500
+        var bucket = ModelUsageBucket(provider: "anthropic", model: "claude-sonnet-5-5",
+                                      rate: ResolvedRate(rates: TokenRates(input: 3, output: 15, cacheRead: 0.3, cacheWrite: nil), source: .snapshot,
+                                                          asOf: nil, estimated: false, note: nil))
+        bucket.usage = TokenUsage(promptTokenCount: 4_000, candidatesTokenCount: 500, totalTokenCount: 4_500)
+        after.byModel = [bucket]
+        let expected = CostWeights.weighted(UsageComponents(prompt: 4_000, output: 500), provider: "anthropic", model: "claude-sonnet-5-5")
+        #expect(LoopTickRecord.weightedSpent(from: before, to: after) == expected)
+        #expect(expected > 4_500, "output weighs more than prompt for a named model")
+    }
+
+    private func engine(_ state: AppState) -> IrisEngine {
+        IrisEngine(state: state, tier: .medium, principal: .main, client: FakeLLMClient(responses: [reply("ok"), reply("ok")]),
+                   retryDelays: [], protectionEnabled: false, sessionPeerCount: 0)
+    }
+
+    private func reply(_ text: String) -> GeminiResponse {
+        GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [Part(text: text)]))], usageMetadata: nil)
+    }
+
+    @Test("the warning is one Inbox item, and raising doubles the cap that warned, once")
+    func raiseDoublesOnce() async throws {
+        let state = try setUp()
+        let (id, loopId) = looping(state, dailyCap: 2_500_000)
+        _ = state.noteLoopSpend(3_000_000, in: id, loopId: loopId)
+        state.raiseLoopCapItem(in: id, loopId: loopId)
+        let item = try #require(try state.store.inbox.openItems().first)
+        #expect(item.options.map(\.id) == [LoopSpendCap.keepGoingOption, LoopSpendCap.raiseOption])
+        #expect(item.options.last?.label == "Raise its cap to 5M a day")
+        #expect(item.situation.contains("3M") && item.situation.contains("2.5M") && item.situation.contains("still running"))
+        #expect(item.deadline == nil, "nothing changes on silence")
+        let e = engine(state)
+        _ = await e.submitInboxAnswer(itemId: item.id, choice: LoopSpendCap.raiseOption, freeText: nil, deliver: { _, _, _ in .delivered })
+        #expect(loop(state, id)?.dailyCap == 5_000_000)
+        #expect(loop(state, id)?.warnedDay == nil, "3M is under the new cap, so the new cap can warn again today")
+        // A replayed answer does nothing: the binding is spent.
+        state.applyLoopCapAnswer(itemId: item.id, choice: LoopSpendCap.raiseOption)
+        #expect(loop(state, id)?.dailyCap == 5_000_000)
+    }
+
+    @Test("keep going changes no cap and spends the answer; an answer for a replaced loop changes nothing")
+    func keepGoingAndReplaced() async throws {
+        let state = try setUp()
+        let (a, loopA) = looping(state), (b, loopB) = looping(state)
+        _ = state.noteLoopSpend(1_500_000, in: a, loopId: loopA)
+        _ = state.noteLoopSpend(1_500_000, in: b, loopId: loopB)
+        state.raiseLoopCapItem(in: a, loopId: loopA)
+        state.raiseLoopCapItem(in: b, loopId: loopB)
+        let byEmitter = Dictionary(grouping: try state.store.inbox.openItems(), by: \.emitter)
+        let keep = try #require(byEmitter[a]?.first), stale = try #require(byEmitter[b]?.first)
+        let e = engine(state)
+        _ = await e.submitInboxAnswer(itemId: keep.id, choice: LoopSpendCap.keepGoingOption, freeText: nil, deliver: { _, _, _ in .delivered })
+        #expect(loop(state, a)?.dailyCap == 1_000_000)
+        #expect(try state.store.inbox.loopCap(itemId: keep.id)?.answered == true)
+        // `b`'s loop is replaced by a new `/loop` before Brian answers: the raise is for a loop that no longer runs.
+        state.startLoop(ConversationLoop(prompt: "a new task", intervalSeconds: 600, cap: 50), in: b)
+        _ = await e.submitInboxAnswer(itemId: stale.id, choice: LoopSpendCap.raiseOption, freeText: nil, deliver: { _, _, _ in .delivered })
+        #expect(loop(state, b)?.dailyCap == ConversationLoop.defaultDailyCap)
+    }
+
+    /// The planner's #1425 B refusal row: only Brian's Inbox answer, or his own typed `/loop cap`, changes a cap.
+    @Test("a loop's own tick, or a peer's message, can't change its cap")
+    func turnsCantSetTheirCap() async throws {
+        let state = try setUp()
+        let (id, _) = looping(state)
+        let e = engine(state)
+        await e.processInput("/loop cap 50M", source: IrisEngine.loopSource, conversationId: id)
+        await e.processInput("/loop cap 50M", source: "peer:iris-dev-1", conversationId: id)
+        #expect(loop(state, id)?.dailyCap == 1_000_000)
+        // The composer is the one path that does.
+        state.selectedConversationId = id
+        state.sendMessage("/loop cap 3M")
+        #expect(loop(state, id)?.dailyCap == 3_000_000)
+    }
+}

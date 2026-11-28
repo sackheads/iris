@@ -910,6 +910,17 @@ final class ConversationStore: Sendable {
                 t.column("ranAt", .datetime)
             }
         }
+        // #1425 B: the loop a spend-cap warning is about, and the cap it warned at, bound to the Inbox item that asks
+        // Brian. His answer changes that loop's cap through this row alone, once (`answeredAt`).
+        m.registerMigration("v49_inbox_loop_caps") { db in
+            try db.create(table: "inbox_loop_caps") { t in
+                t.column("itemId", .text).primaryKey().references("inbox_items", onDelete: .cascade)
+                t.column("conversationId", .text).notNull()
+                t.column("loopId", .text).notNull()
+                t.column("cap", .integer).notNull()
+                t.column("answeredAt", .datetime)
+            }
+        }
         return m
     }
 

@@ -25,6 +25,19 @@ struct ConversationLoop: Codable, Equatable, Sendable {
     /// message, an event) runs unattended: it never shows an approval dialog, and a call that needs one isn't run
     /// (`UnattendedLoop`). The person's own typed turns stay attended.
     var unattended: Bool
+    /// #1425 B (Brian, 11-27: "make the spend cap configurable or overridable. it will be spiky from time to time"):
+    /// the weighted tokens a day (as a job budget counts them) past which the loop warns once in the Inbox. A warning
+    /// only: it never pauses or ends the loop. Set by the person's `/loop cap` or his answer to that item, never a turn.
+    var dailyCap: Int
+    /// What this loop's ticks spent on `spentDay` (a local midnight), in the same weighted tokens.
+    var spentToday: Int
+    var spentDay: Date?
+    /// The local day this loop has already warned on: one item a day, until a raise lets the new cap warn again.
+    var warnedDay: Date?
+
+    /// The planner's provisional default (#1425 B): 50 ticks, the default tick cap, at about 48k cold tokens each.
+    /// Retuned from #1439's log once a pilot has ticks.
+    static let defaultDailyCap = 2_500_000
 
     init(prompt: String, intervalSeconds: Double, cap: Int, paused: Bool = false, selfPaced: Bool = false, isAlarm: Bool = false,
          unattended: Bool = false) {
@@ -37,6 +50,8 @@ struct ConversationLoop: Codable, Equatable, Sendable {
         self.ticksLeft = cap
         self.cap = cap
         self.paused = paused
+        self.dailyCap = Self.defaultDailyCap
+        self.spentToday = 0
     }
 
     init(from decoder: Decoder) throws {
@@ -50,7 +65,45 @@ struct ConversationLoop: Codable, Equatable, Sendable {
         selfPaced = try c.decodeIfPresent(Bool.self, forKey: .selfPaced) ?? false
         isAlarm = try c.decodeIfPresent(Bool.self, forKey: .isAlarm) ?? false
         unattended = try c.decodeIfPresent(Bool.self, forKey: .unattended) ?? false
+        dailyCap = try c.decodeIfPresent(Int.self, forKey: .dailyCap) ?? Self.defaultDailyCap
+        spentToday = try c.decodeIfPresent(Int.self, forKey: .spentToday) ?? 0
+        spentDay = try c.decodeIfPresent(Date.self, forKey: .spentDay)
+        warnedDay = try c.decodeIfPresent(Date.self, forKey: .warnedDay)
     }
+
+    /// "1.2M of 2.5M today", for the chip and `/loop`'s status.
+    func spendLine(now: Date = Date(), calendar: Calendar = .current) -> String {
+        "\(Self.describe(tokens: spent(on: calendar.startOfDay(for: now)))) of \(Self.describe(tokens: dailyCap)) today"
+    }
+
+    /// Today's spend: nothing yet when the last tick was on an earlier day.
+    func spent(on day: Date) -> Int { spentDay == day ? spentToday : 0 }
+
+    /// `2500000` as "2.5M", for the chip and the Inbox item.
+    static func describe(tokens: Int) -> String {
+        func short(_ value: Double, _ unit: String) -> String {
+            let text = String(format: "%.1f", value)
+            return (text.hasSuffix(".0") ? String(text.dropLast(2)) : text) + unit
+        }
+        if tokens >= 1_000_000 { return short(Double(tokens) / 1_000_000, "M") }
+        if tokens >= 1_000 { return short(Double(tokens) / 1_000, "k") }
+        return String(tokens)
+    }
+
+    /// `2.5M`, `800k` or `1200000` as a token count, or nil. Bounded, so no cap overflows when doubled.
+    static func tokens(_ text: String) -> Int? {
+        let text = text.lowercased().replacingOccurrences(of: ",", with: "").replacingOccurrences(of: "_", with: "")
+        let (digits, scale): (Substring, Double) = text.hasSuffix("m") ? (text.dropLast(), 1_000_000)
+            : text.hasSuffix("k") ? (text.dropLast(), 1_000) : (Substring(text), 1)
+        guard let number = Double(digits), number.isFinite, number > 0 else { return nil }
+        let value = number * scale
+        guard value >= Double(minimumDailyCap), value <= Double(maximumDailyCap) else { return nil }
+        return Int(value.rounded())
+    }
+
+    /// `/loop cap`'s bounds: below 10k a single tick warns, and past 10B nothing would.
+    static let minimumDailyCap = 10_000
+    static let maximumDailyCap = 10_000_000_000
 
     static func alarm(note: String, delaySeconds: Double) -> ConversationLoop {
         ConversationLoop(prompt: note, intervalSeconds: delaySeconds, cap: 1, isAlarm: true)
@@ -92,10 +145,12 @@ struct ConversationLoop: Codable, Equatable, Sendable {
         case startSelfPaced(prompt: String, unattended: Bool = false)
         case stop, pause, resume, status
         case setUnattended(Bool)
+        /// #1425 B: `/loop cap 3M` sets the loop's daily spend cap.
+        case setDailyCap(Int)
         case invalid(String)
     }
 
-    static let usage = "Usage: `/loop <interval> <prompt>`, for example `/loop 10m check my open PRs`, or `/loop <prompt>` to let Iris pick each next tick. Put `--unattended` first to run its ticks without approval dialogs. Also `/loop stop`, `/loop pause`, `/loop resume`, `/loop unattended on|off`, and `/loop` alone for its status."
+    static let usage = "Usage: `/loop <interval> <prompt>`, for example `/loop 10m check my open PRs`, or `/loop <prompt>` to let Iris pick each next tick. Put `--unattended` first to run its ticks without approval dialogs. Also `/loop stop`, `/loop pause`, `/loop resume`, `/loop unattended on|off`, `/loop cap 3M` for the spend a day past which it warns you, and `/loop` alone for its status."
 
     /// #1425: the word that starts a loop unattended (`/loop --unattended 10m check the board`).
     static let unattendedFlag = "--unattended"
@@ -106,6 +161,13 @@ struct ConversationLoop: Codable, Equatable, Sendable {
         case "unattended on": return .setUnattended(true)
         case "unattended off": return .setUnattended(false)
         default: break
+        }
+        let words = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+        if words.first?.lowercased() == "cap" {
+            guard words.count == 2, let tokens = tokens(words[1]) else {
+                return .invalid("The cap is the weighted tokens a day past which the loop warns you, from 10k to 10000M: for example `/loop cap 3M`. " + usage)
+            }
+            return .setDailyCap(tokens)
         }
         var unattended = false
         if trimmed.lowercased() == unattendedFlag || trimmed.lowercased().hasPrefix(unattendedFlag + " ") {
@@ -203,6 +265,21 @@ struct ConversationLoop: Codable, Equatable, Sendable {
         "off", "on", "end", "cancel", "quit", "exit", "halt", "kill", "abort", "start", "restart",
         "help", "list", "show", "info", "enable", "disable", "unpause", "continue", "clear", "reset",
     ]
+}
+
+/// #1425 B: a loop's daily spend cap, warn-only (Brian, 11-27). Its Inbox item's text and options.
+enum LoopSpendCap {
+    static let keepGoingOption = "keep_going"
+    static let raiseOption = "raise_cap"
+
+    /// What "raise" sets: double the cap that warned, within `/loop cap`'s bounds.
+    static func raised(_ cap: Int) -> Int { min(cap.multipliedReportingOverflow(by: 2).partialValue, ConversationLoop.maximumDailyCap) }
+
+    static func situation(loop: String, cadence: String, prompt: String, spent: String, cap: String, raised: String) -> String {
+        "The loop in \"\(loop)\" (\(cadence): \(prompt)) has spent \(spent) weighted tokens today, past its daily cap of \(cap).\n\n"
+            + "It's still running: the cap only warns, and never stops it. Keep it going today with no more warnings, or raise "
+            + "its cap to \(raised) a day (it warns again today if it passes that). `/loop cap` in its conversation sets any cap."
+    }
 }
 
 /// A one-shot wait on `DispatchTime`, which is uptime: time the Mac spends asleep does not count
