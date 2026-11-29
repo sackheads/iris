@@ -82,14 +82,29 @@ enum PerfCLI {
     /// hole instead — an attended `write_file` to it slipped past the protected-write-dir check —
     /// so the fix is here, at the one thing that actually varied). `base` is injectable so a test
     /// exercises this against its own directory instead of the real `$TMPDIR`, where a concurrent
-    /// perf run or another test could collide with it; the app always calls this with the default,
-    /// and `$TMPDIR` is per-user and stable across reboots and rebuilds on macOS.
+    /// perf run or another test could collide with it. A run uses the temporary directory unless
+    /// `IRIS_PERF_SCRATCH_BASE` names another base (#1440); either is stable across rebuilds.
     static func scratchWorkspaceURL(base: URL = FileManager.default.temporaryDirectory) -> URL {
         // `isDirectory: true` explicitly: without it, `appendingPathComponent` stats the path and
         // only appends a trailing slash once the directory actually exists on disk, so the same
         // call made before and after `claimScratchWorkspace` creates it returns two URLs that
         // compare unequal despite naming the same place.
         base.standardizedFileURL.appendingPathComponent("iris-perf", isDirectory: true)
+    }
+
+    /// #1440: moves the scratch workspace and its lock off `$TMPDIR`, so two `iris --perf run`s on two bases run side
+    /// by side. An environment variable, not a flag, because work's bake-off scripts already set it under this name.
+    /// `TMPDIR` can't do it: `FileManager.temporaryDirectory` ignores it.
+    static let scratchBaseKey = "IRIS_PERF_SCRATCH_BASE"
+
+    /// The base the scratch workspace lives under: `IRIS_PERF_SCRATCH_BASE` when set, else the temporary directory.
+    /// Absolute only: a relative base would follow the cwd, which the run moves.
+    static func scratchBase(_ env: [String: String]) throws -> URL {
+        guard let raw = env[scratchBaseKey] else { return FileManager.default.temporaryDirectory }
+        guard raw.hasPrefix("/") else {
+            throw PerfCLIError.usage("perf: \(scratchBaseKey) must be an absolute path, got \"\(raw)\"")
+        }
+        return URL(fileURLWithPath: raw, isDirectory: true)
     }
 
     /// The lock guarding exclusive use of `scratchWorkspaceURL`, beside it rather than inside it:
@@ -163,7 +178,7 @@ enum PerfCLI {
         var defaults: () -> UserDefaults
         var useVolatilePaths: (URL) throws -> Void
         var requestKeychainBypass: () -> Void
-        /// The real lane's scratch workspace: a shared lock and directory under `$TMPDIR`.
+        /// The real lane's scratch workspace: a shared lock and directory under `$TMPDIR`, or `IRIS_PERF_SCRATCH_BASE`.
         var claimScratch: () throws -> URL
         var releaseScratch: () -> Void
         /// Moves the whole process's cwd (invariant 7), so a test passes a no-op.
@@ -172,15 +187,20 @@ enum PerfCLI {
         var realHome: () -> IrisPaths
 
         /// The live process: exactly what `iris --perf run` has always done.
-        static var process: ExecutionEnvironment {
-            ExecutionEnvironment(useVolatileDefaults: { IrisDefaults.useVolatileCopyOfStandard() },
-                                 defaults: { IrisDefaults.store },
-                                 useVolatilePaths: { try IrisPaths.useVolatileCopy(at: $0) },
-                                 requestKeychainBypass: { KeychainManager.requestHeadlessBypass() },
-                                 claimScratch: { try claimScratchWorkspace() },
-                                 releaseScratch: { releaseScratchWorkspace() },
-                                 changeDirectory: { FileManager.default.changeCurrentDirectoryPath($0) },
-                                 realHome: { IrisPaths.default })
+        static var process: ExecutionEnvironment { process(environment: ProcessInfo.processInfo.environment) }
+
+        /// The scratch base is read once, here, so the claim and the release name the same lock, and the path in the
+        /// skills list stays the same for the whole run (#321).
+        static func process(environment env: [String: String]) -> ExecutionEnvironment {
+            let base = Result { try scratchBase(env) }
+            return ExecutionEnvironment(useVolatileDefaults: { IrisDefaults.useVolatileCopyOfStandard() },
+                                        defaults: { IrisDefaults.store },
+                                        useVolatilePaths: { try IrisPaths.useVolatileCopy(at: $0) },
+                                        requestKeychainBypass: { KeychainManager.requestHeadlessBypass() },
+                                        claimScratch: { try claimScratchWorkspace(base: base.get()) },
+                                        releaseScratch: { if let base = try? base.get() { releaseScratchWorkspace(base: base) } },
+                                        changeDirectory: { FileManager.default.changeCurrentDirectoryPath($0) },
+                                        realHome: { IrisPaths.default })
         }
     }
 
