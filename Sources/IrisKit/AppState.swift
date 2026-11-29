@@ -8326,8 +8326,6 @@ class AppState {
     static let yoloRefusedForPeerInput = "Yolo mode stays off here: another session has messaged this conversation, and a session a peer can reach never runs in YOLO."
     static let yoloRefusedForBoundSession = "Yolo mode stays off here: this session is bound to an access profile, and only your own sessions run in YOLO."
 
-    /// #1115: why `/yolo on` would change nothing here, or nil. `isYoloMode` and the ladder's owner
-    /// check enforce it either way; this only keeps the status from claiming a YOLO that never applies.
     /// #931 A2b: the A2A client this conversation's `/a2a` uses. Tests inject a client on a fake gateway.
     @ObservationIgnored var a2aClient: () throws -> A2AClient = { try A2AClient.live() }
 
@@ -8338,8 +8336,14 @@ class AppState {
     /// (`sendMessage`; a loop tick or job runs its prompt through the engine, never this dispatcher), and is refused
     /// where the conversation, or its delegation root, isn't the owner's alone.
     func a2aRefusal(for convId: UUID) -> String? {
-        let chain = [convId, delegationRoot(of: convId)].map { id in conversations.first { $0.id == id } }
-        if chain.contains(where: { $0?.hasGuestInput == true || $0?.hasPeerInput == true }) { return Self.a2aRefusedForOutsideInput }
+        // The whole delegation chain, as `outsideInputAsks` reads it (dev-2); a conversation the app doesn't know counts.
+        var current: UUID? = convId
+        for _ in 0..<16 {
+            guard let id = current else { break }
+            guard let c = conversations.first(where: { $0.id == id }) else { return Self.a2aRefusedForOutsideInput }
+            if c.hasGuestInput || c.hasPeerInput { return Self.a2aRefusedForOutsideInput }
+            current = delegationParent[id]
+        }
         if persistedAccessProfileId(for: convId) != nil { return Self.a2aRefusedForBoundSession }
         return nil
     }
@@ -8367,8 +8371,15 @@ class AppState {
                 do {
                     let client = try makeClient()
                     show(A2ARender.header(peer: peer, ["asking, signed"]))
+                    // At most this many blocks; the end is always shown, so a chatty peer can't flood the transcript (dev-2).
+                    var shown = 0
                     for try await envelope in client.stream(to: peer, .init(parts: [.text(text)])) {
-                        show(A2ARender.event(envelope, peer: peer))
+                        shown += 1
+                        if shown <= A2ARender.eventLimit || A2AClient.isTerminal(envelope) {
+                            show(A2ARender.event(envelope, peer: peer))
+                        } else if shown == A2ARender.eventLimit + 1 {
+                            show(A2ARender.header(peer: peer, ["more events not shown, until its end"]))
+                        }
                     }
                 } catch is CancellationError {
                     show(A2ARender.header(peer: peer, ["stopped by you"]))
@@ -8380,6 +8391,8 @@ class AppState {
         }
     }
 
+    /// #1115: why `/yolo on` would change nothing here, or nil. `isYoloMode` and the ladder's owner
+    /// check enforce it either way; this only keeps the status from claiming a YOLO that never applies.
     func yoloRefusal(for convId: UUID) -> String? {
         let ids = [convId, delegationRoot(of: convId)]
         if ids.contains(where: { id in conversations.first { $0.id == id }?.hasPeerInput == true }) {

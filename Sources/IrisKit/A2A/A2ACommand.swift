@@ -39,6 +39,8 @@ enum A2ARender {
     static let quoteMark = "  │ "
     /// What a peer's text shows at most, per event.
     static let shownLimit = 32 * 1024
+    /// How many of an answer's events are shown before the rest are summarized; its end always is.
+    static let eventLimit = 100
 
     static func header(peer: String, _ parts: [String]) -> String {
         (["A2A", peer] + parts).joined(separator: " · ")
