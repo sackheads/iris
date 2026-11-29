@@ -66,6 +66,29 @@ final class PendingNotes: @unchecked Sendable {
         lock.withLock { Self.decode(FileManager.default.contents(atPath: url.path) ?? Data()) }
     }
 
+    /// Takes every tainted note and at most `cleanLimit` clean ones (oldest first) out of the file, in one step under the
+    /// lock, so two reflections at once never both take the same note (dev-2's #1494 review). A reflection that
+    /// doesn't finish puts its clean ones back (`append`).
+    func take(cleanLimit: Int) -> (clean: [PendingNote], tainted: [PendingNote]) {
+        let (clean, tainted): ([PendingNote], [PendingNote]) = lock.withLock {
+            let all = Self.decode(FileManager.default.contents(atPath: url.path) ?? Data())
+            let clean = Array(all.filter { !$0.tainted }.prefix(cleanLimit)), tainted = all.filter(\.tainted)
+            let taken = Set((clean + tainted).map(\.id))
+            let kept = all.filter { !taken.contains($0.id) }
+            if kept.isEmpty {
+                try? FileManager.default.removeItem(at: url)
+            } else {
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .iso8601
+                var data = Data()
+                for note in kept { if let line = try? encoder.encode(note) { data.append(line); data.append(0x0A) } }
+                try? data.write(to: url, options: .atomic)
+            }
+            return (clean, tainted)
+        }
+        return (clean, tainted)
+    }
+
     /// Removes the notes with these ids, keeping any staged since they were read.
     func remove(_ ids: Set<UUID>) {
         guard !ids.isEmpty else { return }

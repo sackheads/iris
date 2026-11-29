@@ -649,7 +649,7 @@ struct HistoryCompactionEngineTests {
         // One unexplained failure here in 28 local runs (dev-1, #1482): if it recurs, the message shows every request.
         let prompts = client.summaryRequests.map { $0.contents.first?.parts.first?.text ?? "" }
         #expect(!prompts.contains { $0.contains(HistoryCompaction.notesMarker) },
-                "requests: \(client.requests.map { $0.tools == nil ? "no tools" : "\($0.tools?.count ?? 0) tools" }), prompt heads: \(prompts.map { String($0.prefix(80)) })")
+                "guest flag after the turn: \(state.conversations.first { $0.id == id }?.hasGuestInput ?? false); requests: \(client.requests.map { $0.tools == nil ? "no tools" : "\($0.tools?.count ?? 0) tools" }), prompt heads: \(prompts.map { String($0.prefix(80)) })")
         #expect(PendingNotes.owner(paths).load().isEmpty)
     }
 
@@ -675,9 +675,12 @@ struct HistoryCompactionEngineTests {
         #expect(content.split(separator: "\n").count == HistoryCompaction.maxNotesPerCompaction)
         #expect(content.hasPrefix("[planner] from a PR body 1 [link](http://x)"), "each line exactly as it would be saved")
         #expect(held.first?.firstLine.contains("5 more over the 20-line cap dropped") == true)
-        #expect(store.load().map(\.text) == ["Brian prefers rebase merges"], "the held ones leave the file; the clean one waits")
-        await engine.clearCompactionNotes(route: .owner, ids: taken.consumed)
-        #expect(store.load().isEmpty, "cleared once the reflection is through")
+        #expect(store.load().isEmpty, "every note is taken out of the file at once")
+        let again = await engine.takeCompactionNotes(route: .owner, conversationId: id)
+        #expect(again.section.isEmpty, "a second reflection at the same time gets none of them (dev-2's #1494 review)")
+        #expect(state.pendingContextWrites.filter { $0.toolName == "save_fact" }.count == 1, "nor holds them again")
+        await engine.returnCompactionNotes(route: .owner, notes: taken.taken)
+        #expect(store.load().map(\.text) == ["Brian prefers rebase merges"], "a cancelled reflection puts its clean ones back")
     }
 
     @Test("a forged note can't be planted: both staging files are protected writes (#1482)")
@@ -735,5 +738,25 @@ struct HistoryCompactionEngineTests {
         #expect(!notes.sheet.hasPrefix("This conversation read"))
         let mixed = ContextHolds.panelReason([item(nil), item(IrisEngine.compactionNotesCategory)])
         #expect(mixed.sheet.contains("The other changes here were made by this conversation"))
+    }
+
+    @Test("a line that fails doesn't stop the rest: every other approved line is saved, and the result names the one (planner, #1482)")
+    func bundleFailureInTheMiddle() async throws {
+        let (paths, dir) = try home(); defer { try? FileManager.default.removeItem(at: dir) }
+        let (state, _, _) = try app(loop: false)
+        let facts = try FactStoreManager(inMemory: true)
+        let engine = IrisEngine(state: state, client: Client(summary: "s"), retryDelays: [], protectionEnabled: true,
+                                sessionPeerCount: 0, factStore: facts, memory: MemoryManager(paths: paths))
+        let id = try #require(state.conversations.first?.id)
+        // The middle line is blank once trimmed, which the fact store refuses (`emptyContent`).
+        let item = PendingContextWrite(id: UUID(), conversationId: id, toolName: "save_fact",
+                                       args: ["content": .string("[a] first note\n   \n[c] third note"),
+                                              "category": .string(IrisEngine.compactionNotesCategory)],
+                                       workspacePath: nil, targetPath: nil, targetSha256: nil, firstLine: "x",
+                                       createdAt: Date(), state: .pending)
+        let result = await engine.applyHeldWrite(item)
+        #expect(result.hasPrefix("Saved 2 of 3 notes; failed: : Fact not saved:"), "\(result)")
+        #expect(!ContextHolds.reportsApplied("save_fact", result: result), "a partial save reads as failed")
+        #expect(try facts.listFacts().map(\.content).sorted() == ["[a] first note", "[c] third note"])
     }
 }

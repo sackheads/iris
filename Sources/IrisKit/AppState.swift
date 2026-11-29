@@ -2621,13 +2621,13 @@ class AppState {
         guard await reflectionMayRun(in: convId) else { return }
         let before = conversations.first { $0.id == convId }?.messages.count ?? 0
         reflectionSteerPoints[convId] = .some(nil)
-        // #1482: what compactions saved since the last reflection; cleared only once this turn is through.
+        // #1482: what compactions saved since the last reflection, taken now and put back if this turn is cancelled.
         let notes = await engine.takeCompactionNotes(route: .owner, conversationId: convId)
         // #465 part 2: marks this turn alone as a reflection, for a profile's tool narrowing.
         await IrisEngine.$isReflectionTurn.withValue(true) {
             await engine.processInput(prompt + notes.section, source: "System", conversationId: convId)
         }
-        if !Task.isCancelled { await engine.clearCompactionNotes(route: .owner, ids: notes.consumed) }
+        if Task.isCancelled { await engine.returnCompactionNotes(route: .owner, notes: notes.taken) }
         let steerPoint = reflectionSteerPoints.removeValue(forKey: convId) ?? nil
         // Stopped mid-turn: whatever it said so far is not a report of what it changed.
         guard !Task.isCancelled,
@@ -2702,7 +2702,7 @@ class AppState {
         await IrisEngine.$profileReflectionId.withValue(profileId) {
             await engine.processInput(Self.profileReflectionPrompt + notes.section, source: "System", conversationId: convId)
         }
-        if !Task.isCancelled { await engine.clearCompactionNotes(route: .profile(profileId), ids: notes.consumed) }
+        if Task.isCancelled { await engine.returnCompactionNotes(route: .profile(profileId), notes: notes.taken) }
     }
 
     static let reflectionNotRunForGuestInput = "Memory reflection was not run: a guest's message is in this conversation's history, and a conversation a guest has written into is not reflected into this profile's memory."
