@@ -159,6 +159,12 @@ struct ConversationLoop: Codable, Equatable, Sendable {
     static let unattendedFlag = "--unattended"
     /// #1422: `/loop --ticks 2000 10m …` sets this loop's tick limit, instead of the setting's (planner: no unlimited).
     static let ticksFlag = "--ticks"
+
+    /// A word meant as a number, right or wrong (`3M`, `-5`, `.5`), so `cap`/`ticks` before it is the command, not a prompt.
+    static func looksLikeAmount(_ word: String) -> Bool {
+        guard let first = word.first else { return false }
+        return first.isNumber || ((first == "-" || first == "+" || first == ".") && word.dropFirst().first?.isNumber == true)
+    }
     static let ticksUsage = "The tick limit is a whole number from 1 to 10000: `/loop --ticks 2000 10m check the board`, or `/loop ticks 500` for a running loop."
     static let maximumTicks = 10_000
 
@@ -170,16 +176,17 @@ struct ConversationLoop: Codable, Equatable, Sendable {
         default: break
         }
         let words = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
-        // `cap` alone or `cap <amount>` is the command; `cap` then a word is a prompt (`/loop cap the bottles first`).
-        if words.first?.lowercased() == "cap", words.count == 1 || (words.count == 2 && words[1].first?.isNumber == true) {
+        // `cap` alone, or `cap` then something that starts with a digit, is the command (an extra word after the amount is
+        // refused); `cap` then a word is a prompt (`/loop cap the bottles first`).
+        if words.first?.lowercased() == "cap", words.count == 1 || Self.looksLikeAmount(words[1]) {
             guard words.count == 2, let tokens = tokens(words[1]) else {
                 return .invalid("The cap is the weighted tokens a day past which the loop warns you, from 10k to 10000M: for example `/loop cap 3M`. " + usage)
             }
             return .setDailyCap(tokens)
         }
-        // `ticks N` is the command; `ticks` then anything but a number is a prompt that starts with the word (dev-3's
-        // #1474 review): `/loop ticks and fleas: check the traps`.
-        if words.first?.lowercased() == "ticks", words.count == 1 || (words.count == 2 && Int(words[1]) != nil) {
+        // `ticks N` is the command (alone, or `ticks` then something that starts with a digit; more words are refused);
+        // `ticks` then a word is a prompt that starts with it (dev-3's #1474 review): `/loop ticks and fleas: check the traps`.
+        if words.first?.lowercased() == "ticks", words.count == 1 || Self.looksLikeAmount(words[1]) {
             guard words.count == 2, let n = Int(words[1]), (1...maximumTicks).contains(n) else { return .invalid(ticksUsage) }
             return .setTicks(n)
         }
