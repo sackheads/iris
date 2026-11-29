@@ -82,7 +82,7 @@ unsigned status frames are kept only as its unverified claim, never as the answe
   (JSON-RPC over HTTPS with the bearer token, and the gateway's SSE streams) and `A2AConfig.swift` (the gateway URL
   and token). `A2AClient.swift` is the outbound client: it signs every message it sends, and verifies every frame it
   streams back against the call it belongs to. A frame it can't verify (the gateway's own status) is never shown as
-  the answer. Nothing calls it yet; the typed `/a2a` commands arrive next (#931).
+  the answer. Its only caller is the typed `/a2a` command (`A2ACommand.swift`, [slash commands](slash_commands.md)).
 
 ## The exact wire contract lives elsewhere
 
