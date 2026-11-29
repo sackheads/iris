@@ -44,7 +44,8 @@ prompt about its options. It never runs a hook or a transport, and it has no cre
 
 Iris builds the image on this Mac with `container build` the first time it's needed, and in the background at launch
 when a container runtime is installed, so the first sandboxed command doesn't wait for it. That takes a minute or so
-and your Mac's network. If it can't be built (no network, a failed apt, a runtime too old for `container build`), the
+and your Mac's network; a command, hook or job that needs the image before then waits for the build (Stop ends the
+wait), and its own timeout starts after it. If it can't be built (no network, a failed apt, a runtime too old for `container build`), the
 command, hook, gate or job that needed it fails with "sandbox image build failed: …" and its reason; nothing falls
 back to an image without the wrapper. The image's tag is a hash of its Containerfile and wrapper, so a new Iris that
 changes either builds a new one. apt's git package isn't pinned, though: the version a build got is in Iris's log
