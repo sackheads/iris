@@ -57,6 +57,9 @@ public struct IrisSigningKey: Sendable {
 /// (`IrisPaths.a2aIdentityMarker`). Present with no seed in the Keychain means the key was lost, and a new one is made
 /// only when the person asks, since every peer pinned the old one. `DevHomeSeeder` never copies it.
 struct A2AIdentityMarker: Codable, Equatable {
+    /// The fingerprint a record that doesn't decode reads as.
+    static let damaged = "unknown"
+
     var principal: String
     var keyId: String
     var publicKeyFingerprint: String
@@ -161,8 +164,9 @@ public struct IrisSigningKeyStore: Sendable {
         if let recorded, missing { throw StoreError.keyMissing(fingerprint: recorded.publicKeyFingerprint) }
         if corrupt { throw StoreError.corruptSeed }
         guard let key = minted else { throw StoreError.corruptSeed }
-        // A key minted now, or one that predates the marker, is recorded, so a later loss is told apart from a first run.
-        if recorded == nil { try writeMarker(for: key) }
+        // A key minted now, one that predates the marker, or one beside a damaged record is recorded, so a later loss is
+        // told apart from a first run (dev-1's #1491 review: a damaged record was never rewritten).
+        if recorded == nil || recorded?.publicKeyFingerprint == A2AIdentityMarker.damaged { try writeMarker(for: key) }
         return key
     }
 
@@ -170,6 +174,10 @@ public struct IrisSigningKeyStore: Sendable {
     /// key is still there, since rotating a working key is out of scope.
     func makeNewKey() throws -> IrisSigningKey {
         guard try current() == nil else { throw StoreError.keyPresent }
+        // The checks `loadOrCreate` would fail on, before the marker goes: a refused mint after it had gone would leave
+        // the next Show free to mint silently (dev-1's #1491 review).
+        if keychain.areWritesBlocked { throw StoreError.writesBlocked }
+        if keychain.usesInMemoryStore && !allowEphemeral { throw StoreError.notPersistent }
         if let marker { try? FileManager.default.removeItem(at: marker) }
         return try loadOrCreate()
     }
@@ -179,7 +187,7 @@ public struct IrisSigningKeyStore: Sendable {
     func readMarker() -> A2AIdentityMarker? {
         guard let marker, let data = FileManager.default.contents(atPath: marker.path) else { return nil }
         return (try? JSONDecoder().decode(A2AIdentityMarker.self, from: data))
-            ?? A2AIdentityMarker(principal: "", keyId: "", publicKeyFingerprint: "unknown")
+            ?? A2AIdentityMarker(principal: "", keyId: "", publicKeyFingerprint: A2AIdentityMarker.damaged)
     }
 
     private func writeMarker(for key: IrisSigningKey) throws {
