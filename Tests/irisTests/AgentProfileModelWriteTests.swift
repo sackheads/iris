@@ -92,7 +92,8 @@ struct AgentProfileModelWriteTests {
     }
 
     /// No tool or agent path reaches the write: its only caller in the sources is the Settings section, which no tool
-    /// declaration names. Read from the sources, as `InboxRoutingTests` pins its sites.
+    /// declaration names. A tripwire, not a proof (dev-1's #1486 review): it reads the call's spelling from the sources,
+    /// as `InboxRoutingTests` pins its sites, so a new caller fails here and has to be looked at.
     @Test("only AgentProfileModelsSection calls the write")
     func onlySettingsCallsTheWrite() async throws {
         let dir = PerfPaths.repoRoot().appendingPathComponent("Sources/IrisKit")
