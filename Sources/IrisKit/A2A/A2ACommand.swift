@@ -56,7 +56,8 @@ enum A2ARender {
             cleaned = String(decoding: Data(cleaned.utf8).prefix(shownLimit), as: UTF8.self)
             cut = true
         }
-        let lines = cleaned.components(separatedBy: "\n").map { quoteMark + $0 }
+        // Every line break counts, U+2028 and U+2029 included, or a peer line could start at the margin (dev-1).
+        let lines = cleaned.components(separatedBy: .newlines).map { quoteMark + $0 }
         return lines.joined(separator: "\n") + (cut ? "\n" + quoteMark + "… (cut at \(shownLimit / 1024) KiB)" : "")
     }
 
@@ -88,9 +89,10 @@ enum A2ARender {
         return header(peer: peer, ["card", "as the gateway serves it, unsigned"]) + "\n" + quoted(lines.joined(separator: "\n"))
     }
 
+    /// Quoted too: the reason can carry the gateway's unverified claim, which whoever relays frames can write (dev-1).
     static func failure(_ error: Error, peer: String) -> String {
         let why = (error as? LocalizedError)?.errorDescription ?? A2AError.shown("\(error)")
-        return header(peer: peer, ["stopped"]) + "\n" + why
+        return header(peer: peer, ["stopped"]) + "\n" + quoted(why)
     }
 
     private static func text(of parts: [A2APart]) -> String {
