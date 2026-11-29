@@ -29,7 +29,10 @@ struct ProfileTurnRouteTests {
         let producerId: String?
         init(_ route: ProviderRoute) { producerId = route.providerId }
         func generateContent(request: GeminiRequest, tier: ModelTier) async throws -> GeminiResponse {
-            try await inner.generateContent(request: request, tier: tier)
+            var response = try await inner.generateContent(request: request, tier: tier)
+            // Some usage, so a routed round's cost is recorded (#1429 slice 3).
+            response.usageMetadata = UsageMetadata(promptTokenCount: 1_000, candidatesTokenCount: 100, totalTokenCount: 1_100)
+            return response
         }
     }
 
@@ -100,6 +103,20 @@ struct ProfileTurnRouteTests {
         let idx = try #require(r.app.conversations.firstIndex { $0.id == r.id })
         r.app.conversations[idx].modelTier = .hard
         #expect(r.app.profileModel(for: r.id) == nil, "Fork A: /model decides")
+    }
+
+    /// #1429 slice 3: the routed turn's usage is recorded under the route, at its rate; this rig's route is a local
+    /// server with no price family, so free, and the toolbar names the profile's model.
+    @Test("a routed turn's cost is the route's: its bucket, its rate, and the toolbar's model")
+    func routedCost() async throws {
+        let r = try rig(); defer { r.tearDown() }
+        r.app.priceBook = .snapshotOnly
+        await r.app.engine!.processInput("hi", source: "UI", conversationId: r.id)
+        let bucket = try #require(r.app.conversations.first { $0.id == r.id }?.tokenUsage.byModel.first)
+        #expect(bucket.provider == "local-ollama" && bucket.model == "gemma4:12b")
+        #expect(bucket.rateSource == .loopback)
+        let cost = try #require(r.app.conversationCost(for: r.id, config: r.config))
+        #expect(cost.model == "local-ollama/gemma4:12b" && cost.rate.source == .loopback)
     }
 
     @Test("the conversation's own /model beats the profile's model: (Fork A)")

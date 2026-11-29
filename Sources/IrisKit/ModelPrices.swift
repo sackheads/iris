@@ -345,10 +345,16 @@ final class PriceBook: Sendable {
 
     /// `usage` on `pricing`'s model, as primary-equivalent weighted tokens for a run whose primary
     /// is `primaryProvider`/`primaryModel` (an `LLMProvider` raw value and a model id).
+    /// A route's own rate, whoever uses it, a routed subagent or a profile's routed turn (#1429 slice 3): the rate typed
+    /// for it in Settings, else its family's, else the overcharging estimate with "set a rate" (#239 3b). Never the tier's.
+    func routedRate(_ pricing: DelegatedPricing) -> ResolvedRate {
+        resolve(family: pricing.family, model: pricing.model, side: .delegated, loopback: pricing.loopback,
+                endpointName: pricing.family == nil ? pricing.endpointName : nil,
+                typedKey: TypedRates.key(providerId: pricing.providerId, model: pricing.model))
+    }
+
     func charge(_ usage: UsageComponents, pricing: DelegatedPricing, primaryProvider: String?, primaryModel: String?) -> DelegatedCharge {
-        let delegated = resolve(family: pricing.family, model: pricing.model, side: .delegated, loopback: pricing.loopback,
-                                endpointName: pricing.family == nil ? pricing.endpointName : nil,
-                                typedKey: TypedRates.key(providerId: pricing.providerId, model: pricing.model))
+        let delegated = routedRate(pricing)
         let primaryFamily = primaryProvider.flatMap(LLMProvider.init(rawValue:)).map(PriceFamily.of)
         let primary = resolve(family: primaryFamily, model: primaryModel ?? "", side: .primary,
                               typedKey: TypedRates.primaryKey(model: primaryModel ?? ""))
