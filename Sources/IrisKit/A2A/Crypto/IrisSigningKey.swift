@@ -88,8 +88,11 @@ public struct IrisSigningKeyStore: Sendable {
     /// since that key would be gone at exit.
     private let allowEphemeral: Bool
 
+    /// The home's marker and the principal from Settings, as `app()` uses: no public way to build a store that would
+    /// re-mint a lost key silently (dev-2's #1491 review). A test's own store uses the internal initializer.
     public init(keychain: KeychainManager = .shared, service: String = KeychainManager.a2aSigningKeyService) {
-        self.init(keychain: keychain, service: service, marker: nil, principal: A2AIdentity.defaultPrincipal(), allowEphemeral: false)
+        self.init(keychain: keychain, service: service, marker: IrisPaths.default.a2aIdentityMarker,
+                  principal: ConfigManager.shared.a2aPrincipal, allowEphemeral: false)
     }
 
     init(keychain: KeychainManager, service: String = KeychainManager.a2aSigningKeyService, marker: URL?,
@@ -103,6 +106,8 @@ public struct IrisSigningKeyStore: Sendable {
 
     /// The app's own store: the build's Keychain, its home's marker, and the principal from Settings.
     static func app(config: ConfigManager = .shared, paths: IrisPaths = .default) -> IrisSigningKeyStore {
+        // `IrisPaths.default` is the test home under test, and `.shared`'s Keychain is in memory there, so a test
+        // reaching this can't mint (`notPersistent`) or write that home's marker.
         IrisSigningKeyStore(keychain: .shared, marker: paths.a2aIdentityMarker, principal: config.a2aPrincipal, allowEphemeral: false)
     }
 
