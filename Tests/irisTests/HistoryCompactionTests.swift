@@ -507,13 +507,50 @@ struct HistoryCompactionEngineTests {
         #expect(try #require(state.conversations.first { $0.id == id }).tokenUsage.promptTokenCount == 0)
     }
 
-    @Test("a conversation with no loop or goal is never compacted")
+    @Test("a plain typed chat over budget is never summarised, below the hard limit untouched (#1421)")
     func plainConversationUntouched() async throws {
         let (state, id, before) = try app(loop: false)
         let client = Client(summary: "s")
         await turn(state, id, client: client, settings: settings)
         #expect(client.summaryRequests.isEmpty)
         #expect(history(state, id).count == before.count + 2)
+    }
+
+    @Test("a plain typed chat past the hard limit drops its oldest turns without a summary call, keeping the owner's words (#1421)")
+    func plainConversationHardDrop() async throws {
+        let (state, id, _) = try app(loop: false, card: true)
+        var hard = settings
+        hard.hardLimitFraction = 0.0001
+        let client = Client(summary: "s")
+        await turn(state, id, client: client, settings: hard)
+        #expect(client.summaryRequests.isEmpty, "a plain chat is never summarised, even at the hard limit")
+        let head = headText(state, id)
+        #expect(head.hasPrefix(HistoryCompaction.omittedLabel), "\(head.prefix(200))")
+        for words in Self.ownerWords { #expect(head.contains(words)) }
+        let conv = try #require(state.conversations.first { $0.id == id })
+        #expect(conv.messages.contains { $0.content.hasPrefix("Dropped ") && $0.content.contains("/new") })
+    }
+
+    @Test("a conversation that has taken unattended input is summarised at the budget, with no loop or goal (#1421)")
+    func unattendedInputSummarises() async throws {
+        let (state, id, _) = try app(loop: false)
+        state.markConversationTouchedByUnattendedInput(id)
+        let client = Client(summary: "S")
+        await turn(state, id, client: client, settings: settings)
+        #expect(client.summaryRequests.count == 1)
+        #expect(headText(state, id).hasPrefix(HistoryCompaction.summaryLabel))
+    }
+
+    @Test("the scope: a loop, a goal or unattended input summarises; anything else only hard-drops (#1421)")
+    func scopeOfConversation() throws {
+        let (state, id, _) = try app(loop: false)
+        var c = try #require(state.conversations.first { $0.id == id })
+        #expect(HistoryCompaction.scope(of: c) == .hardDropOnly)
+        c.hasUnattendedInput = true
+        #expect(HistoryCompaction.scope(of: c) == .summarize)
+        c.hasUnattendedInput = false
+        c.loop = ConversationLoop(prompt: "p", intervalSeconds: 60, cap: 5, paused: true)
+        #expect(HistoryCompaction.scope(of: c) == .summarize)
     }
 
     @Test("compaction runs before PreCompress, whose hook sees the compacted history; HistoryCompacted gets metadata only")
