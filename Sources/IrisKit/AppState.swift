@@ -7763,11 +7763,10 @@ class AppState {
         return "↻ \(loop.cadence.prefix(1).uppercased() + loop.cadence.dropFirst()), \(loop.ticksLeft) of \(loop.cap) ticks left\(loop.paused ? ", paused" : "")\(loop.unattended ? ", unattended" : ""), \(loop.spendLine()): \(loop.prompt)"
     }
 
-    /// The tier `id` runs on, and why (#667): its own (`/model`), else its agent profile's, else
-    /// the engine's default. What the engine resolves each turn; read here for display.
     /// #1429 slice 4 (d): whether the model a turn of `id` runs on can read images. A profile's model is judged by its
     /// own id, and an id `VisionRouter` doesn't recognise (an endpoint's) counts as text-only, the safe side: its images
-    /// go through `VisionRouter`'s description. Without a profile model, the conversation's tier's model, as before.
+    /// go through `VisionRouter`'s description. Without a profile model, the conversation's own tier's model, where it
+    /// used to be the medium tier's for every conversation (a `/model easy` chat is now judged by its easy model).
     func runModelSupportsVision(for id: UUID, config: ConfigManager = .shared) -> Bool {
         let model = profileModel(for: id)?.model.model ?? config.getModel(for: effectiveTier(for: id).tier)
         return VisionRouter.isVisionCapable(modelName: model)
@@ -7781,6 +7780,8 @@ class AppState {
         return (model, "from agent profile `\(name)`")
     }
 
+    /// The tier `id` runs on, and why (#667): its own (`/model`), else its agent profile's, else
+    /// the engine's default. What the engine resolves each turn; read here for display.
     func effectiveTier(for id: UUID) -> (tier: ModelTier, source: String) {
         let conv = conversations.first { $0.id == id }
         if let tier = conv?.modelTier { return (tier, "set by /model") }
