@@ -136,8 +136,9 @@ struct AgentProfileEditorSheet: View {
             onChange()
             dismiss()
         case .failure(let why):
+            // The sheet stays open on every refusal, so the message is read and the typed edit isn't lost (dev-3).
             error = why.message
-            if why == .changedOnDisk { onChange(); dismiss() }
+            if why == .changedOnDisk { onChange() }
         }
     }
 }
