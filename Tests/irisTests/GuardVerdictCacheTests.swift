@@ -126,6 +126,36 @@ struct GuardVerdictCacheTests {
         #expect(other.safeVerdict("k") == nil, "another process confirmed the first SAFE the block dropped")
     }
 
+    @Test("a flush re-reads the file first, so another process's forget since the last call isn't written back (dev-3)")
+    func flushReloadsFirst() {
+        let file = temp(); defer { try? FileManager.default.removeItem(at: file) }
+        let kept = store(file)
+        kept.recordSafe("k", tier2Skipped: false)
+        kept.flush()
+        kept.recordSafe("x", tier2Skipped: false)   // pending
+        store(file, debounce: nil).forget("k")   // another process's block
+        kept.flush()
+        #expect(entries(file)["k"] == nil, "the flush wrote back a verdict another process forgot")
+        #expect(entries(file)["x"] != nil)
+    }
+
+    @Test("another process's forget landing just after this one's save is seen, not taken for this save (dev-3)")
+    func forgetRightAfterSaveIsSeen() {
+        let file = temp(); defer { try? FileManager.default.removeItem(at: file) }
+        let kept = store(file)
+        kept.recordSafe("k", tier2Skipped: false)
+        let other = store(file, debounce: nil)
+        var fired = false
+        kept.afterSaveForTesting = {
+            guard !fired else { return }
+            fired = true
+            other.forget("k")   // between this save's rename and its stamp
+        }
+        kept.flush()
+        #expect(fired && entries(file)["k"] == nil)
+        #expect(kept.safeVerdict("k") == nil, "served a verdict another process forgot just after this save")
+    }
+
     @Test("a forget whose save failed stays forgotten across a reload, and is saved by the next save")
     func failedForgetIsReapplied() throws {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("iris-1412-\(UUID().uuidString)")
