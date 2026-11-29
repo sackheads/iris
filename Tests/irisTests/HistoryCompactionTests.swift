@@ -642,12 +642,14 @@ struct HistoryCompactionEngineTests {
     func noNotesAfterGuestInput() async throws {
         let (paths, dir) = try home(); defer { try? FileManager.default.removeItem(at: dir) }
         let (state, id, _) = try app()
-        let idx = try #require(state.conversations.firstIndex { $0.id == id })
-        state.conversations[idx].hasGuestInput = true
+        state.noteGuestInput(id)
         let client = Client(summary: reply)
         await turn(state, id, client: client, settings: settings, memory: MemoryManager(paths: paths))
         #expect(client.summaryRequests.count == 1)
-        #expect(!(client.summaryRequests.first?.contents.first?.parts.first?.text ?? "").contains(HistoryCompaction.notesMarker))
+        // One unexplained failure here in 28 local runs (dev-1, #1482): if it recurs, the message shows every request.
+        let prompts = client.summaryRequests.map { $0.contents.first?.parts.first?.text ?? "" }
+        #expect(!prompts.contains { $0.contains(HistoryCompaction.notesMarker) },
+                "requests: \(client.requests.map { $0.tools == nil ? "no tools" : "\($0.tools?.count ?? 0) tools" }), prompt heads: \(prompts.map { String($0.prefix(80)) })")
         #expect(PendingNotes.owner(paths).load().isEmpty)
     }
 
