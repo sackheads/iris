@@ -103,8 +103,8 @@ struct A2ATransport: Sendable {
     }
 
     /// Every redirect is refused, so the 3xx itself is the answer. A gateway call has no reason to
-    /// be redirected, and CFNetwork strips `Authorization` only when the host changes: a same-host
-    /// https-to-http hop would send the token in clear.
+    /// be redirected, CFNetwork strips `Authorization` only when the origin changes (a same-origin
+    /// scheme downgrade isn't covered), and a followed POST re-sends its body to the new location.
     final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
         static let shared = NoRedirects()
 
