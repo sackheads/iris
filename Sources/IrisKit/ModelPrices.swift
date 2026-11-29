@@ -347,6 +347,8 @@ final class PriceBook: Sendable {
     /// is `primaryProvider`/`primaryModel` (an `LLMProvider` raw value and a model id).
     /// A route's own rate, whoever uses it, a routed subagent or a profile's routed turn (#1429 slice 3): the rate typed
     /// for it in Settings, else its family's, else the overcharging estimate with "set a rate" (#239 3b). Never the tier's.
+    /// Always the route's side and key (`TypedRates.key`), never the primary's (`primaryKey`), even for a main turn: one
+    /// route, one price, whichever conversation or subagent uses it (dev-1's #1477 question).
     func routedRate(_ pricing: DelegatedPricing) -> ResolvedRate {
         resolve(family: pricing.family, model: pricing.model, side: .delegated, loopback: pricing.loopback,
                 endpointName: pricing.family == nil ? pricing.endpointName : nil,
