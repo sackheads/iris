@@ -106,9 +106,10 @@ struct A2ATransport: Sendable {
     /// sequence; nil replays from the task's first event. Every stream ends: at the server's close, at `idleSeconds`
     /// with no byte, or at `boundUptime` (`UptimeClock.live`), whichever is first, timed on dispatch, never the pool.
     func events<Params: Encodable & Sendable>(addressee: String, method: String, params: Params, lastEventId: UInt64?,
-                                              idleSeconds: Double, boundUptime: Double) -> AsyncThrowingStream<StreamEvent, Error> {
+                                              idleSeconds: Double, boundUptime: Double,
+                                              clock: UptimeClock = .live) -> AsyncThrowingStream<StreamEvent, Error> {
         AsyncThrowingStream { continuation in
-            let watchdog = StreamWatchdog(idleSeconds: idleSeconds, boundUptime: boundUptime)
+            let watchdog = StreamWatchdog(idleSeconds: idleSeconds, boundUptime: boundUptime, clock: clock)
             let task = Task {
                 do {
                     var (request, id) = try rpcRequest(addressee: addressee, method: method, params: params,
