@@ -79,7 +79,7 @@ struct LoopTests {
         #expect(ConversationLoop.parse("ticks 500") == .setTicks(500))
         #expect(ConversationLoop.parse("10m check") == .start(intervalSeconds: 600, prompt: "check"), "no flag: the setting's")
         for bad in ["--ticks 10m x", "--ticks 0 10m x", "--ticks 10001 10m x", "--ticks none 10m x", "--ticks 50", "ticks", "ticks lots",
-                    "ticks 0", "ticks 10001", "--ticks 5 --ticks 6 10m x"] {
+                    "ticks 0", "ticks 10001", "--ticks 5 --ticks 6 10m x", "--unattended --unattended x", "--forever 10m x"] {
             guard case .invalid = ConversationLoop.parse(bad) else { Issue.record("\(bad) should be refused"); continue }
         }
         #expect(ConversationLoop.parse("tickets to buy") == .startSelfPaced(prompt: "tickets to buy"), "a prompt, not the command")
