@@ -709,8 +709,8 @@ struct HistoryCompactionEngineTests {
         let (paths, dir) = try home(); defer { try? FileManager.default.removeItem(at: dir) }
         let (state, id, _) = try app(loop: false)
         let facts = try FactStoreManager(inMemory: true)
-        let engine = IrisEngine(state: state, client: Client(summary: "s"), retryDelays: [], protectionEnabled: true,
-                                sessionPeerCount: 0, factStore: facts, memory: MemoryManager(paths: paths))
+        let engine = IrisEngine(state: state, client: Client(summary: "s"), retryDelays: [], factStore: facts,
+                                protectionEnabled: true, sessionPeerCount: 0, memory: MemoryManager(paths: paths))
         let store = PendingNotes.owner(paths)
         let notes = ["Brian runs the pilot on the home Mac", "the fleet's planner reviews ordering"].map {
             PendingNote(id: UUID(), at: Date(), conversationId: UUID(), conversationTitle: "planner", tainted: true, text: $0)
@@ -745,8 +745,8 @@ struct HistoryCompactionEngineTests {
         let (paths, dir) = try home(); defer { try? FileManager.default.removeItem(at: dir) }
         let (state, _, _) = try app(loop: false)
         let facts = try FactStoreManager(inMemory: true)
-        let engine = IrisEngine(state: state, client: Client(summary: "s"), retryDelays: [], protectionEnabled: true,
-                                sessionPeerCount: 0, factStore: facts, memory: MemoryManager(paths: paths))
+        let engine = IrisEngine(state: state, client: Client(summary: "s"), retryDelays: [], factStore: facts,
+                                protectionEnabled: true, sessionPeerCount: 0, memory: MemoryManager(paths: paths))
         let id = try #require(state.conversations.first?.id)
         // The middle line is blank once trimmed, which the fact store refuses (`emptyContent`).
         let item = PendingContextWrite(id: UUID(), conversationId: id, toolName: "save_fact",
