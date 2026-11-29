@@ -8685,7 +8685,7 @@ actor IrisEngine {
                 }
                 let walked = sandboxGrant != nil || approvedWorkspaceRoot != nil
                 details = Self.decidedPath(path, cwd: workspacePath, walked: walked)
-                if IrisPaths.default.isUnderExchangeDir(details) || IrisPaths.release.isUnderExchangeDir(details) {
+                if IrisPaths.default.isUnderExchangeDir(details) || IrisPaths.otherProtectedHomes.contains { $0.isUnderExchangeDir(details) } {
                     return functionCall.name == "read_file" ? Self.exchangePathReadRefusal : Self.artifactWriteRefusal
                 }
                 // #874: before any approval, so the person is never asked to approve a read whose answer is
@@ -9983,7 +9983,7 @@ extension IrisEngine {
             return await attachVMFile(vmPath, name: name, conversationId: conversationId, workspacePath: workspacePath)
         case .success(.host(let r, let rel, let d)): (root, relative, details) = (r, rel, d)
         }
-        if await MainActor.run(body: { IrisPaths.default.isUnderExchangeDir(details) || IrisPaths.release.isUnderExchangeDir(details) }) {
+        if await MainActor.run(body: { IrisPaths.default.isUnderExchangeDir(details) || IrisPaths.otherProtectedHomes.contains { $0.isUnderExchangeDir(details) } }) {
             return .failure(Refusal(text: "\(path) is in the attachment exchange; quote its iris-artifact:// URI instead."))
         }
         let approved = await localState?.requestApprovalSource(

@@ -18,7 +18,11 @@ scripts/sign.sh .build/debug/iris
 # An empty ~/.iris-dev is seeded too. One with content but no seed marker was made by something
 # else (a `swift run` first): say so once, and launch it as it is.
 dev_home="$HOME/.iris-dev"
-if [[ ! -e "$dev_home" ]] || [[ -d "$dev_home" && -z "$(ls -A "$dev_home")" ]]; then
+# #1478: an IRIS_DEV_HOME override is never seeded on its own (that would copy your memory and conversations into a
+# scratch home); it starts empty, and `iris --seed-dev-home` seeds it only when you run it by hand.
+if [[ -n "${IRIS_DEV_HOME:-}" ]]; then
+  echo "IRIS_DEV_HOME=$IRIS_DEV_HOME: not seeding it (run \`.build/debug/iris --seed-dev-home\` yourself to)"
+elif [[ ! -e "$dev_home" ]] || [[ -d "$dev_home" && -z "$(ls -A "$dev_home")" ]]; then
   seed_output=$(.build/debug/iris --seed-dev-home 2>&1) && seed_rc=0 || seed_rc=$?
   echo "$seed_output"
   if [[ $seed_rc -ne 0 && $seed_rc -ne 3 ]]; then

@@ -1181,6 +1181,14 @@ struct SettingsView: View {
                         LabeledContent("Installed Version",
                                        value: Constants.appVersion.first?.isNumber == true ? "v\(Constants.appVersion)" : Constants.appVersion)
                         Text("Updates are disabled in dev builds.").foregroundStyle(.secondary)
+                        // #1478: the home an IRIS_DEV_HOME override put this dev build on.
+                        if let home = DevHomeOverride.active {
+                            LabeledContent("Home (\(DevHomeOverride.variable))", value: home.path)
+                            Text(DevHomeOverride.isolatesState
+                                 ? "Secrets in memory and a throwaway copy of your dev settings: nothing reaches ~/.iris-dev."
+                                 : "Sharing your dev settings and dev Keychain items (\(DevHomeOverride.shareVariable)=1).")
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }

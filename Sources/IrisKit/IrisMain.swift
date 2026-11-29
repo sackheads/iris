@@ -35,6 +35,21 @@ func exitAfterPossibleGGMLLoad(_ code: Int32) -> Never {
 public enum IrisMain {
     @MainActor
     public static func run() async throws {
+        // #1478: before anything opens a home, a lock, a setting or the Keychain.
+        switch DevHomeOverride.current {
+        case .refused(let why):
+            FileHandle.standardError.write(Data("iris: \(why). Not launching, so nothing is written to the wrong home.\n".utf8))
+            exit(64)
+        case .ignoredInRelease:
+            FileHandle.standardError.write(Data("iris: \(DevHomeOverride.variable) is ignored by a release build.\n".utf8))
+        case .home:
+            if DevHomeOverride.isolatesState {
+                KeychainManager.requestHeadlessBypass()
+                IrisDefaults.useVolatileCopyOfStandard()
+            }
+        case .none:
+            break
+        }
         // Before anything reads a setting, even in a headless mode: the first launch of this
         // process's domain (release, or the dev domain the bare binary and Iris Dev.app share)
         // inherits the legacy `iris` settings once. No-op under tests (`shouldImport`).

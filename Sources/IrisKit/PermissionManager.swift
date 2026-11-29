@@ -80,6 +80,9 @@ struct PermissionManager: Sendable {
     /// `plugins/` as plain absolute paths to it; `isProtectedWrite` keeps them grants too.
     private let identity: BuildIdentity
     private let release: IrisPaths
+    /// #1478: `~/.iris-dev` when the home is an `IRIS_DEV_HOME` override, protected like `release`.
+    private let devHome: IrisPaths?
+    private var otherHomes: [IrisPaths] { [release] + [devHome].compactMap { $0 } }
     private var globalPermissionsURL: URL { paths.permissionsJSON }
 
     private init() {
@@ -87,16 +90,19 @@ struct PermissionManager: Sendable {
         paths = IrisPaths.default
         identity = .current
         release = .release
+        devHome = IrisPaths.overriddenDevHome
     }
 
     /// Injectable home, so a test can exercise the `~/.iris` carve-out below against a temp
     /// directory instead of the machine's real allowlist. `identity` and `release` likewise, so a
     /// test decides the release-home rule without depending on the process or touching `~/.iris`.
-    init(paths: IrisPaths, identity: BuildIdentity = .current, release: IrisPaths = .release) {
+    init(paths: IrisPaths, identity: BuildIdentity = .current, release: IrisPaths = .release,
+         devHome: IrisPaths? = IrisPaths.overriddenDevHome) {
         try? paths.ensureDirectories()
         self.paths = paths
         self.identity = identity
         self.release = release
+        self.devHome = devHome
     }
     
     private func projectPermissionsURL(for workspace: String) -> URL {
@@ -219,7 +225,7 @@ struct PermissionManager: Sendable {
     func isProtectedWrite(toolName: String, path: String) -> Bool {
         guard toolName == "write_file" else { return false }
         if paths.isUnderProtectedWriteDir(path) { return true }
-        return identity == .dev && release.isUnderProtectedWriteDir(path)
+        return identity == .dev && otherHomes.contains { $0.isUnderProtectedWriteDir(path) }
     }
 
     /// Whether a model or tool call writes a workspace's `.iris/` (#617), which always asks a
@@ -229,7 +235,7 @@ struct PermissionManager: Sendable {
     /// `WorkspaceIrisDir.commandNamesWorkspaceIris`) or runs inside one. In the VM a command needs
     /// no such check: `.iris/` is mounted read-only there.
     func writesWorkspaceIris(toolName: String, details: String, workspace: String?, inSandbox: Bool) -> Bool {
-        let homes = [paths.root.path, release.root.path].flatMap { [$0, IrisPaths.realPath($0)] }
+        let homes = ([paths] + otherHomes).map(\.root.path).flatMap { [$0, IrisPaths.realPath($0)] }
         switch toolName {
         case "write_file":
             return WorkspaceIrisDir.isWorkspaceIrisPath(details, homes: homes)

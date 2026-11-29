@@ -36,6 +36,24 @@ they do not fire in both apps. Any dev launch creates `~/.iris-dev`, so a first 
 `scripts/run-dev.sh` leaves a home that is never seeded (`run-dev.sh` says so when it sees one). To
 reseed, quit the dev build and run `rm -rf ~/.iris-dev && scripts/run-dev.sh`.
 
+### A separate dev home: `IRIS_DEV_HOME`
+
+`IRIS_DEV_HOME=/some/folder` points a dev build at another home, for a dry run or a GUI check that needs a clean one,
+without moving `~/.iris-dev` aside. A release build ignores it. A launch quits with one line on stderr, rather than
+falling back to `~/.iris-dev`, when the value is relative, is a file, or is inside `~/.iris` or `~/.iris-dev` (after
+following symlinks). When it's in use, a launch notice and Settings > Updates name the home.
+
+- **It starts empty.** `scripts/run-dev.sh` never seeds it, so your memory and conversations aren't copied into scratch
+  homes. To seed one, run `IRIS_DEV_HOME=… .build/debug/iris --seed-dev-home` by hand.
+- **It shares nothing by default.** Its secrets are in memory (no cloud keys and no GitHub token, so cloud models and
+  `vcs` are off; a local model works), and its settings are a throwaway copy of your dev settings, so nothing it writes
+  reaches `~/.iris-dev`'s settings or the dev Keychain. A hand seed copies no Keychain items then.
+  `IRIS_DEV_HOME_SHARE_DEV_STATE=1` shares both instead: the dev Keychain items and the dev settings, read and written.
+- **`~/.iris` and `~/.iris-dev` stay protected.** Their `config/`, `plugins/` and other protected folders are off limits
+  to a process on an override home, as the installed app's are to any dev process.
+- **It has its own lock.** The single-instance lock is per home, so a dev build on an override home and one on
+  `~/.iris-dev` run side by side.
+
 The seeded Keychain items trust only the binary that made them, the bare `iris` that `run-dev.sh`
 runs, so Iris Dev.app asks for your login password once for each of them, the first time it reads
 it: `com.iris.secrets.dev` at launch, and `iris.github.dev` too if a GitHub token was seeded, then

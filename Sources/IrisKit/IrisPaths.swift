@@ -62,8 +62,15 @@ struct IrisPaths: Sendable {
     /// The current identity's real home (`~/.iris` for the installed app, `~/.iris-dev` for every
     /// dev build and test process), regardless of any headless override. Isolation tests compare
     /// file existence here and at `release` before and after a run and must never create anything
-    /// in either.
-    static let standard = home(for: .current)
+    /// in either. A dev build's `IRIS_DEV_HOME` (#1478) replaces it, checked at launch (`DevHomeOverride`).
+    static let standard = DevHomeOverride.active.map { IrisPaths(root: $0) } ?? home(for: .current)
+
+    /// #1478: `~/.iris-dev` when this process's home is an override, so it stays off limits as `release` does; else nil.
+    static let overriddenDevHome: IrisPaths? = DevHomeOverride.active == nil ? nil : home(for: .dev)
+
+    /// The real homes besides this process's own that a dev process keeps protected: the installed app's, and
+    /// `~/.iris-dev` when the home is an override (#1478).
+    static var otherProtectedHomes: [IrisPaths] { [release] + [overriddenDevHome].compactMap { $0 } }
 
     /// The installed app's home, whatever this process is. `--seed-dev-home` reads it as the
     /// seed source; isolation tests also read it, to assert that nothing under test ever
