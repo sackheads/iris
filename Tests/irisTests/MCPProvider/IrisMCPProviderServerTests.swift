@@ -451,11 +451,18 @@ struct IrisMCPProviderServerTests {
         let doorGate = ProviderRequestGate(registry: registry, capacity: 1000, refillInterval: .seconds(60))
         let mailboxGate = ProviderRequestGate(registry: registry, capacity: 1000, refillInterval: .seconds(60))
         let box = TransportBox()
+        // Held back, the cancellation handler's stop never runs, so only the 504 path's own stop can tear it down.
+        let cancelTeardown: @Sendable (MCP.Server) -> Void
+        if holdCancelTeardown {
+            cancelTeardown = { _ in }
+        } else {
+            cancelTeardown = { server in Task { await server.stop() } }
+        }
         let server = IrisMCPProviderServer(tokenRegistry: registry, mailbox: mailbox, artifactStore: artifactStore,
                                            door: door, doorGate: doorGate, mailboxGate: mailboxGate, port: 0,
                                            requestDeadline: .milliseconds(20),
                                            serverConstructedHook: { _, transport in box.transport = transport },
-                                           cancelTeardown: holdCancelTeardown ? { _ in } : { server in Task { await server.stop() } })
+                                           cancelTeardown: cancelTeardown)
         let token = try registry.issueToken(forClientId: "a")
 
         let response = await server.handleAuthenticated(
