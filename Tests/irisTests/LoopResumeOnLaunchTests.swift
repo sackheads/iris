@@ -112,4 +112,22 @@ struct LoopResumeOnLaunchTests {
         state.sendMessage("/loop")
         #expect(transcript(state, id).contains("resumes on launch"))
     }
+
+    /// The planner's row: #1474's `--ticks` and this `--resume` share one once-each flag loop, so the kit's own line parses
+    /// whole in any flag order, and a flag given twice or one `/loop` doesn't know is refused, not read as a prompt.
+    @Test("the kit's /loop line parses with all three flags in any order")
+    func combinedFlags() {
+        let want = ConversationLoop.Parsed.start(intervalSeconds: 1200, prompt: "check the board", unattended: true, ticks: 2000,
+                                                 resumeOnLaunch: true)
+        for flags in ["--unattended --resume --ticks 2000", "--resume --ticks 2000 --unattended", "--ticks 2000 --unattended --resume",
+                      "--RESUME --Unattended --ticks 2000"] {
+            #expect(ConversationLoop.parse("\(flags) 20m check the board") == want, "\(flags)")
+        }
+        #expect(ConversationLoop.parse("--resume --ticks 50 check the board")
+                == .startSelfPaced(prompt: "check the board", ticks: 50, resumeOnLaunch: true))
+        for bad in ["--resume --resume 20m check", "--resume --bogus 20m check", "--unattended --resume --unattended check"] {
+            guard case .invalid(let why) = ConversationLoop.parse(bad) else { Issue.record("\(bad) should be refused"); continue }
+            #expect(why.contains("--resume") || why.contains("Say what"), "\(bad): \(why)")
+        }
+    }
 }
