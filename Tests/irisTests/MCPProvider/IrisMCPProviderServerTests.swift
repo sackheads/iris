@@ -397,8 +397,11 @@ struct IrisMCPProviderServerTests {
         }
     }
 
-    @Test("a request that exceeds requestDeadline is torn down at once by the cancellation handler, not whenever the abandoned operation gets around to it")
-    func timedOutRequestTornDownPromptly() async throws {
+    /// #1490: the 504 path awaits its own stop, so a 504 means torn down. With the cancellation handler's detached stop held back
+    /// (it never runs), that awaited stop alone must leave the transport answering 404; the race it closes got a 500.
+    @Test("a request that exceeds requestDeadline is torn down before its 504 is sent, not whenever the abandoned operation gets around to it",
+          arguments: [false, true])
+    func timedOutRequestTornDownPromptly(holdCancelTeardown: Bool) async throws {
         let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
         let registry = ProviderTokenRegistry(keychain: keychain)
         let mailbox = ProviderMailbox(registry: registry)
@@ -421,7 +424,8 @@ struct IrisMCPProviderServerTests {
         let server = IrisMCPProviderServer(tokenRegistry: registry, mailbox: mailbox, artifactStore: artifactStore,
                                            door: door, doorGate: doorGate, mailboxGate: mailboxGate, port: 0,
                                            requestDeadline: .milliseconds(20),
-                                           serverConstructedHook: { _, transport in box.transport = transport })
+                                           serverConstructedHook: { _, transport in box.transport = transport },
+                                           cancelTeardown: holdCancelTeardown ? { _ in } : { server in Task { await server.stop() } })
         let token = try registry.issueToken(forClientId: "a")
 
         let response = await server.handleAuthenticated(
