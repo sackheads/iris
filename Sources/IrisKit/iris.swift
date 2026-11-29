@@ -6578,18 +6578,8 @@ actor IrisEngine {
             let spelled = args["path"]?.stringValue.trimmingCharacters(in: .whitespaces) ?? ""
             if spelled.lowercased().hasPrefix(ArtifactURI.scheme) { return .outside }
             let read = decidedPath ?? ToolExecutor.resolvePath(spelled, cwd: cwd)
-            return readsHeldOutsideText(read) ? .outside : .local
+            return HeldOutsideText.contains(read) ? .outside : .local
         default: return .outside
-        }
-    }
-
-    /// #925 (dev-3): a read, by its real path, of a store where Iris keeps other people's text: the artifacts and the
-    /// library (what `artifact://` names) and plugin files. A workspace under the home stays `.local`, like any workspace.
-    nonisolated static func readsHeldOutsideText(_ path: String, paths: IrisPaths = .default) -> Bool {
-        let target = IrisPaths.realPath(path).lowercased()
-        return [paths.artifactsDir, paths.libraryDir, paths.pluginsDir].contains { dir in
-            let root = IrisPaths.realPath(dir.path).lowercased()
-            return target == root || target.hasPrefix(root + "/")
         }
     }
 

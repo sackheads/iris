@@ -82,7 +82,9 @@ struct LibraryHoldTripwireTurnTests {
 struct LibraryHoldTripwireSourceScanTests {
     /// `GuardTrustStore` (#1295 b') names them to decide which reads the guard may skip: it reads hashes of
     /// what Iris wrote there, never the text into a prompt.
-    static let allowedFiles: Set<String> = ["IrisPaths.swift", "ShippedSkills.swift", "IrisMigrator.swift", "GuardTrustStore.swift"]
+    /// `HeldOutsideText` (#925) names them to classify a read's taint by its path, and never reads them.
+    static let allowedFiles: Set<String> = ["IrisPaths.swift", "ShippedSkills.swift", "IrisMigrator.swift", "GuardTrustStore.swift",
+                                            "HeldOutsideText.swift"]
 
     @Test("libraryDir and artifactsDir appear only where the folders are made, seeded or migrated")
     func onlyAllowedFilesNameTheFolders() throws {
