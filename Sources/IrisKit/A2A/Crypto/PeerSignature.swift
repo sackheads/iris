@@ -58,7 +58,7 @@ public struct PeerSigner: Sendable {
     /// the vendored conformance fixture's `negative_vectors[].frame.identity.verifiedBy` for
     /// every vector except the one deliberately testing gateway-attestation rejection
     /// (`"a2a-gateway"`), which this signer never produces.
-    private static let directVerifiedBy = "ed25519"
+    static let directVerifiedBy = "ed25519"
 
     /// Signs `B` over the domain-separated `signingInput(domain, B)`, never over `B` directly —
     /// so a signature produced here only verifies against the same domain-separated construction

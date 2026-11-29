@@ -1023,6 +1023,8 @@ struct SettingsView: View {
                 A2AIdentitySection(config: config)
                 // #1013 part 2: the peers whose keys this Iris verifies, changed only here.
                 A2APeersSection()
+                // #931 A1: the gateway the A2A client calls, and its bearer token.
+                A2AGatewaySection(config: config)
             }
             .formStyle(.grouped)
             .padding(20)

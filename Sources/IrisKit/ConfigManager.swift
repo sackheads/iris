@@ -319,6 +319,11 @@ class ConfigManager: @unchecked Sendable {
     var openAIBaseURL: String {
         didSet { persistGuarded(.openAIBaseURL) { $0.set(openAIBaseURL, forKey: "OPENAI_BASE_URL") } }
     }
+
+    /// #931: where the A2A client sends its calls (`A2AConfig.baseURL`, which takes https only).
+    var a2aGatewayBaseURL: String {
+        didSet { persistGuarded(.a2aGatewayBaseURL) { $0.set(a2aGatewayBaseURL, forKey: "A2A_GATEWAY_BASE_URL") } }
+    }
     
     var geminiModelEasy: String {
         didSet { store.set(geminiModelEasy, forKey: "GEMINI_MODEL_EASY") }
@@ -876,6 +881,7 @@ class ConfigManager: @unchecked Sendable {
         geminiBaseURL = guardedString(.geminiBaseURL, "GEMINI_BASE_URL") ?? ""
         anthropicBaseURL = guardedString(.anthropicBaseURL, "ANTHROPIC_BASE_URL") ?? ""
         openAIBaseURL = guardedString(.openAIBaseURL, "OPENAI_BASE_URL") ?? ""
+        a2aGatewayBaseURL = guardedString(.a2aGatewayBaseURL, "A2A_GATEWAY_BASE_URL") ?? ""
 
         // Try reading old global models first for migration, else fallback to defaults.
         // The old global keys only migrate onto whichever provider was active at the time.
