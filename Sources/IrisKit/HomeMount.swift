@@ -35,6 +35,7 @@ enum HomeMount {
     /// guards its home.
     static func reason(for path: String, home: String = NSHomeDirectory(), paths: IrisPaths = .default,
                        release: IrisPaths? = BuildIdentity.current == .dev ? .release : nil,
+                       devHome: IrisPaths? = IrisPaths.overriddenDevHome,
                        loginPath: [String]? = nil) -> String? {
         let p = IrisPaths.canonicalPath(IrisEngine.expandTilde(path)).lowercased()
         if isHomeOrAbove(path, home: home) {
@@ -52,7 +53,8 @@ enum HomeMount {
                                                  loginPath: loginPath ?? BinaryResolver.defaultSearchDirs()) {
             return "it is or holds \(entry), a folder on your login PATH, so the sandbox could leave a program your Terminal then runs"
         }
-        let guarded = [paths] + (release.map { [$0] } ?? [])
+        // #1478: and ~/.iris-dev when this dev build's home is an IRIS_DEV_HOME override.
+        let guarded = [paths] + [release, devHome].compactMap { $0 }
         for dir in guarded.flatMap({ [$0.configDir.path, $0.pluginsDir.path] }) {
             let d = IrisPaths.canonicalPath(dir).lowercased()
             if p == d || p.hasPrefix(d + "/") || d.hasPrefix(p + "/") {
