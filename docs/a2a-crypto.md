@@ -61,7 +61,8 @@ presents there:
 
 Every frame the client sends and receives travels in romar#396's outer frame
 (`{"identity": …, "envelopeBytes": …}`). A flat, unsigned envelope is refused, never read as
-unsigned, and so is a duplicate key anywhere in the outer frame.
+unsigned, and so is a duplicate key anywhere in the outer frame. On a stream of a peer's answer, the gateway's own
+unsigned status frames are kept only as its unverified claim, never as the answer (#931 A2).
 
 ## Where the pieces live
 
