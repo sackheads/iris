@@ -140,6 +140,36 @@ private func rawConnect(port: UInt16) async throws -> RawConnection {
     return raw
 }
 
+/// A teardown that never returns until the test releases it (#1490).
+private final class HungTeardown: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var released = false
+    private var didEnter = false
+    var entered: Bool { lock.withLock { didEnter } }
+
+    func wait() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            let resumeNow: Bool = lock.withLock {
+                didEnter = true
+                if released { return true }
+                waiters.append(c)
+                return false
+            }
+            if resumeNow { c.resume() }
+        }
+    }
+
+    func release() {
+        let pending: [CheckedContinuation<Void, Never>] = lock.withLock {
+            released = true
+            defer { waiters = [] }
+            return waiters
+        }
+        pending.forEach { $0.resume() }
+    }
+}
+
 private final class TransportBox: @unchecked Sendable {
     private let lock = NSLock()
     private var _transport: StatelessHTTPServerTransport?
@@ -435,6 +465,39 @@ struct IrisMCPProviderServerTests {
         let transport = try #require(box.transport)
         let postTeardown = await transport.handleRequest(httpRequest(body: rpcBody(method: "ping"), token: token))
         #expect(postTeardown.statusCode == 404, "the transport must already be torn down, not merely eventually torn down once the abandoned operation finishes")
+    }
+
+    /// The planner's #1490 condition: the 504 path's stop is bounded, so a stop that never returns still lets the 504 go.
+    @Test("a deadline whose teardown never returns still answers 504, within the grace")
+    func hungTeardownStillAnswers504() async throws {
+        let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
+        let registry = ProviderTokenRegistry(keychain: keychain)
+        let mailbox = ProviderMailbox(registry: registry)
+        let artifactStore = ProviderArtifactStore(root: temporaryTestDirectory(), isRegistered: { registry.isRegistered(clientId: $0) })
+        let door = SelfReportDoor(
+            windowOwnerReader: { Thread.sleep(forTimeInterval: 0.3); return "slow" },
+            responderClassReader: { "NSView" },
+            composerStateReader: { .init(isPresent: false, isFirstResponder: false, isEmpty: true) },
+            turnStateReader: { .init(any: false, count: 0) },
+            activationReader: { (true, true) },
+            eventRingReader: { [] },
+            mainActorTimeout: .seconds(5))
+        let doorGate = ProviderRequestGate(registry: registry, capacity: 1000, refillInterval: .seconds(60))
+        let mailboxGate = ProviderRequestGate(registry: registry, capacity: 1000, refillInterval: .seconds(60))
+        let hung = HungTeardown()
+        defer { hung.release() }
+        let server = IrisMCPProviderServer(tokenRegistry: registry, mailbox: mailbox, artifactStore: artifactStore,
+                                           door: door, doorGate: doorGate, mailboxGate: mailboxGate, port: 0,
+                                           requestDeadline: .milliseconds(20),
+                                           deadlineTeardown: { _ in await hung.wait() })
+        let token = try registry.issueToken(forClientId: "a")
+        let request = httpRequest(body: rpcBody(method: "tools/call", params: ["name": "iris_window_owner"]), token: token)
+
+        let started = TestClock.now()
+        let response = try await value(of: Task { await server.handleAuthenticated(request) }, within: 10)
+        #expect(response.statusCode == 504)
+        #expect(TestClock.seconds(since: started) < 5, "the hung teardown held the 504")
+        #expect(hung.entered, "the 504 path did try to stop the server")
     }
 
     @Test("iris_discover over a real loopback socket returns Iris's own identity, never a client roster")
