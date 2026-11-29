@@ -91,6 +91,7 @@ final class GuardTrustStore: @unchecked Sendable {
     @discardableResult
     func flush(within: TimeInterval? = nil) -> Bool {
         if let within {
+            // `Date()` because `NSLock.lock(before:)` takes only a Date; a sleep inside half a second fails closed.
             guard lock.lock(before: Date().addingTimeInterval(within)) else { return false }
         } else {
             lock.lock()
@@ -129,7 +130,8 @@ final class GuardTrustStore: @unchecked Sendable {
     // MARK: Under `lock`
 
     private func set(_ hash: String, for path: String) {
-        if let old = byPath[path] { byHash[old] = nil }
+        // Only if that hash still names this path: the same bytes written to another path since moved it there (dev-1).
+        if let old = byPath[path], byHash[old] == path { byHash[old] = nil }
         byHash[hash] = path
         byPath[path] = hash
     }

@@ -46,6 +46,18 @@ struct GuardTrustCacheTests {
         #expect(entries(file).count == 500 && !store.isClean(Data("note 0".utf8)))
     }
 
+    /// dev-1's #1487 review: the same bytes at two paths, then one path rewritten, keeps the other's trust, as main did.
+    @Test("rewriting one of two paths that held the same bytes keeps the other's trust")
+    func sharedContentSurvivesRewrite() throws {
+        let file = temp(); defer { try? FileManager.default.removeItem(at: file) }
+        let store = GuardTrustStore(file: file, debounce: nil)
+        store.recordCleanWrite(path: "/x/a.md", content: "X")
+        store.recordCleanWrite(path: "/x/b.md", content: "X")
+        store.recordCleanWrite(path: "/x/a.md", content: "Y")
+        #expect(store.isClean(Data("X".utf8)), "b.md still holds X")
+        #expect(entries(file) == [hash("X"): "/x/b.md", hash("Y"): "/x/a.md"])
+    }
+
     @Test("the debounced save happens on its own, on a dispatch queue")
     func debouncedSaveFires() async throws {
         let file = temp(); defer { try? FileManager.default.removeItem(at: file) }
