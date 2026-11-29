@@ -3894,7 +3894,7 @@ actor IrisEngine {
 
     /// #1482: stages the summary call's notes for the next reflection, and says so in the compaction's line. A profile's
     /// memory takes only notes from a conversation that hasn't read outside text: there is no owner to hold the rest for.
-    private func stageCompactionNotes(_ notes: [String]?, route: AppState.ReflectionRoute, tainted: Bool,
+    func stageCompactionNotes(_ notes: [String]?, route: AppState.ReflectionRoute, tainted: Bool,
                                       conversationId: UUID, title: String) -> String {
         guard let notes else { return " No notes worth keeping were saved from them." }
         guard !notes.isEmpty else { return "" }
