@@ -143,6 +143,19 @@ struct A2ACommandTests {
         #expect(w.state.conversations.first { $0.id == w.cid }?.taintHasOutsideInput == false, "display-only, so no taint (planner)")
     }
 
+    @Test("a chatty answer shows at most its event limit, a line saying more weren't shown, and always its end (dev-2)")
+    func eventCap() async throws {
+        let peer = IrisSigningKey()
+        let gateway = FakeGateway(peer: peer, answer: "done", working: A2ARender.eventLimit + 20)
+        let w = try world(gateway: { try gateway.handle($0) }, peerKey: peer); defer { w.done() }
+        w.state.sendMessage("/a2a ask clomp go")
+        try await waitForIdle(w) { messages(w).contains { $0.content.contains("· completed") } }
+        let blocks = messages(w).filter { $0.content.hasPrefix("A2A ·") }
+        #expect(blocks.filter { $0.content.hasSuffix("· working") }.count == A2ARender.eventLimit)
+        #expect(blocks.filter { $0.content.contains("more events not shown") }.count == 1)
+        #expect(blocks.last?.content.hasSuffix("· completed") == true, "the end is always shown")
+    }
+
     @Test("a stream that fails shows Iris's own line saying why, never the peer's words as an answer")
     func failureIsShown() async throws {
         let peer = IrisSigningKey()
@@ -159,10 +172,11 @@ struct A2ACommandTests {
     final class FakeGateway: @unchecked Sendable {
         let peer: IrisSigningKey
         let answer: String
+        let working: Int
         private let lock = NSLock()
         private var task: (id: String, correlation: String?)?
 
-        init(peer: IrisSigningKey, answer: String) { self.peer = peer; self.answer = answer }
+        init(peer: IrisSigningKey, answer: String, working: Int = 1) { self.peer = peer; self.answer = answer; self.working = working }
 
         private func frame(_ payload: A2APayload, taskId: String, correlationId: String?) throws -> String {
             let envelope = A2AEnvelope(envelopeId: "env-\(UUID().uuidString.lowercased())", correlationId: correlationId, taskId: taskId,
@@ -185,8 +199,9 @@ struct A2ACommandTests {
                 return reply("application/json", #"{"jsonrpc":"2.0","id":"\#(id)","result":{"kind":"task","id":"\#(envelope.taskId ?? "")","status":{"state":"submitted"}}}"#)
             default:
                 let (t, c) = try #require(lock.withLock { task })
-                let events = [
-                    try frame(.statusUpdate(A2AStatusUpdate(taskId: t, status: A2AStatus(state: "working"), isFinal: false)), taskId: t, correlationId: c),
+                let events = try (0..<working).map { _ in
+                    try frame(.statusUpdate(A2AStatusUpdate(taskId: t, status: A2AStatus(state: "working"), isFinal: false)), taskId: t, correlationId: c)
+                } + [
                     try frame(.artifactUpdate(A2AArtifactUpdate(taskId: t, contextId: nil, artifact: A2AArtifact(artifactId: "a", name: nil, parts: [.text(answer)]),
                                                                 append: nil, lastChunk: true)), taskId: t, correlationId: c),
                     try frame(.statusUpdate(A2AStatusUpdate(taskId: t, status: A2AStatus(state: "completed"), isFinal: true)), taskId: t, correlationId: c),
