@@ -66,7 +66,7 @@ extension AgentProfileStore {
         }
         // A key line as `SkillFrontmatter.parse` reads one: unindented, with a colon.
         func key(_ line: String) -> String? {
-            guard !line.hasPrefix(" "), !line.hasPrefix("\t"), let colon = line.firstIndex(of: ":") else { return nil }
+            guard !line.hasPrefix(" "), !line.hasPrefix("\t"), !line.hasPrefix("-"), let colon = line.firstIndex(of: ":") else { return nil }
             let k = line[..<colon].trimmingCharacters(in: .whitespaces)
             return k.isEmpty ? nil : k
         }

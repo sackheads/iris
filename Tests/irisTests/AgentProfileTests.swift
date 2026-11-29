@@ -55,6 +55,19 @@ struct AgentProfileTests {
         #expect(edited.contentHash != profile.contentHash)
     }
 
+    /// #1506: an unindented block-list item with a colon was read as a key of its own ("- mcp"), and dropped from the
+    /// list with no notice. It's an item, as YAML reads it.
+    @Test("a column-0 list item with a colon stays in its list")
+    nonisolated func columnZeroColonItem() throws {
+        let text = "---\ntools:\n- read_file\n- mcp:github\n- github__create_issue\nskills:\n- a:b\nrole: dev-a\n---\nWork.\n"
+        let profile = try AgentProfileStore.parse(name: "dev-a", data: Data(text.utf8)).get()
+        #expect(profile.tools == ["read_file", "mcp:github", "github__create_issue"])
+        #expect(profile.skills == ["a:b"])
+        #expect(profile.role == "dev-a", "a key after the list still reads")
+        let fields = SkillFrontmatter.parse(text).fields
+        #expect(fields.map(\.key) == ["tools", "skills", "role"], "no stray key made of a list item")
+    }
+
     @Test("a file that does not parse says why")
     nonisolated func refusals() {
         func why(_ text: String, _ name: String = "x") -> String? {
