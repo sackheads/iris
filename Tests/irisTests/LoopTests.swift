@@ -89,7 +89,7 @@ struct LoopTests {
         // #1470's `cap`, narrowed the same way: the word then anything but an amount is a prompt.
         #expect(ConversationLoop.parse("cap the bottles first") == .startSelfPaced(prompt: "cap the bottles first"))
         #expect(ConversationLoop.parse("cap 3M") == .setDailyCap(3_000_000))
-        for bad in ["cap", "cap 0", "cap 5", "cap 3M more"] where bad != "cap 3M more" {
+        for bad in ["cap", "cap 0", "cap 5"] {
             guard case .invalid = ConversationLoop.parse(bad) else { Issue.record("\(bad) should be refused"); continue }
         }
     }
