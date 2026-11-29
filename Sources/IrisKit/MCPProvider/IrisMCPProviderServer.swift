@@ -48,6 +48,10 @@ final class IrisMCPProviderServer: Sendable {
     /// What a deadline's cancellation handler does with the request's `Server`: a detached `stop()`. Test-only seam, so a
     /// test can hold it back and prove the 504 path's own awaited stop is what tears it down (#1490).
     private let cancelTeardown: @Sendable (Server) -> Void
+    /// How the 504 path stops the request's `Server`, and how long it waits for that stop before answering anyway
+    /// (#1490, the planner): a stop that hangs must not turn a deadline into no answer at all. Seams for tests.
+    private let deadlineTeardown: @Sendable (Server) async -> Void
+    static let deadlineTeardownGrace: Double = 0.25
 
     /// The request's `Server`, for the 504 path to stop after `withTimeout` has abandoned the operation holding it.
     private final class ServerBox: @unchecked Sendable {
@@ -75,7 +79,8 @@ final class IrisMCPProviderServer: Sendable {
          closeGuestSession: @escaping @Sendable (String) async -> Void = { _ in },
          guestDriver: GuestSessionDriver? = nil,
          serverConstructedHook: (@Sendable (Server, StatelessHTTPServerTransport) -> Void)? = nil,
-         cancelTeardown: @escaping @Sendable (Server) -> Void = { server in Task { await server.stop() } }) {
+         cancelTeardown: @escaping @Sendable (Server) -> Void = { server in Task { await server.stop() } },
+         deadlineTeardown: @escaping @Sendable (Server) async -> Void = { await $0.stop() }) {
         self.tokenRegistry = tokenRegistry
         self.mailbox = mailbox
         self.artifactStore = artifactStore
@@ -88,6 +93,7 @@ final class IrisMCPProviderServer: Sendable {
         self.guestDriver = guestDriver
         self.serverConstructedHook = serverConstructedHook
         self.cancelTeardown = cancelTeardown
+        self.deadlineTeardown = deadlineTeardown
     }
 
     /// `handleTimeout` must sit strictly above `requestDeadline`: `handleAuthenticated` has its
@@ -262,8 +268,12 @@ final class IrisMCPProviderServer: Sendable {
             }
         } catch {
             // #1490: stopped before the 504 is sent, so a 504 means torn down. The cancellation handler's own stop is a
-            // detached task, and a late request reaching the transport before it ran waited and got a 500.
-            await box.value?.stop()
+            // detached task, and a late request reaching the transport before it ran waited and got a 500. Bounded on
+            // `withTimeout`'s dispatch timer: a stop that hangs is left running, and the 504 goes anyway.
+            if let server = box.value {
+                let teardown = deadlineTeardown
+                _ = try? await withTimeout(seconds: Self.deadlineTeardownGrace) { await teardown(server) }
+            }
             return .error(statusCode: 504, .internalError("request deadline exceeded"))
         }
     }
