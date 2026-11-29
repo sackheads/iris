@@ -230,37 +230,51 @@ struct SecretLikeDetectorTests {
     // each independently went quadratic; every adversarial fixture here runs the WHOLE detector,
     // not one branch, so a quadratic pattern added later trips this file without a new test.)
 
-    private func assertBoundedTime(_ text: String, under limit: TimeInterval = 1.0,
-                                    _ label: String, sourceLocation: SourceLocation = #_sourceLocation) {
-        // TestClock (#605), not Date(): a maintenance sleep mid-measurement would inflate a true
-        // sub-second CPU-bound call past the bound, failing the test for a reason that has
-        // nothing to do with the detector (#1159).
-        let start = TestClock.now()
-        _ = SecretLikeDetector.containsSecretLikeSubstring(text)
-        let elapsed = TestClock.seconds(since: start)
-        #expect(elapsed < limit, "\(label) took \(elapsed)s over \(text.count) chars — must be linear-bounded", sourceLocation: sourceLocation)
+    /// Linear, not merely fast (#1469's queue ejection: the url-userinfo row took 1.044 s against a fixed 1.0 s on a
+    /// busy runner). The detector runs on the input at full size and at an eighth of it, best of three each. A linear
+    /// scan grows about 8x and a quadratic one about 64x, so a 24x bound catches the regression this guards with room
+    /// on both sides, on any machine: both sizes are timed on the same one, a moment apart. `make(scale)` builds the
+    /// input with each repeated piece's count multiplied by `scale`. TestClock, not Date() (#605).
+    private func assertLinear(_ label: String, _ make: (Double) -> String, sourceLocation: SourceLocation = #_sourceLocation) {
+        func best(_ text: String) -> Double {
+            (0..<3).map { _ in
+                let start = TestClock.now()
+                _ = SecretLikeDetector.containsSecretLikeSubstring(text)
+                return TestClock.seconds(since: start)
+            }.min() ?? 0
+        }
+        let small = make(0.125), large = make(1)
+        let (tSmall, tLarge) = (best(small), best(large))
+        // A floor, so a scan too quick to time doesn't make the ratio noise.
+        let ratio = tLarge / max(tSmall, 0.001)
+        #expect(ratio < 24, "\(label): \(tSmall)s over \(small.count) chars, \(tLarge)s over \(large.count) (x\(ratio)): must grow linearly",
+                sourceLocation: sourceLocation)
     }
 
-    @Test("an adversarial run of 100,000 alternating characters completes in well under a second")
+    private func repeated(_ piece: String, _ count: Int) -> (Double) -> String {
+        { scale in String(repeating: piece, count: Int(Double(count) * scale)) }
+    }
+
+    @Test("an adversarial run of 100,000 alternating characters grows linearly with its length")
     func adversarialAlternatingCharsIsBoundedTime() {
-        assertBoundedTime(String(repeating: "a+", count: 50_000), "generic-scan adversarial (a+a+...)")
+        assertLinear("generic-scan adversarial (a+a+...)", repeated("a+", 50_000))
     }
 
-    @Test("an adversarial URL-userinfo-shaped run with no closing '@' completes in well under a second (#1140 round 3)")
+    @Test("an adversarial URL-userinfo-shaped run with no closing '@' grows linearly with its length (#1140 round 3)")
     func adversarialUserinfoIsBoundedTime() {
         // The exact shape dev-3's round 3 measured: "://a:b" repeated, never reaching an "@" that
         // would let the match succeed, which is what made the unbounded quantifiers backtrack.
-        assertBoundedTime(String(repeating: "://a:b", count: 20_000), "url-userinfo adversarial (://a:b repeated, no @)")
+        assertLinear("url-userinfo adversarial (://a:b repeated, no @)", repeated("://a:b", 20_000))
     }
 
-    @Test("an adversarial run of 'eyJ...' prefixes with no closing dots completes in well under a second (#1140 round 3)")
+    @Test("an adversarial run of 'eyJ...' prefixes with no closing dots grows linearly with its length (#1140 round 3)")
     func adversarialJWTPrefixIsBoundedTime() {
         // dev-2's round-3 finding: three chained {5,}-then-"." groups took 26s on 99,000 chars of
         // this exact shape before the per-segment cap.
-        assertBoundedTime(String(repeating: "eyJabcdef", count: 11_000), "jwt adversarial (eyJabcdef repeated, no dots)")
+        assertLinear("jwt adversarial (eyJabcdef repeated, no dots)", repeated("eyJabcdef", 11_000))
     }
 
-    @Test("an adversarial run of recurring lowercase-env-style anchors with no '=' completes in well under a second (#1158 round 3)", arguments: [
+    @Test("an adversarial run of recurring lowercase-env-style anchors with no '=' grows linearly with its length (#1158 round 3)", arguments: [
         "a_secret_", "token_",
     ])
     func adversarialLowercaseEnvStyleIsBoundedTime(_ anchor: String) {
@@ -268,17 +282,17 @@ struct SecretLikeDetectorTests {
         // segment repetition (`(_[a-z0-9]+)*`) backtracked together at every recurrence of the
         // anchor in a long run with no `=` — "a_secret_" x4000 (36,000 chars) took 1.6s, "token_"
         // x7000 (42,000 chars) took 3.1s, before both groups were capped.
-        assertBoundedTime(String(repeating: anchor, count: 7000), "lowercase-env-style adversarial (\(anchor) repeated, no =)")
+        assertLinear("lowercase-env-style adversarial (\(anchor) repeated, no =)", repeated(anchor, 7000))
     }
 
-    @Test("an adversarial run of bare uppercase letters (no separator) completes in well under a second")
+    @Test("an adversarial run of bare uppercase letters (no separator) grows linearly with its length")
     func adversarialUppercaseRunIsBoundedTime() {
         // The shape that would expose a `[A-Z0-9_]*_` -style quantifier backtracking if one were
         // ever added without a literal to anchor it early: all-uppercase, no `_`, no `=`.
-        assertBoundedTime(String(repeating: "A", count: 100_000), "all-uppercase adversarial (no separator)")
+        assertLinear("all-uppercase adversarial (no separator)", repeated("A", 100_000))
     }
 
-    @Test("the whole detector completes in bounded time over a combined, 300,000+ char adversarial stress input (#1158 round 3)")
+    @Test("the whole detector grows linearly over a combined, 300,000+ char adversarial stress input (#1158 round 3)")
     func combinedAdversarialStressIsBoundedTime() {
         // The planner's steer after this class recurred twice (#1154 round 2's url-userinfo,
         // #1158 round 2's lowercase-env-style): a per-pattern probe only guards the shape someone
@@ -287,15 +301,16 @@ struct SecretLikeDetectorTests {
         // found so far, so a newly added pattern that goes quadratic on ANY of these (or their
         // combination) trips this test without anyone writing a new one for it. Well over the
         // planner's 160,000-char floor.
-        let stress = [
-            String(repeating: "a_secret_", count: 4000),   // lowercase-env-style's class (#1158)
-            String(repeating: "a+", count: 20_000),        // the generic scan's class (#1140 r2)
-            String(repeating: "://a:b", count: 10_000),    // url-userinfo's class (#1140 r3)
-            String(repeating: "eyJabcdef", count: 10_000), // jwt's class (#1140 r3)
-            String(repeating: "A", count: 50_000),         // a long non-matching run
-            String(repeating: "token_", count: 7_000),     // the other lowercase-env-style anchor
-        ].joined(separator: " ")
-        #expect(stress.count > 300_000)
-        assertBoundedTime(stress, under: 2.0, "combined adversarial stress input")
+        let parts: [(String, Int)] = [
+            ("a_secret_", 4000),   // lowercase-env-style's class (#1158)
+            ("a+", 20_000),        // the generic scan's class (#1140 r2)
+            ("://a:b", 10_000),    // url-userinfo's class (#1140 r3)
+            ("eyJabcdef", 10_000), // jwt's class (#1140 r3)
+            ("A", 50_000),         // a long non-matching run
+            ("token_", 7_000),     // the other lowercase-env-style anchor
+        ]
+        let stress: (Double) -> String = { scale in parts.map { repeated($0.0, $0.1)(scale) }.joined(separator: " ") }
+        #expect(stress(1).count > 300_000)
+        assertLinear("combined adversarial stress input", stress)
     }
 }
