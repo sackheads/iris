@@ -1210,7 +1210,8 @@ actor IrisEngine {
         systemPrompt = Content(role: "system", parts: [Part(text: text, functionCall: nil, functionResponse: nil)])
     }
     
-    func handleSystemEvent(_ message: String, source: String, conversationId: UUID? = nil) async {
+    /// `taint` (#925): the source of what the event carries; unclassified is `.outside`.
+    func handleSystemEvent(_ message: String, source: String, conversationId: UUID? = nil, taint: TaintSource = .outside) async {
         let localState = state
         let targetId = await MainActor.run { conversationId ?? localState?.selectedConversationId }
         guard let activeId = targetId else { return }
@@ -1224,7 +1225,7 @@ actor IrisEngine {
         let wasArchived = await MainActor.run { localState?.unarchiveConversation(activeId) ?? false }
 
         // Sanitize incoming system events (especially those from subagents) to prevent injection
-        let safeMessage = await sanitizeArrival(message, source: source, chargeTo: activeId)
+        let safeMessage = await sanitizeArrival(message, source: source, chargeTo: activeId, taint: taint)
         // Review #340: `handleSystemEvent`'s only caller is a background subagent's post-back
         // (`invoke_subagent background: true`, reporting back whenever it finishes — independent of
         // whatever the owner is doing by then). That starts a turn on this conversation without the
@@ -1297,8 +1298,8 @@ actor IrisEngine {
     /// A stopped background subagent's post-back (#236): the transcript line now and the result in
     /// the parent's history, routed as an event line is (`deliverEvent`), so it starts no turn. A
     /// turn still unwinding from the same Stop picks it up at its end.
-    func deliverStoppedSubagentResult(_ message: String, conversationId: UUID) async {
-        let safeMessage = await sanitizeArrival(message, source: "SubagentManager", chargeTo: conversationId)
+    func deliverStoppedSubagentResult(_ message: String, conversationId: UUID, taint: TaintSource = .outside) async {
+        let safeMessage = await sanitizeArrival(message, source: "SubagentManager", chargeTo: conversationId, taint: taint)
         let localState = state
         await MainActor.run {
             guard let localState, localState.conversations.contains(where: { $0.id == conversationId }) else { return }
@@ -1317,10 +1318,12 @@ actor IrisEngine {
     /// sanitisation rather than a second, driftable copy of these two lines.
     /// `chargeTo`: the conversation the arrival is for, which a cloud guard call on it is charged
     /// to (#689, #700 review). The arrival is checked before any turn there binds its own sink.
+    /// `taint` (#925): a peer's message is from outside; a subagent's post-back or a tool's result takes its own source.
     private func sanitizeArrival(_ message: String, source: String, chargeTo conversationId: UUID,
-                                 maxTier: InjectionGuard.SanitizationTier = .tier3_canary) async -> String {
-        // #813: a peer's message or a background post-back is someone else's text, and from outside (#925).
-        await markReadUntrusted(conversationId, source: .outside)
+                                 maxTier: InjectionGuard.SanitizationTier = .tier3_canary,
+                                 taint: TaintSource = .outside) async -> String {
+        // #813: a peer's message or a background post-back is someone else's text.
+        await markReadUntrusted(conversationId, source: taint)
         let sink = await MainActor.run { [state] in GuardUsage.charging(conversationId, in: state) }
         return await GuardUsage.$sink.withValue(sink) {
             await InjectionGuard.sanitizeUntrusted(message, contextTag: "system_event_\(source)", maxTier: maxTier,
@@ -2371,7 +2374,8 @@ actor IrisEngine {
         let result = await executeApprovedCall(call, conversationId: bound.conversationId, allowHost: true)
         // Tool output, not Brian's words: guarded and tainting on the post-back path a background subagent uses.
         await handleSystemEvent(UnattendedLoop.resultEvent(tool: call.toolName, details: details, result: result),
-                                source: Self.loopApprovalResultSource, conversationId: bound.conversationId)
+                                source: Self.loopApprovalResultSource, conversationId: bound.conversationId,
+                                taint: Self.taintSource(call.toolName, args: call.args, fleetCode: false))
     }
 
     nonisolated static let loopApprovalResultSource = "Approved call"
@@ -5506,15 +5510,20 @@ actor IrisEngine {
                                     let cmdStart = UptimeClock.live.now()   // uptime: a sleep is not time spent (#608)
                                     // #1420: a `vcs` call says whether what it brought is fleet code only, for the taint's kind.
                                     let fleetProbe = call.name == VCSTool.name ? VCSTool.FleetProbe() : nil
+                                    // #925 (planner): a foreground subagent's result takes the subagent's own outside-input flag.
+                                    let subagentProbe = Self.subagentTools.contains(call.name) ? SubagentManager.OutsideProbe() : nil
                                     let rawResult = await VCSTool.$fleetProbe.withValue(fleetProbe) {
-                                        await self.executeFunctionCall(call, conversationId: conversationId, workspacePath: workspacePath, restrictToGoalComplete: restrictToGoalComplete, offeredTools: offeredTools, pillId: pillId)
+                                        await SubagentManager.$outsideProbe.withValue(subagentProbe) {
+                                            await self.executeFunctionCall(call, conversationId: conversationId, workspacePath: workspacePath, restrictToGoalComplete: restrictToGoalComplete, offeredTools: offeredTools, pillId: pillId)
+                                        }
                                     }
                                     if let repo = fleetProbe?.lapsedRepo { await self.noteCollaboratorsOnlyLapsed(repo, conversationId: conversationId) }
                                     // #974 Task 14: a result on a turn that is not the owner's has the owner's secret values removed before the model reads it.
                                     let result = await self.scrubbedForBinding(rawResult, conversationId: conversationId)
                                     // #813: before the model reads it, so a write later in this turn sees the taint.
                                     if Self.resultCarriesOutsideContent(call.name, args: call.args) {
-                                        await self.markReadUntrusted(conversationId, source: Self.taintSource(call.name, args: call.args, fleetCode: fleetProbe?.fleetCode == true))
+                                        await self.markReadUntrusted(conversationId, source: Self.taintSource(call.name, args: call.args, fleetCode: fleetProbe?.fleetCode == true,
+                                                                                                              subagentOutside: subagentProbe?.outside))
                                     }
                                     let elapsed = UptimeClock.live.seconds(since: cmdStart)
                                     if let id = timingId {
@@ -6552,16 +6561,30 @@ actor IrisEngine {
     /// #925: what a tool's tainting result came from. Only a command's output and a file read are this machine's own
     /// (`.local`), by design: a cloned repository's files and a download's output arrive that way too, which
     /// docs/vibecop.md names as what option B misses. An artifact read, and every other tool, is `.outside`.
-    nonisolated static func taintSource(_ name: String, args: [String: JSONValue], fleetCode: Bool) -> TaintSource {
+    /// `subagentOutside` (planner): a foreground `invoke_subagent`'s own `taintHasOutsideInput`, which its tools set by this
+    /// same table; nil (no subagent conversation, or no flag) is `.outside`.
+    nonisolated static func taintSource(_ name: String, args: [String: JSONValue], fleetCode: Bool,
+                                        subagentOutside: Bool? = nil) -> TaintSource {
         if fleetCode { return .fleetCode }
         switch name {
         case "run_command": return .local
+        case _ where subagentTools.contains(name): return subagentTaint(subagentOutside)
+        // Iris's own goal-harness text, or a grader's evidence, whose only tools are a read and a command
+        // (`EvaluatorToolset.allowedNames`).
+        case _ where goalHarnessTools.contains(name): return .local
         case "read_file":
             let path = args["path"]?.stringValue.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
             return path.hasPrefix(ArtifactURI.scheme) ? .outside : .local
         default: return .outside
         }
     }
+
+    nonisolated static let subagentTools: Set<String> = ["invoke_subagent", "delegate_milestone"]
+    nonisolated static let goalHarnessTools: Set<String> = ["goal_complete", "reach_checkpoint", "submit_evaluation",
+                                                            "waive_criterion", "amend_goal_contract", "propose_goal_contract"]
+
+    /// #925: a subagent's result is local only when its own flag says it read nothing from outside.
+    nonisolated static func subagentTaint(_ outside: Bool?) -> TaintSource { outside == false ? .local : .outside }
 
     /// #1420: a repository marked collaborators-only whose limit date has passed is treated as open to anyone, and
     /// the person is told once per conversation, so the relaxation doesn't quietly stop.
@@ -8483,16 +8506,20 @@ actor IrisEngine {
             if let appState = self.state {
                 if isBackground {
                     Task {
-                        let outcome = await SubagentManager.shared.runSubagent(role: role, task: task, effort: effort, parentConversationId: conversationId, unit: unit, background: true, client: subagentClient, route: route, routedClient: routed, appState: appState, recentWrites: self.recentWrites, config: self.subagentConfig, repromptDelay: self.repromptDelay, parentBinding: await self.bindingForCall(conversationId: conversationId))
+                        // #925 (planner): the post-back carries the subagent's own outside-input flag.
+                        let probe = SubagentManager.OutsideProbe()
+                        let outcome = await SubagentManager.$outsideProbe.withValue(probe) { await SubagentManager.shared.runSubagent(role: role, task: task, effort: effort, parentConversationId: conversationId, unit: unit, background: true, client: subagentClient, route: route, routedClient: routed, appState: appState, recentWrites: self.recentWrites, config: self.subagentConfig, repromptDelay: self.repromptDelay, parentBinding: await self.bindingForCall(conversationId: conversationId)) }
                         let event = "Background subagent result:\n\(outcome.rendered)"
                         // Routed on which Stop the user pressed, not on the status (#236): a Stop
                         // accepted just after goal_complete still reads completed. The parent's own
                         // Stop means stop everything, so its result is news and wakes nothing; a
                         // row Stop ended one helper, so the parent hears as usual and can re-plan.
                         if outcome.stoppedBy == .parent {
-                            await self.deliverStoppedSubagentResult(event, conversationId: conversationId)
+                            await self.deliverStoppedSubagentResult(event, conversationId: conversationId,
+                                                                    taint: Self.subagentTaint(probe.outside))
                         } else {
-                            await self.handleSystemEvent(event, source: "SubagentManager", conversationId: conversationId)
+                            await self.handleSystemEvent(event, source: "SubagentManager", conversationId: conversationId,
+                                                         taint: Self.subagentTaint(probe.outside))
                         }
                     }
                     result = "Subagent '\(role)' spawned in the background. You will receive a System Event when it finishes. If the user stops this conversation, the subagent is stopped too and its result appears only in the transcript, with no System Event."

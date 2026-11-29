@@ -120,6 +120,16 @@ final class SubagentManager: @unchecked Sendable {
     /// `parentBinding.capped(by: PrincipalFloor.floor(for: .subagent))`, never widened. `nil`
     /// (every production call site not yet threading it, and every existing test) preserves
     /// today's unchanged, unenforced shape — `IrisEngine`'s own init default.
+    /// #925 (planner): the subagent's own `taintHasOutsideInput` as it ended, for the parent's taint source. Nil when the
+    /// conversation or its flag is gone, which the parent reads as outside.
+    final class OutsideProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _outside: Bool?
+        var outside: Bool? { lock.withLock { _outside } }
+        func record(_ outside: Bool?) { lock.withLock { _outside = outside } }
+    }
+    @TaskLocal static var outsideProbe: OutsideProbe?
+
     func runSubagent(role: String, task: String, effort: String, parentConversationId: UUID,
                      unit: DelegatedUnit? = nil, background: Bool = false, turnTimeout: TimeInterval? = nil,
                      client: (any LLMClientProtocol)? = nil,
@@ -400,6 +410,9 @@ final class SubagentManager: @unchecked Sendable {
             }
             engine.observeGoalLoopTurns(for: subagentId, nil)
             await MainActor.run { appState.unregisterLiveSubagent(subagentId) }
+        }
+        if let probe = Self.outsideProbe {
+            probe.record(await MainActor.run { appState.conversations.first { $0.id == subagentId }?.taintHasOutsideInput })
         }
         var rendered = result.renderedForParent()
         if let route { rendered += "\n" + Self.ranOnNote(route) }
