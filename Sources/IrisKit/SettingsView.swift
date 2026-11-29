@@ -361,17 +361,19 @@ struct SettingsView: View {
                     
                     if !config.auxiliaryVisionEngine.isEmpty {
                         TextField("Vision Model Name", text: $config.auxiliaryVisionModel)
-                            .help("The model to use for vision processing when primary model is non-vision (e.g. llama3.2-vision, gemma4:12b)")
+                            .help("The model that describes images for a conversation whose model can't read them (e.g. llama3.2-vision, gemma4:12b)")
                     }
                     
-                    Text("When your active primary model does not support vision, Iris routes image attachments through this auxiliary vision engine to generate descriptive text.")
+                    Text("When the model a conversation runs on (its agent profile's, or its tier's) does not support vision, or isn't one Iris recognises, Iris routes image attachments through this auxiliary vision engine to generate descriptive text.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
                 .padding(.bottom)
 
-                // #239: providers a subagent may run on besides the primary.
+                // #239: providers a subagent or an agent profile may run on besides the primary.
                 SubagentProvidersSection(config: config)
+                // #1429 slice 5: each profile's `model:`, with a picker that writes only that line.
+                AgentProfileModelsSection(config: config)
             }
             .formStyle(.grouped)
             .padding(20)

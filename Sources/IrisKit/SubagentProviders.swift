@@ -168,15 +168,15 @@ enum SubagentRouteRefusal: Error, Equatable {
         case .unknownProvider(let id, let usable):
             return "No provider `\(id)`. Usable by subagents: \(usable.joined(separator: ", "))."
         case .notEnabled(let name):
-            return "\(name) is configured but not enabled for subagents: Settings → Models → Subagent providers."
+            return "\(name) is configured but not enabled for subagents or profiles: Settings → Models → Providers."
         case .noKey(let id, let isBuiltIn):
             return isBuiltIn
                 ? "Provider `\(id)` has no key set. Add one in Settings → Models."
-                : "Provider `\(id)` has no key set. Add one in Settings → Models → Subagent providers."
+                : "Provider `\(id)` has no key set. Add one in Settings → Models → Providers."
         case .originChanged(let id):
-            return "Provider `\(id)`'s address changed since its key was entered; re-enter the key in Settings → Models → Subagent providers."
+            return "Provider `\(id)`'s address changed since its key was entered; re-enter the key in Settings → Models → Providers."
         case .noModels(let id):
-            return "Provider `\(id)` lists no models. Add an exact model id in Settings → Models → Subagent providers."
+            return "Provider `\(id)` lists no models. Add an exact model id in Settings → Models → Providers."
         case .unknownModel(let model, let provider, let models):
             return "Model `\(model)` isn't in provider `\(provider)`'s list: \(models.joined(separator: ", ")). Use an exact id."
         }

@@ -54,7 +54,7 @@ struct SubagentProvidersTests {
         guard case .failure(let off) = config.subagentRoute(provider: "gemini", model: nil, keychain: keychain) else {
             Issue.record("a switched-off family must refuse"); return
         }
-        #expect(off.message == "Gemini is configured but not enabled for subagents: Settings → Models → Subagent providers.")
+        #expect(off.message == "Gemini is configured but not enabled for subagents or profiles: Settings → Models → Providers.")
 
         config.setSubagentUse(BuiltInSubagentUse(enabled: true), for: .gemini)
         #expect(config.hasUsableSubagentProviders(keychain: keychain))

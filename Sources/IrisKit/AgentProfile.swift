@@ -17,17 +17,20 @@ struct AgentProfile: Equatable, Sendable {
     var prompt: String
     /// SHA-256 of the file's bytes, so an edit made within the same second still counts.
     var contentHash: String
+
+    /// `contentHash`'s value for `data`; Settings' model write compares it before writing (#1429 slice 5).
+    static func hash(of data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
     /// Vibecop guidance the owner wrote in the profile's frontmatter (`vibecop:`, #1005): appended to the
     /// prompt Vibecop judges this profile's own conversations with. The directory is a protected write,
     /// so only the person sets it. It adds allowances inside Vibecop's baseline and decides nothing
     /// itself: it is not an approval, and a guest-origin turn is not given it.
     var vibecop: String? = nil
     /// #1429: the specific model this profile runs on (`model: provider/model`), or nil for the default: the primary
-    /// provider and the profile's `tier`. Not yet read by any turn (slice 2 routes by it).
+    /// provider and the profile's `tier`. Its conversations' turns run on it (slice 2); Settings' picker sets it (slice 5).
     var model: ModelRef? = nil
     /// Why a `model:` line didn't read, for the start notice and the picker. A bad one is ignored rather than making
-    /// the profile unusable (dev-2's #1457 review): Claude Code's agent files use `model: sonnet`, and nothing routes by
-    /// the key yet. Not kept in the snapshot.
+    /// the profile unusable (dev-2's #1457 review): Claude Code's agent files use `model: sonnet`. Such a profile runs on
+    /// the default, and Settings shows it read-only. Not kept in the snapshot.
     var modelProblem: String? = nil
 
     /// Tools a profile never narrows (#465, Fork B): each is already offered only on its own
@@ -185,7 +188,7 @@ struct AgentProfileStore: Sendable {
             }
         }
         guard !body.isEmpty else { return .failure(.init(message: "the profile has no text below its frontmatter")) }
-        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let hash = AgentProfile.hash(of: data)
         return .success(AgentProfile(name: name, role: role, tier: tier, skills: lists["skills"], tools: lists["tools"],
                                      prompt: body, contentHash: hash, vibecop: vibecop, model: model, modelProblem: modelProblem))
     }
