@@ -235,6 +235,9 @@ struct SecretLikeDetectorTests {
     /// scan grows about 8x and a quadratic one about 64x, so a 24x bound catches the regression this guards with room
     /// on both sides, on any machine: both sizes are timed on the same one, a moment apart. `make(scale)` builds the
     /// input with each repeated piece's count multiplied by `scale`. TestClock, not Date() (#605).
+    /// Keep the inputs this size: with the 1 ms floor on the small run, a quadratic shows only once the full-size run
+    /// takes over 24 ms, which the real regressions this guards (seconds, #1140) do and a shrunk input might not.
+    /// A loose ceiling (10 s, ten times the old fixed bound) still catches a change that is linear but far too slow.
     private func assertLinear(_ label: String, _ make: (Double) -> String, sourceLocation: SourceLocation = #_sourceLocation) {
         func best(_ text: String) -> Double {
             (0..<3).map { _ in
@@ -249,6 +252,7 @@ struct SecretLikeDetectorTests {
         let ratio = tLarge / max(tSmall, 0.001)
         #expect(ratio < 24, "\(label): \(tSmall)s over \(small.count) chars, \(tLarge)s over \(large.count) (x\(ratio)): must grow linearly",
                 sourceLocation: sourceLocation)
+        #expect(tLarge < 10, "\(label): \(tLarge)s over \(large.count) chars, linear but far too slow", sourceLocation: sourceLocation)
     }
 
     private func repeated(_ piece: String, _ count: Int) -> (Double) -> String {
