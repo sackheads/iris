@@ -77,7 +77,9 @@ enum PolicyStores {
     static func commandNamesStore(_ command: String, paths: IrisPaths, release: IrisPaths, workspace: String?) -> Bool {
         if named(in: command) != nil { return true }
         let plainCommand = plain(command)
-        let dirs = [paths, release].flatMap { [$0.profilesDir, $0.a2aPeersDir] + $0.protectedWriteDirs }
+        // #1478: with an IRIS_DEV_HOME override, ~/.iris-dev's stores count too (`overriddenDevHome`).
+        let dirs = ([paths, release] + [IrisPaths.overriddenDevHome].compactMap { $0 })
+            .flatMap { [$0.profilesDir, $0.a2aPeersDir] + $0.protectedWriteDirs }
         for dir in dirs {
             for spelled in Set([dir.path, IrisPaths.realPath(dir.path)]) {
                 let lowered = spelled.lowercased()

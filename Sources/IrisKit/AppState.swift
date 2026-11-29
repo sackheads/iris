@@ -2105,6 +2105,8 @@ class AppState {
         // #678: what the guarded settings' launch found (an upgrade reset, a defaults write that
         // was ignored, a missing or unreadable item).
         if let target = noticeTarget { postGuardedNotices(guardedConfig.takeGuardedNotices(), to: target) }
+        // #1478: a dev build on an IRIS_DEV_HOME override says so, so a stray variable can't fork state unseen.
+        if let target = noticeTarget, let notice = DevHomeOverride.launchNotice { appendLaunchNotice(notice, to: target) }
         // #717: the file's roots merged into the guarded record first, then what's live now.
         if writableRoots.reconcile(), let target = noticeTarget {
             appendLaunchNotice(Self.writableRootsChangedNotice(writableRoots.url.path), to: target)

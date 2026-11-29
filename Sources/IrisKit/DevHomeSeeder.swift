@@ -49,6 +49,7 @@ enum DevHomeSeeder {
 
     static func seed(from source: IrisPaths, to dest: IrisPaths, identity: BuildIdentity,
                      sourceKeychain: KeychainManager, destKeychain: KeychainManager,
+                     copyKeychain: Bool = true,
                      whileHeld: (() -> Void)? = nil) throws -> Report {
         guard identity == .dev else { throw Failure.releaseBuild }
         let fm = FileManager.default
@@ -85,7 +86,8 @@ enum DevHomeSeeder {
             var report = Report()
             let services = [KeychainManager.legacyService, KeychainManager.mcpFileService, KeychainManager.githubService]
                 + (try sourceKeychain.storedServicesOrThrow(withPrefix: "iris.plugin."))
-            for service in services {
+            // #1478: an IRIS_DEV_HOME override that isolates its state keeps secrets in memory, so nothing is copied.
+            for service in copyKeychain ? services : [] {
                 let secrets = try sourceKeychain.secretsOrThrow(service: service)
                 guard !secrets.isEmpty else { continue }
                 try destKeychain.replaceSecretsOrThrow(secrets, service: service)   // a whole item, copied
@@ -298,7 +300,8 @@ enum DevHomeSeeder {
         do {
             let report = try seed(from: .release, to: .standard, identity: .current,
                                   sourceKeychain: KeychainManager(serviceSuffix: BuildIdentity.release.keychainServiceSuffix),
-                                  destKeychain: .shared)
+                                  destKeychain: .shared,
+                                  copyKeychain: !DevHomeOverride.isolatesState)
             result = .success(report)
         } catch {
             result = .failure(error)

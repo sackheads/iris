@@ -630,7 +630,7 @@ enum GateEvaluator {
         // process the installed app's own config and plugins are off limits too, the same
         // injectable identity/release pattern `PermissionManager.isProtectedWrite` uses.
         guard !paths.isUnderProtectedWriteDir(source),
-              !(identity == .dev && release.isUnderProtectedWriteDir(source)) else {
+              !(identity == .dev && ([release] + [IrisPaths.overriddenDevHome].compactMap { $0 }).contains { $0.isUnderProtectedWriteDir(source) }) else {
             return "the mount source \(source) is part of Iris's own configuration or its attachment exchange, which a gate may not read — name a directory outside it"
         }
         // Nor a directory that *contains* Iris's home (#695): `~` or `~/.iris` read-only takes in
