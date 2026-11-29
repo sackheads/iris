@@ -30,10 +30,18 @@ extension AgentProfileStore {
         case .failure(let e): return .failure(e)
         }
         let out = Data(rewritten.utf8)
-        // What's written must still be a profile, with the model it was asked for.
-        guard case .success(let parsed) = Self.parse(name: name, data: out), parsed.model == ref, parsed.modelProblem == nil else {
+        // What's written must read back as the same profile with only its model changed: every other parsed field,
+        // tools and `vibecop:` included, equal to before, so a rewriter bug that touched another key fails closed
+        // (dev-2's #1486 review).
+        guard case .success(let before) = Self.parse(name: name, data: data),
+              case .success(let after) = Self.parse(name: name, data: out) else {
             return .failure(.notWritable("the result wouldn't read back as this profile"))
         }
+        var expected = before
+        expected.model = ref
+        expected.modelProblem = nil
+        expected.contentHash = after.contentHash
+        guard after == expected else { return .failure(.notWritable("the result would change more than its `model:` line")) }
         do { try out.write(to: url, options: .atomic) } catch { return .failure(.notWritable(error.localizedDescription)) }
         return .success(())
     }
