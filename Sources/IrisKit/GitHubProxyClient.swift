@@ -396,6 +396,8 @@ extension GitHubProxyClient {
             }
             return lines.joined(separator: "\n") + (Self.hasNextPage(link) ? "\n[more issues: this lists the newest \(Self.issuesListed)]" : "")
         }
+    }
+
     /// #1420: a PR's head branch and whether it lives in the base repository itself (not a fork), from
     /// `GET /pulls/{pr}`. Nil when GitHub doesn't say, which the caller treats as not a fleet PR.
     func prHead(repo: String, pr: Int) async -> (ref: String, sameRepo: Bool)? {
