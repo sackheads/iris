@@ -78,11 +78,14 @@ struct LoopTests {
         #expect(ConversationLoop.parse("--ticks 10000 10m x") == .start(intervalSeconds: 600, prompt: "x", ticks: 10_000))
         #expect(ConversationLoop.parse("ticks 500") == .setTicks(500))
         #expect(ConversationLoop.parse("10m check") == .start(intervalSeconds: 600, prompt: "check"), "no flag: the setting's")
-        for bad in ["--ticks 10m x", "--ticks 0 10m x", "--ticks 10001 10m x", "--ticks none 10m x", "--ticks 50", "ticks", "ticks lots",
+        for bad in ["--ticks 10m x", "--ticks 0 10m x", "--ticks 10001 10m x", "--ticks none 10m x", "--ticks 50", "ticks",
                     "ticks 0", "ticks 10001", "--ticks 5 --ticks 6 10m x", "--unattended --unattended x", "--forever 10m x"] {
             guard case .invalid = ConversationLoop.parse(bad) else { Issue.record("\(bad) should be refused"); continue }
         }
         #expect(ConversationLoop.parse("tickets to buy") == .startSelfPaced(prompt: "tickets to buy"), "a prompt, not the command")
+        #expect(ConversationLoop.parse("ticks and fleas: check the traps") == .startSelfPaced(prompt: "ticks and fleas: check the traps"),
+                "the word then anything but a number is a prompt (dev-3's review)")
+        #expect(ConversationLoop.parse("ticks lots") == .startSelfPaced(prompt: "ticks lots"))
     }
 
     @Test("a typed --ticks starts the loop with that limit, and ticks N on a running loop keeps its count")
