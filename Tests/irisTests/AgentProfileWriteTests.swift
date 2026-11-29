@@ -131,6 +131,21 @@ struct AgentProfileWriteTests {
         #expect(try String(contentsOf: url, encoding: .utf8) == edited, "the person's edit stands")
     }
 
+    /// A hand-written file the line rewrite can't keep meaning the same: a column-0 comment right under a `|` block is
+    /// read as part of the block. The new block would swallow it, so the read-back differs and nothing is written.
+    @Test("a result that reads back differently is refused, and the file is left as it is")
+    func readBackDifferenceWritesNothing() throws {
+        let (store, url, done) = try store(); defer { done() }
+        let tricky = Self.profile.replacingOccurrences(of: "  and swift build\n", with: "  and swift build\n# under the block\n")
+        try Data(tricky.utf8).write(to: url)
+        guard case .loaded(let read) = store.load("reviewer") else { Issue.record("precondition: it loads"); return }
+        var e = ProfileEdit(); e.vibecop = .some("may run make")
+        guard case .failure(.notWritable) = store.writeProfile(e, forProfile: "reviewer", expectingHash: read.contentHash) else {
+            Issue.record("a result that reads back differently must be refused"); return
+        }
+        #expect(try String(contentsOf: url, encoding: .utf8) == tricky, "nothing was written")
+    }
+
     /// The write's last check, which a correct rewriter never trips: pinned on its own, so a rewriter that moves a
     /// neighbouring key is refused, and nothing is written.
     @Test("the read-back accepts exactly the edit: any other field moved fails closed")
