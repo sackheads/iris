@@ -61,7 +61,9 @@ struct SandboxTests {
         // #617: the workspace's .iris/ read-only over it, created first if missing.
         #expect(Array(args[6...7]) == ["--mount", "type=virtiofs,source=\(workspace)/.iris,target=\(workspace)/.iris,readonly"])
         #expect(Array(args[8...9]) == ["--workdir", workspace])
-        #expect(args[10] == ConfigManager.shared.sandboxImage)
+        // #1435 slice 4: Iris's image resolves to its built tag (the shared builder never builds under test).
+        let image = ConfigManager.shared.sandboxImage
+        #expect(args[10] == (image == SandboxImage.irisReference ? SandboxImage.tag : image))
         #expect(Array(args[11...13]) == ["bash", "-c", "echo 'hello'"])
     }
 
