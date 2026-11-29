@@ -2995,6 +2995,8 @@ class AppState {
     /// #925: whether a VM command Vibecop approves must pass `ReadOnlyCommand` because of outside input. Yes when this
     /// conversation or its delegation root read outside text (unknown reads as yes), the root's owner hasn't opted out
     /// (F3), and the VM has a network (F4: with none, the egress path isn't there; docs/vibecop.md says what's left).
+    /// The conversation and its root only, as #1425's chain: a delegate inherits outside input when it spawns
+    /// (`inheritedTaint`), so only a middle delegate that reads outside text after its own delegate spawned goes unseen.
     func outsideInputAsks(_ conversationId: UUID?) -> Bool {
         guard let conversationId else { return true }
         let root = delegationRoot(of: conversationId)
