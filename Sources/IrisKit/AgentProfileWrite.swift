@@ -124,7 +124,8 @@ extension AgentProfileStore {
         func close() -> Int { lines.indices.dropFirst().first { trimmed(lines[$0]) == "---" }! }
         let eol = lines[close()].hasSuffix("\r") ? "\r" : ""
         func key(_ line: String) -> String? {
-            guard !line.hasPrefix(" "), !line.hasPrefix("\t"), let colon = line.firstIndex(of: ":") else { return nil }
+            // A `-` line is a list item, never a key, as `SkillFrontmatter.parse` reads it (#1506).
+            guard !line.hasPrefix(" "), !line.hasPrefix("\t"), !line.hasPrefix("-"), let colon = line.firstIndex(of: ":") else { return nil }
             let k = line[..<colon].trimmingCharacters(in: .whitespaces)
             return k.isEmpty ? nil : k
         }

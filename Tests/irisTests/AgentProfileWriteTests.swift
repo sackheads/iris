@@ -143,15 +143,15 @@ struct AgentProfileWriteTests {
         }
     }
 
-    /// dev-1's #1505 case: a column-0 `- mcp:github` under a block `tools:` reads, to the parser, as a key of its own
-    /// ("- mcp"), not a list item. The edit replaces the list the parser read and leaves that line where it was.
-    @Test("a column-0 list item with a colon, which the parser reads as its own key, is kept as it is")
-    func colonItemKept() throws {
+    /// dev-1's #1505 case, since #1506: a column-0 `- mcp:github` is an item of the block `tools:` list, as the parser
+    /// reads it, and the edit replaces it with the rest of the list.
+    @Test("a column-0 list item with a colon is part of its block list, and is replaced with it")
+    func colonItemReplacedWithItsList() throws {
         let file = Self.profile.replacingOccurrences(of: "tools: [read_file]\n", with: "tools:\n- read_file\n- mcp:github\n")
-        #expect(try parse(file).tools == ["read_file"], "precondition: the parser stops the list at the colon item")
+        #expect(try parse(file).tools == ["read_file", "mcp:github"], "precondition: the item is in the list (#1506)")
         var e = ProfileEdit(); e.tools = .some(["read_file", "run_command"])
         let out = try rewrite(file, e)
-        #expect(out.contains("tools: [read_file, run_command]\n- mcp:github\n"))
+        #expect(out == Self.profile.replacingOccurrences(of: "[read_file]", with: "[read_file, run_command]"))
         #expect(AgentProfileStore.readsBackAsExactly(before: try parse(file), edit: e, after: try parse(out)))
     }
 
