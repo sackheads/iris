@@ -81,6 +81,18 @@ struct GuardTrustCacheTests {
         #expect(!store.isClean(Data("a".utf8)) && store.isClean(Data("b".utf8)))
     }
 
+    /// dev-3's #1487 note: another writer's rename landing just after this one's must not be taken for this save.
+    @Test("a revocation renamed in just after a save is still seen at the next read")
+    func revocationRightAfterSaveIsSeen() throws {
+        let file = temp(); defer { try? FileManager.default.removeItem(at: file) }
+        let store = GuardTrustStore(file: file, debounce: nil)
+        store.recordCleanWrite(path: "/x/a.md", content: "a")
+        store.afterSaveForTesting = { [self] in try? writeList([:], to: file) }
+        store.recordCleanWrite(path: "/x/b.md", content: "b")
+        store.afterSaveForTesting = nil
+        #expect(!store.isClean(Data("a".utf8)) && !store.isClean(Data("b".utf8)), "the revoked file was taken for this save")
+    }
+
     @Test("another process's write is kept when this one saves")
     func otherWriterIsKept() throws {
         let file = temp(); defer { try? FileManager.default.removeItem(at: file) }
