@@ -759,4 +759,28 @@ struct HistoryCompactionEngineTests {
         #expect(!ContextHolds.reportsApplied("save_fact", result: result), "a partial save reads as failed")
         #expect(try facts.listFacts().map(\.content).sorted() == ["[a] first note", "[c] third note"])
     }
+
+    @Test("a bundle approved after its conversation's binding fell below the fact tier saves nothing, each line refused (#1496)")
+    func bundleReleaseMeetsTheBindingGate() async throws {
+        let (paths, dir) = try home(); defer { try? FileManager.default.removeItem(at: dir) }
+        let (state, id, _) = try app(loop: false)
+        let facts = try FactStoreManager(inMemory: true)
+        let engine = IrisEngine(state: state, client: Client(summary: "s"), retryDelays: [], factStore: facts,
+                                protectionEnabled: true, sessionPeerCount: 0, memory: MemoryManager(paths: paths))
+        let notes = ["Brian runs the pilot on the home Mac", "the fleet's planner reviews ordering"].map {
+            PendingNote(id: UUID(), at: Date(), conversationId: UUID(), conversationTitle: "planner", tainted: true, text: $0)
+        }
+        #expect(PendingNotes.owner(paths).append(notes))
+        _ = await engine.takeCompactionNotes(route: .owner, conversationId: id)
+        let held = try #require(state.pendingContextWrites.first { $0.toolName == "save_fact" })
+        // Held under the owner's binding, then stamped non-owner before the approval: the release reads the binding
+        // fresh (#1222). `memoryWrite` `.none` is below `save_fact`'s `.shared`.
+        state.markGuestSteeredBinding(AccessBinding(profile: AccessProfile(), principal: .main, isOwner: false)
+            .capped(by: PrincipalFloor.floor(for: .main)), for: id)
+        let result = await engine.applyHeldWrite(held)
+        let refusal = MemoryBindingGate.refusal
+        #expect(result == "Saved 0 of 2 notes; failed: [planner] Brian runs the pilot on the home Mac: \(refusal); "
+                + "[planner] the fleet's planner reviews ordering: \(refusal)", "\(result)")
+        #expect(try facts.listFacts().isEmpty, "no line reached the fact store")
+    }
 }
