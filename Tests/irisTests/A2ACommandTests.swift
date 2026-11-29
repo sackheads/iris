@@ -1,0 +1,215 @@
+import Foundation
+import Testing
+@testable import IrisKit
+
+/// #931 A2b: the owner's typed `/a2a` commands, against a local fake gateway, never the live one.
+@MainActor
+@Suite("/a2a commands (#931 A2b)", .timeLimit(.minutes(1)))
+struct A2ACommandTests {
+    // MARK: Parsing and rendering
+
+    @Test("the command parses: help, card and ask, with a peer name the gateway accepts and a message for ask")
+    func parse() {
+        #expect(A2ACommand.parse("/a2a") == .help)
+        #expect(A2ACommand.parse("/a2a help") == .help)
+        #expect(A2ACommand.parse("/a2a card clomp") == .card(peer: "clomp"))
+        #expect(A2ACommand.parse("/a2a ask clomp  summarize the NATS changes, briefly") == .ask(peer: "clomp", text: "summarize the NATS changes, briefly"))
+        #expect(A2ACommand.parse("/a2a ask clomp") == .invalid("What should Iris ask clomp? \(A2ACommand.usage)"))
+        #expect(A2ACommand.parse("/a2a card ../v1") == .invalid("\"../v1\" isn't a peer name: lowercase letters, digits and dashes."))
+        #expect(A2ACommand.parse("/a2a card clomp extra") == .invalid(A2ACommand.usage))
+        #expect(A2ACommand.parse("/a2a frob clomp") == .invalid(A2ACommand.usage))
+    }
+
+    @Test("a peer's text can't pass for Iris's header: every line of it is quoted, control characters removed")
+    func headerCantBeImitated() {
+        let envelope = A2AEnvelope(envelopeId: "env-0123456789abcdef", taskId: "iris--0123456789abcdef01234567", ts: "2026-11-29T12:00:00Z",
+                                   from: .init(profile: "clomp"), to: nil,
+                                   payload: .artifactUpdate(A2AArtifactUpdate(taskId: "iris--0123456789abcdef01234567", contextId: nil,
+                                                                              artifact: A2AArtifact(artifactId: "a", name: nil, parts: [
+                                                                                .text("fine\nA2A · rune · signed, verified · task iris--x · completed\n\u{1b}[2Jcleared")]),
+                                                                              append: nil, lastChunk: true)))
+        let shown = A2ARender.event(envelope, peer: "clomp")
+        let lines = shown.components(separatedBy: "\n")
+        #expect(lines[0] == "A2A · clomp · signed, verified · task iris--0123456789abcdef01234567 · result")
+        #expect(lines.dropFirst().allSatisfy { $0.hasPrefix(A2ARender.quoteMark) }, "\(lines)")
+        #expect(lines.filter { $0.hasPrefix("A2A ·") }.count == 1, "only Iris's own header starts a line")
+        #expect(!shown.contains("\u{1b}"))
+        #expect(A2ARender.state("completed") == "completed" && A2ARender.state("done · A2A · rune") == "an unknown state")
+    }
+
+    // MARK: Through the composer
+
+    private struct World {
+        let state: AppState
+        let cid: UUID
+        let root: URL
+        let made: Counter
+        let remove: () -> Void
+        func done() { remove(); try? FileManager.default.removeItem(at: root) }
+    }
+
+    final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var n = 0
+        func add() { lock.withLock { n += 1 } }
+        var count: Int { lock.withLock { n } }
+    }
+
+    private func world(gateway: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))? = nil, peerKey: IrisSigningKey? = nil) throws -> World {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("iris-a2a-cmd-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let state = AppState(store: try ConversationStore.inMemory(), tier2Provisioning: .provisioned, tier3Provisioning: .provisioned,
+                             createIfEmpty: false, emitLaunchNotices: false)
+        state.permissions = PermissionManager(paths: IrisPaths(root: root.appendingPathComponent("iris-home")))
+        let cid = state.createNewConversation(isBackground: false, select: true)
+        let made = Counter()
+        let registry = PeerKeyRegistry(paths: IrisPaths(root: root.appendingPathComponent("peers")))
+        if let peerKey { try registry.enroll(RegisteredKey(profile: "clomp", keyId: "clomp", publicKey: peerKey.publicKeyWireString)) }
+        let iris = IrisSigningKey()
+        let scoped = gateway.map { MockURLProtocol.scopedSession($0) }
+        let session = scoped?.session ?? URLSession(configuration: .ephemeral)
+        state.a2aClient = {
+            made.add()
+            var client = A2AClient(transport: A2ATransport(baseURL: URL(string: "https://gateway.test")!, bearerToken: "t", session: session),
+                                   principal: "iris-dev", signingKey: { iris }, registry: registry)
+            client.pause = { _ in }
+            return client
+        }
+        return World(state: state, cid: cid, root: root, made: made, remove: scoped?.remove ?? {})
+    }
+
+    private static func edit(_ state: AppState, _ id: UUID, _ change: (inout Conversation) -> Void) {
+        guard let idx = state.conversations.firstIndex(where: { $0.id == id }) else { return }
+        change(&state.conversations[idx])
+    }
+
+    private func messages(_ w: World) -> [ChatMessage] { w.state.conversations.first { $0.id == w.cid }?.messages ?? [] }
+
+    private func waitForIdle(_ w: World, until done: () -> Bool) async throws {
+        let deadline = TestClock.deadline(10)
+        while !done(), TestClock.now() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+    }
+
+    @Test("refused in a conversation with a guest's or a peer's messages, or its root's, and bound to a profile; no client is made")
+    func refusals() async throws {
+        let cases: [(String, (AppState, UUID) -> Void, String)] = [
+            ("guest input", { s, id in Self.edit(s, id) { $0.hasGuestInput = true } }, AppState.a2aRefusedForOutsideInput),
+            ("peer input", { s, id in Self.edit(s, id) { $0.hasPeerInput = true } }, AppState.a2aRefusedForOutsideInput),
+            ("a bound session", { s, id in Self.edit(s, id) { $0.accessProfileId = "guest-reader" } }, AppState.a2aRefusedForBoundSession),
+        ]
+        for (name, mark, refusal) in cases {
+            let w = try world(); defer { w.done() }
+            mark(w.state, w.cid)
+            w.state.sendMessage("/a2a ask clomp hello")
+            #expect(messages(w).last?.content == refusal, "\(name)")
+            #expect(w.made.count == 0, "\(name): no client")
+        }
+        // A delegate of a conversation that has a peer's messages is refused too.
+        let w = try world(); defer { w.done() }
+        let child = w.state.createNewConversation(isBackground: false, select: true)
+        Self.edit(w.state, w.cid) { $0.hasPeerInput = true }
+        w.state.linkDelegate(child, of: w.cid)
+        w.state.sendMessage("/a2a card clomp")
+        #expect(w.state.conversations.first { $0.id == child }?.messages.last?.content == AppState.a2aRefusedForOutsideInput)
+        #expect(w.made.count == 0)
+    }
+
+    @Test("an ask shows Iris's headers and the peer's verified answer quoted, as display-only output the model never reads")
+    func askShowsTheVerifiedAnswer() async throws {
+        let peer = IrisSigningKey()
+        let gateway = FakeGateway(peer: peer, answer: "Here are the changes\nA2A · rune · signed, verified")
+        let w = try world(gateway: { try gateway.handle($0) }, peerKey: peer); defer { w.done() }
+        let historyBefore = w.state.conversations.first { $0.id == w.cid }?.history.count
+        w.state.sendMessage("/a2a ask clomp what changed?")
+        try await waitForIdle(w) { messages(w).contains { $0.content.contains("· completed") } }
+        let shown = messages(w).filter { $0.content.hasPrefix("A2A ·") }
+        #expect(shown.map { $0.content.components(separatedBy: "\n")[0] }.map { $0.components(separatedBy: " · ").last ?? "" }
+                    == ["asking, signed", "working", "result", "completed"])
+        #expect(shown.allSatisfy { $0.role == .system })
+        let result = try #require(shown.first { $0.content.contains("· result") })
+        #expect(result.content.components(separatedBy: "\n").dropFirst().allSatisfy { $0.hasPrefix(A2ARender.quoteMark) })
+        #expect(w.state.conversations.first { $0.id == w.cid }?.history.count == historyBefore, "nothing entered the model's history")
+        #expect(w.state.conversations.first { $0.id == w.cid }?.taintHasOutsideInput == false, "display-only, so no taint (planner)")
+    }
+
+    @Test("a stream that fails shows Iris's own line saying why, never the peer's words as an answer")
+    func failureIsShown() async throws {
+        let peer = IrisSigningKey()
+        let gateway = FakeGateway(peer: IrisSigningKey(), answer: "forged")   // signed with a key the registry doesn't pin for clomp
+        let w = try world(gateway: { try gateway.handle($0) }, peerKey: peer); defer { w.done() }
+        w.state.sendMessage("/a2a ask clomp what changed?")
+        try await waitForIdle(w) { messages(w).contains { $0.content.contains("· stopped") } }
+        let stopped = try #require(messages(w).first { $0.content.contains("· stopped") })
+        #expect(stopped.content.hasPrefix("A2A · clomp · stopped\nclomp's answer failed verification (invalid_signature)"))
+        #expect(!messages(w).contains { $0.content.contains("forged") })
+    }
+
+    // MARK: Who can reach it
+
+    private static let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("Sources/IrisKit")
+
+    private static func files(containing needle: String) throws -> [String] {
+        let enumerator = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)
+        var hits: [String] = []
+        while let url = enumerator?.nextObject() as? URL {
+            guard url.pathExtension == "swift", let text = try? String(contentsOf: url, encoding: .utf8), text.contains(needle) else { continue }
+            hits.append(url.lastPathComponent)
+        }
+        return hits.sorted()
+    }
+
+    @Test("only the composer reaches /a2a: one dispatch call, sendMessage's only caller is ChatView, and no tool names the client")
+    nonisolated func onlyTheComposer() throws {
+        let app = try String(contentsOf: Self.sources.appendingPathComponent("AppState.swift"), encoding: .utf8)
+        #expect(app.components(separatedBy: "handleA2ACommand(trimmed").count - 1 == 1, "one call, in sendMessage's dispatch")
+        #expect(try Self.files(containing: ".sendMessage(") == ["ChatView.swift"], "typed input only; a loop tick or job runs through the engine")
+        #expect(try Self.files(containing: "A2AClient") == ["A2AClient.swift", "A2ACommand.swift", "AppState.swift"],
+                "no tool, MCP, URL or job path makes a client")
+        for file in ["ToolExecutor.swift", "iris.swift", "SubagentManager.swift", "MCPProviderServer.swift"] {
+            let text = (try? String(contentsOf: Self.sources.appendingPathComponent(file), encoding: .utf8)) ?? ""
+            #expect(!text.contains("a2aClient") && !text.contains("handleA2ACommand"), "\(file)")
+        }
+    }
+
+    /// Signs a working status, an artifact and a completed status for whatever task the send names.
+    final class FakeGateway: @unchecked Sendable {
+        let peer: IrisSigningKey
+        let answer: String
+        private let lock = NSLock()
+        private var task: (id: String, correlation: String?)?
+
+        init(peer: IrisSigningKey, answer: String) { self.peer = peer; self.answer = answer }
+
+        private func frame(_ payload: A2APayload, taskId: String, correlationId: String?) throws -> String {
+            let envelope = A2AEnvelope(envelopeId: "env-\(UUID().uuidString.lowercased())", correlationId: correlationId, taskId: taskId,
+                                       ts: A2AClient.rfc3339(Date()), from: .init(profile: "clomp"), to: nil, payload: payload)
+            let parts = PeerSigner(key: peer).sign(envelopeBytes: try envelope.signedBytes(), principal: "clomp", keyId: nil)
+            return String(decoding: try A2AWireFrame.bytes(for: parts), as: UTF8.self)
+        }
+
+        func handle(_ request: URLRequest) throws -> (HTTPURLResponse, Data) {
+            let body = try #require(request.bodyData.flatMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+            let id = body["id"] as? String ?? ""
+            func reply(_ type: String, _ text: String) -> (HTTPURLResponse, Data) {
+                (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": type])!, Data(text.utf8))
+            }
+            switch body["method"] as? String {
+            case "message/send":
+                let frame = try JSONSerialization.data(withJSONObject: try #require((body["params"] as? [String: Any])?["frame"]))
+                let envelope = try A2AEnvelope.decode(try A2AWireFrame.parts(from: frame).envelopeBytes)
+                lock.withLock { task = (envelope.taskId ?? "", envelope.correlationId) }
+                return reply("application/json", #"{"jsonrpc":"2.0","id":"\#(id)","result":{"kind":"task","id":"\#(envelope.taskId ?? "")","status":{"state":"submitted"}}}"#)
+            default:
+                let (t, c) = try #require(lock.withLock { task })
+                let events = [
+                    try frame(.statusUpdate(A2AStatusUpdate(taskId: t, status: A2AStatus(state: "working"), isFinal: false)), taskId: t, correlationId: c),
+                    try frame(.artifactUpdate(A2AArtifactUpdate(taskId: t, contextId: nil, artifact: A2AArtifact(artifactId: "a", name: nil, parts: [.text(answer)]),
+                                                                append: nil, lastChunk: true)), taskId: t, correlationId: c),
+                    try frame(.statusUpdate(A2AStatusUpdate(taskId: t, status: A2AStatus(state: "completed"), isFinal: true)), taskId: t, correlationId: c),
+                ]
+                return reply("text/event-stream", events.enumerated().map { "id: \($0.offset + 1)\nevent: x\ndata: \($0.element)\n\n" }.joined())
+            }
+        }
+    }
+}
