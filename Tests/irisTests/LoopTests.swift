@@ -90,7 +90,8 @@ struct LoopTests {
         #expect(ConversationLoop.parse("cap the bottles first") == .startSelfPaced(prompt: "cap the bottles first"))
         #expect(ConversationLoop.parse("cap 3M") == .setDailyCap(3_000_000))
         #expect(ConversationLoop.parse("cap lots") == .startSelfPaced(prompt: "cap lots"))
-        for bad in ["cap", "cap 0", "cap 5", "cap 3M now", "ticks 5 more", "ticks -5", "ticks +3"] {
+        #expect(ConversationLoop.parse("ticks +3") == .setTicks(3), "a leading plus is still the number")
+        for bad in ["cap", "cap 0", "cap 5", "cap 3M now", "ticks 5 more", "ticks -5"] {
             guard case .invalid = ConversationLoop.parse(bad) else { Issue.record("\(bad) should be refused"); continue }
         }
     }
