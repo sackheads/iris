@@ -7617,18 +7617,18 @@ class AppState {
         }
     }
 
-    /// #1424: what `LoopLaunchGuard` records; injectable so a test keeps its own file.
-    @ObservationIgnored lazy var loopLaunchGuard = LoopLaunchGuard()
-
-    /// #1424: only a launch that announces itself (the app's window, never `--run-job`) resumes loops.
-    @ObservationIgnored private(set) var launchResumesLoops = false
-
     /// `applicationWillTerminate`'s save: the pending write, and then the mark that this quit was clean, so a loop that
     /// resumes on launch isn't held back as if Iris had crashed mid-turn (#1424).
     func flushSaveForTermination() {
         flushSave()
         loopLaunchGuard.cleanQuit()
     }
+
+    /// #1424: what `LoopLaunchGuard` records; injectable so a test keeps its own file.
+    @ObservationIgnored lazy var loopLaunchGuard = LoopLaunchGuard()
+
+    /// #1424: only a launch that announces itself (the app's window, never `--run-job`) resumes loops.
+    @ObservationIgnored private(set) var launchResumesLoops = false
 
     /// #1424: after a launch, resumes every loop marked to, each first tick staggered (`firstTickAfterLaunch`). A loop
     /// whose conversation had a turn running when the previous launch ended uncleanly stays paused and says why: the
