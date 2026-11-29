@@ -98,7 +98,8 @@ that run instead, and a `--run-job` started while a dev app is up refuses.
 **Dev builds use `~/.iris-dev`, not `~/.iris`.** `swift build`/`swift run`, `scripts/run-dev.sh`,
 Xcode Debug and `swift test` are all dev builds (`BuildIdentity.current == .dev`): they read and
 write `~/.iris-dev`, keep their secrets under `.dev`-suffixed Keychain services, and answer to
-`Cmd+Shift+Option+Space`. Only the installed release app (bundle id `com.bnaylor.iris`) uses
+`Cmd+Shift+Option+Space` (a dev build launched with `IRIS_DEV_HOME=/path` uses that home instead, with in-memory
+secrets and a volatile settings copy unless `IRIS_DEV_HOME_SHARE_DEV_STATE=1`; see docs/building.md, #1478). Only the installed release app (bundle id `com.bnaylor.iris`) uses
 `~/.iris`, its own (unsuffixed) Keychain services, and `Cmd+Shift+Space` — the two never share a
 home, a Keychain item, or a hotkey. `run-dev.sh` seeds `~/.iris-dev` from `~/.iris` when
 `~/.iris-dev` is missing or empty, via `iris --seed-dev-home`: it copies the release home — everything under it except
