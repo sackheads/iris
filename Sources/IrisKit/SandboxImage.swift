@@ -72,10 +72,13 @@ enum SandboxImage {
             + ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"].flatMap { ["-e", "\($0)=\(identity.email)"] }
     }
 
-    /// The wrapper, a POSIX shell script (`real` is a test's own git on the host). It refuses a caller's `-c` or
-    /// `--config-env` naming a forced key (section and key, any subsection, any case) and `--exec-path`, drops every
-    /// inherited `GIT_*` but the identity, forces the settings at command scope, and execs the real git. It never looks
-    /// at the subcommand or its options: in the box, local git is free (#1435's reframe).
+    /// The wrapper, a POSIX shell script (`real` is a test's own git on the host). Before the subcommand it allows only
+    /// git's global options it knows (an unknown one is refused, so a new option that takes a value can't hide a `-c`
+    /// behind it: dev-3, `--attr-source`), and refuses a caller's `-c` or `--config-env` naming a forced key (section
+    /// and key, any subsection, any case) or an `include`/`includeIf` section, whose file would set any key at command
+    /// scope (dev-3), and `--exec-path`. It drops every inherited `GIT_*` but the identity, forces the settings at
+    /// command scope, and execs the real git. It never looks at the subcommand or its options: in the box, local git is
+    /// free (#1435's reframe).
     static func wrapperScript(real: String = realGit) -> String {
         let pairs = forcedConfig
         let keys = Set(pairs.map { $0.key.lowercased() }).sorted().joined(separator: " ")
@@ -91,6 +94,7 @@ enum SandboxImage {
             refuse() { echo "git: $1 is set by Iris in the sandbox and can't be changed here; remote work is the vcs tool" >&2; exit 128; }
             check() {
               name=$(printf '%s' "${1%%=*}" | tr '[:upper:]' '[:lower:]')
+              case ${name%%.*} in include|includeif) refuse "${1%%=*}" ;; esac
               for f in $forced; do
                 if [ "${f%%.*}" = "${name%%.*}" ] && [ "${f##*.}" = "${name##*.}" ]; then refuse "${1%%=*}"; fi
               done
@@ -102,11 +106,15 @@ enum SandboxImage {
                 next=; continue
               fi
               case $a in
-                -c|--config-env|-C|--git-dir|--work-tree|--namespace|--super-prefix) next=$a ;;
+                -c|--config-env|-C|--git-dir|--work-tree|--namespace|--super-prefix|--attr-source) next=$a ;;
                 --config-env=*) check "${a#--config-env=}" ;;
                 -c*) check "${a#-c}" ;;
                 --exec-path|--exec-path=*) refuse --exec-path ;;
-                -*) ;;
+                --git-dir=*|--work-tree=*|--namespace=*|--super-prefix=*|--attr-source=*|--list-cmds=*) ;;
+                -p|-P|--paginate|--no-pager|--bare|--no-replace-objects|--no-lazy-fetch|--no-optional-locks|--no-advice) ;;
+                --literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs) ;;
+                --html-path|--man-path|--info-path|--version|-v|--help|-h) ;;
+                -*) echo "git: $a isn't a global option Iris's sandbox git knows; run without it" >&2; exit 128 ;;
                 *) break ;;
               esac
             done
@@ -146,6 +154,7 @@ final class SandboxImageBuilder: @unchecked Sendable {
     private let startSystem: @Sendable () async -> Bool
     private let tag: String
     private let lock = NSLock()
+    /// For the process: an image removed by hand meanwhile isn't noticed until the next launch rebuilds it (dev-3).
     private var built = false
     private var inFlight: Task<String, Error>?
 
@@ -162,22 +171,29 @@ final class SandboxImageBuilder: @unchecked Sendable {
         let task: Task<String, Error>? = lock.withLock {
             if built { return nil }
             if let inFlight { return inFlight }
-            let t = Task { try await self.buildIfMissing() }
+            // The build itself, not a waiter, says when it's over: a waiter that times out or is cancelled leaves it
+            // running, and the next caller joins it rather than starting a second (dev-3).
+            let t = Task {
+                do {
+                    let tag = try await self.buildIfMissing()
+                    self.lock.withLock { self.built = true; self.inFlight = nil }
+                    return tag
+                } catch {
+                    self.lock.withLock { self.inFlight = nil }
+                    throw error
+                }
+            }
             inFlight = t
             return t
         }
         guard let task else { return tag }
         do {
-            let tag = try await withTimeout(seconds: Double(Self.buildTimeoutSeconds + 60)) { try await task.value }
-            lock.withLock { built = true; inFlight = nil }
-            return tag
+            return try await withTimeout(seconds: Double(Self.buildTimeoutSeconds + 60)) { try await task.value }
         } catch let error as SandboxImageError {
-            lock.withLock { inFlight = nil }
             throw error
         } catch is CancellationError {
             throw CancellationError()   // this caller's; the build goes on for the others
         } catch {
-            lock.withLock { inFlight = nil }
             throw SandboxImageError(reason: "\(error)")
         }
     }
