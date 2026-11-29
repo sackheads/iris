@@ -548,7 +548,8 @@ enum GateEvaluator {
     /// the stored path is the whole test — the stored path is already canonical, so any difference
     /// is a change made since.
     static func mountDrift(_ mounts: [String], fileManager: FileManager = .default, paths: IrisPaths = .default,
-                           identity: BuildIdentity = .current, release: IrisPaths = .release) -> String? {
+                           identity: BuildIdentity = .current, release: IrisPaths = .release,
+                           devHome: IrisPaths? = IrisPaths.overriddenDevHome) -> String? {
         for entry in mounts {
             let source = mountParts(entry).source
             guard !source.isEmpty else { continue }
@@ -563,7 +564,8 @@ enum GateEvaluator {
             }
             // A gate made before a rule existed is held to it too (#695): an existing gate on `~`
             // errors each tick, so after three in a row the job pauses with this sentence.
-            if let refusal = mountRefusal(entry, fileManager: fileManager, paths: paths, identity: identity, release: release) {
+            if let refusal = mountRefusal(entry, fileManager: fileManager, paths: paths, identity: identity, release: release,
+                                          devHome: devHome) {
                 return refusal
             }
         }

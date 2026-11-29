@@ -121,6 +121,7 @@ extension JobGrant {
                         isVolume: (String) throws -> Bool = { try WatchRoot.isMountPoint($0) },
                         identity: BuildIdentity = .current,
                         release: IrisPaths = .release,
+                        devHome: IrisPaths? = IrisPaths.overriddenDevHome,
                         loginPath: [String] = BinaryResolver.defaultSearchDirs()) -> Result<JobGrant?, ToolMessage> {
         let entries = mounts ?? []
         guard !entries.isEmpty || network != nil else { return .success(nil) }
@@ -148,7 +149,7 @@ extension JobGrant {
             guard isDirectory.boolValue else { return .failure(ToolMessage(notADirectory(source))) }
             // The breadth rule is `WatchRoot`'s — shared, not copied, so the two can never drift.
             switch WatchRoot.breadthProblem(for: source, paths: paths, home: home, isVolume: isVolume,
-                                            identity: identity, release: release) {
+                                            identity: identity, release: release, devHome: devHome) {
             case .tooBroad: return .failure(ToolMessage(tooBroad(source)))
             case .protectedIris: return .failure(ToolMessage(protected(source)))
             case .protectedRelease: return .failure(ToolMessage(protectedRelease(source)))
