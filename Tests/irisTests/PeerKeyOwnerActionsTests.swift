@@ -114,11 +114,28 @@ struct PeerKeyOwnerOnlyTests {
         return found
     }
 
+    /// Files that call any of `names`, qualified (`registry.enroll(`) or bare (`enroll(`, inside the type), at a word
+    /// boundary, skipping each name's own `func` line (dev-2's #1495 review).
+    private func callers(ofFunctions names: [String]) throws -> Set<String> {
+        let dir = PerfPaths.repoRoot().appendingPathComponent("Sources/IrisKit")
+        let patterns = try names.map { try Regex("(?<![A-Za-z0-9_])" + NSRegularExpression.escapedPattern(for: $0)) }
+        var found: Set<String> = []
+        for case let url as URL in FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)! where url.pathExtension == "swift" {
+            let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+            let calls = lines.contains { line in
+                zip(names, patterns).contains { name, pattern in
+                    line.contains(pattern) && !line.contains("func " + name) && !line.trimmingCharacters(in: .whitespaces).hasPrefix("//")
+                }
+            }
+            if calls { found.insert(url.lastPathComponent) }
+        }
+        return found
+    }
+
     @Test("the registry's mutators are called only by PeerKeyOwnerActions")
     func registryMutatorsOnlyFromOwnerActions() throws {
-        // A call is `.enroll(`; the definition is `func enroll(`, which no needle matches, so the registry's own file is
-        // scanned too (dev-2's #1495 review: exempting it hid any helper there).
-        let found = try callers(of: [".enroll(", ".revoke(profile:", ".removePrincipal("])
+        // The registry's own file is scanned too, for bare calls (dev-2's #1495 review: exempting it hid any helper there).
+        let found = try callers(ofFunctions: ["enroll(", "revoke(profile:", "removePrincipal("])
         #expect(found == ["PeerKeyOwnerActions.swift"])
     }
 
