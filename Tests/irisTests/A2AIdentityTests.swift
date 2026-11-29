@@ -73,6 +73,34 @@ struct A2AIdentityTests {
         #expect(store(keychain, marker).readMarker()?.publicKeyFingerprint == key.publicKeyFingerprint)
     }
 
+    /// dev-2's #1491 notes: a replaced Keychain item and a changed principal are said, not refused.
+    @Test("Settings notes a key that isn't the recorded one, and a principal changed since peers pinned it")
+    func sectionNotes() throws {
+        let (keychain, marker, done) = rig(); defer { done() }
+        let key = try store(keychain, marker).loadOrCreate()
+        let recorded = try #require(store(keychain, marker).readMarker())
+        #expect(A2AIdentitySection.notes(marker: recorded, fingerprint: key.publicKeyFingerprint, principal: "iris-dev").isEmpty)
+        let other = A2AIdentitySection.notes(marker: recorded, fingerprint: String(repeating: "f", count: 64), principal: "iris-dev")
+        #expect(other.count == 1 && other[0].contains("isn't the one this Iris recorded"))
+        let renamed = A2AIdentitySection.notes(marker: recorded, fingerprint: key.publicKeyFingerprint, principal: "home-iris")
+        #expect(renamed.count == 1 && renamed[0].contains("under iris-dev"))
+        guard case .key(_, _, let notes) = A2AIdentitySection.shown(marker: { recorded }, principal: "home-iris", { key }) else {
+            Issue.record("a loaded key shows"); return
+        }
+        #expect(notes == renamed)
+    }
+
+    /// dev-2's #1491 blocking finding: the public initializer is the home's store, never a marker-less one.
+    @Test("the public initializer keeps the home's marker, so it can't re-mint a lost key either")
+    func publicInitKeepsTheMarker() throws {
+        let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
+        let store = IrisSigningKeyStore(keychain: keychain)
+        #expect(throws: IrisSigningKeyStore.StoreError.notPersistent) { try store.loadOrCreate() }
+        let source = try String(contentsOf: PerfPaths.repoRoot().appendingPathComponent("Sources/IrisKit/A2A/Crypto/IrisSigningKey.swift"),
+                                encoding: .utf8)
+        #expect(!source.contains("marker: nil"), "no store in the sources is built without the marker")
+    }
+
     @Test("each build signs as its own principal by default")
     func defaultPrincipals() {
         #expect(A2AIdentity.defaultPrincipal(.release) == "iris")
@@ -103,6 +131,7 @@ struct A2AIdentityTests {
             Issue.record("notPersistent must read as a failure"); return
         }
         #expect(A2AIdentitySection.grouped("0123456789abcdef00") == "0123 4567 89ab cdef")
+        #expect(A2AIdentitySection.grouped("unknown") == "unknown", "a damaged record's fingerprint isn't split up")
         #expect(A2AIdentitySection.missingText("0123456789abcdef").contains("nothing is signed"))
     }
 }

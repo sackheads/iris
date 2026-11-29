@@ -10,7 +10,7 @@ struct A2AIdentitySection: View {
 
     enum Shown: Equatable {
         case hidden
-        case key(wire: String, fingerprint: String)
+        case key(wire: String, fingerprint: String, notes: [String])
         case missing(fingerprint: String)
         case failed(String)
     }
@@ -35,10 +35,11 @@ struct A2AIdentitySection: View {
             switch shown {
             case .hidden:
                 Button("Show This Iris's Peer Key") { show() }
-            case .key(let wire, let fingerprint):
+            case .key(let wire, let fingerprint, let notes):
                 LabeledContent("Key id", value: config.a2aPrincipal)
                 Text(verbatim: wire).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                 Text(verbatim: "Fingerprint \(Self.grouped(fingerprint))").font(.caption).foregroundColor(.secondary)
+                ForEach(notes, id: \.self) { Text(verbatim: $0).font(.caption).foregroundColor(.orange) }
                 Button("Copy Public Key") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(wire, forType: .string)
@@ -64,14 +65,17 @@ struct A2AIdentitySection: View {
         config.a2aPrincipal = principalDraft
     }
 
-    private func show() { shown = Self.shown { try store.loadOrCreate() } }
-    private func makeNew() { shown = Self.shown { try store.makeNewKey() } }
+    private func show() { shown = Self.shown(marker: { store.readMarker() }, principal: config.a2aPrincipal) { try store.loadOrCreate() } }
+    private func makeNew() { shown = Self.shown(marker: { store.readMarker() }, principal: config.a2aPrincipal) { try store.makeNewKey() } }
 
-    /// What the section shows for a store call's outcome; static so a test reads it without a view.
-    nonisolated static func shown(_ load: () throws -> IrisSigningKey) -> Shown {
+    /// What the section shows for a store call's outcome; static so a test reads it without a view. `marker` is read
+    /// after the load, which records a first key.
+    nonisolated static func shown(marker: () -> A2AIdentityMarker? = { nil }, principal: String = "",
+                                  _ load: () throws -> IrisSigningKey) -> Shown {
         do {
             let key = try load()
-            return .key(wire: key.publicKeyWireString, fingerprint: key.publicKeyFingerprint)
+            return .key(wire: key.publicKeyWireString, fingerprint: key.publicKeyFingerprint,
+                        notes: notes(marker: marker(), fingerprint: key.publicKeyFingerprint, principal: principal))
         } catch IrisSigningKeyStore.StoreError.keyMissing(let fingerprint) {
             return .missing(fingerprint: fingerprint)
         } catch IrisSigningKeyStore.StoreError.notPersistent {
@@ -81,12 +85,28 @@ struct A2AIdentitySection: View {
         }
     }
 
+    /// dev-2's #1491 notes: the key no longer matching what was recorded (its Keychain item was replaced from outside),
+    /// and a principal changed since peers pinned it. Both say so; neither refuses.
+    nonisolated static func notes(marker: A2AIdentityMarker?, fingerprint: String, principal: String) -> [String] {
+        guard let marker else { return [] }
+        var notes: [String] = []
+        if marker.publicKeyFingerprint != fingerprint {
+            notes.append("This key isn't the one this Iris recorded (fingerprint \(grouped(marker.publicKeyFingerprint))): its Keychain item was replaced. Peers that pinned the recorded key won't accept it.")
+        }
+        if !marker.principal.isEmpty, marker.principal != principal {
+            notes.append("Peers pinned this key under \(marker.principal). Signing as \(principal) means each of them registers it again under that name.")
+        }
+        return notes
+    }
+
     nonisolated static func missingText(_ fingerprint: String) -> String {
         "This Iris's peer key is missing from the Keychain (peers pinned the key with fingerprint \(grouped(fingerprint))). Until you make a new one, nothing is signed."
     }
 
-    /// The fingerprint's first 16 hex digits in groups of four, enough to compare by eye.
+    /// The fingerprint's first 16 hex digits in groups of four, enough to compare by eye; anything else (a damaged
+    /// record's "unknown") as it is.
     nonisolated static func grouped(_ fingerprint: String) -> String {
+        guard !fingerprint.isEmpty, fingerprint.allSatisfy(\.isHexDigit) else { return fingerprint }
         stride(from: 0, to: min(16, fingerprint.count), by: 4).map { i in
             let start = fingerprint.index(fingerprint.startIndex, offsetBy: i)
             return String(fingerprint[start..<fingerprint.index(start, offsetBy: min(4, fingerprint.count - i))])
