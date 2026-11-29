@@ -8358,7 +8358,7 @@ class AppState {
         let makeClient = a2aClient
         runThinkingTask(conversationId: convId) { [self] in
             // Display-only, never model history: a peer's words reach no model through this conversation.
-            func show(_ text: String) { emitCommandOutput(text, format: .system, to: convId) }
+            @MainActor func show(_ text: String) { emitCommandOutput(text, format: .system, to: convId) }
             switch command {
             case .card(let peer):
                 do { show(A2ARender.card(try await makeClient().agentCard(peer), peer: peer)) }

@@ -144,34 +144,6 @@ struct A2ACommandTests {
         #expect(!messages(w).contains { $0.content.contains("forged") })
     }
 
-    // MARK: Who can reach it
-
-    private static let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().appendingPathComponent("Sources/IrisKit")
-
-    private static func files(containing needle: String) throws -> [String] {
-        let enumerator = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)
-        var hits: [String] = []
-        while let url = enumerator?.nextObject() as? URL {
-            guard url.pathExtension == "swift", let text = try? String(contentsOf: url, encoding: .utf8), text.contains(needle) else { continue }
-            hits.append(url.lastPathComponent)
-        }
-        return hits.sorted()
-    }
-
-    @Test("only the composer reaches /a2a: one dispatch call, sendMessage's only caller is ChatView, and no tool names the client")
-    nonisolated func onlyTheComposer() throws {
-        let app = try String(contentsOf: Self.sources.appendingPathComponent("AppState.swift"), encoding: .utf8)
-        #expect(app.components(separatedBy: "handleA2ACommand(trimmed").count - 1 == 1, "one call, in sendMessage's dispatch")
-        #expect(try Self.files(containing: ".sendMessage(") == ["ChatView.swift"], "typed input only; a loop tick or job runs through the engine")
-        #expect(try Self.files(containing: "A2AClient") == ["A2AClient.swift", "A2ACommand.swift", "AppState.swift"],
-                "no tool, MCP, URL or job path makes a client")
-        for file in ["ToolExecutor.swift", "iris.swift", "SubagentManager.swift", "MCPProviderServer.swift"] {
-            let text = (try? String(contentsOf: Self.sources.appendingPathComponent(file), encoding: .utf8)) ?? ""
-            #expect(!text.contains("a2aClient") && !text.contains("handleA2ACommand"), "\(file)")
-        }
-    }
-
     /// Signs a working status, an artifact and a completed status for whatever task the send names.
     final class FakeGateway: @unchecked Sendable {
         let peer: IrisSigningKey
@@ -212,4 +184,36 @@ struct A2ACommandTests {
             }
         }
     }
+}
+
+/// #931 A2b: who can reach `/a2a`. A scan of the sources, in a suite that isn't `@MainActor` (AGENTS.md: heavy
+/// synchronous work stays off the main actor).
+@Suite("/a2a is typed only (#931 A2b)")
+struct A2ACommandReachTests {
+    private static let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("Sources/IrisKit")
+
+    private static func files(containing needle: String) throws -> [String] {
+        let enumerator = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)
+        var hits: [String] = []
+        while let url = enumerator?.nextObject() as? URL {
+            guard url.pathExtension == "swift", let text = try? String(contentsOf: url, encoding: .utf8), text.contains(needle) else { continue }
+            hits.append(url.lastPathComponent)
+        }
+        return hits.sorted()
+    }
+
+    @Test("only the composer reaches /a2a: one dispatch call, sendMessage's only caller is ChatView, and no tool names the client")
+    func onlyTheComposer() throws {
+        let app = try String(contentsOf: Self.sources.appendingPathComponent("AppState.swift"), encoding: .utf8)
+        #expect(app.components(separatedBy: "handleA2ACommand(trimmed").count - 1 == 1, "one call, in sendMessage's dispatch")
+        #expect(try Self.files(containing: ".sendMessage(") == ["ChatView.swift"], "typed input only; a loop tick or job runs through the engine")
+        #expect(try Self.files(containing: "A2AClient") == ["A2AClient.swift", "A2ACommand.swift", "AppState.swift"],
+                "no tool, MCP, URL or job path makes a client")
+        for file in ["ToolExecutor.swift", "iris.swift", "SubagentManager.swift", "MCPProviderServer.swift"] {
+            let text = (try? String(contentsOf: Self.sources.appendingPathComponent(file), encoding: .utf8)) ?? ""
+            #expect(!text.contains("a2aClient") && !text.contains("handleA2ACommand"), "\(file)")
+        }
+    }
+
 }
