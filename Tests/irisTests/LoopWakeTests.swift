@@ -199,14 +199,19 @@ struct LoopWakeTests {
 
     @Test("a tick shorter than its interval keeps the cadence start to start, the rest not adding to it")
     func shortTicksKeepCadence() async throws {
-        // `/loop 20m` with 2-minute ticks, scaled: a 2 s interval, 0.5 s ticks, a 0.5 s rest. Starts 2 s apart, not 2.5.
-        let (state, id, _) = try app(latencyMs: 500)
+        // `/loop 20m` with 10-minute ticks, scaled: a 4 s interval, 2 s ticks, a 0.5 s rest. Starts 4 s apart, where the
+        // regression (an interval after each tick ends) gives 6. The mean gap is judged, since one late start lengthens
+        // one gap and shortens the next, which a per-gap window on a busy main actor can't tell from a regression
+        // (#1476: it was a 1.8 to 2.3 s window on 2 s against 2.5).
+        let (state, id, _) = try app(latencyMs: 2000)
         state.loopRestSeconds = 0.5
-        state.startLoop(ConversationLoop(prompt: "p", intervalSeconds: 2, cap: 20), in: id)
-        let starts = await tickStarts(state, id, over: 7.5)
+        state.startLoop(ConversationLoop(prompt: "p", intervalSeconds: 4, cap: 20), in: id)
+        let starts = await tickStarts(state, id, over: 13)
         #expect(starts.count >= 3, "ticks ran: \(starts)")
         let gaps = zip(starts.dropFirst(), starts).map { $0 - $1 }
-        #expect(gaps.allSatisfy { $0 >= 1.8 && $0 < 2.3 }, "start to start is the interval: gaps \(gaps)")
+        let mean = gaps.reduce(0, +) / Double(max(gaps.count, 1))
+        #expect(mean >= 3.4 && mean < 5, "start to start is the interval: mean \(mean), gaps \(gaps)")
+        #expect(gaps.allSatisfy { $0 < 5.5 }, "no gap has the tick's length added: gaps \(gaps)")
         state.pauseLoop(for: id)
     }
 

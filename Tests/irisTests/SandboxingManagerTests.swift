@@ -116,7 +116,9 @@ struct SandboxingManagerStartTests {
 
     @Test("a cancelled waiter returns promptly while the other waiter still gets the result")
     func cancelledWaiterReturnsPromptly() async throws {
-        let stub = try stub("sleep 1\nexit 0")
+        // A 5 s start, so the cancelled waiter's 2 s bound sits clear of both a busy pool and the start's own end
+        // (#1476: it was 0.5 s against a 1 s stub).
+        let stub = try stub("sleep 5\nexit 0")
         defer { try? FileManager.default.removeItem(at: stub.dir) }
         let m = SandboxingManager(binaryPath: { stub.binary }, startTimeoutSeconds: 10)
 
@@ -129,8 +131,8 @@ struct SandboxingManagerStartTests {
         let cancelledAt = TestClock.now()
         cancelled.cancel()
         let cancelledResult = try await value(of: cancelled)
-        #expect(TestClock.seconds(since: cancelledAt) < 0.5,
-                "returned on cancellation, not after the stub's 1s sleep or the 10s timeout")
+        #expect(TestClock.seconds(since: cancelledAt) < 2,
+                "returned on cancellation, not after the stub's 5s sleep or the 10s timeout")
         #expect(cancelledResult.success == false)
 
         // The shared start was not cancelled away from the other waiter.

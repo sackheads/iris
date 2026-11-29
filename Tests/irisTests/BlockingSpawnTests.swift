@@ -111,12 +111,14 @@ struct BlockingSpawnTests {
         let box = Box()
         let done = DispatchSemaphore(value: 0)
         let started = TestClock.now()
-        BlockingSpawn.detached("/bin/sh", ["-c", "sleep 0.3; exit 4"], timeoutSeconds: 10) { status in
+        // The call only queues the spawn. A child that outlives the bound threefold tells "returned at once" from "waited
+        // for the child", with room either side on a busy runner (#1476: the bound was the child's own 0.3 s sleep).
+        BlockingSpawn.detached("/bin/sh", ["-c", "sleep 3; exit 4"], timeoutSeconds: 10) { status in
             let label = String(cString: __dispatch_queue_get_label(nil))
             box.lock.withLock { box.status = .some(status); box.label = label }
             done.signal()
         }
-        #expect(TestClock.seconds(since: started) < 0.3)
+        #expect(TestClock.seconds(since: started) < 1)
         // hang-ok: [bounded] resumed after done.wait(), which BlockingSpawn.detached(timeoutSeconds: 10) signals
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             // hang-ok: [bounded] done is signalled by BlockingSpawn.detached(timeoutSeconds: 10) completion
