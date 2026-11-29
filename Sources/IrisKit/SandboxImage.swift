@@ -44,6 +44,19 @@ enum SandboxImage {
         return "\(irisReference):" + digest.prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// At the app's launch only (`IrisApp.openStore`): the old default becomes Iris's image, once; then, with a container
+    /// runtime installed, its build starts in the background so the first sandboxed command or job doesn't pay for it. A
+    /// use still builds it if this hasn't finished or failed.
+    static func prepareAtLaunch(runtimeInstalled: Bool, config: ConfigManager = .shared) {
+        if config.migrateStockSandboxImageIfNeeded() {
+            print("[sandbox-image] the sandbox image setting moved from \(stockReference) to Iris's own (#1435)")
+        }
+        guard runtimeInstalled, config.sandboxImage == irisReference else { return }
+        Task.detached(priority: .utility) {
+            do { _ = try await SandboxImageBuilder.shared.ensure() } catch { print("[sandbox-image] \(error)") }
+        }
+    }
+
     /// The image a sandboxed command runs in: the person's own as set, or Iris's, built first if it isn't there. A
     /// build that fails throws `SandboxImageError` and never falls back to a stock image without the wrapper.
     static func resolve(_ setting: String, builder: SandboxImageBuilder = .shared) async throws -> String {
