@@ -3856,7 +3856,7 @@ actor IrisEngine {
                                                 settings: settings, contextWindow: window) else { return }
 
         let summary = await compactionSummary(snapshot.history, plan: plan, ownerTexts: snapshot.owner,
-                                              settings: settings, tainted: snapshot.tainted)
+                                              settings: settings, tainted: snapshot.tainted, conversationId: conversationId)
         let head: Content, kind: String
         if let summary {
             let cut = HistoryCompaction.summaryInput(snapshot.history, plan: plan, ownerTexts: snapshot.owner,
@@ -3886,12 +3886,19 @@ actor IrisEngine {
 
     /// The summary of `history[..<plan.cut]`, or nil when none can be had (the call failed, or the guard blocked it).
     private func compactionSummary(_ history: [Content], plan: HistoryCompaction.Plan, ownerTexts: Set<String>,
-                                   settings: HistoryCompaction.Settings, tainted: Bool) async -> String? {
+                                   settings: HistoryCompaction.Settings, tainted: Bool, conversationId: UUID) async -> String? {
         let prompt = HistoryCompaction.summaryPrompt(history, plan: plan, ownerTexts: ownerTexts, settings: settings)
         var request = GeminiRequest(contents: [Content(role: "user", parts: [Part(text: prompt)])], systemInstruction: nil, tools: nil)
         // #1437: its prefix is never sent again, so a cache write is 1.25× for nothing.
         request.cacheHints = CacheHints(uncached: true)
         guard let response = try? await client.generateContent(request: request, tier: .easy) else { return nil }
+        // #1484: counted on the conversation, at the primary's easy model it ran on, so its token usage, a loop tick's
+        // recorded spend and the loop's daily cap all see it. Unnumbered: it's part of the turn, not one of its own.
+        if let usage = response.usageMetadata {
+            let model = (provider: ConfigManager.shared.primaryProvider, model: ConfigManager.shared.getModel(for: .easy))
+            let localState = state
+            await MainActor.run { localState?.updateTokenUsage(for: conversationId, usage: usage, model: model) }
+        }
         let text = (response.candidates?.first?.content?.parts.compactMap(\.text).joined() ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
