@@ -86,6 +86,12 @@ struct LoopTests {
         #expect(ConversationLoop.parse("ticks and fleas: check the traps") == .startSelfPaced(prompt: "ticks and fleas: check the traps"),
                 "the word then anything but a number is a prompt (dev-3's review)")
         #expect(ConversationLoop.parse("ticks lots") == .startSelfPaced(prompt: "ticks lots"))
+        // #1470's `cap`, narrowed the same way: the word then anything but an amount is a prompt.
+        #expect(ConversationLoop.parse("cap the bottles first") == .startSelfPaced(prompt: "cap the bottles first"))
+        #expect(ConversationLoop.parse("cap 3M") == .setDailyCap(3_000_000))
+        for bad in ["cap", "cap 0", "cap 5", "cap 3M more"] where bad != "cap 3M more" {
+            guard case .invalid = ConversationLoop.parse(bad) else { Issue.record("\(bad) should be refused"); continue }
+        }
     }
 
     @Test("a typed --ticks starts the loop with that limit, and ticks N on a running loop keeps its count")
