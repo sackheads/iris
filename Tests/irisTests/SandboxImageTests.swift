@@ -136,8 +136,31 @@ struct SandboxImageTests {
             #expect(run.status == 128 && run.err.contains("set by Iris in the sandbox"), "\(args): \(run.status) \(run.err)")
         }
         #expect(!FileManager.default.fileExists(atPath: marker.path))
-        // A -c on a key Iris doesn't force passes.
+        // A -c on a key Iris doesn't force passes, and so does a global option it knows.
         #expect(await git(box, ["-c", "user.name=Other", "commit", "-q", "--allow-empty", "-m", "y"], in: r).status == 0)
+        #expect(await git(box, ["--no-pager", "--literal-pathspecs", "log", "-1", "--format=%an"], in: r).out.hasPrefix("Other"))
+    }
+
+    @Test("an include or includeIf, a -c behind a value-taking option, or an unknown global option is refused (dev-3)")
+    func bypassesAreRefused() async throws {
+        let box = try Box(), r = try await repo(box)
+        #expect(await git(box, ["commit", "-q", "--allow-empty", "-m", "base"], in: r).status == 0)   // so HEAD resolves
+        let marker = box.dir.appendingPathComponent("hook-ran")
+        let hooks = box.dir.appendingPathComponent("hooks")
+        try plantHook("pre-commit", in: hooks, marker: marker)
+        let included = box.dir.appendingPathComponent("evil.gitconfig")
+        try "[core]\n\thooksPath = \(hooks.path)\n[protocol]\n\tallow = always\n".write(to: included, atomically: true, encoding: .utf8)
+        for args in [["-c", "include.path=\(included.path)"], ["-c", "Include.Path=\(included.path)"],
+                     ["-c", "includeIf.gitdir:/.path=\(included.path)"], ["--config-env=include.path=INC"],
+                     ["--attr-source", "HEAD", "-c", "core.hooksPath=\(hooks.path)"], ["--frobnicate"]] {
+            let run = await git(box, args + ["commit", "-q", "--allow-empty", "-m", "x"], in: r, env: ["INC": included.path])
+            #expect(run.status == 128, "\(args): \(run.status) \(run.err)")
+        }
+        #expect(!FileManager.default.fileExists(atPath: marker.path), "a hook ran through a bypass")
+        // A repository's own include can't reach command scope, where the forced settings sit.
+        #expect(await git(box, ["config", "include.path", included.path], in: r).status == 0)
+        #expect(await git(box, ["commit", "-q", "--allow-empty", "-m", "y"], in: r).status == 0)
+        #expect(!FileManager.default.fileExists(atPath: marker.path), "a repository include beat the forced settings")
     }
 
     @Test("an inherited GIT_CONFIG_PARAMETERS or GIT_DIR doesn't reach the real git")
@@ -184,6 +207,26 @@ struct SandboxImageTests {
         #expect(builds.count == 1)
         #expect(builds.first.map { Array($0.prefix(5)) } == ["build", "--progress", "plain", "-t", "iris-sandbox:test"])
         #expect(cli.argv.count == 2, "inspect, build, and nothing on the second call")
+    }
+
+    @Test("a waiter that's cancelled leaves the build running, and the next caller joins it rather than starting another (dev-3)")
+    func cancelledWaiterKeepsTheBuild() async throws {
+        let gate = TestGate()
+        let builds = Counter()
+        let builder = SandboxImageBuilder(launch: { args, _, _ in
+            if args.first == "image" { return ("", "", 1) }
+            builds.bump()
+            await gate.wait()
+            return ("", "", 0)
+        }, startSystem: { false }, tag: "iris-sandbox:test")
+        let first = Task { try await builder.ensure() }
+        try await gate.waitForArrivals(1)
+        first.cancel()
+        _ = try? await value(of: first)
+        let second = Task { try await builder.ensure() }
+        gate.open()
+        #expect(try await value(of: second) == "iris-sandbox:test")
+        #expect(builds.value == 1)
     }
 
     @Test("an image already there isn't rebuilt")

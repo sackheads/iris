@@ -48,7 +48,7 @@ and your Mac's network. If it can't be built (no network, a failed apt, a runtim
 command, hook, gate or job that needed it fails with "sandbox image build failed: …" and its reason; nothing falls
 back to an image without the wrapper. The image's tag is a hash of its Containerfile and wrapper, so a new Iris that
 changes either builds a new one. apt's git package isn't pinned, though: the version a build got is in Iris's log
-(`[sandbox-image] built …`).
+(`[sandbox-image] built …`). If you delete the image yourself, Iris builds it again at its next launch.
 
 Any other image in that setting is used as it is, without the wrapper, and with git only if it has one. A setting
 still holding the old default, `ubuntu:latest`, moves to `iris-sandbox` once, at the first launch of a build with this
