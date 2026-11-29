@@ -134,15 +134,22 @@ struct A2AEnvelopeTests {
         }
     }
 
-    @Test("a relay attestation with no sig reaches the verifier, which refuses it as gateway-attested")
+    @Test("a relay attestation with no sig, a garbage sig or a null one reaches the verifier, which refuses it as gateway-attested")
     func gatewayAttestationKeepsItsReason() throws {
-        let b = Data(#"{"protocol":"a2a-jetstream/0.4"}"#.utf8)
-        let parts = try A2AWireFrame.parts(from: Self.json(["identity": ["verifiedBy": "a2a-gateway", "principal": "clomp"],
-                                                            "envelopeBytes": b.base64EncodedString()]))
+        let b = Data(#"{"protocol":"a2a-jetstream/0.4"}"#.utf8).base64EncodedString()
+        let identities: [[String: Any]] = [
+            ["verifiedBy": "a2a-gateway", "principal": "clomp"],
+            ["verifiedBy": "a2a-gateway", "principal": "clomp", "sig": "%% not base64 %%"],
+            ["verifiedBy": "a2a-gateway", "principal": "clomp", "sig": NSNull()],
+            ["verifiedBy": "something-else", "principal": "clomp", "sig": "AA=="],
+        ]
         let r = try Self.rig([:]); defer { try? FileManager.default.removeItem(at: r.dir) }
         let context = VerificationContext(selfProfile: "iris", channel: .inbox, outstanding: nil, now: Date())
-        #expect(throws: PeerVerificationError(reason: .gatewayAttestedRejected, envelopeId: nil)) {
-            try r.verifier.verifyAndAdmit(parts, context: context, decode: A2AEnvelope.decode)
+        for identity in identities {
+            let parts = try A2AWireFrame.parts(from: Self.json(["identity": identity, "envelopeBytes": b]))
+            #expect(throws: PeerVerificationError(reason: .gatewayAttestedRejected, envelopeId: nil), "\(identity)") {
+                try r.verifier.verifyAndAdmit(parts, context: context, decode: A2AEnvelope.decode)
+            }
         }
     }
 
