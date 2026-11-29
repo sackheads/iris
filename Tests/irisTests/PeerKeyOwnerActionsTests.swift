@@ -102,7 +102,8 @@ struct PeerKeyOwnerActionsTests {
 /// read from the sources: a new caller fails here and has to be looked at.
 @Suite("Peer keys change only from Settings (#1013 part 2)")
 struct PeerKeyOwnerOnlyTests {
-    private func callers(of needles: [String], excluding definer: String) throws -> Set<String> {
+    /// Files whose text holds any needle. `excluding` skips one file, only for a needle its own definition would match.
+    private func callers(of needles: [String], excluding definer: String? = nil) throws -> Set<String> {
         let dir = PerfPaths.repoRoot().appendingPathComponent("Sources/IrisKit")
         var found: Set<String> = []
         for case let url as URL in FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)! where url.pathExtension == "swift" {
@@ -115,13 +116,16 @@ struct PeerKeyOwnerOnlyTests {
 
     @Test("the registry's mutators are called only by PeerKeyOwnerActions")
     func registryMutatorsOnlyFromOwnerActions() throws {
-        let found = try callers(of: [".enroll(", ".revoke(profile:", ".removePrincipal("], excluding: "PeerKeyRegistry.swift")
+        // A call is `.enroll(`; the definition is `func enroll(`, which no needle matches, so the registry's own file is
+        // scanned too (dev-2's #1495 review: exempting it hid any helper there).
+        let found = try callers(of: [".enroll(", ".revoke(profile:", ".removePrincipal("])
         #expect(found == ["PeerKeyOwnerActions.swift"])
     }
 
     @Test("the owner actions are called only by A2APeersSection, and no tool is named for them")
     func ownerActionsOnlyFromSettings() async throws {
-        let found = try callers(of: ["PeerKeyOwnerActions("], excluding: "PeerKeyOwnerActions.swift")
+        // Any mention of the type, so `let a: PeerKeyOwnerActions = .init(…)` counts too (dev-2's #1495 review).
+        let found = try callers(of: ["PeerKeyOwnerActions"], excluding: "PeerKeyOwnerActions.swift")
         #expect(found == ["A2APeersSection.swift"])
         let tools = await ToolExecutor().getTools(workspaceToolsEnabled: true, githubToolsEnabled: true).map(\.name)
         #expect(!tools.contains { $0.localizedCaseInsensitiveContains("peer") || $0.localizedCaseInsensitiveContains("a2a") })
