@@ -83,3 +83,15 @@ final class VCSPolicyStore: @unchecked Sendable {
         }
     }
 }
+
+/// A hand-written file holding only `repos` (#1420's owner step) gets the default protected paths, not a decode failure
+/// that refuses every `vcs` write (the planner's #1466 kit review). An explicit list, even an empty one, is kept.
+extension VCSPolicyStore.Policy {
+    private enum CodingKeys: String, CodingKey { case protectedPaths, repos }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        protectedPaths = try c.decodeIfPresent([String].self, forKey: .protectedPaths) ?? Self.defaults.protectedPaths
+        repos = try c.decodeIfPresent([String: RepoPolicy].self, forKey: .repos)
+    }
+}

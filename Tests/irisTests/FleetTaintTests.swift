@@ -34,6 +34,16 @@ struct FleetTaintTests {
         #expect(!policy("2027-04-28").collaboratorsOnlyLapsed("sackheads/iris", now: utc("2027-04-27T00:00:00Z")))
     }
 
+    @Test("a policy file holding only the repos mark keeps the default protected paths (the planner's kit review)")
+    func reposOnlyFileKeepsDefaults() throws {
+        let file = #"{"repos": {"sackheads/iris": {"strangersCanWrite": false, "collaboratorsOnlyUntil": "2099-01-01"}}}"#
+        let p = try JSONDecoder().decode(VCSPolicyStore.Policy.self, from: Data(file.utf8))
+        #expect(p.protectedPaths == VCSPolicyStore.Policy.defaults.protectedPaths)
+        #expect(p.collaboratorsOnly("sackheads/iris", now: Date()))
+        let empty = try JSONDecoder().decode(VCSPolicyStore.Policy.self, from: Data(#"{"protectedPaths": []}"#.utf8))
+        #expect(empty.protectedPaths.isEmpty, "an explicit empty list is the owner's choice and is kept")
+    }
+
     @Test("a policy file from before #1420 decodes, with no repository marked")
     func oldPolicyDecodes() throws {
         let old = #"{"protectedPaths": [".github/workflows/"]}"#
