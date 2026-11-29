@@ -72,8 +72,11 @@ it for the same directory. To run two side by side, give each its own absolute b
 `IRIS_PERF_SCRATCH_BASE=/path/to/base`: the directory and its lock move to `<base>/iris-perf` and
 `<base>/iris-perf.lock` (#1440). `TMPDIR` doesn't move them, since Foundation's temporary directory
 ignores it. The base is read once per run, so the skills list's paths stay fixed for the run's
-length. They differ between two bases, though, which changes the system prompt's cached prefix:
-compare records made on the same base. An absolute path would still reach the host, which is why prompt files
+length. Two bases put two paths in it, so for parallel A/B arms name the bases alike, differing in
+one character (`/tmp/iris-perf-arm-a`, `/tmp/iris-perf-arm-b`): the prompts then differ only by
+that character on each `**Path:**` line. Each arm also caches its own prefix, rather than reading
+the other's cache writes as two arms on one prompt would. A placeholder in place of the real path
+was tried for #321 and opened a write past the protected-directory check, so the path is real. An absolute path would still reach the host, which is why prompt files
 are reviewed before they are committed. The record's `toolSandbox` field says which mode ran,
 and `compare` refuses to compare records whose modes differ. Records also keep each tool call's
 arguments (capped at 500 characters; values under credential-looking keys and token-shaped
