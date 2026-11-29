@@ -41,6 +41,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 AppState.shared.flushURLRefusalLines()
                 AppState.shared.flushSaveForTermination()
                 Tier2Scores.shared.save()   // #238: the debounced write's last few seconds
+                GuardTrustStore.shared.flush()   // #1402: likewise, the trust list's last second of clean writes
             }
         }
         // Conversations live in their own database now (#163), but settings and other state

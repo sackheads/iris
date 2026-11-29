@@ -110,7 +110,7 @@ struct SyntheticLibraryTests {
         #expect(written.count == 10_000 && Set(written).count == 10_000)
         #expect(markdown(under: dir).count == 10_000)
 
-        // The trust store rewrites its whole file per write, so the recorded flood is kept small here.
+        // Kept small here; the store's cost per write is #1402's own measurement (GuardTrustCacheTests).
         let trusted = temp(), trustFile = temp().appendingPathExtension("json")
         defer { try? FileManager.default.removeItem(at: trusted); try? FileManager.default.removeItem(at: trustFile) }
         let trust = GuardTrustStore(file: trustFile)
