@@ -8370,13 +8370,16 @@ class AppState {
                 do {
                     let client = try makeClient()
                     show(A2ARender.header(peer: peer, ["asking, signed"]))
-                    // At most this many blocks; the end is always shown, so a chatty peer can't flood the transcript (dev-2).
-                    var shown = 0
+                    // At most this many status updates and this many results, counted apart, so a peer's chatter can't
+                    // hide its result; the end is always shown (dev-2).
+                    var statuses = 0, results = 0, noted = false
                     for try await envelope in client.stream(to: peer, .init(parts: [.text(text)])) {
-                        shown += 1
-                        if shown <= A2ARender.eventLimit || A2AClient.isTerminal(envelope) {
+                        let isResult = if case .artifactUpdate = envelope.payload { true } else { false }
+                        if isResult { results += 1 } else { statuses += 1 }
+                        if A2AClient.isTerminal(envelope) || (isResult ? results : statuses) <= A2ARender.eventLimit {
                             show(A2ARender.event(envelope, peer: peer))
-                        } else if shown == A2ARender.eventLimit + 1 {
+                        } else if !noted {
+                            noted = true
                             show(A2ARender.header(peer: peer, ["more events not shown, until its end"]))
                         }
                     }

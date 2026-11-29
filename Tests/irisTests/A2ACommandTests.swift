@@ -153,6 +153,7 @@ struct A2ACommandTests {
         let blocks = messages(w).filter { $0.content.hasPrefix("A2A ·") }
         #expect(blocks.filter { $0.content.hasSuffix("· working") }.count == A2ARender.eventLimit)
         #expect(blocks.filter { $0.content.contains("more events not shown") }.count == 1)
+        #expect(blocks.contains { $0.content.contains("· result") }, "the peer's chatter didn't hide its result")
         #expect(blocks.last?.content.hasSuffix("· completed") == true, "the end is always shown")
     }
 
