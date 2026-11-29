@@ -1,0 +1,439 @@
+import Foundation
+
+/// Iris's outbound A2A client (#931 A2): it asks a peer behind the gateway for its card, sends it a signed message,
+/// and streams back the peer's answer, verifying every frame before a caller sees it. Nothing calls it yet: the typed
+/// `/a2a` commands that do arrive in A2b.
+///
+/// What it trusts and what it doesn't:
+/// - **Sends are always signed.** A message Iris can't sign (no key, a key store that refuses) throws before any
+///   request is made; there is no unsigned path.
+/// - **Every received frame is verified** (`PeerSignatureVerifier.verifyAndAdmit` on the `.events` channel, bound to
+///   this call's `OutstandingRequest`), so a frame for another task or from another peer is refused, and a replay
+///   within a call is caught by this call's own seen set.
+/// - **A signed frame that fails verification ends the stream** with `A2AStreamError.verificationFailed`.
+/// - **An unsigned frame** (the gateway's own `.supervisor` status, a relay attestation) can't be verified, so it's
+///   dropped, counted and kept as an unverified claim. If the stream then closes with no verified end, it fails with
+///   `endedWithoutVerifiedResult`, carrying that claim, never as the task's result.
+/// - **The card and `tasks/get`/`tasks/cancel` results are the gateway's own JSON**, unsigned: what it says, not what
+///   the peer signed.
+struct A2AClient: Sendable {
+    struct Limits: Sendable {
+        /// No byte (not even the gateway's 15 s keepalive) for this long: the connection is treated as dropped.
+        var idleSeconds: Double = 45
+        /// Reconnects after a drop with no verified end, before giving up.
+        var reconnects = 3
+        /// Retries of a frame whose verification couldn't be decided (an unreadable key registry, a full seen set).
+        var undecidedRetries = 3
+        /// Waits before each reconnect or retry, the last one repeating.
+        var backoffSeconds: [Double] = [1, 2, 4]
+        /// Past the message's deadline, how long the stream may still run for its last events.
+        var graceSeconds: Double = 30
+    }
+
+    let transport: A2ATransport
+    /// The principal Iris signs as (`ConfigManager.a2aPrincipal`), and the key it signs with.
+    let principal: String
+    let signingKey: @Sendable () throws -> IrisSigningKey
+    let registry: PeerKeyRegistry
+    var limits = Limits()
+    var now: @Sendable () -> Date = { Date() }
+    var clock: UptimeClock = .live
+    var pause: @Sendable (Double) async throws -> Void = A2AClient.dispatchPause
+    /// For tests: stands in for `verifyAndAdmit`, to reach outcomes this channel can't produce on its own (a full seen
+    /// set, a caller defect).
+    var verifyOverride: (@Sendable (SignedFrameParts, VerificationContext) throws -> A2AEnvelope)?
+
+    // MARK: Card
+
+    /// The peer's agent card, as the gateway serves it (unsigned).
+    func agentCard(_ addressee: String) async throws -> A2AAgentCard {
+        guard A2ATransport.isValidAddressee(addressee) else { throw A2AError.invalidAddressee(addressee) }
+        return try await transport.get(["a2a", addressee, ".well-known", "agent-card.json"])
+    }
+
+    // MARK: Send
+
+    /// A message Iris sends: its parts, an optional conversation to continue, and how long the peer has.
+    struct Outbound: Sendable {
+        var parts: [A2APart]
+        var contextId: String?
+        /// Seconds from now; romar caps a message's deadline at 24 h after its `ts`.
+        var deadlineSeconds: Double = 300
+        var queuePolicy = "drop-if-offline"
+
+        init(parts: [A2APart], contextId: String? = nil, deadlineSeconds: Double = 300) {
+            self.parts = parts
+            self.contextId = contextId
+            self.deadlineSeconds = deadlineSeconds
+        }
+    }
+
+    /// What a send produced: the gateway's task, the request later events must match, and when the peer's time ends.
+    struct Sent: Sendable, Equatable {
+        let task: A2ATask
+        let outstanding: OutstandingRequest
+        let deadline: Date
+    }
+
+    /// Signs and sends one message (`message/send` with `params.frame`, the gateway's signed path), with a task id Iris
+    /// mints. Throws `A2AClientError.cannotSign` before any request when it can't sign.
+    func send(to addressee: String, _ message: Outbound) async throws -> Sent {
+        guard A2ATransport.isValidAddressee(addressee) else { throw A2AError.invalidAddressee(addressee) }
+        let key: IrisSigningKey
+        do { key = try signingKey() } catch { throw A2AClientError.cannotSign(A2AError.shown("\(error)")) }
+
+        let at = now()
+        let deadline = at.addingTimeInterval(min(max(message.deadlineSeconds, 1), 24 * 60 * 60))
+        let taskId = Self.mintTaskId()
+        let correlationId = "corr-\(UUID().uuidString.lowercased())"
+        let envelope = A2AEnvelope(
+            envelopeId: "iris-\(UUID().uuidString.lowercased())", correlationId: correlationId, taskId: taskId,
+            contextId: message.contextId, ts: Self.rfc3339(at),
+            from: .init(session: principal, profile: principal), to: .init(profile: addressee),
+            payload: .message(A2AMessage(messageId: "msg-\(UUID().uuidString.lowercased())", contextId: message.contextId,
+                                         taskId: taskId, parts: message.parts,
+                                         metadata: .init(deadline: Self.rfc3339(deadline), queuePolicy: message.queuePolicy))))
+        let frame = try A2AWireFrame.bytes(for: PeerSigner(key: key).sign(envelopeBytes: try envelope.signedBytes(),
+                                                                          principal: principal, keyId: nil))
+        let task: A2ATask = try await transport.rpc(addressee: addressee, method: "message/send",
+                                                    params: SendParams(frame: try JSONDecoder().decode(JSONValue.self, from: frame)))
+        guard task.id == taskId else { throw A2AError.malformedResponse("the gateway answered for another task") }
+        return Sent(task: task, outstanding: OutstandingRequest(addressee: addressee, taskId: taskId, correlationId: correlationId),
+                    deadline: deadline)
+    }
+
+    /// `iris--` and 24 random hex digits: the gateway's identifier grammar (a DNS-1123 label, spec §2.3) with the
+    /// `iris--` prefix its ownership rule (C4) requires of a task Iris started.
+    static func mintTaskId() -> String {
+        var bytes = [UInt8](repeating: 0, count: 12)
+        for i in bytes.indices { bytes[i] = UInt8.random(in: 0...255) }
+        return "iris--" + bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func isIrisTaskId(_ id: String) -> Bool { id.hasPrefix("iris--") && A2ATransport.isValidAddressee(id) }
+
+    // MARK: Stream
+
+    /// Sends `message` and streams the peer's verified events until a terminal one. The gateway doesn't stream a signed
+    /// `message/stream` (romar#504), so this is a send and then `tasks/resubscribe` from the task's first event, so an
+    /// event the peer published before the resubscribe opened is still read. A drop reconnects from the last frame
+    /// decided (verified, or dropped as unverifiable), never past one whose verification couldn't be decided.
+    func stream(to addressee: String, _ message: Outbound) -> AsyncThrowingStream<A2AEnvelope, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let sent = try await send(to: addressee, message)
+                    try await follow(sent, yield: { continuation.yield($0) })
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Follows a sent task's events to their end. Internal so a test can follow a task it set up itself.
+    func follow(_ sent: Sent, yield: (A2AEnvelope) -> Void) async throws {
+        let bound = clock.now() + max(0, sent.deadline.timeIntervalSince(now())) + limits.graceSeconds
+        let verifier = PeerSignatureVerifier(registry: registry, seenSet: CallSeenSet())
+        let verify = verifyOverride ?? { try verifier.verifyAndAdmit($0, context: $1, decode: A2AEnvelope.decode) }
+        var cursor: UInt64?
+        var unverified = UnverifiedFrames()
+        var reconnects = 0
+        var undecided = 0
+        while true {
+            guard clock.now() < bound else { throw A2AStreamError.timedOut(dropped: unverified.count, claim: unverified.claim) }
+            var lastWasUnverifiedFinal = false
+            var retry = false
+            do {
+                let events = transport.events(addressee: sent.outstanding.addressee, method: "tasks/resubscribe",
+                                              params: TaskParams(id: sent.outstanding.taskId), lastEventId: cursor,
+                                              idleSeconds: limits.idleSeconds, boundUptime: bound)
+                frames: for try await event in events {
+                    switch decide(event, outstanding: sent.outstanding, verify: verify) {
+                    case .verified(let envelope):
+                        cursor = event.seq ?? cursor
+                        undecided = 0
+                        yield(envelope)
+                        if Self.isTerminal(envelope) { return }
+                        lastWasUnverifiedFinal = false
+                    case .unverified(let claim):
+                        cursor = event.seq ?? cursor
+                        unverified.add(claim)
+                        lastWasUnverifiedFinal = claim?.isFinal == true
+                    case .redelivered:
+                        cursor = event.seq ?? cursor
+                    case .undecided(let reason):
+                        // The cursor stays before this frame, so the reconnect fetches it again.
+                        undecided += 1
+                        guard undecided <= limits.undecidedRetries else { throw A2AStreamError.undecided(reason) }
+                        retry = true
+                        break frames
+                    case .refused(let reason, let envelopeId):
+                        throw A2AStreamError.verificationFailed(peer: sent.outstanding.addressee, reason: reason, envelopeId: envelopeId)
+                    case .defect(let message):
+                        throw A2AStreamError.implementationDefect(message)
+                    }
+                }
+            } catch A2ATransport.StreamStop.bound {
+                throw A2AStreamError.timedOut(dropped: unverified.count, claim: unverified.claim)
+            } catch A2ATransport.StreamStop.idle {
+                // A quiet connection is a dropped one: reconnect below.
+            } catch let error as A2AStreamError {
+                throw error
+            } catch let error as A2AError {
+                // A refusal that will be the same next time ends it; a transient one reconnects.
+                if case .http(let status, _) = error, status >= 500 || status == 429 {} else { throw error }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // A network error mid-stream: reconnect below.
+            }
+            if !retry {
+                // The server closed with no verified end. After the gateway's own final status, nothing more is coming.
+                if lastWasUnverifiedFinal { throw A2AStreamError.endedWithoutVerifiedResult(dropped: unverified.count, claim: unverified.claim) }
+                reconnects += 1
+                guard reconnects <= limits.reconnects else {
+                    throw A2AStreamError.endedWithoutVerifiedResult(dropped: unverified.count, claim: unverified.claim)
+                }
+            }
+            let waits = limits.backoffSeconds, attempt = max(reconnects + undecided, 1)
+            try await pause(waits.isEmpty ? 0 : waits[min(attempt, waits.count) - 1])
+        }
+    }
+
+    /// What one streamed frame turned out to be.
+    enum Decision: Equatable {
+        case verified(A2AEnvelope)
+        case unverified(A2AUnverifiedClaim?)
+        case redelivered
+        case undecided(String)
+        case refused(reason: String, envelopeId: String?)
+        case defect(String)
+    }
+
+    func decide(_ event: A2ATransport.StreamEvent, outstanding: OutstandingRequest,
+                verify: (SignedFrameParts, VerificationContext) throws -> A2AEnvelope) -> Decision {
+        let parts: SignedFrameParts
+        do {
+            parts = try A2AWireFrame.parts(from: Data(event.data.utf8))
+        } catch FrameDecodeError.missingRequiredField(let field) where ["identity", "envelopeBytes"].contains(field) {
+            // A flat envelope with no signature: the gateway's own status. Its claim is kept, labelled unverified.
+            return .unverified(A2AUnverifiedClaim(flatFrame: event.data))
+        } catch {
+            return .refused(reason: A2AError.shown("\(error)"), envelopeId: nil)
+        }
+        if parts.verifiedBy != PeerSigner.directVerifiedBy {
+            return .unverified(A2AUnverifiedClaim(envelopeBytes: parts.envelopeBytes))
+        }
+        let context = VerificationContext(selfProfile: principal, channel: .events, outstanding: outstanding, now: now())
+        do {
+            return .verified(try verify(parts, context))
+        } catch let error as PeerVerificationError {
+            switch error.reason {
+            case .duplicateEnvelopeId: return .redelivered
+            case .seenSetUnavailable, .seenSetFull: return .undecided(error.reason.rawValue)
+            default: return .refused(reason: error.reason.rawValue, envelopeId: error.envelopeId)
+            }
+        } catch RegistryError.unavailable {
+            return .undecided("the peer key registry couldn't be read")
+        } catch let error as VerifierUsageError {
+            return .defect(error.message)
+        } catch {
+            return .refused(reason: A2AError.shown("\(error)"), envelopeId: nil)
+        }
+    }
+
+    static let terminalStates: Set<String> = ["completed", "failed", "canceled", "rejected"]
+
+    /// A verified status update that ends the task: `final`, or a terminal state even without it (a peer that leaves
+    /// `final` out can't hold the stream open past its task).
+    static func isTerminal(_ envelope: A2AEnvelope) -> Bool {
+        guard case .statusUpdate(let update) = envelope.payload else { return false }
+        return update.isFinal || terminalStates.contains(update.status.state)
+    }
+
+    // MARK: Get, cancel
+
+    /// The gateway's record of a task Iris started (unsigned).
+    func get(_ taskId: String, at addressee: String) async throws -> A2ATask {
+        guard Self.isIrisTaskId(taskId) else { throw A2AError.malformedResponse("\"\(A2AError.shown(taskId))\" isn't a task Iris started") }
+        return try await transport.rpc(addressee: addressee, method: "tasks/get", params: TaskParams(id: taskId))
+    }
+
+    /// Asks the gateway to cancel a task Iris started; the answer is its record (unsigned).
+    func cancel(_ taskId: String, at addressee: String) async throws -> A2ATask {
+        guard Self.isIrisTaskId(taskId) else { throw A2AError.malformedResponse("\"\(A2AError.shown(taskId))\" isn't a task Iris started") }
+        return try await transport.rpc(addressee: addressee, method: "tasks/cancel", params: TaskParams(id: taskId))
+    }
+
+    // MARK: Pieces
+
+    private struct SendParams: Encodable, Sendable { let frame: JSONValue }
+    private struct TaskParams: Encodable, Sendable { let id: String }
+
+    private struct UnverifiedFrames {
+        var count = 0
+        var claim: A2AUnverifiedClaim?
+        mutating func add(_ claim: A2AUnverifiedClaim?) {
+            count += 1
+            if let claim { self.claim = claim }
+        }
+    }
+
+    static func rfc3339(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        return formatter.string(from: date)
+    }
+
+    /// A wait on a dispatch timer rather than `Task.sleep` (Invariant 4), ended early by cancellation.
+    @Sendable static func dispatchPause(_ seconds: Double) async throws {
+        guard seconds > 0 else { try Task.checkCancellation(); return }
+        let gate = PauseGate()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (resume: CheckedContinuation<Void, Error>) in
+                gate.arm(resume)
+                DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { gate.fire(nil) }
+            }
+        } onCancel: {
+            gate.fire(CancellationError())
+        }
+    }
+
+    private final class PauseGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var resume: CheckedContinuation<Void, Error>?
+        private var early: Error??
+
+        func arm(_ resume: CheckedContinuation<Void, Error>) {
+            let fired: Error?? = lock.withLock {
+                if let early { return early }
+                self.resume = resume
+                return nil
+            }
+            if let fired { if let error = fired { resume.resume(throwing: error) } else { resume.resume() } }
+        }
+
+        func fire(_ error: Error?) {
+            let pending: CheckedContinuation<Void, Error>? = lock.withLock {
+                guard let resume else { if early == nil { early = .some(error) }; return nil }
+                self.resume = nil
+                return resume
+            }
+            guard let pending else { return }
+            if let error { pending.resume(throwing: error) } else { pending.resume() }
+        }
+    }
+}
+
+/// This call's own replay record: every envelope id the stream has admitted, per peer. A frame replayed from another
+/// call is already refused by the binding (`events_request_mismatch`: another task), so a set per call is enough.
+final class CallSeenSet: SeenSetStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen: [String: Set<String>] = [:]
+
+    func admit(peer: String, envelopeId: String, retainUntil: Date, maxPerPeer: Int, now: Date) throws -> AdmitResult {
+        try lock.withLock {
+            var ids = seen[peer, default: []]
+            if ids.contains(envelopeId) { return .duplicate }
+            guard ids.count < maxPerPeer else { throw SeenSetStoreError.full }
+            ids.insert(envelopeId)
+            seen[peer] = ids
+            return .fresh
+        }
+    }
+}
+
+/// What a frame Iris couldn't verify said about the task: the gateway's own state and reason (e.g. `failed`,
+/// `TaskDeadlineExpired`). Never the task's result: whoever relays frames can write this.
+struct A2AUnverifiedClaim: Sendable, Equatable {
+    let state: String
+    let reason: String?
+    let isFinal: Bool
+
+    init(state: String, reason: String?, isFinal: Bool) {
+        self.state = state
+        self.reason = reason
+        self.isFinal = isFinal
+    }
+
+    /// From a flat (unsigned) frame's text, or nil when it says nothing about a status.
+    init?(flatFrame text: String) { self.init(envelopeBytes: Data(text.utf8)) }
+
+    init?(envelopeBytes: Data) {
+        guard let object = try? JSONSerialization.jsonObject(with: envelopeBytes) as? [String: Any],
+              let payload = object["payload"] as? [String: Any],
+              let status = payload["status"] as? [String: Any],
+              let state = status["state"] as? String else { return nil }
+        let parts = (status["message"] as? [String: Any])?["parts"] as? [[String: Any]]
+        let text = parts?.compactMap { $0["text"] as? String }.first
+        self.init(state: A2AError.shown(state), reason: text.map(A2AError.shown), isFinal: payload["final"] as? Bool ?? false)
+    }
+
+    /// How it's shown: always marked as the gateway's unverified word.
+    var shown: String { "\(state)\(reason.map { ": \($0)" } ?? "") (the gateway's claim, unverified)" }
+}
+
+/// A peer's agent card as the gateway serves it: unsigned, so its fields are the gateway's word for the peer.
+struct A2AAgentCard: Codable, Sendable, Equatable {
+    struct Capabilities: Codable, Sendable, Equatable {
+        let streaming: Bool?
+        let pushNotifications: Bool?
+    }
+    let name: String
+    let description: String?
+    let url: String?
+    let version: String?
+    let protocolVersion: String?
+    let defaultInputModes: [String]?
+    let defaultOutputModes: [String]?
+    let capabilities: Capabilities?
+}
+
+enum A2AClientError: Error, Equatable, LocalizedError {
+    /// No message was sent: Iris couldn't sign it.
+    case cannotSign(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .cannotSign(let why): "Iris didn't send the A2A message: it couldn't sign it (\(why))."
+        }
+    }
+}
+
+/// How a streamed answer ended, when it didn't end with a verified terminal event.
+enum A2AStreamError: Error, Equatable, LocalizedError {
+    /// A frame signed for this call failed verification; nothing after it is read.
+    case verificationFailed(peer: String, reason: String, envelopeId: String?)
+    /// The stream closed with no verified end. `claim` is the last unverified status the gateway relayed.
+    case endedWithoutVerifiedResult(dropped: Int, claim: A2AUnverifiedClaim?)
+    /// The task's deadline (and its grace) passed with no verified end.
+    case timedOut(dropped: Int, claim: A2AUnverifiedClaim?)
+    /// A frame's verification couldn't be decided after every retry (an unreadable key registry, a full seen set).
+    case undecided(String)
+    /// A bug in Iris's own call to the verifier: reported as that, never as something the peer did.
+    case implementationDefect(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .verificationFailed(let peer, let reason, _):
+            "\(peer)'s answer failed verification (\(reason)), so Iris stopped reading it; none of it is trusted."
+        case .endedWithoutVerifiedResult(let dropped, let claim):
+            "The answer ended without a verified result" + Self.note(dropped, claim)
+        case .timedOut(let dropped, let claim):
+            "No verified answer arrived before the task's deadline" + Self.note(dropped, claim)
+        case .undecided(let why): "Iris couldn't check the answer's signature (\(why)), so it stopped reading."
+        case .implementationDefect(let message): "An Iris bug stopped the A2A stream: \(message)"
+        }
+    }
+
+    private static func note(_ dropped: Int, _ claim: A2AUnverifiedClaim?) -> String {
+        var text = "."
+        if dropped > 0 { text = "; \(dropped) unverifiable frame\(dropped == 1 ? "" : "s") ignored." }
+        if let claim { text += " Last status: \(claim.shown)." }
+        return text
+    }
+}
