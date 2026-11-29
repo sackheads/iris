@@ -133,9 +133,12 @@ enum StrictJSONError: Error, Equatable {
 /// task's own tests treat it, present but unusable — e.g. JSON `null` where a `String` is
 /// required). `verifyAndAdmit` maps the ones romar names a `*_missing` code for
 /// (`envelopeId`, `ts`) to that code; any other field name is rethrown unmapped, since no romar
-/// code exists for it and swallowing it into one would misreport the rejection.
+/// code exists for it and swallowing it into one would misreport the rejection. `invalidField`
+/// (#931 A1) is a field present but unusable in a way no romar code names (`envelopeBytes` that
+/// isn't base64, a `protocol` other than this domain); it is never mapped, so it fails closed.
 enum FrameDecodeError: Error, Equatable {
     case missingRequiredField(String)
+    case invalidField(String)
 }
 
 /// What one atomic `SeenSetStore.admit` call reports: `.fresh` for the first caller of a

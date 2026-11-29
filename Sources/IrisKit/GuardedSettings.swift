@@ -52,12 +52,16 @@ enum GuardedKey: String, CaseIterable, Sendable {
     /// commits with, so the model must not rewrite it, and anything unreadable or malformed reads
     /// as unset. Unset is not configured: the `github_*` tools are not declared.
     case githubLogin = "GITHUB_LOGIN"
+    /// #931: the A2A gateway Iris calls, which receives the gateway's bearer token on every call.
+    /// Guarded like the providers' base URLs, since a rewritten one would send that token elsewhere.
+    /// Empty is not configured.
+    case a2aGatewayBaseURL = "A2A_GATEWAY_BASE_URL"
 
     enum Kind { case url, cap(Int), flag(protectiveOn: Bool), sandboxPref, blob }
 
     var kind: Kind {
         switch self {
-        case .geminiBaseURL, .anthropicBaseURL, .openAIBaseURL: .url
+        case .geminiBaseURL, .anthropicBaseURL, .openAIBaseURL, .a2aGatewayBaseURL: .url
         case .jobPerRunTokenBudget: .cap(ConfigManager.JobDefaults.perRunTokenBudget)
         case .jobDailyTokenBudget: .cap(ConfigManager.JobDefaults.dailyTokenBudget)
         case .jobGlobalDailyTokenBudget: .cap(ConfigManager.JobDefaults.globalDailyTokenBudget)
@@ -329,6 +333,7 @@ extension ConfigManager {
         case .geminiBaseURL: geminiBaseURL
         case .anthropicBaseURL: anthropicBaseURL
         case .openAIBaseURL: openAIBaseURL
+        case .a2aGatewayBaseURL: a2aGatewayBaseURL
         case .jobPerRunTokenBudget: String(jobPerRunTokenBudget)
         case .jobDailyTokenBudget: String(jobDailyTokenBudget)
         case .jobGlobalDailyTokenBudget: String(jobGlobalDailyTokenBudget)

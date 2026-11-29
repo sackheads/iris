@@ -30,6 +30,9 @@ public final class KeychainManager: @unchecked Sendable {
     /// `legacyService` and `mcpFileService` — a dev build needs the same identity to act as
     /// that account while developing against it.
     public static let githubService = "iris.github"
+    /// The A2A gateway's bearer token (#931), keyed `["token": <token>]`. Its own item, and not
+    /// copied by `DevHomeSeeder`: a dev build that should reach the gateway gets its own token.
+    public static let a2aGatewayService = "iris.a2a.gateway"
     public static func pluginService(_ id: String) -> String { "iris.plugin.\(id)" }
 
     /// Under `swift test` the manager uses an in-memory store instead of the real login

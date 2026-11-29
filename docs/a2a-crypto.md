@@ -26,13 +26,12 @@ of its own.
   registry that only a person enrolls by hand — never from anything a wire frame claims about
   itself, and never from a gateway's own say-so. Key resolution is scoped to the principal a frame
   claims: a key registered under one principal can never authenticate a different one.
-- **Bidirectional, with outbound reliance still gated.** Iris generates and keeps its own Ed25519
-  signing key (one per build identity — a dev build and the release build sign as different keys,
-  so a peer enrolls the right one) and signs its own outbound frames the same way it verifies
-  inbound ones. The signer exists and works today, but Iris does not yet *rely* on it for reply
-  integrity toward a peer — that reliance is gated pending romar#403, per this core's own plan.
-  Until that gate lifts, treat only the inbound direction (what the rest of this page describes) as
-  end-to-end trustworthy; outbound signing is not yet the other half of a closed loop.
+- **Bidirectional.** Iris generates and keeps its own Ed25519 signing key (one per build
+  identity — a dev build and the release build sign as different keys, so a peer enrolls the right
+  one) and signs its own outbound frames the same way it verifies inbound ones. The gate this core's
+  plan put on relying on that signing, romar#403 (a peer's inbox adapter trusting gateway-served
+  keys), closed on 2026-11-10, so a peer that pinned Iris's key by hand checks what Iris sends as
+  strictly as Iris checks what it receives.
 
 ## Iris's own key in Settings
 
@@ -51,6 +50,19 @@ Settings → Integrations → **A2A peers** (#1013) is the only place a peer's k
 - **Recent changes** shows the last ten adds, revokes and removals, with each key's fingerprint. They're appended to `config/a2a-peers/changes.log`, which, like the keys beside it, no agent can write or truncate.
 - **No tool, command or agent reaches any of this.** A peer's profile isn't linked to an agent or access profile yet; that arrives with inbound authorization.
 
+## The gateway in Settings
+
+Settings → Integrations → **A2A gateway** (#931) holds where the A2A client connects and what it
+presents there:
+- **Gateway URL:** `https://` only, with no user, password, query or fragment. It's a guarded
+  setting, like the providers' base URLs, since every call carries the token.
+- **Gateway token:** pasted once and kept in its own Keychain item (service `iris.a2a.gateway`),
+  never shown back. A dev home seeded from the release one doesn't copy it.
+
+Every frame the client sends and receives travels in romar#396's outer frame
+(`{"identity": …, "envelopeBytes": …}`). A flat, unsigned envelope is refused, never read as
+unsigned, and so is a duplicate key anywhere in the outer frame.
+
 ## Where the pieces live
 
 - `IrisSigningKey`/`IrisSigningKeyStore` (`Sources/IrisKit/A2A/Crypto/IrisSigningKey.swift`) —
@@ -64,6 +76,9 @@ Settings → Integrations → **A2A peers** (#1013) is the only place a peer's k
   bindings, freshness, and the replay check, all in a fixed order.
 - `A2ASeenLedger` (`A2ASeenLedger.swift`) — the persisted, per-peer-bounded replay record, on the
   same GRDB writer every conversation lives on.
+- The A2A client's wire types and transport (#931), outside `Crypto/`: `A2AEnvelope.swift` (the
+  outer frame ↔ `SignedFrameParts`, and the envelope the verifier decodes), `A2ATransport.swift`
+  (JSON-RPC over HTTPS with the bearer token) and `A2AConfig.swift` (the gateway URL and token).
 
 ## The exact wire contract lives elsewhere
 
