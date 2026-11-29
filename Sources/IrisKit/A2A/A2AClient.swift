@@ -220,8 +220,9 @@ struct A2AClient: Sendable {
         let parts: SignedFrameParts
         do {
             parts = try A2AWireFrame.parts(from: Data(event.data.utf8))
-        } catch FrameDecodeError.missingRequiredField(let field) where ["identity", "envelopeBytes"].contains(field) {
-            // A flat envelope with no signature: the gateway's own status. Its claim is kept, labelled unverified.
+        } catch FrameDecodeError.missingRequiredField("identity") {
+            // A flat envelope with no signature block at all: the gateway's own status. Its claim is kept, labelled
+            // unverified. A frame that has an identity but lacks its envelope bytes is refused instead (dev-1).
             return .unverified(A2AUnverifiedClaim(flatFrame: event.data))
         } catch {
             return .refused(reason: A2AError.shown("\(error)"), envelopeId: nil)

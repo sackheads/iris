@@ -128,13 +128,14 @@ struct A2ATransport: Sendable {
                     var lines = SSELineBuffer()
                     var parser = SSEParser()
                     var seq: UInt64?
-                    var lineBytes = 0
+                    // Per event, not per line: the parser joins an event's `data:` lines (dev-1).
+                    var eventBytes = 0
                     for try await byte in bytes {
                         watchdog.touch()
-                        lineBytes += 1
-                        guard lineBytes <= Self.maxResponseBytes else { throw A2AError.responseTooLarge }
+                        eventBytes += 1
+                        guard eventBytes <= Self.maxResponseBytes else { throw A2AError.responseTooLarge }
                         guard let line = lines.feed(byte) else { continue }
-                        lineBytes = 0
+                        if line.isEmpty { eventBytes = 0 }
                         // `SSEParser` drops `id:`; the sequence is read here, beside it.
                         if line.hasPrefix("id:") { seq = UInt64(line.dropFirst(3).trimmingCharacters(in: .whitespaces)) }
                         if let sse = parser.feed(line) {

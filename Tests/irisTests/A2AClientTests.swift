@@ -303,6 +303,31 @@ struct A2AClientTests {
         #expect(got.count == 2, "the attestation isn't yielded")
     }
 
+    @Test("a frame with an identity but no envelope bytes is refused, not taken for the gateway's flat status (dev-1)")
+    func identityWithoutBytesIsRefused() async throws {
+        let r = try Self.rig([{ _, _ in
+            Self.sse([(1, "status-update", #"{"identity":{"verifiedBy":"ed25519","principal":"clomp","sig":"AA=="},"payload":{"status":{"state":"failed"},"final":true}}"#)])
+        }]); defer { r.done() }
+        let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(got.isEmpty)
+        guard case .verificationFailed = error as? A2AStreamError else { Issue.record("\(String(describing: error))"); return }
+    }
+
+    @Test("an SSE event over 1 MiB across its data lines is refused (dev-1)")
+    func eventCap() async throws {
+        let line = "data: " + String(repeating: "a", count: 300 * 1024) + "\n"
+        let big = "id: 1\nevent: status-update\n" + String(repeating: line, count: 4) + "\n"
+        let (session, remove) = MockURLProtocol.scopedSession { request in
+            (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(big.utf8))
+        }
+        defer { remove() }
+        let transport = A2ATransport(baseURL: Self.base, bearerToken: "t", session: session)
+        var error: Error?
+        do { for try await _ in transport.events(addressee: "clomp", method: "tasks/resubscribe", params: ["id": "iris--1"], lastEventId: nil,
+                                                idleSeconds: 30, boundUptime: UptimeClock.live.now() + 30) {} } catch let e { error = e }
+        #expect(error as? A2AError == .responseTooLarge)
+    }
+
     @Test("verified progress resets the reconnect count, so a long task survives more drops than the limit in total (dev-2)")
     func reconnectsResetOnProgress() async throws {
         var peer: Peer?
