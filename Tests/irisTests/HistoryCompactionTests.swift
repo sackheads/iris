@@ -196,13 +196,16 @@ struct HistoryCompactionEngineTests {
         private let lock = NSLock()
         private var recorded: [GeminiRequest] = []
         let summary: String
-        init(summary: String) { self.summary = summary }
+        /// #1484: what the summary call reports; the turn's own rounds report none, so whatever the conversation counts is it.
+        let summaryUsage: UsageMetadata?
+        init(summary: String, summaryUsage: UsageMetadata? = nil) { self.summary = summary; self.summaryUsage = summaryUsage }
         var requests: [GeminiRequest] { lock.withLock { recorded } }
         var summaryRequests: [GeminiRequest] { requests.filter { $0.tools == nil } }
         func generateContent(request: GeminiRequest, tier: ModelTier) async throws -> GeminiResponse {
             lock.withLock { recorded.append(request) }
             let text = request.tools == nil ? summary : "ok"
-            return GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [Part(text: text)]))], usageMetadata: nil)
+            return GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [Part(text: text)]))],
+                                  usageMetadata: request.tools == nil ? summaryUsage : nil)
         }
     }
 
@@ -482,6 +485,26 @@ struct HistoryCompactionEngineTests {
         let conv = try #require(state.conversations.first { $0.id == id })
         #expect((conv.sessionCard?.historyTurnsOmitted ?? 0) > 0)
         #expect(conv.messages.contains { $0.content.hasPrefix("Dropped ") })
+    }
+
+    @Test("the summary call's usage is counted on the conversation, at the easy model, so a tick's spend and the cap see it (#1484)")
+    func summaryUsageIsCounted() async throws {
+        let (state, id, _) = try app()
+        let usage = UsageMetadata(promptTokenCount: 7_777, candidatesTokenCount: 333, totalTokenCount: 8_110)
+        await turn(state, id, client: Client(summary: "S", summaryUsage: usage), settings: settings)
+        #expect(headText(state, id).hasPrefix(HistoryCompaction.summaryLabel), "precondition: it compacted")
+        let spent = try #require(state.conversations.first { $0.id == id }).tokenUsage
+        #expect(spent.promptTokenCount == 7_777)
+        #expect(spent.candidatesTokenCount == 333)
+        #expect(spent.turnCount == 0, "part of the turn, not a turn of its own")
+    }
+
+    @Test("a turn that doesn't compact makes no summary call and counts nothing for one (#1484)")
+    func noCompactionNoUsage() async throws {
+        let (state, id, _) = try app(loop: false)
+        let usage = UsageMetadata(promptTokenCount: 7_777, candidatesTokenCount: 333, totalTokenCount: 8_110)
+        await turn(state, id, client: Client(summary: "S", summaryUsage: usage), settings: settings)
+        #expect(try #require(state.conversations.first { $0.id == id }).tokenUsage.promptTokenCount == 0)
     }
 
     @Test("a conversation with no loop or goal is never compacted")
