@@ -97,6 +97,10 @@ extension ModelLEDBar {
         var facts: [LEDDetail.Fact] = [.init(label: "Provider", value: config.primaryProvider)]
         if let conversationModel {
             facts.append(.init(label: "This conversation", value: "\(conversationModel.model.text) (\(conversationModel.source))"))
+            // #1429 slice 5 (P4): why its turns are refused, beside the line each refused turn writes.
+            if case .failure(let why) = config.route(for: conversationModel.model, tier: conversationTier?.tier ?? .medium) {
+                facts.append(.init(label: "Can't run", value: why.message))
+            }
         } else if let conversationTier {
             facts.append(.init(label: "This conversation",
                                value: "\(orNotSet(config.getModel(for: conversationTier.tier))) (\(conversationTier.tier.rawValue), \(conversationTier.source))"))

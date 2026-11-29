@@ -38,7 +38,7 @@ private struct ExtraModelsField: View {
     }
 }
 
-/// Settings → Models → Subagent providers (#239): the built-in families' switches and the
+/// Settings → Models → Providers (#239; renamed for #1429, as profiles use them too): the built-in families' switches and the
 /// custom OpenAI-compatible endpoints. Never shows a key's value, only `KeyHint`'s suffix (#702).
 struct SubagentProvidersSection: View {
     @Bindable var config: ConfigManager
@@ -67,8 +67,8 @@ struct SubagentProvidersSection: View {
     var body: some View {
         let _ = revision
         let registry = config.providerRegistry(keychain: keychain)
-        Section(header: Text("Subagent providers").font(.headline)) {
-            Text("A subagent can run on one of these instead of the primary provider, for example a security review on another model family. The main conversation always uses the primary.")
+        Section(header: Text("Providers").font(.headline)) {
+            Text("A subagent, or an agent profile's conversations, can run on one of these instead of the primary provider, for example a security review on another model family. Other conversations use the primary.")
                 .font(.caption).foregroundColor(.secondary)
 
             ForEach(LLMProvider.allCases.filter { $0.rawValue != config.primaryProvider }, id: \.self) { family in
@@ -107,7 +107,7 @@ struct SubagentProvidersSection: View {
                 config.setSubagentUse(BuiltInSubagentUse(enabled: on, extraModels: use.extraModels), for: family)
                 revision += 1
             })) {
-                Text("\(family.rawValue): usable by subagents")
+                Text("\(family.rawValue): usable by subagents and profiles")
             }
             .disabled(entry?.hasKey != true)
             if let key = Self.builtInKey(family, config: config) {

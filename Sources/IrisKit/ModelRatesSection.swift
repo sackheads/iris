@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings → Models → Subagent providers → Prices (#239 3c): what each model a subagent or the
+/// Settings → Models → Providers → Prices (#239 3c): what each model a subagent or the
 /// primary can use is charged at in a job run, where that price comes from, and a typed rate to
 /// set it. A typed rate is a guarded setting; a lower delegated (or higher primary) rate than the
 /// snapshot's is held to its bound and shown as clamped.

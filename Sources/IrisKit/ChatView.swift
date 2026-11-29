@@ -754,7 +754,8 @@ struct ChatView: View {
                     Task { await state.refreshKnownCapabilities() }
                 } label: {
                     let base = profile.role.flatMap { $0 == profile.name ? nil : "\(profile.name) (\($0))" } ?? profile.name
-                    Text(verbatim: state.knownCapabilities?.unknownLine(for: profile) == nil ? base : base + " (unknown names)")
+                    let named = state.knownCapabilities?.unknownLine(for: profile) == nil ? base : base + " (unknown names)"
+                    Text(verbatim: named + config.profileModelStatus(profile).menuSuffix)
                 }
                 .help(state.knownCapabilities?.unknownLine(for: profile).map { $0 + "\n\n" + profile.prompt.prefix(200) }
                       ?? String(profile.prompt.prefix(200)))
@@ -791,7 +792,7 @@ struct ChatView: View {
                     }
                 )) {
                     let unknown = state.knownCapabilities?.unknownLine(for: profile)
-                    Text(verbatim: unknown == nil ? profile.name : profile.name + " (unknown names)")
+                    Text(verbatim: (unknown == nil ? profile.name : profile.name + " (unknown names)") + config.profileModelStatus(profile).menuSuffix)
                 }
                 .help(state.knownCapabilities?.unknownLine(for: profile).map { $0 + "\n\n" + profile.prompt.prefix(200) }
                       ?? String(profile.prompt.prefix(200)))
