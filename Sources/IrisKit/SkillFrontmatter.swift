@@ -87,7 +87,10 @@ enum SkillFrontmatter {
         }
         var fields: [SkillFrontmatterField] = []
         for line in lines[1..<closeOffset] {
-            let looksLikeKey = !line.hasPrefix(" ") && !line.hasPrefix("\t") && line.contains(":")
+            // A line starting with `-` is a list item, never a key, even at column 0 and with a colon in it
+            // (`- mcp:github`): YAML allows an unindented block list, and reading the item as a key of its own dropped
+            // it from the list without a word (#1506).
+            let looksLikeKey = !line.hasPrefix(" ") && !line.hasPrefix("\t") && !line.hasPrefix("-") && line.contains(":")
             if looksLikeKey, let colon = line.firstIndex(of: ":") {
                 let key = String(line[line.startIndex..<colon]).trimmingCharacters(in: .whitespaces)
                 if !key.isEmpty {
