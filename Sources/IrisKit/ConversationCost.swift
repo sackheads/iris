@@ -17,6 +17,11 @@ struct ConversationCost: Equatable {
     static func estimate(usage: TokenUsage, provider: String, model: String, openAIBaseURL: String = "",
                          book: PriceBook = .shared) -> ConversationCost {
         let rate = book.resolve(family: PriceFamily.of(providerName: provider, openAIBaseURL: openAIBaseURL), model: model, side: .primary)
+        return estimate(usage: usage, model: model, rate: rate)
+    }
+
+    /// `estimate`, at a rate already resolved: a profile's routed model's (#1429 slice 3).
+    static func estimate(usage: TokenUsage, model: String, rate: ResolvedRate) -> ConversationCost {
         // #1057: what a model spent is priced at the rate it was spent at; the rest, at the current model.
         let dollars = usage.byModel.reduce(ModelPricing.dollars(usage.unattributed.components, rate.rates)) {
             $0 + ModelPricing.dollars($1.usage.components, $1.rates)
@@ -178,9 +183,14 @@ struct CostBreakdown: Equatable {
 }
 
 extension AppState {
-    /// The toolbar's cost for `conversationId`, at the model its tier runs on now.
+    /// The toolbar's cost for `conversationId`, at the model it runs on now: its profile's, priced as its route
+    /// (#1429 slice 3), else its tier's.
     func conversationCost(for conversationId: UUID, config: ConfigManager = .shared) -> ConversationCost? {
         guard let conv = conversations.first(where: { $0.id == conversationId }), conv.tokenUsage.totalTokenCount > 0 else { return nil }
+        if let ref = profileModel(for: conversationId)?.model, case .success(let route) = config.route(for: ref) {
+            let pricing = DelegatedPricing(route: route, endpoints: config.subagentEndpoints, openAIBaseURL: config.openAIBaseURL)
+            return ConversationCost.estimate(usage: conv.tokenUsage, model: ref.text, rate: priceBook.routedRate(pricing))
+        }
         let model = config.getModel(for: effectiveTier(for: conversationId).tier)
         return ConversationCost.estimate(usage: conv.tokenUsage, provider: config.primaryProvider, model: model,
                                          openAIBaseURL: config.openAIBaseURL, book: priceBook)

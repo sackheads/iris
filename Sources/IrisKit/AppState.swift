@@ -4708,13 +4708,22 @@ class AppState {
     /// `model`: the provider and model the call ran on, when the caller knows them; the call is then
     /// also charged to that model's bucket at its rate now (#1057). A call that names none lands in
     /// the totals only. `turn`: the user turn the round belongs to, one id per `processInput` (#1146).
+    /// `route`: a profile's routed turn (#1429 slice 3). Its rounds are recorded under the route's own provider id and
+    /// model, at the route's rate (`PriceBook.routedRate`), as a routed subagent's calls are priced, in place of `model`.
     func updateTokenUsage(for conversationId: UUID, usage: UsageMetadata, onPrimary: Bool = false,
-                          model: (provider: String, model: String)? = nil, turn: UUID? = nil) {
+                          model: (provider: String, model: String)? = nil, turn: UUID? = nil, route: DelegatedPricing? = nil) {
         if let idx = conversations.firstIndex(where: { $0.id == conversationId }) {
             conversations[idx].tokenUsage.add(usage)
+            // A built-in route is named by its family (`"Anthropic"`), as an unrouted turn is, so `CostWeights` and #1470's
+            // spend cap weigh it as that provider; an endpoint by its own id, whose weights are honestly unknown.
+            let model = route.map { pricing in
+                (provider: LLMProvider.allCases.first { ProviderSlug.id(of: $0) == pricing.providerId }?.rawValue ?? pricing.providerId,
+                 model: pricing.model)
+            } ?? model
             if let model {
-                let rate = priceBook.resolve(family: PriceFamily.of(providerName: model.provider, openAIBaseURL: openAIBaseURL()),
-                                             model: model.model, side: .primary)
+                let rate = route.map(priceBook.routedRate)
+                    ?? priceBook.resolve(family: PriceFamily.of(providerName: model.provider, openAIBaseURL: openAIBaseURL()),
+                                         model: model.model, side: .primary)
                 var number: Int?
                 if let turn {
                     // A user turn is numbered when its first round is charged (#1146).
