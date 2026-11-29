@@ -216,6 +216,32 @@ struct PeerKeyRegistry: Sendable {
         }
     }
 
+    /// #1013 part 2: removes a peer's whole keyset (its `<profile>.json`), which spec §2/§8 allows. Takes effect for the
+    /// very next `resolve`. A no-op if there was none.
+    func removePrincipal(_ profile: String) throws {
+        guard Self.isSafeName(profile) else { throw RegistryError.unavailable }
+        try withLock(for: profile) {
+            let url = fileURL(for: profile)
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        }
+    }
+
+    /// #1013 part 2: every principal with a keyset file, sorted, for Settings' list. Only `<safe name>.json` counts, so
+    /// the change log beside them (and anything hand-dropped there) isn't a peer.
+    func principals() -> [String] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        return names.filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }.filter(Self.isSafeName).sorted()
+    }
+
+    /// #1013 part 2: the raw public key's SHA-256, hex, the same as `IrisSigningKey.publicKeyFingerprint`; nil for
+    /// anything that isn't usable key material.
+    static func fingerprint(ofWire wire: String) -> String? {
+        guard let key = parsePublicKey(wire) else { return nil }
+        return SHA256.hash(data: key.rawRepresentation).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func isValidPrincipal(_ name: String) -> Bool { isSafeName(name) }
+
     /// Every key registered for `profile`, or `[]` if none have been enrolled yet.
     func list(profile: String) throws -> [RegisteredKey] {
         // See the comment on the same guard in `enroll`: caller input, not wire data.

@@ -43,6 +43,14 @@ Settings → Integrations → **A2A peer key** (#1013):
 - **If the key goes missing** from the Keychain after it once existed (`config/a2a-identity.json` records its fingerprint, and nothing secret), Iris refuses to sign. It doesn't quietly make a new one, because every peer pinned the old key. **Make a New Key…** replaces it once you confirm, and every peer must then pin the new one. A key that's still there can't be replaced: rotation is out of scope (romar#396 §8).
 - **A dev home seeded from the release one** (`--seed-dev-home`) copies neither the key nor that record, so a dev build always makes its own.
 
+## Peers' keys in Settings
+
+Settings → Integrations → **A2A peers** (#1013) is the only place a peer's key is added, revoked or removed:
+- **Add Peer Key…** takes the peer's principal, a key id (defaults to the principal) and the `ed25519:` line the peer gave you. A key id that already holds a different key is refused: revoke it first.
+- **Revoke…** drops one key, and **Remove Peer…** drops a peer with every key it had. Either asks first, and the next message signed with that key is refused.
+- **Recent changes** shows the last ten adds, revokes and removals, with each key's fingerprint. They're appended to `config/a2a-peers/changes.log`, which, like the keys beside it, no agent can write or truncate.
+- **No tool, command or agent reaches any of this.** A peer's profile isn't linked to an agent or access profile yet; that arrives with inbound authorization.
+
 ## Where the pieces live
 
 - `IrisSigningKey`/`IrisSigningKeyStore` (`Sources/IrisKit/A2A/Crypto/IrisSigningKey.swift`) —

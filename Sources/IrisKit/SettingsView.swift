@@ -1021,6 +1021,8 @@ struct SettingsView: View {
                 GitHubSettingsSection()
                 // #1013 part 1: this Iris's own A2A signing key, shown and copied, never served.
                 A2AIdentitySection(config: config)
+                // #1013 part 2: the peers whose keys this Iris verifies, changed only here.
+                A2APeersSection()
             }
             .formStyle(.grouped)
             .padding(20)
