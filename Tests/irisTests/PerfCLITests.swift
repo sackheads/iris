@@ -168,8 +168,8 @@ struct PerfCLITests {
         #expect(!IrisPaths.isVolatileCopy)
     }
 
-    /// Each test gets its own `base`, so none of this collides with a real perf run (which always
-    /// uses `$TMPDIR` itself) or another test's claim — invariant 7, applied to a brand-new global.
+    /// Each test gets its own `base`, so none of this collides with a real perf run (on `$TMPDIR`
+    /// itself, or `IRIS_PERF_SCRATCH_BASE`) or another test's claim — invariant 7, applied to a brand-new global.
     private func testBase() -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("iris-perfcli-test-\(UUID().uuidString)")
     }
@@ -248,6 +248,49 @@ struct PerfCLITests {
         #expect(LockStub.tryLock(lockURL) == 3, "another process cannot take it")
         PerfCLI.releaseScratchWorkspace(base: base)
         #expect(try Data(contentsOf: lockURL).isEmpty)
+    }
+
+    @Test("IRIS_PERF_SCRATCH_BASE moves the base; unset keeps the temporary directory; a relative one is refused (#1440)")
+    func scratchBaseFromEnvironment() throws {
+        #expect(try PerfCLI.scratchBase([:]) == FileManager.default.temporaryDirectory)
+        #expect(try PerfCLI.scratchBase([PerfCLI.scratchBaseKey: "/tmp/perf-a"]).path == "/tmp/perf-a")
+        for bad in ["", "perf-a", "~/perf-a"] {
+            #expect(throws: PerfCLIError.self, "\(bad)") { try PerfCLI.scratchBase([PerfCLI.scratchBaseKey: bad]) }
+        }
+    }
+
+    @Test("two bases name two workspaces and two locks (#1440)")
+    func twoBasesDontCollide() {
+        let a = testBase(), b = testBase()
+        #expect(PerfCLI.scratchWorkspaceURL(base: a) != PerfCLI.scratchWorkspaceURL(base: b))
+        #expect(PerfCLI.scratchLockURL(base: a) != PerfCLI.scratchLockURL(base: b))
+    }
+
+    @Test("a run on one base takes its lock while another process holds the other base's (#1440)")
+    func runsOnTwoBasesBothClaim() throws {
+        let held = testBase(), mine = testBase()
+        defer {
+            try? FileManager.default.removeItem(at: held)
+            try? FileManager.default.removeItem(at: mine)
+        }
+        let heldLock = PerfCLI.scratchLockURL(base: held)
+        try FileManager.default.createDirectory(at: held, withIntermediateDirectories: true)
+        let stub = try LockStub.start(holding: heldLock, payload: #"{"kind":"perf","pid":%PID%}"# + "\n")
+        defer { stub.kill() }
+        // The live environment's claim, with the base read from its environment as `iris --perf run` reads it.
+        let env = PerfCLI.ExecutionEnvironment.process(environment: [PerfCLI.scratchBaseKey: mine.path])
+        let dir = try env.claimScratch()
+        #expect(dir == PerfCLI.scratchWorkspaceURL(base: mine))
+        #expect(StoreLock.holds(PerfCLI.scratchLockURL(base: mine)))
+        #expect(LockStub.tryLock(heldLock) == 3, "the other base's lock is still the other run's")
+        env.releaseScratch()
+        #expect(try Data(contentsOf: PerfCLI.scratchLockURL(base: mine)).isEmpty, "the release vacates the base it claimed")
+    }
+
+    @Test("a relative IRIS_PERF_SCRATCH_BASE fails the claim and claims nothing (#1440)")
+    func relativeBaseFailsTheClaim() {
+        let env = PerfCLI.ExecutionEnvironment.process(environment: [PerfCLI.scratchBaseKey: "relative"])
+        #expect(throws: PerfCLIError.self) { try env.claimScratch() }
     }
 
     @Test("a second claim in the same process reuses its hold and resets the directory (plan note 4)")

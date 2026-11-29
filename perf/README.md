@@ -68,7 +68,12 @@ reset to empty at the start of every run (not just removed at the end, so a cras
 skips that cleanup cannot leak a stale copy into the next run) and removed after the run too. The
 scratch directory is exclusively locked for the run's length — a second `iris --perf run` started
 while one already holds it is refused with a message naming the holder's pid, rather than racing
-it for the same directory. An absolute path would still reach the host, which is why prompt files
+it for the same directory. To run two side by side, give each its own absolute base with
+`IRIS_PERF_SCRATCH_BASE=/path/to/base`: the directory and its lock move to `<base>/iris-perf` and
+`<base>/iris-perf.lock` (#1440). `TMPDIR` doesn't move them, since Foundation's temporary directory
+ignores it. The base is read once per run, so the skills list's paths stay fixed for the run's
+length. They differ between two bases, though, which changes the system prompt's cached prefix:
+compare records made on the same base. An absolute path would still reach the host, which is why prompt files
 are reviewed before they are committed. The record's `toolSandbox` field says which mode ran,
 and `compare` refuses to compare records whose modes differ. Records also keep each tool call's
 arguments (capped at 500 characters; values under credential-looking keys and token-shaped
