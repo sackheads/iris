@@ -45,6 +45,19 @@ final class IrisMCPProviderServer: Sendable {
     /// instance in the test binary, and the parallel test runner mutating it from multiple tests
     /// at once raced (AGENTS.md Invariant 7). `nil` in production; zero cost there.
     private let serverConstructedHook: (@Sendable (Server, StatelessHTTPServerTransport) -> Void)?
+    /// What a deadline's cancellation handler does with the request's `Server`: a detached `stop()`. Test-only seam, so a
+    /// test can hold it back and prove the 504 path's own awaited stop is what tears it down (#1490).
+    private let cancelTeardown: @Sendable (Server) -> Void
+
+    /// The request's `Server`, for the 504 path to stop after `withTimeout` has abandoned the operation holding it.
+    private final class ServerBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var server: Server?
+        var value: Server? {
+            get { lock.withLock { server } }
+            set { lock.withLock { server = newValue } }
+        }
+    }
 
     private final class ListenerBox: @unchecked Sendable {
         private let lock = NSLock()
@@ -61,7 +74,8 @@ final class IrisMCPProviderServer: Sendable {
          port: UInt16, requestDeadline: Duration = .seconds(10),
          closeGuestSession: @escaping @Sendable (String) async -> Void = { _ in },
          guestDriver: GuestSessionDriver? = nil,
-         serverConstructedHook: (@Sendable (Server, StatelessHTTPServerTransport) -> Void)? = nil) {
+         serverConstructedHook: (@Sendable (Server, StatelessHTTPServerTransport) -> Void)? = nil,
+         cancelTeardown: @escaping @Sendable (Server) -> Void = { server in Task { await server.stop() } }) {
         self.tokenRegistry = tokenRegistry
         self.mailbox = mailbox
         self.artifactStore = artifactStore
@@ -73,6 +87,7 @@ final class IrisMCPProviderServer: Sendable {
         self.closeGuestSession = closeGuestSession
         self.guestDriver = guestDriver
         self.serverConstructedHook = serverConstructedHook
+        self.cancelTeardown = cancelTeardown
     }
 
     /// `handleTimeout` must sit strictly above `requestDeadline`: `handleAuthenticated` has its
@@ -240,11 +255,15 @@ final class IrisMCPProviderServer: Sendable {
         }
 
         // 4-6. Build the per-request Server+transport, dispatch, and always tear it down.
+        let box = ServerBox()
         do {
             return try await withTimeout(seconds: Self.seconds(requestDeadline)) {
-                await self.dispatch(clientId: clientId, request: request)
+                await self.dispatch(clientId: clientId, request: request, serverBox: box)
             }
         } catch {
+            // #1490: stopped before the 504 is sent, so a 504 means torn down. The cancellation handler's own stop is a
+            // detached task, and a late request reaching the transport before it ran waited and got a 500.
+            await box.value?.stop()
             return .error(statusCode: 504, .internalError("request deadline exceeded"))
         }
     }
@@ -253,8 +272,9 @@ final class IrisMCPProviderServer: Sendable {
     /// never a stand-in with fixed headers, or the SDK's own `StatelessHTTPServerTransport`
     /// validation pipeline (origin/host, `Accept`, `Content-Type`, method) never actually runs
     /// against real traffic.
-    private func dispatch(clientId: String, request: HTTPRequest) async -> HTTPResponse {
+    private func dispatch(clientId: String, request: HTTPRequest, serverBox: ServerBox) async -> HTTPResponse {
         let server = Server(name: "iris", version: Constants.appVersion, capabilities: Self.serverCapabilities)
+        serverBox.value = server
         await Self.registerHandlers(on: server, clientId: clientId, door: door, mailbox: mailbox, artifactStore: artifactStore, guestDriver: guestDriver)
 
         let transport = StatelessHTTPServerTransport()
@@ -274,8 +294,10 @@ final class IrisMCPProviderServer: Sendable {
             // `withTimeout`'s deadline cancels this task but does not interrupt a plain `await`
             // mid-flight (Timeout.swift's own doc comment) — without this, a timed-out request's
             // Server/transport are torn down only once the abandoned operation eventually reaches
-            // its own `server.stop()`, whenever that is. This tears them down at once instead;
-            // `server.stop()` from the operation body afterward is a harmless second call.
+            // its own `server.stop()`, whenever that is. This starts their teardown at once instead,
+            // on a detached task; the 504 path in `handleAuthenticated` awaits its own stop before
+            // answering (#1490), and the operation body's `server.stop()` afterward is a harmless
+            // further call.
             //
             // This frees the Server/transport promptly; it does not stop the request's own work.
             // `withTimeout` abandons the operation task rather than cancelling the SDK's own
@@ -286,7 +308,7 @@ final class IrisMCPProviderServer: Sendable {
             // every handler here is a fast actor call except `door.handle`, which races its own
             // 500ms deadline well under any reasonable `requestDeadline`, so this is a real
             // caveat, not a reachable one with the handlers this server actually registers today.
-            Task { await server.stop() }
+            cancelTeardown(server)
         }
     }
 
