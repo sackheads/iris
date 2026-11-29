@@ -41,7 +41,9 @@ struct LoopSpendCapTests {
         #expect(ConversationLoop.parse("CAP 800k") == .setDailyCap(800_000))
         #expect(ConversationLoop.parse("cap 2.5m") == .setDailyCap(2_500_000))
         #expect(ConversationLoop.parse("cap 1,200,000") == .setDailyCap(1_200_000))
-        for bad in ["cap", "cap 0", "cap 5", "cap -3M", "cap 1e30", "cap lots", "cap 3M now"] {
+        // `cap` then a word is a prompt (#1474's narrowing); `cap` then an amount, right or wrong, is the command.
+        #expect(ConversationLoop.parse("cap lots") == .startSelfPaced(prompt: "cap lots"))
+        for bad in ["cap", "cap 0", "cap 5", "cap -3M", "cap 1e30", "cap 3M now"] {
             guard case .invalid = ConversationLoop.parse(bad) else { Issue.record("\(bad) should be refused"); continue }
         }
         #expect(ConversationLoop.describe(tokens: 2_500_000) == "2.5M" && ConversationLoop.describe(tokens: 800_000) == "800k")
