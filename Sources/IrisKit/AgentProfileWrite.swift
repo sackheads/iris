@@ -42,7 +42,8 @@ extension AgentProfileStore {
     /// Applies `edit` to the profile `name`, refusing when the file's bytes no longer hash to `expectingHash` (the
     /// `contentHash` Settings read), so an edit made on disk meanwhile is never overwritten. Only the edited keys' lines
     /// and the body change; every other byte is kept. What's written must read back, through the parser every
-    /// conversation uses, as exactly the profile with `edit` applied, or nothing is written. Atomic.
+    /// conversation uses, as exactly the profile with `edit` applied, or nothing is written. Atomic. A write landing between
+    /// the hash check and the rename is overwritten: a window of microseconds against a hand edit, accepted (dev-1).
     func writeProfile(_ edit: ProfileEdit, forProfile name: String, expectingHash: String) -> Result<Void, WriteError> {
         guard Self.isValidName(name) else { return .failure(.notWritable("\(name) is not a profile name")) }
         if let problem = Self.validate(edit) { return .failure(.invalid(problem)) }
