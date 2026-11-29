@@ -121,7 +121,11 @@ struct SandboxImageError: Error, CustomStringConvertible, LocalizedError {
 /// Builds Iris's image once per content hash, for every caller at once: one build in flight, which each caller waits
 /// on but its own cancellation ends for it alone.
 final class SandboxImageBuilder: @unchecked Sendable {
-    static let shared = SandboxImageBuilder()
+    /// Under `swift test` the shared builder never spawns the real runtime: it reports the image present, so a test
+    /// that reaches a sandbox site through `ConfigManager.shared`'s default gets the tag and nothing is built. A test of
+    /// the build itself injects its own `launch`.
+    static let shared = NSClassFromString("XCTestCase") != nil
+        ? SandboxImageBuilder(launch: { _, _, _ in ("", "", 0) }) : SandboxImageBuilder()
     /// A cold build fetches the base and apt's packages: minutes, but finite.
     static let buildTimeoutSeconds = 1_200
 
