@@ -33,7 +33,8 @@ final class GuardTrustStore: @unchecked Sendable {
     /// dropped is never put back (the planner's #1402 condition: Brian's revocation wins).
     private var pending: [String: String] = [:]
     private var saveScheduled = false
-    /// For tests: runs just after a save's rename, still under the lock, where another writer's rename could land.
+    /// For tests: runs just after a save's rename and before its stamp is kept, still under the lock: where another
+    /// writer's rename could land.
     var afterSaveForTesting: (() -> Void)?
     /// For tests: how often the file was decoded and encoded.
     private(set) var decodes = 0
@@ -169,8 +170,8 @@ final class GuardTrustStore: @unchecked Sendable {
             try? FileManager.default.removeItem(at: temp)
             return
         }
+        afterSaveForTesting?()   // between the rename and the stamp: where a stat of the file would take another's rename
         stamp = written
-        afterSaveForTesting?()
     }
 }
 
