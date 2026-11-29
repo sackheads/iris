@@ -48,6 +48,10 @@ struct DevHomeOverrideTests {
         #expect(refused(resolve(home.appendingPathComponent(".iris-dev/sub").path, home: home)))
         #expect(refused(resolve(home.appendingPathComponent(".iris").path, home: home)), "the release home")
         #expect(refused(resolve(home.appendingPathComponent(".IRIS/x").path, home: home)), "case doesn't hide it")
+        // Resolution canonicalises case only for a path that exists; a dev home not made yet relies on the compare.
+        try FileManager.default.removeItem(at: home.appendingPathComponent(".iris-dev"))
+        #expect(refused(resolve(home.appendingPathComponent(".IRIS-DEV/x").path, home: home)), "case, with no dev home yet")
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".iris-dev"), withIntermediateDirectories: true)
         let link = home.appendingPathComponent("innocent")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: home.appendingPathComponent(".iris-dev"))
         #expect(refused(resolve(link.appendingPathComponent("x").path, home: home)), "a symlink into the dev home")
