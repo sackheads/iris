@@ -57,18 +57,27 @@ actor VCSMirror {
         var ok: Bool { status == 0 }
     }
 
-    /// Every git the broker runs: no shell, no system or global config, no hooks, no prompts, no transport but
-    /// the local one unless `network` (then https only), and `WorkspaceGit.overrides` at command scope, which beats
-    /// any repository's own config.
-    private func git(_ args: [String], network: Bool = false, stdin: Data? = nil, timeout: Double = 120) async -> Run {
-        guard let exe = await executable() else { return Run(status: 127, out: "", err: "no git 2.40 or later was found") }
+    /// What every git the broker runs is forced to, at command scope, which beats any repository's own config: no
+    /// hooks, no prompts, and no transport but the local one (`localTransport`) and, with `network`, https. The sandbox
+    /// VM's git wrapper forces the same, with no transport at all (#1435 slice 4, `SandboxImage.forcedConfig`).
+    static func forcedConfig(network: Bool, localTransport: Bool = true) -> [(key: String, value: String)] {
         var pairs = WorkspaceGit.overrides(hooks: "/dev/null").filter { $0.key != "protocol.file.allow" }
-        pairs += [("protocol.allow", "never"), ("protocol.file.allow", "always"), ("safe.bareRepository", "explicit"),
+        pairs += [("protocol.allow", "never"), ("protocol.file.allow", localTransport ? "always" : "never"),
+                  ("safe.bareRepository", "explicit"),
                   ("core.fsmonitor", "false"), ("fetch.recurseSubmodules", "false"), ("submodule.recurse", "false"),
                   ("transfer.fsckObjects", "true"), ("gc.auto", "0"), ("maintenance.auto", "false"),
                   ("fetch.writeCommitGraph", "false")]
         for name in ["git", "http", "ssh", "ext"] { pairs.append(("protocol.\(name).allow", "never")) }
         pairs.append(("protocol.https.allow", network ? "always" : "never"))
+        return pairs
+    }
+
+    /// Every git the broker runs: no shell, no system or global config, no hooks, no prompts, no transport but
+    /// the local one unless `network` (then https only), and `WorkspaceGit.overrides` at command scope, which beats
+    /// any repository's own config.
+    private func git(_ args: [String], network: Bool = false, stdin: Data? = nil, timeout: Double = 120) async -> Run {
+        guard let exe = await executable() else { return Run(status: 127, out: "", err: "no git 2.40 or later was found") }
+        var pairs = Self.forcedConfig(network: network)
         if network { pairs += credentialConfig }
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         var env: [String: String] = [

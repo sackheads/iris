@@ -527,6 +527,20 @@ class ConfigManager: @unchecked Sendable {
         didSet { store.set(sandboxImage, forKey: "SANDBOX_IMAGE") }
     }
 
+    /// #1435 slice 4 (planner, G2): once per store, a saved `ubuntu:latest`, the old default saved as it was, becomes
+    /// Iris's own image, so an existing install gets the sandbox's git wrapper too. Any other value is the person's
+    /// choice and is left alone. The app's launch only (`IrisApp.openStore`), never a test's or `ConfigManager.init`'s.
+    /// Returns whether it changed the setting.
+    @discardableResult
+    func migrateStockSandboxImageIfNeeded() -> Bool {
+        let marker = "IRIS_SANDBOX_IMAGE_MIGRATED_1435"
+        guard !store.bool(forKey: marker) else { return false }
+        store.set(true, forKey: marker)
+        guard sandboxImage == SandboxImage.stockReference else { return false }
+        sandboxImage = SandboxImage.irisReference
+        return true
+    }
+
     /// The session-attachment exchange's ceiling in megabytes (#469 §7.6 J). Disk, not spend,
     /// egress or safety, so it lives in defaults (§7.6 H).
     var artifactExchangeCapMB: Int {
@@ -946,7 +960,7 @@ class ConfigManager: @unchecked Sendable {
         let savedMCPProviderPort = saved.integer(forKey: "MCP_PROVIDER_PORT")
         self.mcpProviderPort = Self.validMCPProviderPortRange.contains(savedMCPProviderPort)
             ? savedMCPProviderPort : Self.defaultMCPProviderPort
-        self.sandboxImage = saved.string(forKey: "SANDBOX_IMAGE") ?? "ubuntu:latest"
+        self.sandboxImage = saved.string(forKey: "SANDBOX_IMAGE") ?? SandboxImage.irisReference
         let savedExchangeCap = saved.integer(forKey: "ARTIFACT_EXCHANGE_CAP_MB")
         self.artifactExchangeCapMB = savedExchangeCap <= 0 ? ArtifactLimits.defaultExchangeCapMB : savedExchangeCap
         let savedIdle = saved.integer(forKey: "SANDBOX_IDLE_TIMEOUT_MINUTES")

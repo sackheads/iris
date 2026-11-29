@@ -133,6 +133,8 @@ the one place Iris's credential helper runs.
   - The full fix is containing host agents: #1435's S5, parked.
 
   **Until then, on your side:** in **Keychain Access**, open the `github.com` internet password, go to **Access Control**, choose **Confirm before allowing access**, and remove `git-credential-osxkeychain` from the always-allow list. Any helper read then raises a macOS prompt you can refuse, whoever asks. The same goes for any other token you keep there that an agent shouldn't read silently.
+- **In the sandbox VM** git is Iris's wrapper: every local command, no hook, no transport and no credential, and
+  commits carry this identity ([Git inside the sandbox](sandbox_repositories.md#git-inside-the-sandbox)).
 - **Isolation.** None of this touches `~/.gitconfig` or any other ambient git/`gh` state. It's
   injected per `run_command` invocation, scoped to exactly the repos on the allowlist — a remote
   for any other repo behaves exactly as it did before this feature existed.

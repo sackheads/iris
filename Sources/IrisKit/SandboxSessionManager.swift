@@ -49,7 +49,9 @@ actor SandboxSessionManager {
     }
 
     private let runtime: ContainerRuntime
-    private let image: @Sendable () -> String
+    /// The image to create from, resolved per create: Iris's is built first if missing (#1435 slice 4), and a failed
+    /// build fails the create with its reason.
+    private let image: @Sendable () async throws -> String
     private var sessions: [UUID: Session] = [:]
     /// Conversations whose container was lost (idle-reaped or died mid-session). The next `run`
     /// recreates and prefixes a reset notice, distinguishing an unexpected reset from a cold start.
@@ -67,7 +69,7 @@ actor SandboxSessionManager {
     private var closed: Set<UUID> = []
 
     static let shared = SandboxSessionManager(runtime: CLIContainerRuntime(),
-                                              image: { ConfigManager.shared.sandboxImage },
+                                              image: { try await SandboxImage.resolve(ConfigManager.shared.sandboxImage) },
                                               gitGuard: .shared)
 
     /// Starts the container system when a create, or the isolated-network check ahead of it,
@@ -89,7 +91,7 @@ actor SandboxSessionManager {
     /// session's mount refused as a parent of the person's repositories.
     private let vmRepositories: SandboxVMRepositories
 
-    init(runtime: ContainerRuntime, image: @escaping @Sendable () -> String,
+    init(runtime: ContainerRuntime, image: @escaping @Sendable () async throws -> String,
          mountAgreementAttempts: Int = SandboxSessionManager.mountAgreementAttempts,
          startContainerSystem: @escaping @Sendable () async -> Bool = {
              await SandboxingManager.shared.startContainerSystem().success
@@ -521,12 +523,13 @@ actor SandboxSessionManager {
 
     private func attemptCreate(_ id: UUID, workspace: ContainerMount?, mounts: [String], network: NetworkMode) async throws {
         let workdir = Self.workdir(for: workspace)
+        let image = try await self.image()
         // Before the create, so a signal mid-create still deletes it; `create`'s sweep drops it.
         guard live.add(name(for: id)) else {
             throw ContainerRuntimeError.createFailed(LiveContainerNames.exitingError)
         }
         do {
-            try await runtime.createDetached(name: name(for: id), image: image(),
+            try await runtime.createDetached(name: name(for: id), image: image,
                                              mounts: mounts, workdir: workdir, network: network)
         } catch {
             if case ContainerRuntimeError.createFailed(let msg) = error,
@@ -540,7 +543,7 @@ actor SandboxSessionManager {
                     guard live.add(name(for: id)) else {
                         throw ContainerRuntimeError.createFailed(LiveContainerNames.exitingError)
                     }
-                    try await runtime.createDetached(name: name(for: id), image: image(),
+                    try await runtime.createDetached(name: name(for: id), image: image,
                                                      mounts: mounts, workdir: workdir, network: network)
                     try refuseIfClosed(id)
                     sessions[id] = Session(name: name(for: id), mountedWorkspace: workspace,

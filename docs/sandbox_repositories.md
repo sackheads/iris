@@ -2,7 +2,7 @@
 
 Git on your Mac runs programs a repository names, in its hooks and in its config (`core.hooksPath`, `core.fsmonitor`, `diff.external`, filter drivers). So when a sandboxed workspace is a git repository, Iris keeps the VM from choosing what your next `git commit` runs (#623, #658):
 
-- The VM gets a git dir of its own. The first time a repository is mounted, Iris copies its git dir without objects, hooks or logs to `sandbox-git/` in Iris's home, and the VM's git reads and writes that copy. It is mounted where git looks for the repository: over `.git`, or for a linked worktree at the path its `.git` file names. Your own git dir goes in only read-only, and the copy reaches its objects from there, so nothing large is copied. Commits, branches, checkouts, stashes and submodules all work in the VM; your hooks and config never see them. Two worktrees of one repository share one copy. A `.git` that is a symbolic link refuses sandboxed commands, and so does a sandboxed command with no conversation in a repository, since its commits could not be brought back.
+- The VM gets a git dir of its own. The first time a repository is mounted, Iris copies its git dir without objects, hooks or logs to `sandbox-git/` in Iris's home, and the VM's git reads and writes that copy. It is mounted where git looks for the repository: over `.git`, or for a linked worktree at the path its `.git` file names. Your own git dir goes in only read-only, and the copy reaches its objects from there, so nothing large is copied. Commits, branches, checkouts, stashes and existing submodules all work in the VM; your hooks and config never see them. Nothing that fetches does (below). Two worktrees of one repository share one copy. A `.git` that is a symbolic link refuses sandboxed commands, and so does a sandboxed command with no conversation in a repository, since its commits could not be brought back.
 - After each sandboxed command that moved a branch, Iris brings those commits to your Mac as a bundle, a plain data file, into `refs/iris/sandbox/<branch>`. If that branch is the one this workspace has checked out on your Mac, and the move is a plain fast-forward, and your index has nothing staged, and your files already match the sandbox's commit, Iris moves your branch and index to it: no checkout, no file written, no hook run. The chat says so every time: "Moved main 1a2b3c4..5d6e7f8 (2 commits from the sandbox)". Otherwise your branch stays where it is, the commits wait on `refs/iris/sandbox/<branch>` for you to merge, and the chat says why: diverged, files that differ, staged changes, a detached HEAD, or a branch checked out in another worktree (Iris never moves that one, since its files would be left behind). A branch the sandbox makes is kept there too. Before each sandboxed command, if your Mac has moved ahead on the branch both have checked out, the sandbox's branch and index follow.
 - Host git still reads a few files the VM can write, because they live in the shared worktree. A submodule's `.git` pointer, or a worktree's own `.git` file, that leads anywhere but your repository's own `.git` is moved aside (renamed, never deleted) after every sandboxed command and before every host one, and the chat says so. When the sandbox changes `.gitmodules` or `.lfsconfig`, the chat says that too: they name no program, but `git submodule sync` copies their URLs into your config, and git-lfs uses `lfs.url`.
 - The copy is removed once no conversation's workspace uses that repository. Don't run git inside it yourself: its config is what the sandbox wrote.
@@ -21,3 +21,36 @@ The earlier protections also still run, frozen as they are (#658):
 - A host `run_command` in a conversation with a sandbox session, in a folder a sandbox has mounted (or a linked worktree of its repository), or naming one of those folders, runs git with the fixed-name keys that start programs overridden. Your own global and system values for those keys still apply. Git started this way never opens an editor (`core.editor` is `true`), and runs only the repository's read-only `.git/hooks`. A `core.hooksPath` that points into the worktree, such as husky's `.husky`, is not run.
 
 What this does not cover: a repository in a subfolder of the workspace whose git dir is in the worktree, whether not a submodule at all (made by `git init` or a clone there) or a submodule whose `.git` is a folder rather than a pointer into `.git/modules` (`git submodule absorbgitdirs` moves it there): git run in that folder reads its config, though git run in the workspace does not. A repository the VM makes where there was none is covered only by the judging described above. A `.gitmodules` the VM writes with `update = !command` makes git on your Mac stop with an error (git refuses that value) until it is fixed, and a submodule the sandbox added whose repository exists only in its copy makes `git status` stop the same way until you run `git submodule update --init` or it is moved aside; neither runs anything. Commits the sandbox makes on a detached HEAD are not brought back, and they go with the copy when it is removed. A repository whose own objects borrow from somewhere else (`objects/info/alternates`) is not readable in the VM.
+
+## Git inside the sandbox
+
+Sandboxed commands run in Iris's own image, `iris-sandbox`, which Settings → Sandbox Image names by default (#1435). It
+is Ubuntu 26.04, pinned by digest, plus git, and its `git` is a wrapper that runs every local git command with no
+prompt about its options. It never runs a hook or a transport, and it has no credential:
+
+- It forces, at command scope (which beats a repository's own config), the settings `vcs`'s mirror runs with: no
+  hooks (`core.hooksPath` is `/dev/null`), no fsmonitor, pager, editor, askpass or ssh, no external diff, and no
+  transport at all, not even a local path. `git clone`, `fetch`, `pull`, `push`, `ls-remote` and a submodule
+  update fail with "transport … not allowed". Fetching and pushing are the `vcs` tool's.
+- A command's own `-c` or `--config-env` naming one of those settings is refused, in any case and any subsection,
+  and so is `--exec-path`. Any other `-c` (`user.name`, say) passes. Inherited `GIT_*` variables are dropped, except
+  the commit identity.
+- Commits carry the GitHub account's name and noreply address when GitHub is set up, as host git's do
+  ([GitHub identity](github-identity.md)): names and emails only, never a credential. Without it, give `git commit`
+  an identity yourself.
+- The real git is moved off `PATH`. That's a convention, not a boundary: commands in the VM run as root, which can
+  run it by its path. The boundary is that the VM holds no credential, and the checks above, on your Mac, don't
+  depend on the wrapper.
+
+Iris builds the image on this Mac with `container build` the first time it's needed, and in the background at launch
+when a container runtime is installed, so the first sandboxed command doesn't wait for it. That takes a minute or so
+and your Mac's network. If it can't be built (no network, a failed apt, a runtime too old for `container build`), the
+command, hook, gate or job that needed it fails with "sandbox image build failed: …" and its reason; nothing falls
+back to an image without the wrapper. The image's tag is a hash of its Containerfile and wrapper, so a new Iris that
+changes either builds a new one. apt's git package isn't pinned, though: the version a build got is in Iris's log
+(`[sandbox-image] built …`).
+
+Any other image in that setting is used as it is, without the wrapper, and with git only if it has one. A setting
+still holding the old default, `ubuntu:latest`, moves to `iris-sandbox` once, at the first launch of a build with this
+change; set it back if you want it.
+
