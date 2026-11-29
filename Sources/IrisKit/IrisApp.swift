@@ -42,6 +42,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 AppState.shared.flushSaveForTermination()
                 Tier2Scores.shared.save()   // #238: the debounced write's last few seconds
                 GuardTrustStore.shared.flush()   // #1402: likewise, the trust list's last second of clean writes
+                GuardVerdictStore.shared.flush()   // #1412: and the kept verdicts' last second, and their hits
             }
         }
         // Conversations live in their own database now (#163), but settings and other state

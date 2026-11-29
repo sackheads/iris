@@ -69,7 +69,7 @@ struct GuardVerdictStoreTests {
         return GuardVerdictStore(file: storeFile, now: { clock.now }, version: { _, _ in version.current }, runsToKeep: { fp in
             seen?.engine = fp.promptGuardEngine
             return runs ?? GuardVerdictStore.runsToKeep(fp)
-        }, capacity: capacity)
+        }, capacity: capacity, debounce: nil)
     }
 
     /// The canary engine the store was asked about, so a test knows which mapping it exercised.
@@ -413,7 +413,8 @@ struct GuardVerdictStoreTests {
         try src.ensureDirectories()
         _ = try ConversationStore.onDisk(at: src.conversationsDB)
         let version = version, clock = clock
-        GuardVerdictStore(file: src.configDir.appendingPathComponent("guard-verdicts.json"), now: { clock.now }, version: { _, _ in version.current })
+        GuardVerdictStore(file: src.configDir.appendingPathComponent("guard-verdicts.json"), now: { clock.now }, version: { _, _ in version.current },
+                          debounce: nil)
             .recordSafe("k", tier2Skipped: true)
         _ = try DevHomeSeeder.seed(from: src, to: dst, identity: .dev,
                                    sourceKeychain: .init(serviceSuffix: ""), destKeychain: .init(serviceSuffix: ".dev"))
@@ -466,7 +467,7 @@ struct GuardVersionTests {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1356-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: file) }
         let kinds = Kinds()
-        let store = GuardVerdictStore(file: file, version: { _, kind in kinds.add(kind); return "v" })
+        let store = GuardVerdictStore(file: file, version: { _, kind in kinds.add(kind); return "v" }, debounce: nil)
         for tag in ["tool_output_read_file", "system_event_peer_session", "inbox_emit"] {
             await AuxiliaryModelManager.$scopedEngines.withValue(["canary": Safe()]) {
                 await CoreMLEvaluator.$scopedModel.withValue(.init(Passing())) {
