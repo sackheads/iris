@@ -263,6 +263,22 @@ struct DevHomeSeederTests {
         #expect(original?.homeWritableOptIn == "/Users/me", "the release store keeps its own")
     }
 
+    @Test("a copied conversation does not inherit the release app's outside-input opt-out (#925 F3)")
+    func clearsOutsideInputOptOut() throws {
+        let (src, dst, cleanup) = try tempHomes(); defer { cleanup() }
+        let id = UUID()
+        do {
+            let store = try ConversationStore.onDisk(at: src.conversationsDB)
+            var conv = Conversation(id: id, title: "web")
+            conv.outsideInputOptOut = true
+            _ = try store.importLegacy([conv])
+        }
+        try seedDefault(src, dst)
+        #expect(try ConversationStore.onDisk(at: dst.conversationsDB).loadAll().conversations.first { $0.id == id }?.outsideInputOptOut == false)
+        #expect(try ConversationStore.onDisk(at: src.conversationsDB).loadAll().conversations.first { $0.id == id }?.outsideInputOptOut == true,
+                "the release store keeps its own")
+    }
+
     @Test("every copied job is paused in the dev home, so it never fires in both apps")
     func pausesCopiedJobs() throws {
         let (src, dst, cleanup) = try tempHomes(); defer { cleanup() }

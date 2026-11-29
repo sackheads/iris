@@ -63,17 +63,17 @@ struct FleetTaintTests {
             return (c.hasUntrustedToolOutput, c.taintIsFleetCodeOnly)
         }
         let a = fresh()
-        state.markConversationReadUntrusted(a, fleetCode: true)
+        state.markConversationReadUntrusted(a, source: .fleetCode)
         #expect(kind(a) == (true, true))
-        state.markConversationReadUntrusted(a, fleetCode: true)
+        state.markConversationReadUntrusted(a, source: .fleetCode)
         #expect(kind(a) == (true, true), "more fleet code keeps it")
         state.markConversationReadUntrusted(a)
         #expect(kind(a) == (true, false), "other outside text ends it")
-        state.markConversationReadUntrusted(a, fleetCode: true)
+        state.markConversationReadUntrusted(a, source: .fleetCode)
         #expect(kind(a) == (true, false), "for good")
         let b = fresh()
         state.markConversationReadUntrusted(b)
-        state.markConversationReadUntrusted(b, fleetCode: true)
+        state.markConversationReadUntrusted(b, source: .fleetCode)
         #expect(kind(b) == (true, false), "fleet code after other text never relaxes")
     }
 
@@ -93,7 +93,7 @@ struct FleetTaintTests {
         let app = AppState(store: store)
         app.conversations.removeAll()
         let id = app.createNewConversation(select: false)
-        app.markConversationReadUntrusted(id, fleetCode: true)
+        app.markConversationReadUntrusted(id, source: .fleetCode)
         app.flushSave()
         #expect(try store.loadAll().conversations.first { $0.id == id }?.taintIsFleetCodeOnly == true)
         try store.rawWrite("UPDATE conversations SET taintIsFleetCodeOnly = NULL WHERE id = ?", arguments: [id.uuidString])
@@ -127,7 +127,7 @@ struct FleetTaintTests {
         let id = state.createNewConversation(isBackground: false, select: false)
         let idx = state.conversations.firstIndex { $0.id == id }!
         state.conversations[idx].loop = ConversationLoop(prompt: "review", intervalSeconds: 600, cap: 5, unattended: true)
-        if let fleetOnly { state.markConversationReadUntrusted(id, fleetCode: fleetOnly) }
+        if let fleetOnly { state.markConversationReadUntrusted(id, source: fleetOnly ? .fleetCode : .outside) }
         return id
     }
 
@@ -159,7 +159,7 @@ struct FleetTaintTests {
         let parent = looping(state, fleetOnly: false)
         let child = state.createNewConversation(isSubagent: true, isBackground: false, select: false)
         state.linkDelegate(child, of: parent)
-        state.markConversationReadUntrusted(child, fleetCode: true)
+        state.markConversationReadUntrusted(child, source: .fleetCode)
         #expect(!(await allowed(state, child, "swift test", root: root)))
     }
 

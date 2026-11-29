@@ -150,8 +150,8 @@ final class SubagentManager: @unchecked Sendable {
             appState.createNewConversation(id: subagentId, isSubagent: true, isBackground: parentIsBackground)
             // #813: the task was written by a model that may have read untrusted output, so the
             // subagent starts as tainted as its parent; otherwise delegating would walk around the hold.
-            if appState.conversations.first(where: { $0.id == parentConversationId })?.hasUntrustedToolOutput ?? true {
-                appState.markConversationReadUntrusted(subagentId)
+            if let source = appState.inheritedTaint(from: parentConversationId) {
+                appState.markConversationReadUntrusted(subagentId, source: source)
             }
             if parentIsBackground { appState.linkBackgroundDescendant(subagentId, of: parentConversationId) }
             appState.linkDelegate(subagentId, of: parentConversationId)   // #418: its asks are the parent's

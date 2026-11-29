@@ -220,12 +220,15 @@ enum ReadOnlyCommand {
     /// (#600) no longer holds for one — a read gated by the FS-roots grant, or refused outright by
     /// the denial set, must go through the attended path like anything else that isn't unconditionally safe.
     /// #1450: on the host, a read whose path has a credential's shape asks the person instead (`SecretReadShape`).
-    static func vibecopGate(toolName: String, details: String, inSandbox: Bool, homeWritable: Bool = false,
+    /// #925 (option B): `outsideInput`, the conversation or its root read text from outside the machine
+    /// (`Conversation.taintHasOutsideInput`), so in the VM too only a read-only command runs on an APPROVE. Text that came
+    /// in through the workspace or a command doesn't set it.
+    static func vibecopGate(toolName: String, details: String, inSandbox: Bool, homeWritable: Bool = false, outsideInput: Bool = false,
                             isOwner: Bool, cwd: String? = nil, workspace: String? = nil,
                             lookup: @autoclosure () -> HostLookup) -> VibecopGate {
         switch toolName {
         case "run_command":
-            if inSandbox { return !homeWritable || isReadOnly(details) ? .run : .ask }
+            if inSandbox { return !(homeWritable || outsideInput) || isReadOnly(details) ? .run : .ask }
             let host = lookup()
             guard isReadOnly(details), let program = words(details)?.first,
                   let path = restrictedPath(program: program, cwd: cwd, lookup: host) else { return .ask }

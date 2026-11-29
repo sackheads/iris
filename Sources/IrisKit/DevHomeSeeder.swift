@@ -233,6 +233,11 @@ enum DevHomeSeeder {
                try db.columns(in: "conversations").contains(where: { $0.name == "homeWritableOptIn" }) {
                 try db.execute(sql: "UPDATE conversations SET homeWritableOptIn = NULL")
             }
+            // #925 F3: likewise the owner's outside-input opt-out, a decision about the release app's conversation.
+            if try db.tableExists("conversations"),
+               try db.columns(in: "conversations").contains(where: { $0.name == "outsideInputOptOut" }) {
+                try db.execute(sql: "UPDATE conversations SET outsideInputOptOut = NULL")
+            }
         }
     }
 
