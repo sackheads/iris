@@ -287,6 +287,36 @@ struct A2AClientTests {
         #expect(r.gateway.resubscribes.count == 1, "nothing more comes after the gateway's final")
     }
 
+    @Test("a relay attestation mid-stream is dropped as unverified, never a failed signature, and the verified end still lands (dev-2)")
+    func relayAttestationIsUnverified() async throws {
+        var peer: Peer?
+        let r = try Self.rig([{ t, c in
+            let flat = Data(Self.supervisorFailure(taskId: t, reason: "IrisDisconnectedBeforeCompletion").utf8)
+            let attested = #"{"identity":{"verifiedBy":"a2a-gateway","principal":"clomp"},"envelopeBytes":"\#(flat.base64EncodedString())"}"#
+            return Self.sse([(1, "status-update", try peer!.status("working", final: false, taskId: t, correlationId: c)),
+                             (2, "status-update", attested),
+                             (3, "status-update", try peer!.status("completed", final: true, taskId: t, correlationId: c))])
+        }]); defer { r.done() }
+        peer = r.peer
+        let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(error == nil, "\(String(describing: error))")
+        #expect(got.count == 2, "the attestation isn't yielded")
+    }
+
+    @Test("verified progress resets the reconnect count, so a long task survives more drops than the limit in total (dev-2)")
+    func reconnectsResetOnProgress() async throws {
+        var peer: Peer?
+        let drop: Gateway.Script = { t, c in Self.sse([(UInt64.random(in: 1...1_000_000), "status-update",
+                                                       try peer!.status("working", final: false, taskId: t, correlationId: c))]) }
+        let r = try Self.rig([drop, drop, drop, drop, { t, c in
+            Self.sse([(2_000_000, "status-update", try peer!.status("completed", final: true, taskId: t, correlationId: c))])
+        }]); defer { r.done() }
+        peer = r.peer
+        let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(error == nil, "\(String(describing: error))")
+        #expect(got.count == 5 && r.gateway.resubscribes.count == 5, "four drops with progress between, past a limit of two")
+    }
+
     @Test("a supervisor frame dressed up as signed is still refused")
     func forgedSupervisor() async throws {
         let r = try Self.rig([{ t, _ in

@@ -149,12 +149,14 @@ struct A2AClient: Sendable {
             do {
                 let events = transport.events(addressee: sent.outstanding.addressee, method: "tasks/resubscribe",
                                               params: TaskParams(id: sent.outstanding.taskId), lastEventId: cursor,
-                                              idleSeconds: limits.idleSeconds, boundUptime: bound)
+                                              idleSeconds: limits.idleSeconds, boundUptime: bound, clock: clock)
                 frames: for try await event in events {
                     switch decide(event, outstanding: sent.outstanding, verify: verify) {
                     case .verified(let envelope):
                         cursor = event.seq ?? cursor
+                        // Verified progress: the next drop starts a fresh count, so a long task survives periodic cuts (dev-2).
                         undecided = 0
+                        reconnects = 0
                         yield(envelope)
                         if Self.isTerminal(envelope) { return }
                         lastWasUnverifiedFinal = false
