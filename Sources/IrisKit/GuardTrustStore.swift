@@ -33,6 +33,8 @@ final class GuardTrustStore: @unchecked Sendable {
     /// dropped is never put back (the planner's #1402 condition: Brian's revocation wins).
     private var pending: [String: String] = [:]
     private var saveScheduled = false
+    /// For tests: runs just after a save's rename, still under the lock, where another writer's rename could land.
+    var afterSaveForTesting: (() -> Void)?
     /// For tests: how often the file was decoded and encoded.
     private(set) var decodes = 0
     private(set) var encodes = 0
@@ -156,8 +158,17 @@ final class GuardTrustStore: @unchecked Sendable {
         guard let data = try? JSONEncoder().encode(byHash) else { return }
         encodes += 1
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: file, options: .atomic)
-        stamp = FileStamp(of: file)
+        // Stamped before the rename (dev-3, #1487): stamping the file after it would take another writer's rename in
+        // between, a revocation say, for ours, and keep trusting what it dropped. A rename keeps the stamp.
+        let temp = file.deletingLastPathComponent().appendingPathComponent(".\(file.lastPathComponent).\(UUID().uuidString)")
+        guard (try? data.write(to: temp)) != nil else { return }
+        let written = FileStamp(of: temp)
+        guard rename(temp.path, file.path) == 0 else {
+            try? FileManager.default.removeItem(at: temp)
+            return
+        }
+        stamp = written
+        afterSaveForTesting?()
     }
 }
 
