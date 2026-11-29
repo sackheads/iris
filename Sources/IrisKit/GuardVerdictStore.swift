@@ -51,8 +51,8 @@ final class GuardVerdictStore: @unchecked Sendable {
     /// The version for a read judged under that canary prompt kind (#1356: the clause joins only the instruction-channel one's).
     let version: @Sendable (InjectionGuard.GuardConfigFingerprint, InjectionGuard.CanaryPromptKind) async -> String?
     let runsToKeep: @Sendable (InjectionGuard.GuardConfigFingerprint) -> Int
-    /// How long a record or forget waits for others before the store is saved (#1412, as #1402's trust list): a burst
-    /// is one encode. A hit's `used` never schedules a save of its own; it rides the next one, or the flush at quit.
+    /// How long a new verdict waits for others before the store is saved (#1412, as #1402's trust list): a burst is
+    /// one encode. A forget is saved at once. A hit's `used` never schedules a save of its own; it rides the next one, or the flush at quit.
     /// Nil saves at once, hits included (write-through), for a caller that reads the file straight after.
     private let debounce: TimeInterval?
     /// On a dispatch queue, never `Task.sleep`, so a held cooperative pool can't hold the save (Invariant 4).
@@ -142,13 +142,15 @@ final class GuardVerdictStore: @unchecked Sendable {
         }
     }
 
-    /// A block or error on `key`: an unconfirmed first SAFE doesn't survive it.
+    /// A block or error on `key`: an unconfirmed first SAFE doesn't survive it. Saved at once, not debounced (dev-1,
+    /// #1498): a crash in the debounce, or another process reading the file meanwhile, could otherwise confirm it
+    /// with its next SAFE. A block is rare, so this is about one encode each.
     func forget(_ key: String) {
         lock.withLock {
             refreshIfChanged()
             guard entries[key] != nil else { return }
             remove(key)
-            scheduleSave()
+            save()
         }
     }
 

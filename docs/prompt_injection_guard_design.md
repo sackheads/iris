@@ -133,9 +133,10 @@ a settings or mode change, any of those, or 30 days since the judgement makes it
 the verdict, never text: a hit runs tier 1 again, wraps the note and taints the reader as a judged read does.
 The store holds up to 10,000 notes, dropping the least recently served. A missing or garbled file keeps
 nothing, and so does a root list that doesn't decode. The file is protected like `guard-trust.json`. Iris
-keeps the store in memory, checks the file on every read and reloads it when it changed, and saves a second
-after a new verdict, or at quit (#1412). To clear every kept verdict, quit Iris (and any `--run-job`) first,
-then delete `config/guard-verdicts.json`; a delete while Iris runs can keep a verdict judged in its last second.
+keeps the store in memory, checks the file on every read and reloads it when it changed, and saves a block at
+once and a new verdict a second later, or at quit (#1412). To clear every kept verdict, quit Iris (and any
+`--run-job`) first, then delete `config/guard-verdicts.json`; a delete while Iris runs can keep a verdict judged
+in its last second.
 
 > **Historical note:** an earlier design used a "SECRET_UUID summarization trap" (the canary had to
 > echo a secret token; a hijacked model would omit it). That was replaced by the direct
