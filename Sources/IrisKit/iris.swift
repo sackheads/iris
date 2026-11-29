@@ -8526,9 +8526,14 @@ actor IrisEngine {
                 result = "Error: AppState not available for subagent execution."
                 return result
             }
+            // #1429 slice 4 (a): a milestone runs on what its conversation runs on, as `invoke_subagent` with no provider
+            // does (Fork B): a profile's route, else a routed subagent's own route, else the primary. Its grading stays
+            // the checkpoint's, on the primary.
+            let route = Self.turnRoute ?? subagentRoute
             let outcome = await SubagentManager.shared.runSubagent(
                 role: role, task: task, effort: effort, parentConversationId: conversationId,
-                unit: DelegatedUnit(contract: unitContract, grade: false), client: self.client,
+                unit: DelegatedUnit(contract: unitContract, grade: false), client: self.primaryClient,
+                route: route, routedClient: route.map { $0 == self.subagentRoute ? self.client : self.routedClient($0) },
                 appState: appState, recentWrites: self.recentWrites, config: self.subagentConfig,
                 repromptDelay: self.repromptDelay, parentBinding: await self.bindingForCall(conversationId: conversationId))
 

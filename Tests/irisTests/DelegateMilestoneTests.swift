@@ -131,6 +131,46 @@ struct DelegateMilestoneTests {
         #expect(client.subagentCalls > 0, "a subagent should have run the milestone")
     }
 
+    /// #1429 slice 4 (a): in a conversation whose profile names a model, a milestone runs on that model, as
+    /// `invoke_subagent` with no provider does (Fork B), never on the primary. The routed factory hands out this test's
+    /// own `RoutingClient`, so main and subagent calls both arrive through the route; the primary must see none.
+    @Test("a profiled conversation's milestone subagent runs on the profile's route, not the primary")
+    func milestoneInheritsTheProfileRoute() async throws {
+        let suite = "iris-delegatemilestone-route-\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: suite)!
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1429s4-\(UUID().uuidString)")
+        defer {
+            store.removePersistentDomain(forName: suite)
+            IrisDefaults.removeSuiteFile(named: suite, in: IrisDefaults.preferencesDirectory)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let config = ConfigManager(store: store, guardedSecrets: KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true))
+        config.primaryProvider = LLMProvider.gemini.rawValue
+        config.geminiAuthMode = GeminiAuthMode.adc.rawValue
+        config.maxSubagentIterations = 2
+        try config.saveSubagentEndpoint(ProviderEndpoint(id: "local-ollama", name: "Ollama", baseURL: "http://localhost:11434/v1",
+                                                         models: ["gemma4:12b"], needsKey: false), key: "")
+        let profiles = AgentProfileStore(paths: IrisPaths(root: root))
+        try FileManager.default.createDirectory(at: profiles.directory, withIntermediateDirectories: true)
+        try Data("---\nmodel: local-ollama/gemma4:12b\n---\nBuild it.\n".utf8).write(to: profiles.directory.appendingPathComponent("builder.md"))
+
+        let app = AppState(); let id = UUID(); ladder(on: app, id)
+        app.agentProfiles = profiles
+        app.applyAgentProfile("builder", toExisting: id)
+        let routed = RoutingClient(main: [Self.delegateCall(), Self.response(nil)], subagentTerminal: Self.subagentDone)
+        let primary = CapturingLLMClient(reply: "primary")
+        let engine = IrisEngine(state: app, tier: .medium, principal: .main, client: primary, subagentConfig: config,
+                                repromptDelay: 0.01, routedClient: { _ in routed })
+        await engine.processInput("work", source: "User", conversationId: id)
+
+        #expect(routed.subagentCalls > 0, "the milestone's subagent ran on the profile's route")
+        // The checkpoint grades the milestone on the primary, by ruling (#697: a grader never runs on the model it
+        // grades); that's the only call the primary may see.
+        let systems = primary.requests.map { $0.systemInstruction?.parts.compactMap(\.text).joined() ?? "" }
+        #expect(systems.allSatisfy { $0.hasPrefix("# Impartial Goal Evaluator") },
+                "only the checkpoint's grader ran on the primary, never the milestone's work: \(systems.map { $0.prefix(40) })")
+    }
+
     // D3 note: under grade-first checkpoints, a completed subagent whose work grades clean now
     // auto-advances instead of pausing (`completedSubagentWithCleanGradeAutoAdvances` below covers
     // that, and proves delegation gets no special-casing — see `CheckpointAutoAdvanceTests` for the
