@@ -170,7 +170,8 @@ struct ConversationLoop: Codable, Equatable, Sendable {
         default: break
         }
         let words = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
-        if words.first?.lowercased() == "cap" {
+        // `cap` alone or `cap <amount>` is the command; `cap` then a word is a prompt (`/loop cap the bottles first`).
+        if words.first?.lowercased() == "cap", words.count == 1 || (words.count == 2 && words[1].first?.isNumber == true) {
             guard words.count == 2, let tokens = tokens(words[1]) else {
                 return .invalid("The cap is the weighted tokens a day past which the loop warns you, from 10k to 10000M: for example `/loop cap 3M`. " + usage)
             }
