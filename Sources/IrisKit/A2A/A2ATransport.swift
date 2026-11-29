@@ -35,7 +35,7 @@ enum A2AError: Error, Equatable, LocalizedError {
 /// Plain JSON-RPC 2.0 over HTTPS to the A2A gateway, with the bearer token on every request
 /// (#931 A1). Outbound calls only; it never opens a stream (A2's) or a listening socket.
 struct A2ATransport: Sendable {
-    /// The gateway's own cap on a JSON-RPC body, applied to what comes back too.
+    /// The gateway's own cap on a JSON-RPC body, applied to what comes back too, as it's read.
     static let maxResponseBytes = 1 << 20
 
     let baseURL: URL
@@ -71,9 +71,14 @@ struct A2ATransport: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = try JSONEncoder().encode(RPCRequest(id: id, method: method, params: params))
 
-        let (data, response) = try await session.data(for: request)
-        guard data.count <= Self.maxResponseBytes else { throw A2AError.responseTooLarge }
+        let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirects.shared)
         guard let http = response as? HTTPURLResponse else { throw A2AError.malformedResponse("not HTTP") }
+        guard http.expectedContentLength <= Int64(Self.maxResponseBytes) else { throw A2AError.responseTooLarge }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < Self.maxResponseBytes else { throw A2AError.responseTooLarge }
+            data.append(byte)
+        }
         guard http.statusCode == 200 else {
             let message = (try? JSONDecoder().decode(HTTPErrorBody.self, from: data))?.error ?? ""
             throw A2AError.http(status: http.statusCode, message: A2AError.shown(message))
@@ -88,6 +93,18 @@ struct A2ATransport: Sendable {
         if let error = reply.error { throw A2AError.rpc(code: error.code, message: A2AError.shown(error.message)) }
         guard let result = reply.result else { throw A2AError.malformedResponse("no result") }
         return result
+    }
+
+    /// Every redirect is refused, so the 3xx itself is the answer. A gateway call has no reason to
+    /// be redirected, and CFNetwork strips `Authorization` only when the host changes: a same-host
+    /// https-to-http hop would send the token in clear.
+    final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+        static let shared = NoRedirects()
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? {
+            nil
+        }
     }
 
     private struct RPCRequest<Params: Encodable>: Encodable {
