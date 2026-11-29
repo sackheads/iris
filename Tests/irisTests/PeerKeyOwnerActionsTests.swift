@@ -1,0 +1,133 @@
+import Testing
+import Foundation
+@testable import IrisKit
+
+/// #1013 part 2 (R1, R3, the planner's conditions): the owner adds, revokes and removes peers' keys from Settings
+/// only, each change is logged where no agent can write, and the log's last ten show in Settings.
+@Suite("Owner-only peer key register and revoke (#1013 part 2)", .timeLimit(.minutes(1)))
+struct PeerKeyOwnerActionsTests {
+    private func rig() -> (PeerKeyOwnerActions, IrisPaths, () -> Void) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1013p2-\(UUID().uuidString)")
+        let paths = IrisPaths(root: root)
+        var tick = 0.0
+        let actions = PeerKeyOwnerActions(paths: paths, now: { tick += 60; return Date(timeIntervalSince1970: 1_800_000_000 + tick) })
+        return (actions, paths, { try? FileManager.default.removeItem(at: root) })
+    }
+
+    private static func wire() -> String { IrisSigningKey().publicKeyWireString }
+
+    @Test("adding a key registers it, resolves at once, and logs it once")
+    func addRegistersAndLogs() throws {
+        let (actions, _, done) = rig(); defer { done() }
+        let key = Self.wire()
+        try actions.add(principal: "rune", keyId: nil, publicKey: key + "\n").get()
+        #expect(try actions.registry.resolve(principal: "rune", keyId: nil) != nil, "keyId defaults to the principal")
+        try actions.add(principal: "rune", keyId: "", publicKey: key).get()
+        let changes = actions.recentChanges()
+        #expect(changes.count == 1, "re-adding the same key changes nothing and logs nothing")
+        #expect(changes.first?.action == .add && changes.first?.keyId == "rune")
+        #expect(changes.first?.fingerprint == PeerKeyRegistry.fingerprint(ofWire: key))
+    }
+
+    @Test("a bad principal, key id or key is refused with why, and nothing is written")
+    func badInputRefused() throws {
+        let (actions, paths, done) = rig(); defer { done() }
+        #expect(actions.add(principal: "Rune!", keyId: nil, publicKey: Self.wire()).failed == .badPrincipal)
+        #expect(actions.add(principal: "rune", keyId: "../x", publicKey: Self.wire()).failed == .badKeyId)
+        #expect(actions.add(principal: "rune", keyId: nil, publicKey: "ssh-ed25519 AAAA").failed == .badKey)
+        #expect(PeerKeyOwnerActions.Failure.badKey.message.contains("ed25519:"))
+        #expect(!FileManager.default.fileExists(atPath: paths.a2aPeersDir.path))
+    }
+
+    @Test("a different key under a taken key id says to revoke first, and keeps the old one")
+    func substitutionSaysRevokeFirst() throws {
+        let (actions, _, done) = rig(); defer { done() }
+        let first = Self.wire()
+        try actions.add(principal: "rune", keyId: nil, publicKey: first).get()
+        let result = actions.add(principal: "rune", keyId: nil, publicKey: Self.wire())
+        #expect(result.failed == .keyIdTaken(principal: "rune", keyId: "rune"))
+        guard case .failure(let why) = result else { return }
+        #expect(why.message.contains("Revoke that one first"))
+        #expect(try actions.registry.list(profile: "rune").map(\.publicKey) == [first])
+    }
+
+    @Test("revoking a key refuses it from the next lookup, and logs its fingerprint")
+    func revokeTakesEffectAndLogs() throws {
+        let (actions, _, done) = rig(); defer { done() }
+        let key = Self.wire()
+        try actions.add(principal: "rune", keyId: "k1", publicKey: key).get()
+        try actions.revoke(principal: "rune", keyId: "k1").get()
+        #expect(try actions.registry.resolve(principal: "rune", keyId: "k1") == nil)
+        let latest = try #require(actions.recentChanges().first)
+        #expect(latest.action == .revoke && latest.fingerprint == PeerKeyRegistry.fingerprint(ofWire: key))
+        try actions.revoke(principal: "rune", keyId: "k1").get()
+        #expect(actions.recentChanges().count == 2, "revoking a key that isn't there logs nothing")
+    }
+
+    @Test("removing a peer drops every key it had, and is logged")
+    func removeDropsThePeer() throws {
+        let (actions, _, done) = rig(); defer { done() }
+        try actions.add(principal: "rune", keyId: "k1", publicKey: Self.wire()).get()
+        try actions.add(principal: "rune", keyId: "k2", publicKey: Self.wire()).get()
+        try actions.add(principal: "clomp", keyId: nil, publicKey: Self.wire()).get()
+        try actions.remove(principal: "rune").get()
+        #expect(actions.registry.principals() == ["clomp"], "the change log beside the keysets isn't a peer")
+        #expect(try actions.registry.resolve(principal: "rune", keyId: "k1") == nil)
+        #expect(actions.recentChanges().first?.action == .remove)
+    }
+
+    @Test("Recent changes is the last ten, newest first")
+    func recentIsLastTen() throws {
+        let (actions, _, done) = rig(); defer { done() }
+        for i in 0..<12 { try actions.add(principal: "peer-\(i)", keyId: nil, publicKey: Self.wire()).get() }
+        let recent = actions.recentChanges()
+        #expect(recent.map(\.principal) == (2..<12).reversed().map { "peer-\($0)" })
+        #expect(A2APeersSection.describe(recent[0]).contains("added peer-11's key peer-11"))
+    }
+
+    /// The planner's condition: the log is where agents can't write or truncate it.
+    @Test("an agent's write to the change log is refused: write_file is protected, and a shell write is a person's call")
+    func changeLogIsProtected() {
+        let root = "/tmp/iris-1013p2-\(UUID().uuidString)/state"
+        let paths = IrisPaths(root: URL(fileURLWithPath: root))
+        let p = PermissionManager(paths: paths, identity: .dev, release: paths)
+        let log = paths.a2aPeerChangesLog.path
+        #expect(p.isProtectedWrite(toolName: "write_file", path: log))
+        #expect(p.writesPolicyStore(toolName: "run_command", details: "echo x >> '\(log)'", workspace: nil, inSandbox: false))
+        #expect(p.writesPolicyStore(toolName: "run_command", details: ": > '\(log)'", workspace: nil, inSandbox: false), "truncation too")
+    }
+}
+
+/// R1: only Settings reaches the owner actions, and only the owner actions reach the registry's mutators. A tripwire,
+/// read from the sources: a new caller fails here and has to be looked at.
+@Suite("Peer keys change only from Settings (#1013 part 2)")
+struct PeerKeyOwnerOnlyTests {
+    private func callers(of needles: [String], excluding definer: String) throws -> Set<String> {
+        let dir = PerfPaths.repoRoot().appendingPathComponent("Sources/IrisKit")
+        var found: Set<String> = []
+        for case let url as URL in FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)! where url.pathExtension == "swift" {
+            guard url.lastPathComponent != definer else { continue }
+            let text = try String(contentsOf: url, encoding: .utf8)
+            if needles.contains(where: text.contains) { found.insert(url.lastPathComponent) }
+        }
+        return found
+    }
+
+    @Test("the registry's mutators are called only by PeerKeyOwnerActions")
+    func registryMutatorsOnlyFromOwnerActions() throws {
+        let found = try callers(of: [".enroll(", ".revoke(profile:", ".removePrincipal("], excluding: "PeerKeyRegistry.swift")
+        #expect(found == ["PeerKeyOwnerActions.swift"])
+    }
+
+    @Test("the owner actions are called only by A2APeersSection, and no tool is named for them")
+    func ownerActionsOnlyFromSettings() async throws {
+        let found = try callers(of: ["PeerKeyOwnerActions("], excluding: "PeerKeyOwnerActions.swift")
+        #expect(found == ["A2APeersSection.swift"])
+        let tools = await ToolExecutor().getTools(workspaceToolsEnabled: true, githubToolsEnabled: true).map(\.name)
+        #expect(!tools.contains { $0.localizedCaseInsensitiveContains("peer") || $0.localizedCaseInsensitiveContains("a2a") })
+    }
+}
+
+private extension Result where Success == Void, Failure == PeerKeyOwnerActions.Failure {
+    var failed: PeerKeyOwnerActions.Failure? { if case .failure(let f) = self { f } else { nil } }
+}

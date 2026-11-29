@@ -177,6 +177,9 @@ struct IrisPaths: Sendable {
     var a2aPeersDir: URL { configDir.appendingPathComponent("a2a-peers") }
     /// #1013 K4: the non-secret record that this build's signing key once existed (`A2AIdentityMarker`).
     var a2aIdentityMarker: URL { configDir.appendingPathComponent("a2a-identity.json") }
+    /// #1013 part 2: the append-only record of every key added, revoked or removed from Settings. In the protected
+    /// registry directory, so no agent can write or truncate it.
+    var a2aPeerChangesLog: URL { a2aPeersDir.appendingPathComponent("changes.log") }
 
     // metrics/: measurements kept for this Mac's own use, never sent (#238)
     var metricsDir: URL { root.appendingPathComponent("metrics") }
