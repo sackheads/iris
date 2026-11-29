@@ -112,6 +112,17 @@ struct A2ACommandTests {
         w.state.sendMessage("/a2a card clomp")
         #expect(w.state.conversations.first { $0.id == child }?.messages.last?.content == AppState.a2aRefusedForOutsideInput)
         #expect(w.made.count == 0)
+
+        // Two levels down, with the peer's messages in the middle conversation, not the root (dev-2).
+        let m = try world(); defer { m.done() }
+        let middle = m.state.createNewConversation(isBackground: false, select: true)
+        let leaf = m.state.createNewConversation(isBackground: false, select: true)
+        m.state.linkDelegate(middle, of: m.cid)
+        m.state.linkDelegate(leaf, of: middle)
+        Self.edit(m.state, middle) { $0.hasPeerInput = true }
+        m.state.sendMessage("/a2a card clomp")
+        #expect(m.state.conversations.first { $0.id == leaf }?.messages.last?.content == AppState.a2aRefusedForOutsideInput)
+        #expect(m.made.count == 0)
     }
 
     @Test("an ask shows Iris's headers and the peer's verified answer quoted, as display-only output the model never reads")
