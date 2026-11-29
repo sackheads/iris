@@ -113,17 +113,38 @@ struct GuardVerdictCacheTests {
         #expect(Set(entries(file).keys) == ["ours-saved", "ours-pending", "theirs"])
     }
 
-    @Test("a pending forget stays forgotten across a reload, so a sampling canary's first SAFE can't be confirmed")
-    func pendingForgetIsReapplied() {
+    @Test("a forget is saved at once, so another process's next SAFE can't confirm a first SAFE a block dropped (dev-1)")
+    func forgetIsSavedAtOnce() {
         let file = temp(); defer { try? FileManager.default.removeItem(at: file) }
         let kept = store(file)
         kept.recordSafe("k", tier2Skipped: false, runs: 2)   // unconfirmed
         kept.flush()
-        kept.forget("k")   // a block: pending
-        store(file, debounce: nil).recordSafe("theirs", tier2Skipped: false)   // still has the unconfirmed k
-        #expect(entries(file)["k"] != nil)
+        kept.forget("k")   // a block
+        #expect(entries(file)["k"] == nil, "the forget waited for the debounce")
+        let other = store(file, debounce: nil)   // a `--run-job` beside the app
+        other.recordSafe("k", tier2Skipped: false, runs: 2)
+        #expect(other.safeVerdict("k") == nil, "another process confirmed the first SAFE the block dropped")
+    }
+
+    @Test("a forget whose save failed stays forgotten across a reload, and is saved by the next save")
+    func failedForgetIsReapplied() throws {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("iris-1412-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let file = dir.appendingPathComponent("guard-verdicts.json")
+        let kept = store(file)
+        kept.recordSafe("k", tier2Skipped: false, runs: 2)   // unconfirmed
+        kept.flush()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        kept.forget("k")   // a block, its save refused
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+        #expect(entries(file)["k"] != nil, "the save wasn't refused, so this pins nothing")
+        try write(entries(file), to: file)   // another writer's save, still holding k
         kept.recordSafe("k", tier2Skipped: false, runs: 2)
-        #expect(kept.safeVerdict("k") == nil, "the block's forget was lost to the reload, and the next SAFE confirmed")
+        #expect(kept.safeVerdict("k") == nil, "the forget was lost to the reload, and the next SAFE confirmed")
         kept.flush()
         #expect(entries(file)["k"]?.confirmed == false)
     }
