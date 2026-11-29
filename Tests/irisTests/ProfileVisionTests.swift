@@ -45,10 +45,16 @@ struct ProfileVisionTests {
         #expect(!unknown.runModelSupportsVision(for: unknownId, config: unknownConfig), "unknown is the safe side: described")
     }
 
-    @Test("without a profile model, the tier's model decides, as before")
+    @Test("without a profile model, the conversation's own tier decides: a /model easy chat by its easy model, not medium's")
     func tierDecidesWithoutAProfileModel() throws {
         let (app, id, config, done) = try app(profileModel: nil); defer { done() }
         #expect(app.runModelSupportsVision(for: id, config: config) == VisionRouter.isVisionCapable(modelName: config.getModel(for: .medium)))
+        // dev-1's #1481 note: main judged every conversation by the medium model; a text-only easy model now counts.
+        config.geminiModelEasy = "text-only-easy-1"
+        let idx = try #require(app.conversations.firstIndex { $0.id == id })
+        app.conversations[idx].modelTier = .easy
+        #expect(VisionRouter.isVisionCapable(modelName: config.getModel(for: .medium)), "precondition: medium reads images")
+        #expect(!app.runModelSupportsVision(for: id, config: config), "the chat runs on its text-only easy model")
     }
 
     /// `sendMessage` can't be driven to its image branch without a real attachment pipeline, so its one read is pinned by
