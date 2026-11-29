@@ -215,6 +215,17 @@ class ConfigManager: @unchecked Sendable {
         didSet { store.set(showModelLEDs, forKey: "SHOW_MODEL_LEDS") }
     }
 
+    /// #1013 K3: the A2A principal (and keyId) this build signs as; `A2AIdentity.defaultPrincipal()` until set. Saved
+    /// only when it's a valid name (`SessionRoles.normalizedName`); an invalid one is put back, so a typo can't become
+    /// what peers must pin.
+    var a2aPrincipal: String {
+        didSet {
+            guard a2aPrincipal != oldValue else { return }
+            guard SessionRoles.normalizedName(a2aPrincipal) == a2aPrincipal else { a2aPrincipal = oldValue; return }
+            store.set(a2aPrincipal, forKey: "A2A_PRINCIPAL")
+        }
+    }
+
     /// #1100 — when true, the floating thought-bubble overlay opens automatically while Iris emits
     /// thinking text (fading out as soon as reply tokens stream or the user types in the composer).
     /// Off by default: hovering or clicking the thinking status line opens the bubble, and its pin
@@ -808,6 +819,8 @@ class ConfigManager: @unchecked Sendable {
             self.showModelLEDs = true
         }
         self.autoShowThinkingBubble = saved.bool(forKey: "AUTO_SHOW_THINKING_BUBBLE")
+        self.a2aPrincipal = saved.string(forKey: "A2A_PRINCIPAL").flatMap { SessionRoles.normalizedName($0) == $0 ? $0 : nil }
+            ?? A2AIdentity.defaultPrincipal()
         if saved.object(forKey: "STREAM_RESPONSES") != nil {
             self.streamResponses = saved.bool(forKey: "STREAM_RESPONSES")
         } else {

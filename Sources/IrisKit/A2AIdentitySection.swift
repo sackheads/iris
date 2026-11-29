@@ -1,0 +1,95 @@
+import SwiftUI
+import AppKit
+
+/// Settings → Integrations → A2A peer key (#1013 part 1): the principal this build signs as, and its public key to copy
+/// to each peer by hand (K2: out of band, never served by the gateway or an agent card). The key is made the first time
+/// it's shown (K1), and a lost one is replaced only when the person asks (K4).
+struct A2AIdentitySection: View {
+    @Bindable var config: ConfigManager
+    var paths: IrisPaths = .default
+
+    enum Shown: Equatable {
+        case hidden
+        case key(wire: String, fingerprint: String)
+        case missing(fingerprint: String)
+        case failed(String)
+    }
+
+    @State private var shown: Shown = .hidden
+    @State private var confirmingNewKey = false
+    @State private var principalDraft = ""
+
+    private var store: IrisSigningKeyStore { .app(config: config, paths: paths) }
+
+    var body: some View {
+        Section(header: Text("A2A peer key").font(.headline)) {
+            Text("Peers verify what this Iris sends with this key. Copy it to each peer yourself; Iris never publishes it. A dev build has its own key and principal.")
+                .font(.caption).foregroundColor(.secondary)
+            TextField("Principal", text: $principalDraft)
+                .onSubmit { commitPrincipal() }
+                .help("The name this Iris signs as, and its key id: lowercase letters, digits and dashes, at most 32.")
+            if SessionRoles.normalizedName(principalDraft) != principalDraft {
+                Text("Lowercase letters, digits and dashes, at most 32 characters. Still signing as \(config.a2aPrincipal).")
+                    .font(.caption).foregroundColor(.orange)
+            }
+            switch shown {
+            case .hidden:
+                Button("Show This Iris's Peer Key") { show() }
+            case .key(let wire, let fingerprint):
+                LabeledContent("Key id", value: config.a2aPrincipal)
+                Text(verbatim: wire).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                Text(verbatim: "Fingerprint \(Self.grouped(fingerprint))").font(.caption).foregroundColor(.secondary)
+                Button("Copy Public Key") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(wire, forType: .string)
+                }
+            case .missing(let fingerprint):
+                Text(verbatim: Self.missingText(fingerprint)).font(.caption).foregroundColor(.orange)
+                Button("Make a New Key…") { confirmingNewKey = true }
+            case .failed(let why):
+                Text(verbatim: why).font(.caption).foregroundColor(.red)
+                Button("Try Again") { show() }
+            }
+        }
+        .onAppear { principalDraft = config.a2aPrincipal }
+        .confirmationDialog("Make a new peer key?", isPresented: $confirmingNewKey) {
+            Button("Make a New Key", role: .destructive) { makeNew() }
+        } message: {
+            Text("Every peer that pinned the old key must pin the new one before it accepts anything this Iris sends.")
+        }
+    }
+
+    private func commitPrincipal() {
+        guard SessionRoles.normalizedName(principalDraft) == principalDraft else { return }
+        config.a2aPrincipal = principalDraft
+    }
+
+    private func show() { shown = Self.shown { try store.loadOrCreate() } }
+    private func makeNew() { shown = Self.shown { try store.makeNewKey() } }
+
+    /// What the section shows for a store call's outcome; static so a test reads it without a view.
+    nonisolated static func shown(_ load: () throws -> IrisSigningKey) -> Shown {
+        do {
+            let key = try load()
+            return .key(wire: key.publicKeyWireString, fingerprint: key.publicKeyFingerprint)
+        } catch IrisSigningKeyStore.StoreError.keyMissing(let fingerprint) {
+            return .missing(fingerprint: fingerprint)
+        } catch IrisSigningKeyStore.StoreError.notPersistent {
+            return .failed("This Iris keeps its secrets in memory only (a headless or measurement run), so it can't hold a lasting key.")
+        } catch {
+            return .failed("The key couldn't be read from the Keychain: \(error.localizedDescription)")
+        }
+    }
+
+    nonisolated static func missingText(_ fingerprint: String) -> String {
+        "This Iris's peer key is missing from the Keychain (peers pinned the key with fingerprint \(grouped(fingerprint))). Until you make a new one, nothing is signed."
+    }
+
+    /// The fingerprint's first 16 hex digits in groups of four, enough to compare by eye.
+    nonisolated static func grouped(_ fingerprint: String) -> String {
+        stride(from: 0, to: min(16, fingerprint.count), by: 4).map { i in
+            let start = fingerprint.index(fingerprint.startIndex, offsetBy: i)
+            return String(fingerprint[start..<fingerprint.index(start, offsetBy: min(4, fingerprint.count - i))])
+        }.joined(separator: " ")
+    }
+}

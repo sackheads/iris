@@ -34,6 +34,15 @@ of its own.
   Until that gate lifts, treat only the inbound direction (what the rest of this page describes) as
   end-to-end trustworthy; outbound signing is not yet the other half of a closed loop.
 
+## Iris's own key in Settings
+
+Settings → Integrations → **A2A peer key** (#1013):
+- **The principal** this build signs as, also its key id: `iris` for the installed app and `iris-dev` for a dev build, unless you change it.
+- **The public key**, which you copy to each peer by hand. Iris never serves it: not through the gateway, not in an agent card.
+- **When the key is made:** the first time you show it (or Iris first signs something), never at launch. A headless or measurement run, whose Keychain is in memory, refuses to make one, since it would be gone at exit.
+- **If the key goes missing** from the Keychain after it once existed (`config/a2a-identity.json` records its fingerprint, and nothing secret), Iris refuses to sign. It doesn't quietly make a new one, because every peer pinned the old key. **Make a New Key…** replaces it once you confirm, and every peer must then pin the new one. A key that's still there can't be replaced: rotation is out of scope (romar#396 §8).
+- **A dev home seeded from the release one** (`--seed-dev-home`) copies neither the key nor that record, so a dev build always makes its own.
+
 ## Where the pieces live
 
 - `IrisSigningKey`/`IrisSigningKeyStore` (`Sources/IrisKit/A2A/Crypto/IrisSigningKey.swift`) —

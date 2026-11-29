@@ -106,7 +106,7 @@ struct PeerSignerTests {
     @Test("PeerSigner.sign fills principal, keyId, verifiedBy and envelopeBytes correctly")
     func signFillsSignedFrameParts() throws {
         let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
-        let store = IrisSigningKeyStore(keychain: keychain, service: KeychainManager.a2aSigningKeyService)
+        let store = IrisSigningKeyStore(keychain: keychain, marker: nil, principal: "iris", allowEphemeral: true)
         let key = try store.loadOrCreate()
 
         let envelope = Data("{\"hello\":\"world\"}".utf8)
@@ -127,7 +127,7 @@ struct PeerSignerTests {
     @Test("PeerSigner.sign accepts a nil keyId")
     func signAllowsNilKeyId() throws {
         let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
-        let store = IrisSigningKeyStore(keychain: keychain, service: KeychainManager.a2aSigningKeyService)
+        let store = IrisSigningKeyStore(keychain: keychain, marker: nil, principal: "iris", allowEphemeral: true)
         let key = try store.loadOrCreate()
 
         let envelope = Data("payload".utf8)

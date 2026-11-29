@@ -79,6 +79,9 @@ enum DevHomeSeeder {
         do {
             try fm.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
             try copyTree(from: source, into: staging, finalDest: dest)
+            // #1013: the dev build mints its own signing key, so the release key's marker stays behind: copied, it would
+            // read as a lost key and refuse to mint (the key itself is never in the copied Keychain services).
+            try? fm.removeItem(at: staging.a2aIdentityMarker)
             try rewriteHomeReferences(in: [staging.memoryDir, staging.rulesDir, staging.configDir], to: dest)
             try rewriteStore(at: staging.conversationsDB, from: source.root, to: dest.root)
             try Data().write(to: staging.seedMarker)
