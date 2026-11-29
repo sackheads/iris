@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Settings → Models → Agent profile models (#1429 slice 5): each profile's `model:` and a picker that writes only that
+/// Settings → Models → Agent profiles (#1429 slice 5, #961): each profile's `model:` and a picker that writes only that
 /// line (`AgentProfileStore.writeProfileModel`), never another key. The only caller of that write.
 struct AgentProfileModelsSection: View {
     @Bindable var config: ConfigManager
@@ -10,13 +10,15 @@ struct AgentProfileModelsSection: View {
     /// Bumped after a write, so rows re-read their files.
     @State private var revision = 0
     @State private var errors: [String: String] = [:]
+    /// #961: the profile whose editor is open.
+    @State private var editing: AgentProfile?
 
     var body: some View {
         let _ = revision
         let profiles = store.list()
         let registered = config.registeredModels(keychain: keychain)
-        Section(header: Text("Agent profile models").font(.headline)) {
-            Text("The model each agent profile's conversations run on. Picking one changes only the `model:` line of its file. It applies to new conversations and to Apply Agent Profile; a conversation already running keeps the model it started with.")
+        Section(header: Text("Agent profiles").font(.headline)) {
+            Text("The model each agent profile's conversations run on. Picking one changes only the `model:` line of its file. It applies to new conversations and to Apply Agent Profile; a conversation already running keeps the model it started with. Edit… changes the rest of the profile, which its conversations take on their next turn.")
                 .font(.caption).foregroundColor(.secondary)
             if profiles.isEmpty {
                 Text("No agent profiles yet.").foregroundColor(.secondary)
@@ -54,6 +56,10 @@ struct AgentProfileModelsSection: View {
             if let error = errors[profile.name] {
                 Text(verbatim: error).font(.caption).foregroundColor(.red)
             }
+            Button("Edit…") { editing = profile }
+        }
+        .sheet(isPresented: Binding(get: { editing?.name == profile.name }, set: { if !$0 { editing = nil } })) {
+            if let editing { AgentProfileEditorSheet(profile: editing, store: store) { revision += 1 } }
         }
     }
 
