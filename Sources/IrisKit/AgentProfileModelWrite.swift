@@ -37,13 +37,20 @@ extension AgentProfileStore {
               case .success(let after) = Self.parse(name: name, data: out) else {
             return .failure(.notWritable("the result wouldn't read back as this profile"))
         }
+        guard Self.readsBackAsOnlyModelChanged(before: before, after: after, ref: ref) else {
+            return .failure(.notWritable("the result would change more than its `model:` line"))
+        }
+        do { try out.write(to: url, options: .atomic) } catch { return .failure(.notWritable(error.localizedDescription)) }
+        return .success(())
+    }
+
+    /// Whether `after` is `before` with only its model set to `ref`: every other parsed field equal, the hash aside.
+    static func readsBackAsOnlyModelChanged(before: AgentProfile, after: AgentProfile, ref: ModelRef?) -> Bool {
         var expected = before
         expected.model = ref
         expected.modelProblem = nil
         expected.contentHash = after.contentHash
-        guard after == expected else { return .failure(.notWritable("the result would change more than its `model:` line")) }
-        do { try out.write(to: url, options: .atomic) } catch { return .failure(.notWritable(error.localizedDescription)) }
-        return .success(())
+        return after == expected
     }
 
     /// `text` with only its frontmatter's top-level `model:` line replaced, added just before the closing `---`, or removed

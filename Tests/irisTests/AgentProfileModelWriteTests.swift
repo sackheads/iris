@@ -79,6 +79,20 @@ struct AgentProfileModelWriteTests {
         #expect(onlyModelLineDiffers(Self.profile, try String(contentsOf: url, encoding: .utf8)))
     }
 
+    /// The write's last check, which a correct rewriter never trips (dev-1's #1486 review): pinned on its own.
+    @Test("the read-back accepts only the model changed: a different tools:, vibecop: or model fails closed")
+    func readBackFailsClosed() throws {
+        let parse = { (t: String) in try AgentProfileStore.parse(name: "reviewer", data: Data(t.utf8)).get() }
+        let before = try parse(Self.profile)
+        let swapped = try parse(try rewrite(Self.profile, Self.deepseek))
+        #expect(AgentProfileStore.readsBackAsOnlyModelChanged(before: before, after: swapped, ref: Self.deepseek))
+        let tools = try parse(try rewrite(Self.profile, Self.deepseek).replacingOccurrences(of: "[read_file]", with: "[read_file, run_command]"))
+        #expect(!AgentProfileStore.readsBackAsOnlyModelChanged(before: before, after: tools, ref: Self.deepseek))
+        let vibecop = try parse(try rewrite(Self.profile, Self.deepseek).replacingOccurrences(of: "may run swift test", with: "may run anything"))
+        #expect(!AgentProfileStore.readsBackAsOnlyModelChanged(before: before, after: vibecop, ref: Self.deepseek))
+        #expect(!AgentProfileStore.readsBackAsOnlyModelChanged(before: before, after: swapped, ref: nil), "a model other than the one picked")
+    }
+
     @Test("a file changed on disk since Settings read it is refused, and left as it is")
     func changedOnDiskRefused() throws {
         let (store, url, done) = try store(); defer { done() }
