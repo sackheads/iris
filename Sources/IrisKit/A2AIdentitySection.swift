@@ -107,7 +107,7 @@ struct A2AIdentitySection: View {
     /// record's "unknown") as it is.
     nonisolated static func grouped(_ fingerprint: String) -> String {
         guard !fingerprint.isEmpty, fingerprint.allSatisfy(\.isHexDigit) else { return fingerprint }
-        stride(from: 0, to: min(16, fingerprint.count), by: 4).map { i in
+        return stride(from: 0, to: min(16, fingerprint.count), by: 4).map { i in
             let start = fingerprint.index(fingerprint.startIndex, offsetBy: i)
             return String(fingerprint[start..<fingerprint.index(start, offsetBy: min(4, fingerprint.count - i))])
         }.joined(separator: " ")

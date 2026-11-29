@@ -65,6 +65,26 @@ struct A2AIdentityTests {
         #expect(throws: IrisSigningKeyStore.StoreError.keyMissing(fingerprint: "unknown")) { try store(keychain, marker).loadOrCreate() }
     }
 
+    @Test("a damaged record beside a working key is rewritten from the key")
+    func damagedMarkerBesideKeyIsRewritten() throws {
+        let (keychain, marker, done) = rig(); defer { done() }
+        let key = try store(keychain, marker).loadOrCreate()
+        try Data("not json".utf8).write(to: marker)
+        #expect(try store(keychain, marker).loadOrCreate().publicKeyWireString == key.publicKeyWireString)
+        #expect(store(keychain, marker).readMarker()?.publicKeyFingerprint == key.publicKeyFingerprint)
+    }
+
+    @Test("Make a New Key that can't mint leaves the lost key's record, so a later Show still refuses")
+    func refusedNewKeyKeepsTheRecord() throws {
+        let (keychain, marker, done) = rig(); defer { done() }
+        _ = try store(keychain, marker).loadOrCreate()
+        keychain.deleteSecrets(service: KeychainManager.a2aSigningKeyService)
+        #expect(throws: IrisSigningKeyStore.StoreError.notPersistent) { try store(keychain, marker, allowEphemeral: false).makeNewKey() }
+        #expect(FileManager.default.fileExists(atPath: marker.path), "the record of the lost key stands")
+        guard case .failure(.keyMissing) = Result(catching: { try store(keychain, marker).loadOrCreate() })
+                .mapError({ $0 as! IrisSigningKeyStore.StoreError }) else { Issue.record("still refused"); return }
+    }
+
     @Test("a key from before the marker existed keeps working, and is recorded")
     func existingKeyBackfillsMarker() throws {
         let (keychain, marker, done) = rig(); defer { done() }
