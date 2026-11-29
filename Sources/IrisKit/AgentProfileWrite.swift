@@ -28,7 +28,7 @@ extension AgentProfileStore {
 
         var message: String {
             switch self {
-            case .changedOnDisk: return "the profile changed on disk since Settings read it; nothing was written. It's been read again."
+            case .changedOnDisk: return "the profile changed on disk since this editor read it; nothing was written. Your text is still here: copy what you need, then close and reopen Edit… to start from the new version."
             case .invalid(let why): return why
             case .notWritable(let why): return "the editor can't change this profile: \(why). Edit it in the file instead."
             }

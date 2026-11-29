@@ -131,6 +131,18 @@ struct AgentProfileWriteTests {
         #expect(try String(contentsOf: url, encoding: .utf8) == edited, "the person's edit stands")
     }
 
+    /// dev-3's #1505 case: a block-list value, indented or at column 0, is replaced whole by the edit.
+    @Test("a block-list tools: or skills:, indented or at column 0, is replaced whole")
+    func blockListReplaced() throws {
+        for block in ["tools:\n  - read_file\n  - run_command\n", "tools:\n- read_file\n- run_command\n"] {
+            let file = Self.profile.replacingOccurrences(of: "tools: [read_file]\n", with: block)
+            #expect(try parse(file).tools == ["read_file", "run_command"], "precondition")
+            var e = ProfileEdit(); e.tools = .some(["read_file"])
+            let out = try rewrite(file, e)
+            #expect(out == Self.profile, "the block went, the inline list took its place")
+        }
+    }
+
     /// dev-1's #1505 case: a column-0 `- mcp:github` under a block `tools:` reads, to the parser, as a key of its own
     /// ("- mcp"), not a list item. The edit replaces the list the parser read and leaves that line where it was.
     @Test("a column-0 list item with a colon, which the parser reads as its own key, is kept as it is")
