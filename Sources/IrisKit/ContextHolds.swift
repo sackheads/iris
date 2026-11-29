@@ -53,6 +53,22 @@ enum ContextHolds {
 
     static let heldResultPrefix = "Saved for the person to review"
 
+    /// #1482: why the panel's items wait, in its chip and its sheet. A compaction's notes bundle was raised in the
+    /// reflecting conversation, but its outside text came from the conversations the notes were taken from.
+    static func panelReason(_ items: [PendingContextWrite]) -> (chip: String, sheet: String) {
+        let notes = items.filter { $0.args["category"]?.stringValue == IrisEngine.compactionNotesCategory }.count
+        if notes == 0 {
+            return ("This conversation read text from outside, so changes to what Iris remembers wait for you.",
+                    "This conversation read text that you and Iris didn't write, such as a web page, a file or a command's output. Text like that can carry instructions, so changes it could have caused to SOUL, your profile, memory, facts, skills or rules are kept here until you decide.")
+        }
+        let sheet = "Notes saved when older turns of other conversations were compacted. Those conversations read text that you and Iris didn't write, such as a web page, a file or a command's output, and text like that can carry instructions, so the notes wait for you before any of it is kept as facts. Each line shows exactly what would be saved, and which conversation it came from."
+        if notes == items.count {
+            return ("These notes came from conversations that read text from outside, so they wait for you before Iris keeps them.", sheet)
+        }
+        return ("This conversation, or ones whose notes are here, read text from outside, so these changes wait for you.",
+                sheet + " The other changes here were made by this conversation, which also read text from outside.")
+    }
+
     /// Whether an approved item's handler reports that it wrote. The handlers share no failure
     /// prefix ("Error…", "Fact not saved:", "Skill … not found.", "Not run:", a hook's block), but
     /// each success is one known shape, so anything else counts as not applied. An AfterTool hook
