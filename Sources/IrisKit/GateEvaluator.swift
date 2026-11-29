@@ -601,7 +601,8 @@ enum GateEvaluator {
     /// refusal that reads the text would miss it.
     static func mountRefusal(_ entry: String, fileManager: FileManager = .default,
                              paths: IrisPaths = .default, identity: BuildIdentity = .current,
-                             release: IrisPaths = .release) -> String? {
+                             release: IrisPaths = .release,
+                             devHome: IrisPaths? = IrisPaths.overriddenDevHome) -> String? {
         let normalized = readOnly([entry])[0]
         do {
             _ = try ContainerMount.argument(for: normalized)
@@ -630,7 +631,7 @@ enum GateEvaluator {
         // process the installed app's own config and plugins are off limits too, the same
         // injectable identity/release pattern `PermissionManager.isProtectedWrite` uses.
         guard !paths.isUnderProtectedWriteDir(source),
-              !(identity == .dev && ([release] + [IrisPaths.overriddenDevHome].compactMap { $0 }).contains { $0.isUnderProtectedWriteDir(source) }) else {
+              !(identity == .dev && ([release] + [devHome].compactMap { $0 }).contains { $0.isUnderProtectedWriteDir(source) }) else {
             return "the mount source \(source) is part of Iris's own configuration or its attachment exchange, which a gate may not read — name a directory outside it"
         }
         // Nor a directory that *contains* Iris's home (#695): `~` or `~/.iris` read-only takes in
@@ -641,6 +642,10 @@ enum GateEvaluator {
         }
         if identity == .dev, Self.isOrContains(source, release.root.path) {
             return "the mount source \(source) is or contains the installed Iris app's directory (~/.iris), which a gate may not read — name a directory outside it"
+        }
+        // #1478: under an IRIS_DEV_HOME override, ~/.iris-dev likewise.
+        if identity == .dev, let devHome, Self.isOrContains(source, devHome.root.path) {
+            return "the mount source \(source) is or contains the dev builds' usual home (~/.iris-dev), which a gate on another dev home may not read — name a directory outside it"
         }
         return nil
     }

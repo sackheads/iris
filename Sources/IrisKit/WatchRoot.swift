@@ -70,6 +70,10 @@ enum WatchRoot {
     static let protectedReleaseRefusal =
         "that path is or contains the installed Iris app's directory (~/.iris)"
 
+    /// #1478: under an `IRIS_DEV_HOME` override, the dev builds' usual home is protected like the release one.
+    static let protectedDevHomeRefusal =
+        "that path is or contains the dev builds' usual home (~/.iris-dev), which this dev build, on another home, may not use"
+
     /// Why `canonical` may not be watched, or nil when it may. Checked in the order a reader would
     /// want the answer: a root that is too broad is told so even when it also contains Iris's
     /// directory (the home directory does), because "name a specific folder" is the fix for both.
@@ -93,7 +97,8 @@ enum WatchRoot {
     /// by every caller that has its own sentences for the same rule — a watch refuses in its
     /// words (`refusal`), a job grant in its own (`JobGrant.resolve`) — so the rule itself is
     /// never copied.
-    enum BreadthProblem { case tooBroad, protectedIris, protectedRelease }
+    /// `protectedDevHome`: `~/.iris-dev` when this process's home is an `IRIS_DEV_HOME` override (#1478).
+    enum BreadthProblem { case tooBroad, protectedIris, protectedRelease, protectedDevHome }
 
     /// The breadth problem `canonical` has, if any. Checked in the order a reader would want the
     /// answer: a root that is too broad is reported so even when it also contains Iris's
@@ -126,7 +131,8 @@ enum WatchRoot {
     static func breadthProblem(for canonical: String, paths: IrisPaths, home: String,
                                isVolume: (String) throws -> Bool = { try isMountPoint($0) },
                                identity: BuildIdentity = .current,
-                               release: IrisPaths = .release) -> BreadthProblem? {
+                               release: IrisPaths = .release,
+                               devHome: IrisPaths? = IrisPaths.overriddenDevHome) -> BreadthProblem? {
         // The string comparisons are case-insensitive; the file system is asked with the spelling
         // the path actually has, because on a case-sensitive volume the lower-cased spelling is a
         // path that does not exist and the question would fail for the wrong reason.
@@ -146,6 +152,12 @@ enum WatchRoot {
             if root == releaseIris || root.hasPrefix(releaseIris + "/") || releaseIris.hasPrefix(root + "/") {
                 return .protectedRelease
             }
+            if let devHome {
+                let devIris = IrisPaths.canonicalPath(devHome.root.path).lowercased()
+                if root == devIris || root.hasPrefix(devIris + "/") || devIris.hasPrefix(root + "/") {
+                    return .protectedDevHome
+                }
+            }
         }
         return nil
     }
@@ -154,12 +166,14 @@ enum WatchRoot {
     /// a watch; the parameters are `breadthProblem`'s.
     static func refusal(for canonical: String, paths: IrisPaths, home: String,
                         isVolume: (String) throws -> Bool = { try isMountPoint($0) },
-                        identity: BuildIdentity = .current, release: IrisPaths = .release) -> String? {
+                        identity: BuildIdentity = .current, release: IrisPaths = .release,
+                        devHome: IrisPaths? = IrisPaths.overriddenDevHome) -> String? {
         switch breadthProblem(for: canonical, paths: paths, home: home, isVolume: isVolume,
-                              identity: identity, release: release) {
+                              identity: identity, release: release, devHome: devHome) {
         case .tooBroad: return tooBroadRefusal
         case .protectedIris: return protectedRefusal
         case .protectedRelease: return protectedReleaseRefusal
+        case .protectedDevHome: return protectedDevHomeRefusal
         case nil: return nil
         }
     }

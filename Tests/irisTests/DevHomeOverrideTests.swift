@@ -74,4 +74,31 @@ struct DevHomeOverrideTests {
         let unguarded = PermissionManager(paths: override, identity: .dev, release: release, devHome: nil)
         #expect(!unguarded.isProtectedWrite(toolName: "write_file", path: target), "the control: without the dev home listed, it isn't")
     }
+
+    @Test("with an override, a watch, job or gate mount on ~/.iris-dev, inside it or above it is refused; without one, it isn't")
+    func devHomeMountsRefused() throws {
+        let home = try fakeHome(); defer { try? FileManager.default.removeItem(at: home) }
+        let override = IrisPaths(root: home.appendingPathComponent("scratch"))
+        let dev = IrisPaths.home(for: .dev, homeDirectory: home), release = IrisPaths.home(for: .release, homeDirectory: home)
+        try FileManager.default.createDirectory(at: dev.memoryDir, withIntermediateDirectories: true)
+        let above = home.appendingPathComponent("holder")
+        let nested = IrisPaths(root: above.appendingPathComponent(".iris-dev"))
+        try FileManager.default.createDirectory(at: nested.root, withIntermediateDirectories: true)
+        let notVolume: (String) throws -> Bool = { _ in false }
+        let userHome = home.appendingPathComponent("not-this").path
+        // equal, inside, and (with the dev home nested one level down) above
+        for (root, devHome) in [(dev.root.path, dev), (dev.memoryDir.path, dev), (above.path, nested)] {
+            #expect(WatchRoot.breadthProblem(for: root, paths: override, home: userHome, isVolume: notVolume,
+                                             identity: .dev, release: release, devHome: devHome) == .protectedDevHome, "\(root)")
+            #expect(WatchRoot.breadthProblem(for: root, paths: override, home: userHome, isVolume: notVolume,
+                                             identity: .dev, release: release, devHome: nil) == nil, "control, no override: \(root)")
+            #expect(GateEvaluator.mountRefusal(root, paths: override, identity: .dev, release: release, devHome: devHome)?
+                        .contains("~/.iris-dev") == true, "gate: \(root)")
+            #expect(GateEvaluator.mountRefusal(root, paths: override, identity: .dev, release: release, devHome: nil) == nil,
+                    "gate control: \(root)")
+        }
+        #expect(WatchRoot.refusal(for: dev.root.path, paths: override, home: userHome, isVolume: notVolume,
+                                  identity: .dev, release: release, devHome: dev) == WatchRoot.protectedDevHomeRefusal)
+        #expect(JobGrant.protectedDevHome("/x").hasSuffix("."))
+    }
 }
