@@ -3915,35 +3915,33 @@ actor IrisEngine {
         return " \(notes.count) note\(notes.count == 1 ? "" : "s") worth keeping \(notes.count == 1 ? "was" : "were") saved for the next memory reflection\(tainted ? ", to ask you before any of it is kept" : "")."
     }
 
-    /// #1482: the staged notes a reflection in `conversationId` consolidates, as a section for its prompt, and their ids
-    /// to clear once the turn is through. Notes from a conversation that read outside text never reach a model turn:
-    /// they become one held fact, every line exactly as it would be saved and labelled with its conversation, for the
-    /// person to approve (the planner's C′); those are cleared at once, since the hold now keeps them.
-    func takeCompactionNotes(route: AppState.ReflectionRoute, conversationId: UUID) async -> (section: String, consumed: Set<UUID>) {
+    /// #1482: the staged notes a reflection in `conversationId` consolidates, as a section for its prompt, and the clean
+    /// ones it took, to put back if the turn doesn't finish. Taken out of the file at once (`PendingNotes.take`), so two
+    /// reflections at once never share a note. Notes from a conversation that read outside text never reach a model
+    /// turn: they become one held bundle, every line exactly as it would be saved and labelled with its conversation, for
+    /// the person to approve (the planner's C′).
+    func takeCompactionNotes(route: AppState.ReflectionRoute, conversationId: UUID) async -> (section: String, taken: [PendingNote]) {
         let store: PendingNotes
         switch route {
         case .owner: store = .owner(memory.paths)
         case .profile(let id): store = .profile(id, paths: memory.paths)
         case .none: return ("", [])
         }
-        let notes = store.load()
-        // At most `maxNotesPerReflection` untainted ones, oldest first: the rest wait for the next reflection.
-        let clean = Array(notes.filter { !$0.tainted }.prefix(Self.maxNotesPerReflection)), tainted = notes.filter(\.tainted)
-        if !tainted.isEmpty, route == .owner {
-            await holdCompactionNotes(tainted, conversationId: conversationId)
-            store.remove(Set(tainted.map(\.id)))
-        }
+        let (clean, tainted) = store.take(cleanLimit: Self.maxNotesPerReflection)
+        // A profile's file never holds a tainted note (`stageCompactionNotes`); one there anyway is dropped, not held.
+        if !tainted.isEmpty, route == .owner { await holdCompactionNotes(tainted, conversationId: conversationId) }
         guard !clean.isEmpty else { return ("", []) }
         let lines = clean.map { "- [\($0.conversationTitle)] \($0.text)" }.joined(separator: "\n")
         let section = "\n\nNotes saved when older turns of these conversations were compacted. Fold whatever is still worth "
             + "keeping into memory with the tools above, as you would anything from this conversation:\n" + lines
-        return (section, Set(clean.map(\.id)))
+        return (section, clean)
     }
 
-    func clearCompactionNotes(route: AppState.ReflectionRoute, ids: Set<UUID>) {
+    /// Puts back the clean notes a reflection took when its turn didn't finish, for the next one.
+    func returnCompactionNotes(route: AppState.ReflectionRoute, notes: [PendingNote]) {
         switch route {
-        case .owner: PendingNotes.owner(memory.paths).remove(ids)
-        case .profile(let id): PendingNotes.profile(id, paths: memory.paths).remove(ids)
+        case .owner: PendingNotes.owner(memory.paths).append(notes)
+        case .profile(let id): PendingNotes.profile(id, paths: memory.paths).append(notes)
         case .none: break
         }
     }
@@ -6454,7 +6452,8 @@ actor IrisEngine {
         // conversation's label, so a search that matches one line doesn't bring the other nineteen with it.
         if item.toolName == "save_fact", item.args["category"]?.stringValue == Self.compactionNotesCategory {
             let lines = (item.args["content"]?.stringValue ?? "").split(separator: "\n").map(String.init).filter { !$0.isEmpty }
-            var results: [String] = []
+            // Every line the person approved is saved that can be; one that fails doesn't stop the rest (planner).
+            var saved: [String] = [], failed: [String] = []
             for line in lines {
                 var args = item.args
                 args["content"] = .string(line)
@@ -6464,12 +6463,19 @@ actor IrisEngine {
                                               offeredTools: ["save_fact"])
                 }
                 let result = await scrubbedForBinding(applied, conversationId: item.conversationId)
-                // The first that didn't save is the item's result: `reportsApplied` then marks it failed, and says why.
-                guard ContextHolds.reportsApplied("save_fact", result: result) else { return result }
-                results.append(result)
+                if ContextHolds.reportsApplied("save_fact", result: result) {
+                    saved.append(result)
+                } else {
+                    failed.append("\(line.trimmingCharacters(in: .whitespaces)): \(result)")
+                }
             }
-            guard let first = results.first else { return "Error: this held bundle has no notes; nothing was saved." }
-            return results.count == 1 ? first : first + " (and \(results.count - 1) more fact\(results.count == 2 ? "" : "s"), one per note)"
+            // Not a success shape when any line failed, so the item reads as failed and says which; approving it again is
+            // safe, since a note already stored is "Already stored" (`reportsApplied`), never a second copy.
+            guard failed.isEmpty else {
+                return "Saved \(saved.count) of \(lines.count) notes; failed: " + failed.joined(separator: "; ")
+            }
+            guard let first = saved.first else { return "Error: this held bundle has no notes; nothing was saved." }
+            return saved.count == 1 ? first : first + " (and \(saved.count - 1) more fact\(saved.count == 2 ? "" : "s"), one per note)"
         }
         if item.toolName == "write_file" {
             // #1222: read fresh, not trusted from the hold — see `memoryBindingWriteGate`.
