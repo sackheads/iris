@@ -59,6 +59,10 @@ extension JobGrant {
     static func protectedRelease(_ source: String) -> String {
         "the mount source \(source) is or contains the installed Iris app's directory (~/.iris), which a job may not mount."
     }
+    /// #1478: `WatchRoot`'s `.protectedDevHome`, `~/.iris-dev` under an `IRIS_DEV_HOME` override.
+    static func protectedDevHome(_ source: String) -> String {
+        "the mount source \(source) is or contains the dev builds' usual home (~/.iris-dev), which a job on another dev home may not mount."
+    }
     static let readOnlyFirst = "the first mount must be read-write when any later one is, because it is the job's working directory — put the read-write directory first."
     static func duplicate(_ source: String) -> String { "the mount source \(source) is listed twice." }
 
@@ -148,6 +152,7 @@ extension JobGrant {
             case .tooBroad: return .failure(ToolMessage(tooBroad(source)))
             case .protectedIris: return .failure(ToolMessage(protected(source)))
             case .protectedRelease: return .failure(ToolMessage(protectedRelease(source)))
+            case .protectedDevHome: return .failure(ToolMessage(protectedDevHome(source)))
             case nil: break
             }
             // Home and every folder above it, by its own rule (#649): a parent of home used to be
