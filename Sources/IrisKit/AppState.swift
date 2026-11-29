@@ -4244,6 +4244,9 @@ class AppState {
         } else if trimmed == "/yolo" || trimmed.hasPrefix("/yolo ") {
             handleYoloCommand(trimmed, convId: convId)
             return
+        } else if trimmed == "/a2a" || trimmed.hasPrefix("/a2a ") {
+            handleA2ACommand(trimmed, convId: convId)
+            return
         } else if trimmed == "/vibecop" || trimmed.hasPrefix("/vibecop ") {
             handleVibecopCommand(trimmed, convId: convId)
             return
@@ -8325,6 +8328,58 @@ class AppState {
 
     /// #1115: why `/yolo on` would change nothing here, or nil. `isYoloMode` and the ladder's owner
     /// check enforce it either way; this only keeps the status from claiming a YOLO that never applies.
+    /// #931 A2b: the A2A client this conversation's `/a2a` uses. Tests inject a client on a fake gateway.
+    @ObservationIgnored var a2aClient: () throws -> A2AClient = { try A2AClient.live() }
+
+    static let a2aRefusedForOutsideInput = "`/a2a` runs only in a conversation only you have written in: this one, or the one it was delegated from, has a guest's or a peer's messages."
+    static let a2aRefusedForBoundSession = "`/a2a` isn't available in a conversation bound to an access profile."
+
+    /// #931 A2b (planner): `/a2a` is the owner's own typed command. It reaches here only from the composer
+    /// (`sendMessage`; a loop tick or job runs its prompt through the engine, never this dispatcher), and is refused
+    /// where the conversation, or its delegation root, isn't the owner's alone.
+    func a2aRefusal(for convId: UUID) -> String? {
+        let chain = [convId, delegationRoot(of: convId)].map { id in conversations.first { $0.id == id } }
+        if chain.contains(where: { $0?.hasGuestInput == true || $0?.hasPeerInput == true }) { return Self.a2aRefusedForOutsideInput }
+        if persistedAccessProfileId(for: convId) != nil { return Self.a2aRefusedForBoundSession }
+        return nil
+    }
+
+    private func handleA2ACommand(_ trimmed: String, convId: UUID) {
+        let command = A2ACommand.parse(trimmed)
+        switch command {
+        case .help: emitCommandOutput(A2ACommand.usage, format: .markdown, to: convId); return
+        case .invalid(let why): emitCommandOutput(why, format: .markdown, to: convId); return
+        case .card, .ask: break
+        }
+        if let refusal = a2aRefusal(for: convId) {
+            emitCommandOutput(refusal, format: .markdown, to: convId)
+            return
+        }
+        let makeClient = a2aClient
+        runThinkingTask(conversationId: convId) { [self] in
+            // Display-only, never model history: a peer's words reach no model through this conversation.
+            func show(_ text: String) { emitCommandOutput(text, format: .system, to: convId) }
+            switch command {
+            case .card(let peer):
+                do { show(A2ARender.card(try await makeClient().agentCard(peer), peer: peer)) }
+                catch { show(A2ARender.failure(error, peer: peer)) }
+            case .ask(let peer, let text):
+                do {
+                    let client = try makeClient()
+                    show(A2ARender.header(peer: peer, ["asking, signed"]))
+                    for try await envelope in client.stream(to: peer, .init(parts: [.text(text)])) {
+                        show(A2ARender.event(envelope, peer: peer))
+                    }
+                } catch is CancellationError {
+                    show(A2ARender.header(peer: peer, ["stopped by you"]))
+                } catch {
+                    show(A2ARender.failure(error, peer: peer))
+                }
+            case .help, .invalid: break
+            }
+        }
+    }
+
     func yoloRefusal(for convId: UUID) -> String? {
         let ids = [convId, delegationRoot(of: convId)]
         if ids.contains(where: { id in conversations.first { $0.id == id }?.hasPeerInput == true }) {

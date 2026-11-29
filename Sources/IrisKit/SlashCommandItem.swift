@@ -7,6 +7,7 @@ struct SlashCommandItem: Identifiable, Sendable, Equatable {
     let description: String
     
     static let allCommands: [SlashCommandItem] = [
+        SlashCommandItem(id: "a2a", command: "/a2a", usage: "/a2a card <peer> | ask <peer> <message>", description: "Show an A2A peer's card, or ask it something, signed and verified"),
         SlashCommandItem(id: "goal", command: "/goal", usage: "/goal <description>", description: "Start an autonomous goal-driven loop"),
         SlashCommandItem(id: "loop", command: "/loop", usage: "/loop <interval> <prompt>", description: "Re-run a prompt in this conversation every interval (stop, pause, resume)"),
         SlashCommandItem(id: "stop", command: "/stop", usage: "/stop", description: "Cancel active goal mode or subagent tasks"),
