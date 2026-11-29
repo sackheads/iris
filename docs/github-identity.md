@@ -88,7 +88,8 @@ happens: a repo not on the list sends nothing.
       lasts is six months), and Iris's account can't read it without admin rights. So the mark carries the limit's
       end date and holds only strictly before it, from midnight UTC on that day. Past it, or with no date, the repository
       counts as open, and the conversation says so once. Renew the limit on GitHub (sackheads/iris's ends
-      2027-04-28), then update the date.
+      2027-04-28), then update the date. A file holding only `repos` keeps the default protected paths; a file that lists its own
+      `protectedPaths` uses exactly that list, an empty one included, since that's the owner's choice.
 - **`github_approve(repo, pr)`**: attended, non-guest-origin main conversation only. It submits an `APPROVE` review as the account, but only if the PR
   is open and every changed file (including a rename's source path) is under `docs/` or `assets/`
   and not inside a `plans/` or `specs/` folder of `docs/` at any depth (those are instructions that
