@@ -3957,7 +3957,8 @@ actor IrisEngine {
         let content = kept.map { "[\($0.conversationTitle)] \(String($0.text.prefix(HistoryCompaction.maxNoteLength)))" }
             .joined(separator: "\n")
         let args: [String: JSONValue] = ["content": .string(content), "category": .string(Self.compactionNotesCategory)]
-        if MemoryBindingGate.writeRefusal(tool: "save_fact", binding: await bindingForCall(conversationId: conversationId)) != nil { return }
+        // No gate here: nothing is stored until the person approves, and that release (`applyHeldWrite`) gates through
+        // `memoryBindingWriteGate` like every other held write (#1222); the owner route already means an owner binding.
         let first = "\(kept.count) note\(kept.count == 1 ? "" : "s") from compacted conversations that read outside text"
             + (dropped > 0 ? " (\(dropped) more over the \(cap)-line cap dropped)" : "")
         let item = PendingContextWrite(
