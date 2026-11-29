@@ -119,6 +119,14 @@ struct ProfileTurnRouteTests {
         #expect(cost.model == "local-ollama/gemma4:12b" && cost.rate.source == .loopback)
     }
 
+    /// #1429 slice 4 (b): a rename turn is the conversation's own `.main` turn, so it runs on the profile's model too.
+    @Test("a rename turn in a profiled conversation runs on the profile's route")
+    func renameTurnRoutes() async throws {
+        let r = try rig(); defer { r.tearDown() }
+        await r.app.engine!.processInput(IrisEngine.renameTriggerPrefix + " name this conversation", source: "System", conversationId: r.id)
+        #expect(r.routed.calls >= 1 && r.primary.requests.isEmpty)
+    }
+
     @Test("the conversation's own /model beats the profile's model: (Fork A)")
     func conversationTierWins() async throws {
         let r = try rig(); defer { r.tearDown() }

@@ -4315,8 +4315,9 @@ class AppState {
                 var inlineParts: [Part] = []
 
                 if !attachmentsToProcess.isEmpty {
-                    let primaryModel = ConfigManager.shared.getModel(for: .medium)
-                    let primarySupportsVision = VisionRouter.isVisionCapable(modelName: primaryModel)
+                    // #1429 slice 4 (d): the model this turn runs on, its profile's when one decides, else the tier's. An
+                    // image a model can't read is described (`VisionRouter`), never sent raw to it.
+                    let primarySupportsVision = runModelSupportsVision(for: convId)
                     let processed = (try? await AttachmentProcessor.process(attachments: attachmentsToProcess, primarySupportsVision: primarySupportsVision)) ?? AttachmentProcessingResult()
 
                     for warning in processed.warnings {
@@ -7775,6 +7776,14 @@ class AppState {
 
     /// The tier `id` runs on, and why (#667): its own (`/model`), else its agent profile's, else
     /// the engine's default. What the engine resolves each turn; read here for display.
+    /// #1429 slice 4 (d): whether the model a turn of `id` runs on can read images. A profile's model is judged by its
+    /// own id, and an id `VisionRouter` doesn't recognise (an endpoint's) counts as text-only, the safe side: its images
+    /// go through `VisionRouter`'s description. Without a profile model, the conversation's tier's model, as before.
+    func runModelSupportsVision(for id: UUID, config: ConfigManager = .shared) -> Bool {
+        let model = profileModel(for: id)?.model.model ?? config.getModel(for: effectiveTier(for: id).tier)
+        return VisionRouter.isVisionCapable(modelName: model)
+    }
+
     /// #1429: the model this conversation's turns run on when its profile names one and it has no `/model` of its own
     /// (Fork A), with where that came from; nil when its tier decides, as `effectiveTier` says.
     func profileModel(for id: UUID) -> (model: ModelRef, source: String)? {
