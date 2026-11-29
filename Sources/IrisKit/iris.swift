@@ -6563,8 +6563,10 @@ actor IrisEngine {
     /// docs/vibecop.md names as what option B misses. An artifact read, and every other tool, is `.outside`.
     /// `subagentOutside` (planner): a foreground `invoke_subagent`'s own `taintHasOutsideInput`, which its tools set by this
     /// same table; nil (no subagent conversation, or no flag) is `.outside`.
+    /// `cwd` and `decidedPath` (dev-3): a `read_file` is judged by the real path it read, not its spelling.
     nonisolated static func taintSource(_ name: String, args: [String: JSONValue], fleetCode: Bool,
-                                        subagentOutside: Bool? = nil) -> TaintSource {
+                                        subagentOutside: Bool? = nil, cwd: String? = nil,
+                                        decidedPath: String? = nil) -> TaintSource {
         if fleetCode { return .fleetCode }
         switch name {
         case "run_command": return .local
@@ -6573,9 +6575,21 @@ actor IrisEngine {
         // (`EvaluatorToolset.allowedNames`).
         case _ where goalHarnessTools.contains(name): return .local
         case "read_file":
-            let path = args["path"]?.stringValue.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
-            return path.hasPrefix(ArtifactURI.scheme) ? .outside : .local
+            let spelled = args["path"]?.stringValue.trimmingCharacters(in: .whitespaces) ?? ""
+            if spelled.lowercased().hasPrefix(ArtifactURI.scheme) { return .outside }
+            let read = decidedPath ?? ToolExecutor.resolvePath(spelled, cwd: cwd)
+            return readsHeldOutsideText(read) ? .outside : .local
         default: return .outside
+        }
+    }
+
+    /// #925 (dev-3): a read, by its real path, of a store where Iris keeps other people's text: the artifacts and the
+    /// library (what `artifact://` names) and plugin files. A workspace under the home stays `.local`, like any workspace.
+    nonisolated static func readsHeldOutsideText(_ path: String, paths: IrisPaths = .default) -> Bool {
+        let target = IrisPaths.realPath(path).lowercased()
+        return [paths.artifactsDir, paths.libraryDir, paths.pluginsDir].contains { dir in
+            let root = IrisPaths.realPath(dir.path).lowercased()
+            return target == root || target.hasPrefix(root + "/")
         }
     }
 
@@ -9062,7 +9076,8 @@ actor IrisEngine {
         // #813: the person approved running the call, not necessarily what came back — but a
         // result that provably cannot carry outside content (#1026) does not need the hold either.
         if Self.approvedCallResultCarriesOutsideContent(call.toolName, args: call.args, decidedPath: decidedPath) {
-            await markReadUntrusted(conversationId, source: Self.taintSource(call.toolName, args: call.args, fleetCode: false))
+            await markReadUntrusted(conversationId, source: Self.taintSource(call.toolName, args: call.args, fleetCode: false,
+                                                                              cwd: call.cwd, decidedPath: decidedPath))
         }
         // #974 Task 14: an approved card reaches the model without passing the dispatch loop, so its
         // result meets the same scrub there (dev-1's review of #1219).
@@ -9526,7 +9541,9 @@ actor IrisEngine {
         }
         // #813: any other read is someone else's text. Decided here, after the hooks, on the path
         // that was actually read; the dispatcher's classifier leaves `read_file` to this line.
-        if name == "read_file" { await markReadUntrusted(conversationId, source: Self.taintSource(name, args: execArgs, fleetCode: false)) }
+        if name == "read_file" {
+            await markReadUntrusted(conversationId, source: Self.taintSource(name, args: execArgs, fleetCode: false, cwd: cwd, decidedPath: decidedPath))
+        }
 
         // #287: both tools' results are echoes of what the model itself sent — a path, a glob, a
         // refusal or clamp sentence quoting the argument — so tier 1 is still the right tier. What

@@ -30,6 +30,21 @@ struct OutsideInputSourceTests {
         }
     }
 
+    @Test("a read is judged by its real path: the artifacts, the library and plugin files are outside; a home workspace isn't (dev-3)")
+    func readByPath() {
+        let paths = IrisPaths.default
+        func source(_ path: String, decided: String? = nil) -> TaintSource {
+            IrisEngine.taintSource("read_file", args: ["path": .string(path)], fleetCode: false, cwd: "/tmp", decidedPath: decided)
+        }
+        #expect(source(paths.artifactsDir.appendingPathComponent("abc").path) == .outside)
+        #expect(source(paths.libraryDir.appendingPathComponent("summary.md").path) == .outside)
+        #expect(source(paths.pluginsDir.appendingPathComponent("p/README.md").path) == .outside)
+        #expect(source(paths.workspacesDir.appendingPathComponent("repo/README.md").path) == .local)
+        #expect(source("notes.md", decided: paths.libraryDir.appendingPathComponent("notes.md").path) == .outside,
+                "the path actually read, not the spelling")
+        #expect(source("/tmp/x") == .local)
+    }
+
     @Test("a subagent's result takes its own flag; with none it's outside (planner)")
     func subagentResult() {
         for tool in IrisEngine.subagentTools {
@@ -118,6 +133,20 @@ struct OutsideInputFlagTests {
         state.setSandboxGrant(for: root, JobGrant(network: true))
         #expect(state.outsideInputAsks(root))
         #expect(state.outsideInputAsks(UUID()), "a conversation the app doesn't know asks")
+    }
+
+    @Test("the whole delegation chain counts: a middle delegate's outside input reaches its own delegate (dev-3)")
+    func wholeChain() {
+        let state = app()
+        let root = state.createNewConversation(isBackground: false, select: false)
+        let middle = state.createNewConversation(isSubagent: true, isBackground: false, select: false)
+        let leaf = state.createNewConversation(isSubagent: true, isBackground: false, select: false)
+        state.linkDelegate(middle, of: root)
+        state.linkDelegate(leaf, of: middle)
+        #expect(!state.outsideInputAsks(leaf))
+        state.markConversationReadUntrusted(middle, source: .outside)   // after the leaf spawned
+        #expect(state.outsideInputAsks(leaf))
+        #expect(!state.outsideInputAsks(root), "the chain is read upward only")
     }
 
     private final class Approver: AuxiliaryInferenceEngine, @unchecked Sendable {
@@ -245,6 +274,41 @@ struct OutsideInputEngineTests {
         #expect(local?.hasUntrustedToolOutput == true && local?.taintHasOutsideInput == false)
         let artifact = await run([FunctionCall(name: "read_file", args: ["path": .string("\(ArtifactURI.scheme)nope/x")], id: "c1")])
         #expect(artifact?.hasUntrustedToolOutput == true && artifact?.taintHasOutsideInput == true)
+        // The same kind of bytes by path (dev-3): a web summary kept in the library, read by its filesystem path.
+        let library = IrisPaths.default.libraryDir.appendingPathComponent("iris-925-\(UUID().uuidString).md")
+        try FileManager.default.createDirectory(at: IrisPaths.default.libraryDir, withIntermediateDirectories: true)
+        try "a web page's text".write(to: library, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: library) }
+        let byPath = await run([FunctionCall(name: "read_file", args: ["path": .string(library.path)], id: "c1")])
+        #expect(byPath?.hasUntrustedToolOutput == true && byPath?.taintHasOutsideInput == true)
+    }
+
+    /// dev-3: each arrival path's own source, on a busy target so nothing starts a turn.
+    @Test("a peer message and a tainted inbox answer are outside; a stopped post-back takes the source it's given")
+    func arrivals() async throws {
+        let app = AppState()
+        let engine = IrisEngine(state: app, tier: .medium, principal: .main, client: ScriptedStreamClient([]),
+                                retryDelays: [], streamResponses: true, protectionEnabled: false, sessionPeerCount: 0)
+        app.installEngine(engine)
+        func busy() -> UUID {
+            let id = app.createNewConversation(select: false)
+            app.beginEngineTurn(for: id)
+            return id
+        }
+        func outside(_ id: UUID) -> Bool? { app.conversations.first { $0.id == id }?.taintHasOutsideInput }
+        let sender = app.createNewConversation(select: false)
+        let peerTarget = busy()
+        _ = await engine.deliverPeerMessage("look at this", from: sender, senderName: "peer", to: peerTarget,
+                                            envelope: PeerEnvelope(msgId: "m925", contextId: "c925", depth: 1, expectsReply: false, replyTo: nil))
+        #expect(outside(peerTarget) == true, "a peer's message")
+        let inboxTarget = busy()
+        _ = await engine.deliverInboxAnswerFrame("Inbox answer ...", tainted: true, to: inboxTarget)
+        #expect(outside(inboxTarget) == true, "a tainted inbox answer")
+        let stoppedOutside = busy(), stoppedLocal = busy()
+        await engine.deliverStoppedSubagentResult("Background subagent result: x", conversationId: stoppedOutside)
+        await engine.deliverStoppedSubagentResult("Background subagent result: x", conversationId: stoppedLocal, taint: .local)
+        #expect(outside(stoppedOutside) == true, "unclassified is outside")
+        #expect(outside(stoppedLocal) == false, "a subagent that read nothing from outside")
     }
 }
 
