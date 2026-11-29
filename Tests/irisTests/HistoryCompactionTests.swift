@@ -700,4 +700,40 @@ struct HistoryCompactionEngineTests {
         #expect(PendingNotes.profile("p1", paths: paths).load().map(\.text) == ["y"])
         #expect(PendingNotes.owner(paths).load().isEmpty, "never the owner's file")
     }
+
+    @Test("approving a notes bundle saves one fact per line, each with its label (planner, #1482)")
+    func bundleAppliesOneFactPerLine() async throws {
+        let (paths, dir) = try home(); defer { try? FileManager.default.removeItem(at: dir) }
+        let (state, id, _) = try app(loop: false)
+        let facts = try FactStoreManager(inMemory: true)
+        let engine = IrisEngine(state: state, client: Client(summary: "s"), retryDelays: [], protectionEnabled: true,
+                                sessionPeerCount: 0, factStore: facts, memory: MemoryManager(paths: paths))
+        let store = PendingNotes.owner(paths)
+        let notes = ["Brian runs the pilot on the home Mac", "the fleet's planner reviews ordering"].map {
+            PendingNote(id: UUID(), at: Date(), conversationId: UUID(), conversationTitle: "planner", tainted: true, text: $0)
+        }
+        #expect(store.append(notes))
+        _ = await engine.takeCompactionNotes(route: .owner, conversationId: id)
+        let held = try #require(state.pendingContextWrites.first { $0.toolName == "save_fact" })
+        let result = await engine.applyHeldWrite(held)
+        #expect(ContextHolds.reportsApplied("save_fact", result: result), "\(result)")
+        let saved = try facts.listFacts().map(\.content).sorted()
+        #expect(saved == ["[planner] Brian runs the pilot on the home Mac", "[planner] the fleet's planner reviews ordering"])
+    }
+
+    @Test("the hold panel says where a notes bundle's outside text came from, and keeps its usual words otherwise (#1482)")
+    func panelReasonFollowsItsItems() {
+        func item(_ category: String?) -> PendingContextWrite {
+            PendingContextWrite(id: UUID(), conversationId: UUID(), toolName: "save_fact",
+                                args: category.map { ["content": .string("x"), "category": .string($0)] } ?? ["content": .string("x")],
+                                workspacePath: nil, targetPath: nil, targetSha256: nil, firstLine: "x", createdAt: Date(), state: .pending)
+        }
+        let plain = ContextHolds.panelReason([item(nil)])
+        #expect(plain.chip.hasPrefix("This conversation read text from outside"))
+        let notes = ContextHolds.panelReason([item(IrisEngine.compactionNotesCategory)])
+        #expect(notes.chip.hasPrefix("These notes came from conversations that read text from outside"))
+        #expect(!notes.sheet.hasPrefix("This conversation read"))
+        let mixed = ContextHolds.panelReason([item(nil), item(IrisEngine.compactionNotesCategory)])
+        #expect(mixed.sheet.contains("The other changes here were made by this conversation"))
+    }
 }

@@ -29,7 +29,7 @@ struct ContextHoldsChip: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: "\(items.count) memory change\(items.count == 1 ? "" : "s") waiting for your OK")
                     .font(.caption.bold())
-                Text("This conversation read text from outside, so changes to what Iris remembers wait for you.")
+                Text(verbatim: ContextHolds.panelReason(items).chip)
                     .font(.caption2).foregroundColor(.secondary)
                 ForEach(items) { item in
                     Text(verbatim: "• \(item.firstLine)").font(.caption2).lineLimit(1)
@@ -58,7 +58,7 @@ struct ContextHoldsReview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Memory changes waiting for your OK").font(.headline)
-            Text("This conversation read text that you and Iris didn't write, such as a web page, a file or a command's output. Text like that can carry instructions, so changes it could have caused to SOUL, your profile, memory, facts, skills or rules are kept here until you decide.")
+            Text(verbatim: ContextHolds.panelReason(items).sheet)
                 .font(.caption).foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             ScrollView {

@@ -6450,6 +6450,27 @@ actor IrisEngine {
     /// it, with the hold switched off for this call only. A held `write_file` runs as an approved
     /// call, past the permission ladder: the person's approval is the permission.
     func applyHeldWrite(_ item: PendingContextWrite) async -> String {
+        // #1482 (planner): a compaction-notes bundle is one approval but one fact per line, each keeping its
+        // conversation's label, so a search that matches one line doesn't bring the other nineteen with it.
+        if item.toolName == "save_fact", item.args["category"]?.stringValue == Self.compactionNotesCategory {
+            let lines = (item.args["content"]?.stringValue ?? "").split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+            var results: [String] = []
+            for line in lines {
+                var args = item.args
+                args["content"] = .string(line)
+                let call = FunctionCall(name: "save_fact", args: args)
+                let applied = await ContextHolds.$applying.withValue(true) {
+                    await executeFunctionCall(call, conversationId: item.conversationId, workspacePath: item.workspacePath,
+                                              offeredTools: ["save_fact"])
+                }
+                let result = await scrubbedForBinding(applied, conversationId: item.conversationId)
+                // The first that didn't save is the item's result: `reportsApplied` then marks it failed, and says why.
+                guard ContextHolds.reportsApplied("save_fact", result: result) else { return result }
+                results.append(result)
+            }
+            guard let first = results.first else { return "Error: this held bundle has no notes; nothing was saved." }
+            return results.count == 1 ? first : first + " (and \(results.count - 1) more fact\(results.count == 2 ? "" : "s"), one per note)"
+        }
         if item.toolName == "write_file" {
             // #1222: read fresh, not trusted from the hold — see `memoryBindingWriteGate`.
             if let refusal = await memoryBindingWriteGate(tool: item.toolName, conversationId: item.conversationId) {
