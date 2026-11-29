@@ -16,14 +16,16 @@ final class LiveContainerNamesTests {
     /// then `exec`s `sleep`, so the logged pid *is* the sleep and a kill at the bound leaves no orphan.
     /// The pid gets a line of its own before `ps` is forked, so a kill that lands while `ps` runs
     /// still finds it; the full line follows. Each is one append, so parallel stubs never interleave.
-    private func stub(sleeping seconds: Double) throws -> (script: URL, log: URL) {
+    /// `markEnd`: the shell stays (no `exec`) and logs `end <name>` once the sleep is over, so a test can order the
+    /// deletes' starts and ends.
+    private func stub(sleeping seconds: Double, markEnd: Bool = false) throws -> (script: URL, log: URL) {
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         let log = base.appendingPathComponent("log-\(UUID().uuidString)")
         let script = base.appendingPathComponent("container-\(UUID().uuidString).sh")
         try """
         echo "$* pid=$$" >> '\(log.path)'
         echo "$* pid=$$ pgid=$(ps -o pgid= -p $$ | tr -d ' ')" >> '\(log.path)'
-        exec sleep \(seconds)
+        \(markEnd ? "sleep \(seconds); echo \"end $3\" >> '\(log.path)'" : "exec sleep \(seconds)")
         """.write(to: script, atomically: true, encoding: .utf8)
         return (script, log)
     }
@@ -54,15 +56,20 @@ final class LiveContainerNamesTests {
     func deletesInParallelInTheirOwnGroups() async throws {
         let live = LiveContainerNames()
         for name in ["iris-a", "iris-b", "iris-c"] { live.add(name) }
-        let (script, log) = try stub(sleeping: 2)
+        let (script, log) = try stub(sleeping: 2, markEnd: true)
         let started = TestClock.now()
         let task = Task.detached {
             live.deleteAll(within: 4) { name in ("/bin/sh", [script.path, "delete", "--force", name]) }
         }
         let finished = try await value(of: task, within: 15)
         #expect(finished == 3)
-        // No bound under 5 s (CI is serial on 3 cores): three 2 s deletes in series take 6 s.
-        #expect(TestClock.seconds(since: started) < 5, "three 2 s deletes in parallel, not 6 s in series")
+        // In parallel, read from the log, not a wall bound (#1476: it was under 5 s against 6 s in series): every
+        // delete started before any finished, which no series can do, however slow the runner.
+        let order = lines(log)
+        let lastStart = order.lastIndex { $0.hasPrefix("delete ") && $0.contains(" pgid=") }
+        let firstEnd = order.firstIndex { $0.hasPrefix("end ") }
+        #expect(lastStart != nil && firstEnd != nil && lastStart! < firstEnd!, "the three deletes overlapped: \(order)")
+        #expect(TestClock.seconds(since: started) < 12, "a backstop, three 2 s deletes, not a hang")
         let logged = lines(log).filter { $0.contains(" pgid=") }
         #expect(Set(logged.compactMap { $0.split(separator: " ").dropFirst(2).first.map(String.init) })
             == ["iris-a", "iris-b", "iris-c"])
