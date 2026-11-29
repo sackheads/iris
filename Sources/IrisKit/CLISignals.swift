@@ -134,6 +134,9 @@ final class CLIStop: @unchecked Sendable {
          deleteContainers: @escaping @Sendable () -> Void = { _ = LiveContainerNames.shared.deleteAll(within: 5) },
          resetInterrupt: @escaping @Sendable (Int) -> Void = { CLISignals.resetInterrupt(onceDelivered: $0) },
          flush: @escaping @Sendable () -> Void = {
+             // #1402: the trust list's pending clean writes, bounded so it can't hold the exit (the kill ladder has
+             // already run by now); one it can't save in time is judged again next read: it fails closed.
+             GuardTrustStore.shared.flush(within: 0.5)
              fflush(stdout)
              fflush(stderr)
          },

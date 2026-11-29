@@ -73,7 +73,8 @@ struct GuardTrustStoreTests {
         return (results.last ?? "", tainted)
     }
 
-    private func store() -> GuardTrustStore { GuardTrustStore(file: storeFile) }
+    /// Write-through, so a row can read the list straight after a write; `GuardTrustCacheTests` covers the debounce.
+    private func store() -> GuardTrustStore { GuardTrustStore(file: storeFile, debounce: nil) }
 
     @Test("a clean conversation's write reads back raw and untainting, in library/ and artifacts/",
           arguments: ["library", "artifacts"])
