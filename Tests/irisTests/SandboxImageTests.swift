@@ -138,7 +138,8 @@ struct SandboxImageTests {
         #expect(!FileManager.default.fileExists(atPath: marker.path))
         // A -c on a key Iris doesn't force passes, and so does a global option it knows.
         #expect(await git(box, ["-c", "user.name=Other", "commit", "-q", "--allow-empty", "-m", "y"], in: r).status == 0)
-        #expect(await git(box, ["--no-pager", "--literal-pathspecs", "log", "-1", "--format=%an"], in: r).out.hasPrefix("Other"))
+        // (The helper's GIT_AUTHOR_NAME outranks user.name, so the log isn't the check; the exit is.)
+        #expect(await git(box, ["--no-pager", "--literal-pathspecs", "log", "-1", "--format=%s"], in: r).out.hasPrefix("y"))
     }
 
     @Test("an include or includeIf, a -c behind a value-taking option, or an unknown global option is refused (dev-3)")
