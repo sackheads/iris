@@ -1077,7 +1077,7 @@ struct SettingsView: View {
                         }
                         .help("Where the main agent runs by default. Subagents are always sandboxed. Override per workspace via /sandbox, or per conversation via the sidebar right-click menu.")
                         TextField("Sandbox Image", text: $config.sandboxImage)
-                            .help("The Docker/OCI image to use for sandboxed commands (e.g., ubuntu:latest)")
+                            .help("The OCI image sandboxed commands run in. \(SandboxImage.irisReference) is Iris's own, built on this Mac, with git whose hooks, transports and credentials are off (pushing and fetching are the vcs tool's). Any other image is used as it is, without that git.")
                         Stepper("Sandbox idle timeout: \(config.sandboxIdleTimeoutMinutes) min",
                                 value: Binding(
                                     get: { config.sandboxIdleTimeoutMinutes },

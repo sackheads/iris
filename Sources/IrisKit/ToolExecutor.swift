@@ -796,8 +796,12 @@ struct ToolExecutor {
             guard let name = ContainerNames.make(prefix: SandboxSessionManager.namePrefix, kind: "run") else {
                 return "Error: " + ContainerNames.tooLong(prefix: SandboxSessionManager.namePrefix, kind: "run")
             }
+            // #1435 slice 4: Iris's image is built first; a build that fails is the command's error, never a stock image.
+            let image: String
+            do { image = try await SandboxImage.resolve(ConfigManager.shared.sandboxImage) }
+            catch { return "Error: \(error)" }
             ephemeralContainer = (containerPath, name)
-            var containerArgs = ["run", "--rm", "--name", name, ConfigManager.shared.sandboxImage, "bash", "-c", command]
+            var containerArgs = ["run", "--rm", "--name", name] + SandboxImage.identityArguments() + [image, "bash", "-c", command]
             if let cwd = cwd {
                 let expandedPath = IrisEngine.expandTilde(cwd)   // #275: never `expandingTildeInPath` on a decider
                 // #611: read-write here too; no conversation means no opt-in.

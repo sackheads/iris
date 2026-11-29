@@ -324,11 +324,11 @@ enum GateEvaluator {
     /// `gitGuard` with the read-write sources: watched before the script and checked after it on
     /// every exit, a timeout's included. A change the guard put back fails the run with its notice.
     static func runInVM(_ command: String, mounts: [String], timeoutSeconds seconds: Int, network: Bool,
-                        runtime: any ContainerRuntime, image: String, createCeiling: Int,
+                        runtime: any ContainerRuntime, image requestedImage: String, createCeiling: Int,
                         kind: String, namePrefix: String = SandboxSessionManager.namePrefix,
                         isolatedNetwork: String = NetworkMode.isolatedNetworkName,
                         readWrite: Bool = false, gitGuard: GitConfigGuard? = nil,
-                        gitSources: [String] = []) async -> VMRun {
+                        gitSources: [String] = [], imageBuilder: SandboxImageBuilder = .shared) async -> VMRun {
         // `namePrefix` and `isolatedNetwork` are the real-VM tests' (`iristest-…`), never the app's.
         let tag = kind == "gate" ? "gate" : "script"
         guard let name = ContainerNames.make(prefix: namePrefix, kind: tag) else {
@@ -338,6 +338,14 @@ enum GateEvaluator {
         // of a previous process cannot delete a container that is mid-evaluation right now.
         guard await GateContainerRegistry.shared.register(name) else {
             return .failed(LiveContainerNames.exitingError)
+        }
+        // #1435 slice 4: Iris's image is built first, outside the create's ceiling. A build that fails ends the run with
+        // its own reason ("sandbox image build failed: …"), and nothing is created from a stock image instead.
+        let image: String
+        do { image = try await SandboxImage.resolve(requestedImage, builder: imageBuilder) }
+        catch {
+            await GateContainerRegistry.shared.unregister(name)
+            return .failed("\(error)")
         }
         // #687: off is the isolated network, made first if it is missing. On is the default one.
         let networkMode: NetworkMode
@@ -444,7 +452,8 @@ enum GateEvaluator {
                              createCeiling: Int = GateEvaluator.createCeilingSeconds,
                              fileManager: FileManager = .default,
                              namePrefix: String = SandboxSessionManager.namePrefix,
-                             isolatedNetwork: String = NetworkMode.isolatedNetworkName) async -> VMRun {
+                             isolatedNetwork: String = NetworkMode.isolatedNetworkName,
+                             imageBuilder: SandboxImageBuilder = .shared) async -> VMRun {
         guard let runtime else { return .failed("no container runtime: \(sandboxUnavailableDetail.replacingOccurrences(of: "a gate script", with: "a script job"))") }
         guard !spec.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .failed("this script job has no script to run")
@@ -453,7 +462,7 @@ enum GateEvaluator {
         return await runInVM(spec.command, mounts: spec.mounts, timeoutSeconds: ScriptJobs.clampedTimeout(spec.timeoutSeconds),
                              network: spec.network, runtime: runtime, image: image,
                              createCeiling: createCeiling, kind: "script job",
-                             namePrefix: namePrefix, isolatedNetwork: isolatedNetwork)
+                             namePrefix: namePrefix, isolatedNetwork: isolatedNetwork, imageBuilder: imageBuilder)
     }
 
     /// `createDetached` with a deadline on it.

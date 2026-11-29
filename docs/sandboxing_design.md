@@ -20,7 +20,7 @@ When toggled:
 1. `SandboxingManager.swift` probes the system for `/usr/local/bin/container`.
 2. If missing, it transparently downloads the latest signed `pkg` release from GitHub into `/tmp`.
 3. It spawns an `NSAppleScript` payload requesting administrator privileges to run `installer -pkg` and initialize the background daemon (`container system start`).
-4. Once successfully installed, the config state updates and the `sandboxImage` (defaulting to `ubuntu:latest`) becomes configurable.
+4. Once successfully installed, the config state updates and the `sandboxImage` (defaulting to Iris's own `iris-sandbox`, with its git wrapper; see [Git inside the sandbox](sandbox_repositories.md#git-inside-the-sandbox)) becomes configurable.
 
 ### 2. Transparent Execution
 Iris intercepts the `run_command` tool execution inside `ToolExecutor.swift`.

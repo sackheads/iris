@@ -17,7 +17,7 @@ struct SandboxTests {
 
         let config = ConfigManager(store: store)
         #expect(config.enableSandboxing == false)
-        #expect(config.sandboxImage == "ubuntu:latest")
+        #expect(config.sandboxImage == SandboxImage.irisReference)
 
         config.enableSandboxing = true
         config.sandboxImage = "alpine:3.18"

@@ -730,10 +730,14 @@ struct CLIContainerRuntime: ContainerRuntime {
     private let launchKillable: Launch
     private let launchCapped: LaunchCapped
     private let fire: Fire
+    /// `-e` arguments every create carries: the VM git's commit identity (#1435 slice 4, `SandboxImage.identityArguments`).
+    private let environment: @Sendable () -> [String]
 
     /// A test that injects `launch` alone gets a capped launch that goes through it too, capping
     /// after the fact, so nothing it renders can reach the real binary.
-    init(launch: Launch? = nil, fire: @escaping Fire = CLIContainerRuntime.fireCLI, launchCapped: LaunchCapped? = nil) {
+    init(launch: Launch? = nil, fire: @escaping Fire = CLIContainerRuntime.fireCLI, launchCapped: LaunchCapped? = nil,
+         environment: @escaping @Sendable () -> [String] = { SandboxImage.identityArguments() }) {
+        self.environment = environment
         let launchKillable: Launch = launch ?? CLIContainerRuntime.spawnCLI
         self.launchKillable = launchKillable
         if let launchCapped {
@@ -770,6 +774,7 @@ struct CLIContainerRuntime: ContainerRuntime {
             // would be a route out that the network itself does not have.
             args += ["--network", networkName, "--no-dns"]
         }
+        args += environment()
         args += ["-w", workdir, image, "sleep", "infinity"]
         // Generous, because a cold create pulls the image and that is legitimately minutes; finite,
         // because a `container run` that never answers would otherwise wedge the first sandboxed

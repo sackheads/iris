@@ -200,9 +200,13 @@ struct HookManager {
             guard let name = ContainerNames.make(prefix: SandboxSessionManager.namePrefix, kind: "hook") else {
                 return .block(reason: ContainerNames.tooLong(prefix: SandboxSessionManager.namePrefix, kind: "hook"))
             }
+            // #1435 slice 4: Iris's image is built first; a build that fails blocks the hook with its reason.
+            let image: String
+            do { image = try await SandboxImage.resolve(ConfigManager.shared.sandboxImage) }
+            catch { return .block(reason: "\(error)") }
             ephemeralContainer = (containerPath, name)
             executable = containerPath
-            arguments = ["run", "--rm", "--name", name, ConfigManager.shared.sandboxImage, "bash", "-c", hook.command]
+            arguments = ["run", "--rm", "--name", name] + SandboxImage.identityArguments() + [image, "bash", "-c", hook.command]
         } else {
             executable = "/bin/zsh"
             arguments = ["-c", hook.command]
