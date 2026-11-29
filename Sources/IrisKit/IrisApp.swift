@@ -113,17 +113,7 @@ struct IrisApp: App {
         // note, and the first window shouldn't wait on that. The store's own lock orders it with any write.
         DispatchQueue.global(qos: .utility).async { GuardTrustStore.shared.pruneStale() }
         AgentProfileStore.seedExamplesIfNeeded(.default)   // #465: once, when the folder is new
-        // #1435 slice 4: the old default becomes Iris's image, once; then, with a container runtime installed, its build
-        // starts in the background so the first sandboxed command or job doesn't pay for it. A use still builds it if
-        // this hasn't finished or failed.
-        if ConfigManager.shared.migrateStockSandboxImageIfNeeded() {
-            print("[sandbox-image] the sandbox image setting moved from \(SandboxImage.stockReference) to Iris's own (#1435)")
-        }
-        if ConfigManager.shared.sandboxImage == SandboxImage.irisReference, SandboxingManager.shared.containerBinaryPath != nil {
-            Task.detached(priority: .utility) {
-                do { _ = try await SandboxImageBuilder.shared.ensure() } catch { print("[sandbox-image] \(error)") }
-            }
-        }
+        SandboxImage.prepareAtLaunch(runtimeInstalled: SandboxingManager.shared.containerBinaryPath != nil)   // #1435 slice 4
         // Once, in the app, on the one `AppState` that exists here — never from `AppState.init`,
         // which a test suite runs hundreds of times (#218).
         AppState.shared.installGuardHealthSink()
