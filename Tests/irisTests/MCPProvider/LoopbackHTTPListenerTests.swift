@@ -99,9 +99,7 @@ struct LoopbackHTTPListenerTests {
         // Every other test here asks for port 0. `requiredLocalEndpoint` with a port AND the same
         // port in `NWListener(using:on:)` throws POSIX 22 on macOS for any fixed port, so a listener
         // asked for 8787 or 8788 never started while all of those passed.
-        let port = try freeLoopbackPort()
-        let listener = LoopbackHTTPListener(port: port) { _ in .ok() }
-        try await listener.start()
+        let (listener, port) = try await startOnFixedPort { _ in .ok() }
         defer { listener.stop() }
         #expect(listener.boundPort == port)
 
@@ -113,13 +111,39 @@ struct LoopbackHTTPListenerTests {
         #expect((response as? HTTPURLResponse)?.statusCode == 200)
     }
 
+    /// #1438: the probe-then-bind window is retried, not hoped away. The first pick is a port a listening BSD socket
+    /// holds, so that start fails with EADDRINUSE; the second is free, and the listener binds it.
+    @Test("a fixed port taken between the probe and the bind is retried on a fresh port")
+    func takenFixedPortIsRetried() async throws {
+        let held = try ListeningSocket()
+        defer { held.close() }
+        var picks: [UInt16] = [held.port]
+        let (listener, port) = try await startOnFixedPort(pick: { picks.isEmpty ? try freeLoopbackPort() : picks.removeFirst() }) { _ in .ok() }
+        defer { listener.stop() }
+        #expect(port != held.port, "the taken port was given up, not served")
+        #expect(listener.boundPort == port)
+    }
+
+    @Test("a port still taken after every attempt throws EADDRINUSE, bounded")
+    func takenEveryTimeThrows() async throws {
+        let held = try ListeningSocket()
+        defer { held.close() }
+        var tries = 0
+        do {
+            let (listener, _) = try await startOnFixedPort(attempts: 3, pick: { tries += 1; return held.port }) { _ in .ok() }
+            listener.stop()
+            Issue.record("a held port must not bind")
+        } catch let error as NWError {
+            #expect(error == .posix(.EADDRINUSE))
+        }
+        #expect(tries == 3)
+    }
+
     @Test("a fixed port is still loopback-only: its LAN address is not served",
           .enabled(if: firstNonLoopbackIPv4Address() != nil, "needs a non-loopback interface that is up"))
     func fixedPortStillRefusesNonLoopbackAddress() async throws {
         guard let lanAddress = firstNonLoopbackIPv4Address() else { return }
-        let port = try freeLoopbackPort()
-        let listener = LoopbackHTTPListener(port: port) { _ in .ok() }
-        try await listener.start()
+        let (listener, port) = try await startOnFixedPort { _ in .ok() }
         defer { listener.stop() }
         #expect(listener.boundPort == port)
 
@@ -529,10 +553,28 @@ private func rawConnect(port: UInt16) async throws -> RawConnection {
     return raw
 }
 
+/// Starts a listener on a fixed port, the port `freeLoopbackPort` found free. Between that probe's close and the
+/// listener's bind, anything on the Mac can take the port (a peer session's tests, any app's ephemeral connection:
+/// #1438), so an EADDRINUSE start is retried on a fresh port, up to `attempts` times. Every attempt is still a fixed
+/// port, never 0, so the tests keep proving that a fixed port binds.
+func startOnFixedPort(attempts: Int = 5, pick: () throws -> UInt16 = freeLoopbackPort,
+                      handle: @escaping @Sendable (HTTPRequest) async -> HTTPResponse) async throws -> (LoopbackHTTPListener, UInt16) {
+    for attempt in 1...attempts {
+        let port = try pick()
+        let listener = LoopbackHTTPListener(port: port, handle: handle)
+        do {
+            try await listener.start()
+            return (listener, port)
+        } catch let error as NWError where error == .posix(.EADDRINUSE) && attempt < attempts {
+            listener.stop()
+        }
+    }
+    preconditionFailure("the last attempt returns or throws")
+}
+
 /// A TCP port nothing is listening on right now: bound to port 0 on loopback by a BSD socket, read
-/// back, closed. Another process could take it before the test does; that is a flake only on a
-/// machine racing for the same ephemeral port in that instant.
-private func freeLoopbackPort() throws -> UInt16 {
+/// back, closed. Another process can take it before the test does, which `startOnFixedPort` retries.
+func freeLoopbackPort() throws -> UInt16 {
     let fd = socket(AF_INET, SOCK_STREAM, 0)
     guard fd >= 0 else { throw POSIXError(.EMFILE) }
     defer { close(fd) }
@@ -551,4 +593,36 @@ private func freeLoopbackPort() throws -> UInt16 {
     }
     guard named == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EINVAL) }
     return UInt16(bigEndian: address.sin_port)
+}
+
+/// A loopback TCP socket bound to a kernel-chosen port and listening, so a second bind to that port fails.
+private final class ListeningSocket {
+    let fd: Int32
+    let port: UInt16
+
+    init() throws {
+        let sock = socket(AF_INET, SOCK_STREAM, 0)
+        guard sock >= 0 else { throw POSIXError(.EMFILE) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = 0
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let named = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(sock, $0, &length) }
+        }
+        guard bound == 0, named == 0, listen(sock, 1) == 0 else {
+            let code = POSIXErrorCode(rawValue: errno) ?? .EINVAL
+            Darwin.close(sock)
+            throw POSIXError(code)
+        }
+        fd = sock
+        port = UInt16(bigEndian: address.sin_port)
+    }
+
+    func close() { Darwin.close(fd) }
 }
