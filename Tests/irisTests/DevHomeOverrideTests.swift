@@ -101,4 +101,36 @@ struct DevHomeOverrideTests {
                                   identity: .dev, release: release, devHome: dev) == WatchRoot.protectedDevHomeRefusal)
         #expect(JobGrant.protectedDevHome("/x").hasSuffix("."))
     }
+
+    @Test("a sandbox home mount on ~/.iris-dev's settings is refused under an override")
+    func homeMountGuardsDevHome() throws {
+        let home = try fakeHome(); defer { try? FileManager.default.removeItem(at: home) }
+        let override = IrisPaths(root: home.appendingPathComponent("scratch"))
+        let dev = IrisPaths.home(for: .dev, homeDirectory: home)
+        try FileManager.default.createDirectory(at: dev.configDir, withIntermediateDirectories: true)
+        let userHome = home.appendingPathComponent("not-this").path
+        #expect(HomeMount.reason(for: dev.configDir.path, home: userHome, paths: override, release: nil, devHome: dev, loginPath: [])
+                    != nil)
+        #expect(HomeMount.reason(for: dev.configDir.path, home: userHome, paths: override, release: nil, devHome: nil, loginPath: [])
+                    == nil, "the control")
+    }
+
+    /// The next guard that takes the release home must take the overridden dev home too (#1480 review): a file that
+    /// names `release: IrisPaths` or checks `release.` against a path also names `devHome` or `overriddenDevHome`.
+    @Test("every file guarding the release home also guards the overridden dev home")
+    func everyReleaseGuardHasTheDevHome() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/IrisKit")
+        let exempt: Set<String> = ["DevHomeSeeder.swift", "IrisPaths.swift"]   // a seeding warning; the definitions
+        var missing: [String] = []
+        for name in try FileManager.default.contentsOfDirectory(atPath: sources.path) where name.hasSuffix(".swift") {
+            guard !exempt.contains(name) else { continue }
+            let text = try String(contentsOf: sources.appendingPathComponent(name), encoding: .utf8)
+            let guardsRelease = text.contains("release: IrisPaths") || text.contains("IrisPaths.release.is")
+            if guardsRelease, !(text.contains("devHome") || text.contains("overriddenDevHome") || text.contains("otherProtectedHomes")) {
+                missing.append(name)
+            }
+        }
+        #expect(missing.isEmpty, "guards the release home but not the overridden dev home: \(missing)")
+    }
 }
