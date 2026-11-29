@@ -149,6 +149,7 @@ private final class HungTeardown: @unchecked Sendable {
     var entered: Bool { lock.withLock { didEnter } }
 
     func wait() async {
+        // hang-ok: [bounded] only ever awaited inside the 504 path's 0.25 s withTimeout, and released by the test's defer
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             let resumeNow: Bool = lock.withLock {
                 didEnter = true
