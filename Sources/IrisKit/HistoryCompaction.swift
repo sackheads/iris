@@ -162,6 +162,17 @@ enum HistoryCompaction {
                     overHardLimit: Double(total) >= Double(contextWindow) * settings.hardLimitFraction)
     }
 
+    /// #1421: how far a conversation's history may be compacted. `summarize`, at the budget: a loop, a goal, or a
+    /// conversation that has ever taken unattended input (a peer's message, an alarm, an event, an Inbox arrival; sticky,
+    /// `hasUnattendedInput`), the fleet's sessions with or without a /loop. `hardDropOnly`: a plain typed chat, whose
+    /// owner decides whether it's ever summarised; it only drops its oldest turns at the hard limit, where the provider
+    /// would otherwise refuse it.
+    enum Scope: Equatable { case summarize, hardDropOnly }
+
+    static func scope(of c: Conversation) -> Scope {
+        c.loop != nil || c.activeGoal != nil || c.hasUnattendedInput ? .summarize : .hardDropOnly
+    }
+
     static let summaryInstruction = """
     Summarize the earlier turns of this conversation for its own continuation. Use these headings, in this order:
     Open items (each with its number and state), Decisions and rulings (quote each one's words exactly, with who said it), \

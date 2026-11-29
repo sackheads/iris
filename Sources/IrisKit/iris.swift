@@ -3831,11 +3831,10 @@ actor IrisEngine {
         // primary (`compactionSummary` calls `self.client`), cheap and never the profile's possibly costly model.
         let provider = providerOverride ?? Self.turnRoute.map(SubagentManager.familyLabel) ?? ConfigManager.shared.primaryProvider
         let model = turnModel()
-        let snapshot = await MainActor.run { () -> (history: [Content], tainted: Bool, omitted: Int, owner: Set<String>, store: ConversationStore)? in
-            guard let c = localState.conversations.first(where: { $0.id == conversationId }),
-                  c.loop != nil || c.activeGoal != nil else { return nil }
+        let snapshot = await MainActor.run { () -> (history: [Content], tainted: Bool, omitted: Int, owner: Set<String>, store: ConversationStore, scope: HistoryCompaction.Scope)? in
+            guard let c = localState.conversations.first(where: { $0.id == conversationId }) else { return nil }
             return (c.history, c.hasUntrustedToolOutput, c.sessionCard?.historyTurnsOmitted ?? 0,
-                    Set(c.messages.filter { $0.role == .user }.map(\.content)), localState.store)
+                    Set(c.messages.filter { $0.role == .user }.map(\.content)), localState.store, HistoryCompaction.scope(of: c))
         }
         guard let snapshot else { return }
         // #1425 slice C: the items whose delivered answers this history holds and may keep as the owner's own words.
@@ -3855,8 +3854,11 @@ actor IrisEngine {
         guard let plan = HistoryCompaction.plan(snapshot.history, ownerTexts: snapshot.owner, inboxItems: inboxItems,
                                                 settings: settings, contextWindow: window) else { return }
 
-        let summary = await compactionSummary(snapshot.history, plan: plan, ownerTexts: snapshot.owner,
-                                              settings: settings, tainted: snapshot.tainted, conversationId: conversationId)
+        // #1421: a plain typed chat is never summarised (that's the owner's call); it gets only the hard drop below.
+        guard snapshot.scope == .summarize || plan.overHardLimit else { return }
+        let summary = snapshot.scope == .summarize
+            ? await compactionSummary(snapshot.history, plan: plan, ownerTexts: snapshot.owner, settings: settings, tainted: snapshot.tainted, conversationId: conversationId)
+            : nil
         let head: Content, kind: String
         if let summary {
             let cut = HistoryCompaction.summaryInput(snapshot.history, plan: plan, ownerTexts: snapshot.owner,
@@ -3877,7 +3879,9 @@ actor IrisEngine {
         let after = await MainActor.run { localState.conversations.first { $0.id == conversationId }.map { HistoryCompaction.tokens($0.history) } ?? 0 }
         let notice = kind == "summarized"
             ? "Compacted \(plan.turns) earlier turns into a summary to save context (about \(plan.tokensBefore / 1000)k → \(after / 1000)k tokens). Your own messages from them are kept word for word."
-            : "Dropped \(plan.turns) earlier turns without a summary: this conversation reached its context limit and no summary could be made. Anything decided in them that isn't repeated since is lost to the agent."
+            : snapshot.scope == .summarize
+                ? "Dropped \(plan.turns) earlier turns without a summary: this conversation reached its context limit and no summary could be made. Anything decided in them that isn't repeated since is lost to the agent."
+                : "Dropped \(plan.turns) earlier turns: this conversation reached its context limit. Your own messages from them are kept word for word, but the rest is lost to the agent; the transcript keeps everything. A new conversation (/new) starts fresh."
         await pushToUI(role: .system, text: notice, conversationId: conversationId)
         await hooks.fireHistoryCompacted(.init(conversationId: conversationId.uuidString, kind: kind, turns: plan.turns,
                                                tokensBefore: plan.tokensBefore, tokensAfter: after, tainted: snapshot.tainted),
