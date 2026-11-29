@@ -56,12 +56,13 @@ final class LiveContainerNamesTests {
     func deletesInParallelInTheirOwnGroups() async throws {
         let live = LiveContainerNames()
         for name in ["iris-a", "iris-b", "iris-c"] { live.add(name) }
-        let (script, log) = try stub(sleeping: 2, markEnd: true)
+        // 3 s, so one delete's spawn can lag a second or more on a busy runner and the three still overlap (dev-3's review).
+        let (script, log) = try stub(sleeping: 3, markEnd: true)
         let started = TestClock.now()
         let task = Task.detached {
-            live.deleteAll(within: 4) { name in ("/bin/sh", [script.path, "delete", "--force", name]) }
+            live.deleteAll(within: 6) { name in ("/bin/sh", [script.path, "delete", "--force", name]) }
         }
-        let finished = try await value(of: task, within: 15)
+        let finished = try await value(of: task, within: 20)
         #expect(finished == 3)
         // In parallel, read from the log, not a wall bound (#1476: it was under 5 s against 6 s in series): every
         // delete started before any finished, which no series can do, however slow the runner.
@@ -69,7 +70,7 @@ final class LiveContainerNamesTests {
         let lastStart = order.lastIndex { $0.hasPrefix("delete ") && $0.contains(" pgid=") }
         let firstEnd = order.firstIndex { $0.hasPrefix("end ") }
         #expect(lastStart != nil && firstEnd != nil && lastStart! < firstEnd!, "the three deletes overlapped: \(order)")
-        #expect(TestClock.seconds(since: started) < 12, "a backstop, three 2 s deletes, not a hang")
+        #expect(TestClock.seconds(since: started) < 15, "a backstop, three 3 s deletes, not a hang")
         let logged = lines(log).filter { $0.contains(" pgid=") }
         #expect(Set(logged.compactMap { $0.split(separator: " ").dropFirst(2).first.map(String.init) })
             == ["iris-a", "iris-b", "iris-c"])
