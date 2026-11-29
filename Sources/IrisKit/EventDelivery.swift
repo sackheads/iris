@@ -77,7 +77,7 @@ extension AppState {
         // destination (usually pinned Iris) reads as CLEAN to #813's holds and #812's outbound gate right
         // after it has read text derived from a guest-touched conversation. Only the guest-input flag
         // (#1246) marks it: #813's own taint is set by any untrusted read and would taint Iris constantly.
-        if cardSourceHasGuestInput(card) { markConversationReadUntrusted(destinationId) }
+        if cardSourceHasGuestInput(card) { markConversationReadUntrusted(destinationId, source: .outside) }
         appendMessage(role: .event, content: card.encodedContent(), to: destinationId)
         markUnread(destinationId)   // #592: a card is a reply too, e.g. a job's in the pinned Iris
         notifyForCard(card, destination: destinationId)

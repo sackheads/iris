@@ -128,8 +128,8 @@ final class GoalEvaluator: Sendable {
             let originIsBackground = app.conversations.first(where: { $0.id == originId })?.isBackground == true
             app.createNewConversation(id: evalId, isSubagent: true, isBackground: originIsBackground)
             // #813: it grades work done by a conversation that may have read untrusted output.
-            if app.conversations.first(where: { $0.id == originId })?.hasUntrustedToolOutput ?? true {
-                app.markConversationReadUntrusted(evalId)
+            if let source = app.inheritedTaint(from: originId) {
+                app.markConversationReadUntrusted(evalId, source: source)
             }
             if originIsBackground { app.linkBackgroundDescendant(evalId, of: originId) }
             app.linkDelegate(evalId, of: originId, kind: .evaluator)   // #418: its asks are the graded session's

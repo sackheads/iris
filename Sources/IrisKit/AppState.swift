@@ -480,6 +480,14 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
     /// (`VCSTool.FleetProbe`). It only ever relaxes `IrisEngine.fleetBuildPrefixes` on an unattended loop turn, and any
     /// other outside text clears it for good. Every other reader of `hasUntrustedToolOutput` ignores it.
     var taintIsFleetCodeOnly: Bool = false
+    /// #925: true once any taint came from outside the machine (`TaintSource.outside`): the web, an MCP tool, others'
+    /// words in a PR, a peer, a guest, an inbox item. Sticky like the taint. While it's set in the conversation or its
+    /// delegation root, a VM command Vibecop approves runs only if `ReadOnlyCommand` passes it; anything else asks.
+    var taintHasOutsideInput: Bool = false
+    /// #925 F3 (Brian): the owner let Vibecop's APPROVE run any VM command in this conversation again, outside input or
+    /// not. Set only from the UI (`setOutsideInputOptOut`); no tool, peer, system event or job reaches it, and the
+    /// conversation shows it while it's on. Read at the delegation root, like `homeWritableOptIn`.
+    var outsideInputOptOut: Bool = false
 
     /// #812: the outbound tools the person allowed in this conversation from the approval card
     /// ("Allow in This Conversation"), part of their exemption list. It covers this conversation
@@ -546,7 +554,7 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, messages, workspacePath, history, tokenUsage, activeGoal, messageCountSinceReflection, mainAgentSandbox, isSubagent, isArchived, isBackground, isPinned, jobProfile, sandboxGrant, goalContract, lastGoalCompletionReport, lastGoalEvaluation, subagentResult, checkpointHistory, sessionCard, updatedAt, hasUnattendedInput, hasUntrustedToolOutput, outboundAllowedTools, jobOutboundExemptions, prefixMismatchBehavior, role, homeWritableOptIn, agentProfile, agentProfileSnapshot, loop, modelTier, lastTouchedAt, archivedAutomaticallyAt, inSessions, additionalRoots, vibecopGuidance, accessProfileId, hasGuestInput, hasPeerInput, sidebarGroupId, taintIsFleetCodeOnly
+        case id, title, messages, workspacePath, history, tokenUsage, activeGoal, messageCountSinceReflection, mainAgentSandbox, isSubagent, isArchived, isBackground, isPinned, jobProfile, sandboxGrant, goalContract, lastGoalCompletionReport, lastGoalEvaluation, subagentResult, checkpointHistory, sessionCard, updatedAt, hasUnattendedInput, hasUntrustedToolOutput, outboundAllowedTools, jobOutboundExemptions, prefixMismatchBehavior, role, homeWritableOptIn, agentProfile, agentProfileSnapshot, loop, modelTier, lastTouchedAt, archivedAutomaticallyAt, inSessions, additionalRoots, vibecopGuidance, accessProfileId, hasGuestInput, hasPeerInput, sidebarGroupId, taintIsFleetCodeOnly, taintHasOutsideInput, outsideInputOptOut
     }
 
     init(from decoder: Decoder) throws {
@@ -619,6 +627,11 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
         // nothing to say what the model read, so it reads as tainted.
         hasUntrustedToolOutput = try container.decodeIfPresent(Bool.self, forKey: .hasUntrustedToolOutput) ?? true
         taintIsFleetCodeOnly = try container.decodeIfPresent(Bool.self, forKey: .taintIsFleetCodeOnly) ?? false
+        // Invariant 1, #925: absent means persisted before the flag, so a taint whose source is unknown reads as outside.
+        taintHasOutsideInput = try container.decodeIfPresent(Bool.self, forKey: .taintHasOutsideInput)
+            ?? (hasUntrustedToolOutput && !taintIsFleetCodeOnly)
+        // Invariant 1: absent means the owner never opted out, the cautious side.
+        outsideInputOptOut = try container.decodeIfPresent(Bool.self, forKey: .outsideInputOptOut) ?? false
         // Invariant 1: absent means nothing was ever allowed here, so every tainted send asks.
         outboundAllowedTools = try container.decodeIfPresent([String].self, forKey: .outboundAllowedTools) ?? []
         jobOutboundExemptions = try container.decodeIfPresent([String].self, forKey: .jobOutboundExemptions) ?? []
@@ -2969,6 +2982,29 @@ class AppState {
         return Task { for id in ids { await end(id) } }
     }
 
+    /// #925 F3: the owner turns the outside-input ask off (true) or back on (false) for this conversation and its
+    /// delegates. Called only from the UI, after its confirmation; no tool, peer, system event or job reaches it (a
+    /// source scan pins that).
+    func setOutsideInputOptOut(for conversationId: UUID, _ on: Bool) {
+        guard let idx = conversations.firstIndex(where: { $0.id == conversationId }),
+              conversations[idx].outsideInputOptOut != on else { return }
+        conversations[idx].outsideInputOptOut = on
+        markChanged(conversationId, .metadata)
+    }
+
+    /// #925: whether a VM command Vibecop approves must pass `ReadOnlyCommand` because of outside input. Yes when this
+    /// conversation or its delegation root read outside text (unknown reads as yes), the root's owner hasn't opted out
+    /// (F3), and the VM has a network (F4: with none, the egress path isn't there; docs/vibecop.md says what's left).
+    func outsideInputAsks(_ conversationId: UUID?) -> Bool {
+        guard let conversationId else { return true }
+        let root = delegationRoot(of: conversationId)
+        let chain = [conversationId, root].map { cid in conversations.first { $0.id == cid } }
+        guard chain.contains(where: { $0?.taintHasOutsideInput ?? true }) else { return false }
+        if conversations.first(where: { $0.id == root })?.outsideInputOptOut == true { return false }
+        let grant = conversations.first { $0.id == conversationId }?.sandboxGrant
+        return NetworkMode.forGrant(grant) == .default
+    }
+
     /// #611: whether this call's sandbox writes a folder `HomeMount` guards, by its delegation
     /// root's opt-in. Only then is the VM treated like the host for Vibecop's APPROVE.
     func homeWritable(_ conversationId: UUID?, workspace: String?) -> Bool {
@@ -4460,16 +4496,28 @@ class AppState {
     }
 
     /// #813: marks `conversationId` as having read untrusted output. Called only from `IrisEngine`
-    /// (`markReadUntrusted`); the flag never clears. #1420: `fleetCode` makes a clean conversation fleet-code-only,
-    /// and keeps one that already is; anything else ends fleet-code-only for good.
-    func markConversationReadUntrusted(_ conversationId: UUID, fleetCode: Bool = false) {
+    /// (`markReadUntrusted`); the flag never clears. #1420: `.fleetCode` makes a clean conversation fleet-code-only,
+    /// and keeps one that already is; anything else ends fleet-code-only for good. #925: `.outside`, the default,
+    /// sets `taintHasOutsideInput` for good; `.local` and `.fleetCode` leave it as it is.
+    func markConversationReadUntrusted(_ conversationId: UUID, source: TaintSource = .outside) {
         guard let idx = conversations.firstIndex(where: { $0.id == conversationId }) else { return }
-        let wasTainted = conversations[idx].hasUntrustedToolOutput
-        let fleetOnly = fleetCode ? (!wasTainted || conversations[idx].taintIsFleetCodeOnly) : false
-        guard !wasTainted || conversations[idx].taintIsFleetCodeOnly != fleetOnly else { return }
+        let c = conversations[idx]
+        let fleetOnly = source == .fleetCode ? (!c.hasUntrustedToolOutput || c.taintIsFleetCodeOnly) : false
+        let outside = c.taintHasOutsideInput || source == .outside
+        guard !c.hasUntrustedToolOutput || c.taintIsFleetCodeOnly != fleetOnly || c.taintHasOutsideInput != outside else { return }
         conversations[idx].hasUntrustedToolOutput = true
         conversations[idx].taintIsFleetCodeOnly = fleetOnly
+        conversations[idx].taintHasOutsideInput = outside
         markChanged(conversationId, .metadata)
+    }
+
+    /// #925: the taint a delegate or a grader starts with, nil when its origin is clean. Outside input carries over; any
+    /// other taint is full taint (`.local`), as before #925: a delegate was never fleet-code-only. An origin the app
+    /// doesn't know is tainted from outside.
+    func inheritedTaint(from originId: UUID) -> TaintSource? {
+        guard let origin = conversations.first(where: { $0.id == originId }) else { return .outside }
+        guard origin.hasUntrustedToolOutput else { return nil }
+        return origin.taintHasOutsideInput ? .outside : .local
     }
 
     /// #1420: whether the lapsed collaborators-only notice is still due in `conversationId` (true once per launch).
@@ -5722,6 +5770,7 @@ class AppState {
                 // semantics apply the "absent means owner" rule to `.main` alone).
                 switch ReadOnlyCommand.vibecopGate(toolName: toolName, details: details, inSandbox: inSandbox,
                                                    homeWritable: homeWritable(conversationId, workspace: workspace),
+                                                   outsideInput: outsideInputAsks(conversationId),
                                                    isOwner: isOwner, cwd: workspace, workspace: workspace, lookup: hostLookup()) {
                 case .run: return .vibecop(reason: decision.reason)
                 case .runRestricted(let path):
@@ -8298,3 +8347,9 @@ class AppState {
         }
     }
 }
+
+/// #925: where a taint came from. `.local` is this machine's own output, a command's or a file read's, which by design
+/// includes a cloned repository's files and a download's output (docs/vibecop.md says what that misses). `.fleetCode`
+/// is #1420's fleet role's work on a collaborators-only repository. `.outside` is everything else, and anything a call
+/// site doesn't classify: it fails closed.
+enum TaintSource: Sendable, Equatable { case local, fleetCode, outside }

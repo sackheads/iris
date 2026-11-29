@@ -47,6 +47,7 @@ struct ChatView: View {
     @State private var newTeamName = ""
     /// #611: the conversation whose "let the sandbox write this folder" confirmation is showing.
     @State private var homeOptInTarget: Conversation?
+    @State private var outsideOptOutTarget: Conversation?   // #925 F3
     /// #625: the conversation whose workspace rules are being reviewed.
     @State private var rulesReviewTarget: Conversation?
     /// #962: the conversation whose additional-directories list is open for review/removal.
@@ -914,6 +915,13 @@ struct ChatView: View {
                             .help("You let the sandbox write \(wp) for this conversation, so a command in it can change files your Mac runs. Right-click to stop.")
                     }
                 }
+                // #925 F3: shown for as long as the owner's opt-out is on.
+                if conv.outsideInputOptOut {
+                    Label("VM approvals after outside text", systemImage: "exclamationmark.shield")
+                        .font(.caption2)
+                        .foregroundColor(.orange)
+                        .help("You let Vibecop approve any sandbox command in this conversation, even after it read text from outside the machine. Right-click to stop.")
+                }
                 // #190: a conversation that loops says so in the list.
                 if let loop = conv.loop {
                     Label(loop.paused ? "loop paused" : loop.cadence, systemImage: "arrow.triangle.2.circlepath")
@@ -948,6 +956,18 @@ struct ChatView: View {
             Button("Cancel", role: .cancel) { homeOptInTarget = nil }
         } message: { target in
             Text(HomeMount.optInWarning(path: target.workspacePath ?? ""))
+        }
+        .alert("Let Vibecop approve sandbox commands after outside text?", isPresented: Binding(
+            get: { outsideOptOutTarget?.id == conv.id },
+            set: { if !$0 { outsideOptOutTarget = nil } }
+        ), presenting: outsideOptOutTarget) { target in
+            Button("Let It Approve", role: .destructive) {
+                state.setOutsideInputOptOut(for: target.id, true)
+                outsideOptOutTarget = nil
+            }
+            Button("Cancel", role: .cancel) { outsideOptOutTarget = nil }
+        } message: { _ in
+            Text("Once this conversation has read text from outside the machine (the web, a pull request, a peer), a sandbox command that isn't read-only asks you, even when Vibecop approves it. Turning that off lets an injected instruction run any command in the sandbox, which can read, send or delete the workspace.")
         }
         .sheet(isPresented: Binding(
             get: { rulesReviewTarget?.id == conv.id },
@@ -1016,6 +1036,14 @@ struct ChatView: View {
                     } else {
                         Button("Let the Sandbox Write This Folder...") { homeOptInTarget = conv }
                     }
+                }
+                // #925 F3: the owner's opt-out from the outside-input ask. Set here and nowhere else.
+                if conv.outsideInputOptOut {
+                    Button("Ask Again for Sandbox Commands After Outside Text") {
+                        state.setOutsideInputOptOut(for: conv.id, false)
+                    }
+                } else {
+                    Button("Let Vibecop Approve Sandbox Commands After Outside Text...") { outsideOptOutTarget = conv }
                 }
             }
             // #1278: `/vibecop init` without typing it, for a conversation of the person's bound to a workspace

@@ -1319,8 +1319,8 @@ actor IrisEngine {
     /// to (#689, #700 review). The arrival is checked before any turn there binds its own sink.
     private func sanitizeArrival(_ message: String, source: String, chargeTo conversationId: UUID,
                                  maxTier: InjectionGuard.SanitizationTier = .tier3_canary) async -> String {
-        // #813: a peer's message or a background post-back is someone else's text.
-        await markReadUntrusted(conversationId)
+        // #813: a peer's message or a background post-back is someone else's text, and from outside (#925).
+        await markReadUntrusted(conversationId, source: .outside)
         let sink = await MainActor.run { [state] in GuardUsage.charging(conversationId, in: state) }
         return await GuardUsage.$sink.withValue(sink) {
             await InjectionGuard.sanitizeUntrusted(message, contextTag: "system_event_\(source)", maxTier: maxTier,
@@ -2158,7 +2158,7 @@ actor IrisEngine {
     /// structural pass by the caller, and nothing here judges Brian's own words.
     func deliverInboxAnswerFrame(_ frame: String, tainted: Bool, to targetId: UUID) async -> PeerDeliveryOutcome {
         let localState = state
-        if tainted { await markReadUntrusted(targetId) }
+        if tainted { await markReadUntrusted(targetId, source: .outside) }
         enum Claim { case claimed, queued, gone(String) }
         let loop = goalLoop
         let claim: Claim = await MainActor.run {
@@ -2659,7 +2659,7 @@ actor IrisEngine {
                   item.pendingTargets.contains(where: { $0.caseInsensitiveCompare(target) == .orderedSame }) else { continue }
             frames.append(Self.inboxAnswerFrame(item: item, answer: answer,
                                                 echoed: await echoedInboxText(Self.inboxOriginalItemText(item))))
-            if item.emitterTainted { await markReadUntrusted(runConversationId) }
+            if item.emitterTainted { await markReadUntrusted(runConversationId, source: .outside) }
             let remaining = item.pendingTargets.filter { $0.caseInsensitiveCompare(target) != .orderedSame }
             _ = try? store.inbox.setPendingTargets(itemId: item.id, remaining)
         }
@@ -5514,7 +5514,7 @@ actor IrisEngine {
                                     let result = await self.scrubbedForBinding(rawResult, conversationId: conversationId)
                                     // #813: before the model reads it, so a write later in this turn sees the taint.
                                     if Self.resultCarriesOutsideContent(call.name, args: call.args) {
-                                        await self.markReadUntrusted(conversationId, fleetCode: fleetProbe?.fleetCode == true)
+                                        await self.markReadUntrusted(conversationId, source: Self.taintSource(call.name, args: call.args, fleetCode: fleetProbe?.fleetCode == true))
                                     }
                                     let elapsed = UptimeClock.live.seconds(since: cmdStart)
                                     if let id = timingId {
@@ -6541,12 +6541,26 @@ actor IrisEngine {
         return .approved(ToolApproval(source))
     }
 
-    /// #813: sets the conversation's sticky untrusted-output taint, in one main-actor hop. `fleetCode` (#1420) is a
-    /// fetch or read of another fleet role's work on a collaborators-only repository; anything else is full taint.
-    func markReadUntrusted(_ conversationId: UUID?, fleetCode: Bool = false) async {
+    /// #813: sets the conversation's sticky untrusted-output taint, in one main-actor hop. `source` (#1420, #925) says
+    /// what it came from; unclassified is `.outside`.
+    func markReadUntrusted(_ conversationId: UUID?, source: TaintSource = .outside) async {
         guard let conversationId else { return }
         let localState = state
-        await MainActor.run { localState?.markConversationReadUntrusted(conversationId, fleetCode: fleetCode) }
+        await MainActor.run { localState?.markConversationReadUntrusted(conversationId, source: source) }
+    }
+
+    /// #925: what a tool's tainting result came from. Only a command's output and a file read are this machine's own
+    /// (`.local`), by design: a cloned repository's files and a download's output arrive that way too, which
+    /// docs/vibecop.md names as what option B misses. An artifact read, and every other tool, is `.outside`.
+    nonisolated static func taintSource(_ name: String, args: [String: JSONValue], fleetCode: Bool) -> TaintSource {
+        if fleetCode { return .fleetCode }
+        switch name {
+        case "run_command": return .local
+        case "read_file":
+            let path = args["path"]?.stringValue.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+            return path.hasPrefix(ArtifactURI.scheme) ? .outside : .local
+        default: return .outside
+        }
     }
 
     /// #1420: a repository marked collaborators-only whose limit date has passed is treated as open to anyone, and
@@ -9021,7 +9035,7 @@ actor IrisEngine {
         // #813: the person approved running the call, not necessarily what came back — but a
         // result that provably cannot carry outside content (#1026) does not need the hold either.
         if Self.approvedCallResultCarriesOutsideContent(call.toolName, args: call.args, decidedPath: decidedPath) {
-            await markReadUntrusted(conversationId)
+            await markReadUntrusted(conversationId, source: Self.taintSource(call.toolName, args: call.args, fleetCode: false))
         }
         // #974 Task 14: an approved card reaches the model without passing the dispatch loop, so its
         // result meets the same scrub there (dev-1's review of #1219).
@@ -9409,7 +9423,8 @@ actor IrisEngine {
         if let vcsCaller, result.hasPrefix("Fetched"),
            (execArgs["action"]?.stringValue) == VCSTool.Action.fetch.rawValue,
            VCSTool.fetchTaints(branch: execArgs["branch"]?.stringValue, pr: ToolExecutor.positiveInt(execArgs["pr"]), caller: vcsCaller) {
-            await markReadUntrusted(conversationId, fleetCode: VCSTool.fleetProbe?.fleetCode == true)
+            // #925: someone else's branch or PR head is outside the machine, unless it's fleet code.
+            await markReadUntrusted(conversationId, source: VCSTool.fleetProbe?.fleetCode == true ? .fleetCode : .outside)
         }
 
         if name == "write_file", result.hasPrefix("Successfully wrote to "),
@@ -9484,7 +9499,7 @@ actor IrisEngine {
         }
         // #813: any other read is someone else's text. Decided here, after the hooks, on the path
         // that was actually read; the dispatcher's classifier leaves `read_file` to this line.
-        if name == "read_file" { await markReadUntrusted(conversationId) }
+        if name == "read_file" { await markReadUntrusted(conversationId, source: Self.taintSource(name, args: execArgs, fleetCode: false)) }
 
         // #287: both tools' results are echoes of what the model itself sent — a path, a glob, a
         // refusal or clamp sentence quoting the argument — so tier 1 is still the right tier. What
