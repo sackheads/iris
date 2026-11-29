@@ -25,6 +25,18 @@ struct OutsideInputSourceTests {
             #expect(IrisEngine.taintSource(tool, args: [:], fleetCode: false) == .outside, "\(tool)")
         }
         #expect(IrisEngine.taintSource("vcs", args: [:], fleetCode: true) == .fleetCode)
+        for tool in IrisEngine.goalHarnessTools {
+            #expect(IrisEngine.taintSource(tool, args: [:], fleetCode: false) == .local, "\(tool)")
+        }
+    }
+
+    @Test("a subagent's result takes its own flag; with none it's outside (planner)")
+    func subagentResult() {
+        for tool in IrisEngine.subagentTools {
+            #expect(IrisEngine.taintSource(tool, args: [:], fleetCode: false, subagentOutside: false) == .local, "\(tool)")
+            #expect(IrisEngine.taintSource(tool, args: [:], fleetCode: false, subagentOutside: true) == .outside, "\(tool)")
+            #expect(IrisEngine.taintSource(tool, args: [:], fleetCode: false, subagentOutside: nil) == .outside, "\(tool)")
+        }
     }
 
     @Test("the VM gate: outside input makes a non-read-only command ask; a read-only one, or no outside input, runs")
@@ -257,5 +269,48 @@ struct OutsideInputOptOutSourceScanTests {
         #expect(setterCallers == ["ChatView.swift"], "\(setterCallers)")
         // The setter itself, the store's read and the Codable decode.
         #expect(fieldWriters == ["AppState.swift", "ConversationStore.swift"], "\(fieldWriters)")
+    }
+}
+
+/// #925 (planner): a foreground subagent leaves its own flag in `SubagentManager.outsideProbe` as it ends.
+@MainActor
+@Suite("outside-input taint: a subagent's flag reaches its parent (#925)", .timeLimit(.minutes(1)))
+struct OutsideInputSubagentTests {
+    /// Marks the subagent's own taint on its first model call, then ends it with `goal_complete`.
+    private final class Marking: LLMClientProtocol, @unchecked Sendable {
+        private let mark: @Sendable () async -> Void
+        private let lock = NSLock()
+        private var marked = false
+        init(mark: @escaping @Sendable () async -> Void) { self.mark = mark }
+        func generateContent(request: GeminiRequest, tier: ModelTier) async throws -> GeminiResponse {
+            if lock.withLock({ let first = !marked; marked = true; return first }) { await mark() }
+            return GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [
+                Part(functionCall: FunctionCall(name: "goal_complete", args: ["summary": .string("done")]))]))], usageMetadata: nil)
+        }
+    }
+
+    private func outside(after source: TaintSource?) async -> Bool? {
+        let app = AppState()
+        app.autoApproveTools = true
+        let parent = app.createNewConversation(select: false)
+        let client = Marking {
+            guard let source else { return }
+            await MainActor.run {
+                if let sub = app.conversations.last(where: { $0.isSubagent })?.id { app.markConversationReadUntrusted(sub, source: source) }
+            }
+        }
+        let probe = SubagentManager.OutsideProbe()
+        _ = await SubagentManager.$outsideProbe.withValue(probe) {
+            await SubagentManager.shared.runSubagent(role: "w", task: "t", effort: "easy", parentConversationId: parent,
+                                                     client: client, appState: app)
+        }
+        return probe.outside
+    }
+
+    @Test("only local commands leave it local; outside text makes it outside; its own goal_complete doesn't")
+    func flag() async {
+        #expect(await outside(after: nil) == false, "a clean subagent, its goal_complete included")
+        #expect(await outside(after: .local) == false)
+        #expect(await outside(after: .outside) == true)
     }
 }

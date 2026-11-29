@@ -509,6 +509,19 @@ struct ChatView: View {
                             .transition(Motion.slide())
                     }
 
+                    // #925 F3 (planner): the owner's opt-out shows where they type, not only in the sidebar. One line,
+                    // height-capped (Invariant 8).
+                    if conv.outsideInputOptOut {
+                        Label("Vibecop approves sandbox commands here, even after outside text", systemImage: "exclamationmark.shield")
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, maxHeight: 24, alignment: .leading)
+                            .padding(.horizontal)
+                            .help("You turned off the ask for sandbox commands after outside text in this conversation. Right-click it in the sidebar to turn it back on.")
+                            .transition(Motion.slide())
+                    }
+
                     // Top-level pause panel (resume controls). Gated here in ChatView — the same
                     // pattern as CompletionReportChip below, which re-renders reliably on state change.
                     if conv.goalContract?.checkpointStatus == .pausedForReview {
