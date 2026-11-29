@@ -118,13 +118,15 @@ struct PeerKeyOwnerOnlyTests {
     /// boundary, skipping each name's own `func` line (dev-2's #1495 review).
     private func callers(ofFunctions names: [String]) throws -> Set<String> {
         let dir = PerfPaths.repoRoot().appendingPathComponent("Sources/IrisKit")
-        let patterns = try names.map { try Regex("(?<![A-Za-z0-9_])" + NSRegularExpression.escapedPattern(for: $0)) }
+        // NSRegularExpression, since Swift's Regex has no lookbehind.
+        let patterns = try names.map { try NSRegularExpression(pattern: "(?<![A-Za-z0-9_])" + NSRegularExpression.escapedPattern(for: $0)) }
         var found: Set<String> = []
         for case let url as URL in FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)! where url.pathExtension == "swift" {
-            let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+            let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map(String.init)
             let calls = lines.contains { line in
                 zip(names, patterns).contains { name, pattern in
-                    line.contains(pattern) && !line.contains("func " + name) && !line.trimmingCharacters(in: .whitespaces).hasPrefix("//")
+                    pattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
+                        && !line.contains("func " + name) && !line.trimmingCharacters(in: .whitespaces).hasPrefix("//")
                 }
             }
             if calls { found.insert(url.lastPathComponent) }
