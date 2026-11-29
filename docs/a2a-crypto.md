@@ -78,7 +78,10 @@ unsigned, and so is a duplicate key anywhere in the outer frame.
   same GRDB writer every conversation lives on.
 - The A2A client's wire types and transport (#931), outside `Crypto/`: `A2AEnvelope.swift` (the
   outer frame ↔ `SignedFrameParts`, and the envelope the verifier decodes), `A2ATransport.swift`
-  (JSON-RPC over HTTPS with the bearer token) and `A2AConfig.swift` (the gateway URL and token).
+  (JSON-RPC over HTTPS with the bearer token, and the gateway's SSE streams) and `A2AConfig.swift` (the gateway URL
+  and token). `A2AClient.swift` is the outbound client: it signs every message it sends, and verifies every frame it
+  streams back against the call it belongs to. A frame it can't verify (the gateway's own status) is never shown as
+  the answer. Nothing calls it yet; the typed `/a2a` commands arrive next (#931).
 
 ## The exact wire contract lives elsewhere
 
