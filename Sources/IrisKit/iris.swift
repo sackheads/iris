@@ -3831,12 +3831,15 @@ actor IrisEngine {
         // primary (`compactionSummary` calls `self.client`), cheap and never the profile's possibly costly model.
         let provider = providerOverride ?? Self.turnRoute.map(SubagentManager.familyLabel) ?? ConfigManager.shared.primaryProvider
         let model = turnModel()
-        let snapshot = await MainActor.run { () -> (history: [Content], tainted: Bool, omitted: Int, owner: Set<String>, store: ConversationStore, scope: HistoryCompaction.Scope)? in
+        let snapshot = await MainActor.run { () -> (history: [Content], tainted: Bool, omitted: Int, owner: Set<String>, store: ConversationStore, scope: HistoryCompaction.Scope, guest: Bool, title: String)? in
             guard let c = localState.conversations.first(where: { $0.id == conversationId }) else { return nil }
             return (c.history, c.hasUntrustedToolOutput, c.sessionCard?.historyTurnsOmitted ?? 0,
-                    Set(c.messages.filter { $0.role == .user }.map(\.content)), localState.store, HistoryCompaction.scope(of: c))
+                    Set(c.messages.filter { $0.role == .user }.map(\.content)), localState.store, HistoryCompaction.scope(of: c),
+                    c.hasGuestInput, c.title)
         }
         guard let snapshot else { return }
+        // #1482: where this conversation's memory goes, as reflection decides it; no notes after a guest's text (#1246).
+        let notesRoute: AppState.ReflectionRoute = snapshot.guest ? .none : await localState.reflectionRoute(in: conversationId)
         // #1425 slice C: the items whose delivered answers this history holds and may keep as the owner's own words.
         var inboxItems: Set<String> = []
         for id in Set(snapshot.history.compactMap(HistoryCompaction.inboxAnswerItemId)) {
@@ -3854,12 +3857,14 @@ actor IrisEngine {
         guard let plan = HistoryCompaction.plan(snapshot.history, ownerTexts: snapshot.owner, inboxItems: inboxItems,
                                                 settings: settings, contextWindow: window, scope: snapshot.scope) else { return }
 
-        let summary = await compactionSummary(snapshot.history, plan: plan, ownerTexts: snapshot.owner,
-                                              settings: settings, tainted: snapshot.tainted, conversationId: conversationId)
+        let askNotes = notesRoute != .none
+        let reply = await compactionSummary(snapshot.history, plan: plan, ownerTexts: snapshot.owner, settings: settings,
+                                            tainted: snapshot.tainted, conversationId: conversationId, askNotes: askNotes)
+        let summary = reply?.summary
         let head: Content, kind: String
         if let summary {
             let cut = HistoryCompaction.summaryInput(snapshot.history, plan: plan, ownerTexts: snapshot.owner,
-                                                     settings: settings).foldedCut
+                                                     settings: settings, askNotes: askNotes).foldedCut
             head = HistoryCompaction.head(summary: summary, plan: plan, foldedCut: cut)
             kind = "summarized"
         } else if plan.overHardLimit {
@@ -3874,8 +3879,12 @@ actor IrisEngine {
         }
         guard applied else { return }
         let after = await MainActor.run { localState.conversations.first { $0.id == conversationId }.map { HistoryCompaction.tokens($0.history) } ?? 0 }
+        let staged = askNotes && kind == "summarized"
+            ? stageCompactionNotes(reply?.notes, route: notesRoute, tainted: snapshot.tainted, conversationId: conversationId,
+                                   title: snapshot.title)
+            : ""
         let notice = kind == "summarized"
-            ? "Compacted \(plan.turns) earlier turns into a summary to save context (about \(plan.tokensBefore / 1000)k → \(after / 1000)k tokens). Your own messages from them are kept word for word."
+            ? "Compacted \(plan.turns) earlier turns into a summary to save context (about \(plan.tokensBefore / 1000)k → \(after / 1000)k tokens). Your own messages from them are kept word for word.\(staged)"
             : "Dropped \(plan.turns) earlier turns without a summary: this conversation reached its context limit and no summary could be made. Anything decided in them that isn't repeated since is lost to the agent."
         await pushToUI(role: .system, text: notice, conversationId: conversationId)
         await hooks.fireHistoryCompacted(.init(conversationId: conversationId.uuidString, kind: kind, turns: plan.turns,
@@ -3883,10 +3892,92 @@ actor IrisEngine {
                                          useSandbox: useSandbox)
     }
 
-    /// The summary of `history[..<plan.cut]`, or nil when none can be had (the call failed, or the guard blocked it).
+    /// #1482: stages the summary call's notes for the next reflection, and says so in the compaction's line. A profile's
+    /// memory takes only notes from a conversation that hasn't read outside text: there is no owner to hold the rest for.
+    private func stageCompactionNotes(_ notes: [String]?, route: AppState.ReflectionRoute, tainted: Bool,
+                                      conversationId: UUID, title: String) -> String {
+        guard let notes else { return " No notes worth keeping were saved from them." }
+        guard !notes.isEmpty else { return "" }
+        let store: PendingNotes
+        switch route {
+        case .owner: store = .owner(memory.paths)
+        case .profile(let id):
+            guard !tainted else {
+                return " \(notes.count) note\(notes.count == 1 ? "" : "s") worth keeping weren't saved: this conversation has read outside text, and a profile's memory takes only notes from one that hasn't."
+            }
+            store = .profile(id, paths: memory.paths)
+        case .none: return ""
+        }
+        let now = Date()
+        let staged = notes.map { PendingNote(id: UUID(), at: now, conversationId: conversationId, conversationTitle: title,
+                                             tainted: tainted, text: $0) }
+        guard store.append(staged) else { return " No notes worth keeping were saved from them: the notes file couldn't be written." }
+        return " \(notes.count) note\(notes.count == 1 ? "" : "s") worth keeping \(notes.count == 1 ? "was" : "were") saved for the next memory reflection\(tainted ? ", to ask you before any of it is kept" : "")."
+    }
+
+    /// #1482: the staged notes a reflection in `conversationId` consolidates, as a section for its prompt, and their ids
+    /// to clear once the turn is through. Notes from a conversation that read outside text never reach a model turn:
+    /// they become one held fact, every line exactly as it would be saved and labelled with its conversation, for the
+    /// person to approve (the planner's C′); those are cleared at once, since the hold now keeps them.
+    func takeCompactionNotes(route: AppState.ReflectionRoute, conversationId: UUID) async -> (section: String, consumed: Set<UUID>) {
+        let store: PendingNotes
+        switch route {
+        case .owner: store = .owner(memory.paths)
+        case .profile(let id): store = .profile(id, paths: memory.paths)
+        case .none: return ("", [])
+        }
+        let notes = store.load()
+        // At most `maxNotesPerReflection` untainted ones, oldest first: the rest wait for the next reflection.
+        let clean = Array(notes.filter { !$0.tainted }.prefix(Self.maxNotesPerReflection)), tainted = notes.filter(\.tainted)
+        if !tainted.isEmpty, route == .owner {
+            await holdCompactionNotes(tainted, conversationId: conversationId)
+            store.remove(Set(tainted.map(\.id)))
+        }
+        guard !clean.isEmpty else { return ("", []) }
+        let lines = clean.map { "- [\($0.conversationTitle)] \($0.text)" }.joined(separator: "\n")
+        let section = "\n\nNotes saved when older turns of these conversations were compacted. Fold whatever is still worth "
+            + "keeping into memory with the tools above, as you would anything from this conversation:\n" + lines
+        return (section, Set(clean.map(\.id)))
+    }
+
+    func clearCompactionNotes(route: AppState.ReflectionRoute, ids: Set<UUID>) {
+        switch route {
+        case .owner: PendingNotes.owner(memory.paths).remove(ids)
+        case .profile(let id): PendingNotes.profile(id, paths: memory.paths).remove(ids)
+        case .none: break
+        }
+    }
+
+    /// One held `save_fact` for every tainted note a reflection found, at most `maxNotesPerCompaction` lines (the rest
+    /// dropped, and the item says how many), each `[conversation] text` exactly as it would be stored. Held whatever the
+    /// reflecting conversation's own taint: the outside text is the notes' sources', not its.
+    private func holdCompactionNotes(_ notes: [PendingNote], conversationId: UUID) async {
+        let cap = HistoryCompaction.maxNotesPerCompaction
+        let kept = notes.prefix(cap), dropped = notes.count - kept.count
+        let content = kept.map { "[\($0.conversationTitle)] \(String($0.text.prefix(HistoryCompaction.maxNoteLength)))" }
+            .joined(separator: "\n")
+        let args: [String: JSONValue] = ["content": .string(content), "category": .string(Self.compactionNotesCategory)]
+        if MemoryBindingGate.writeRefusal(tool: "save_fact", binding: await bindingForCall(conversationId: conversationId)) != nil { return }
+        let first = "\(kept.count) note\(kept.count == 1 ? "" : "s") from compacted conversations that read outside text"
+            + (dropped > 0 ? " (\(dropped) more over the \(cap)-line cap dropped)" : "")
+        let item = PendingContextWrite(
+            id: UUID(), conversationId: conversationId, toolName: "save_fact", args: args, workspacePath: nil,
+            targetPath: nil, targetSha256: nil, firstLine: first, createdAt: Date(), state: .pending,
+            turnId: PerformanceProfiler.currentTurnID)
+        guard let localState = state else { return }
+        await MainActor.run { localState.holdContextWrite(item) }
+    }
+
+    static let compactionNotesCategory = "compacted-history"
+    static let maxNotesPerReflection = 50
+
+    /// The summary of `history[..<plan.cut]`, and with `askNotes` its "worth keeping" notes (nil when the reply had
+    /// none), or nil when no summary can be had (the call failed, or the guard blocked it).
     private func compactionSummary(_ history: [Content], plan: HistoryCompaction.Plan, ownerTexts: Set<String>,
-                                   settings: HistoryCompaction.Settings, tainted: Bool, conversationId: UUID) async -> String? {
-        let prompt = HistoryCompaction.summaryPrompt(history, plan: plan, ownerTexts: ownerTexts, settings: settings)
+                                   settings: HistoryCompaction.Settings, tainted: Bool, conversationId: UUID,
+                                   askNotes: Bool = false) async -> (summary: String, notes: [String]?)? {
+        let prompt = HistoryCompaction.summaryPrompt(history, plan: plan, ownerTexts: ownerTexts, settings: settings,
+                                                     askNotes: askNotes)
         var request = GeminiRequest(contents: [Content(role: "user", parts: [Part(text: prompt)])], systemInstruction: nil, tools: nil)
         // #1437: its prefix is never sent again, so a cache write is 1.25× for nothing.
         request.cacheHints = CacheHints(uncached: true)
@@ -3898,15 +3989,17 @@ actor IrisEngine {
             let localState = state
             await MainActor.run { localState?.updateTokenUsage(for: conversationId, usage: usage, model: model) }
         }
-        let text = (response.candidates?.first?.content?.parts.compactMap(\.text).joined() ?? "")
+        let reply = (response.candidates?.first?.content?.parts.compactMap(\.text).joined() ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        // The notes never join the summary: they go to the staging file, which no prompt reads (#1482).
+        let (text, notes) = askNotes ? HistoryCompaction.splitNotes(reply) : (reply, nil)
         guard !text.isEmpty else { return nil }
-        guard tainted else { return text }
+        guard tainted else { return (text, notes) }
         // Built from turns that read outside text, so it is outside text: judged, and wrapped where it sits.
         let outcome = await InjectionGuard.classifyUntrusted(text, contextTag: "history_summary", maxTier: .tier3_canary,
                                                              protectionEnabled: protectionEnabled)
         guard case .passed = outcome else { return nil }
-        return InjectionGuard.wrapped(outcome, contextTag: "history_summary")
+        return (InjectionGuard.wrapped(outcome, contextTag: "history_summary"), notes)
     }
 
     /// 5b §0.4: one easy-tier call summarising Iris for its replacement. Input is the last 200

@@ -2621,10 +2621,13 @@ class AppState {
         guard await reflectionMayRun(in: convId) else { return }
         let before = conversations.first { $0.id == convId }?.messages.count ?? 0
         reflectionSteerPoints[convId] = .some(nil)
+        // #1482: what compactions saved since the last reflection; cleared only once this turn is through.
+        let notes = await engine.takeCompactionNotes(route: .owner, conversationId: convId)
         // #465 part 2: marks this turn alone as a reflection, for a profile's tool narrowing.
         await IrisEngine.$isReflectionTurn.withValue(true) {
-            await engine.processInput(prompt, source: "System", conversationId: convId)
+            await engine.processInput(prompt + notes.section, source: "System", conversationId: convId)
         }
+        if !Task.isCancelled { await engine.clearCompactionNotes(route: .owner, ids: notes.consumed) }
         let steerPoint = reflectionSteerPoints.removeValue(forKey: convId) ?? nil
         // Stopped mid-turn: whatever it said so far is not a report of what it changed.
         guard !Task.isCancelled,
@@ -2695,9 +2698,11 @@ class AppState {
     func runProfileReflection(profileId: String, in convId: UUID) async {
         guard await reflectionRoute(in: convId) == .profile(profileId),
               conversations.first(where: { $0.id == convId })?.hasGuestInput != true else { return }
+        let notes = await engine.takeCompactionNotes(route: .profile(profileId), conversationId: convId)
         await IrisEngine.$profileReflectionId.withValue(profileId) {
-            await engine.processInput(Self.profileReflectionPrompt, source: "System", conversationId: convId)
+            await engine.processInput(Self.profileReflectionPrompt + notes.section, source: "System", conversationId: convId)
         }
+        if !Task.isCancelled { await engine.clearCompactionNotes(route: .profile(profileId), ids: notes.consumed) }
     }
 
     static let reflectionNotRunForGuestInput = "Memory reflection was not run: a guest's message is in this conversation's history, and a conversation a guest has written into is not reflected into this profile's memory."
