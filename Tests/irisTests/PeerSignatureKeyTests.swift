@@ -13,7 +13,7 @@ struct PeerSignatureKeyTests {
     /// tests never share state through `KeychainManager.shared`.
     private func freshStore() -> IrisSigningKeyStore {
         let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
-        return IrisSigningKeyStore(keychain: keychain, service: KeychainManager.a2aSigningKeyService)
+        return IrisSigningKeyStore(keychain: keychain, marker: nil, principal: "iris", allowEphemeral: true)
     }
 
     @Test("loadOrCreate mints a key, and a second call returns the same public key")
@@ -129,7 +129,7 @@ struct PeerSignatureKeyTests {
     func throwsWhenWritesBlocked() throws {
         let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
         keychain.blockWrites()
-        let store = IrisSigningKeyStore(keychain: keychain, service: KeychainManager.a2aSigningKeyService)
+        let store = IrisSigningKeyStore(keychain: keychain, marker: nil, principal: "iris", allowEphemeral: true)
         #expect(throws: IrisSigningKeyStore.StoreError.writesBlocked) {
             try store.loadOrCreate()
         }
@@ -151,11 +151,15 @@ struct PeerSignatureKeyTests {
         let srcKC = KeychainManager(serviceSuffix: "")
         let dstKC = KeychainManager(serviceSuffix: ".dev")
         srcKC.replaceSecrets(["seed": "not-a-real-persisted-seed"], service: KeychainManager.a2aSigningKeyService)
+        try Data(#"{"principal":"iris","keyId":"iris","publicKeyFingerprint":"ab"}"#.utf8).write(to: src.a2aIdentityMarker)
 
         let report = try DevHomeSeeder.seed(from: src, to: dst, identity: .dev,
                                             sourceKeychain: srcKC, destKeychain: dstKC)
 
         #expect(dstKC.secrets(service: KeychainManager.a2aSigningKeyService).isEmpty)
         #expect(!report.keychainServices.contains(dstKC.resolvedService(KeychainManager.a2aSigningKeyService)))
+        // #1013 (planner): nor the identity marker, which in the dev home would read as a lost key and refuse to mint.
+        #expect(!FileManager.default.fileExists(atPath: dst.a2aIdentityMarker.path))
+        #expect(FileManager.default.fileExists(atPath: dst.configDir.path), "the rest of config/ was copied")
     }
 }

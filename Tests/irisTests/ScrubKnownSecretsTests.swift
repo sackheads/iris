@@ -39,7 +39,7 @@ struct ScrubKnownSecretsTests {
             return value
         }, read: { keychain in _ = keychain.secrets(service: KeychainManager.pluginService("acme")) }),
         Shape(name: "A2A signing seed", put: { keychain in
-            try IrisSigningKeyStore(keychain: keychain).loadOrCreate().base64Seed
+            try IrisSigningKeyStore(keychain: keychain, marker: nil, principal: "iris", allowEphemeral: true).loadOrCreate().base64Seed
         }, read: { keychain in _ = try IrisSigningKeyStore(keychain: keychain).current() }),
         Shape(name: "MCP provider guest token", put: { keychain in
             try ProviderTokenRegistry(keychain: keychain).issueToken(forClientId: "dev-1")

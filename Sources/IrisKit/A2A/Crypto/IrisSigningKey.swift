@@ -46,6 +46,33 @@ public struct IrisSigningKey: Sendable {
     public var publicKeyWireString: String {
         "ed25519:" + privateKey.publicKey.rawRepresentation.base64EncodedString()
     }
+
+    /// The public key's SHA-256, hex, for the identity marker and for a person comparing keys by eye (#1013 K4).
+    public var publicKeyFingerprint: String {
+        SHA256.hash(data: privateKey.publicKey.rawRepresentation).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// #1013 K4: the non-secret record that this build once had a signing key, kept beside the peer registry in `config/`
+/// (`IrisPaths.a2aIdentityMarker`). Present with no seed in the Keychain means the key was lost, and a new one is made
+/// only when the person asks, since every peer pinned the old one. `DevHomeSeeder` never copies it.
+struct A2AIdentityMarker: Codable, Equatable {
+    var principal: String
+    var keyId: String
+    var publicKeyFingerprint: String
+
+    init(principal: String, keyId: String, publicKeyFingerprint: String) {
+        self.principal = principal
+        self.keyId = keyId
+        self.publicKeyFingerprint = publicKeyFingerprint
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        principal = try c.decodeIfPresent(String.self, forKey: .principal) ?? ""
+        keyId = try c.decodeIfPresent(String.self, forKey: .keyId) ?? ""
+        publicKeyFingerprint = try c.decode(String.self, forKey: .publicKeyFingerprint)
+    }
 }
 
 /// Keychain-backed store for `IrisSigningKey` (#974 H4 Task 1): one signing identity per build,
@@ -53,10 +80,30 @@ public struct IrisSigningKey: Sendable {
 public struct IrisSigningKeyStore: Sendable {
     private let keychain: KeychainManager
     private let service: String
+    /// #1013 K4: where the identity marker lives; nil keeps no marker (a test's own store).
+    private let marker: URL?
+    /// #1013 K3: the principal and keyId this build signs as, recorded in the marker when the key is minted.
+    private let principal: String
+    /// #1013 K1: a store over an in-memory Keychain (headless, `--perf`, a test) refuses to mint unless this says it may,
+    /// since that key would be gone at exit.
+    private let allowEphemeral: Bool
 
     public init(keychain: KeychainManager = .shared, service: String = KeychainManager.a2aSigningKeyService) {
+        self.init(keychain: keychain, service: service, marker: nil, principal: A2AIdentity.defaultPrincipal(), allowEphemeral: false)
+    }
+
+    init(keychain: KeychainManager, service: String = KeychainManager.a2aSigningKeyService, marker: URL?,
+         principal: String, allowEphemeral: Bool) {
         self.keychain = keychain
         self.service = service
+        self.marker = marker
+        self.principal = principal
+        self.allowEphemeral = allowEphemeral
+    }
+
+    /// The app's own store: the build's Keychain, its home's marker, and the principal from Settings.
+    static func app(config: ConfigManager = .shared, paths: IrisPaths = .default) -> IrisSigningKeyStore {
+        IrisSigningKeyStore(keychain: .shared, marker: paths.a2aIdentityMarker, principal: config.a2aPrincipal, allowEphemeral: false)
     }
 
     /// Thrown instead of generating or returning a key that isn't durably persisted. A caller
@@ -69,6 +116,13 @@ public struct IrisSigningKeyStore: Sendable {
         case writesBlocked
         /// A seed was stored under this service but doesn't decode as a 32-byte Curve25519 seed.
         case corruptSeed
+        /// #1013 K1: the Keychain is in-memory here (headless, `--perf`), so a minted key wouldn't outlive the process.
+        case notPersistent
+        /// #1013 K4: this build had a key (its marker says so) and the Keychain no longer holds it. Never re-minted
+        /// silently: peers pinned the old one. `makeNewKey()` is the person's choice.
+        case keyMissing(fingerprint: String)
+        /// `makeNewKey()` while a key is still there: rotation is out of scope (romar#396 §8).
+        case keyPresent
     }
 
     private static let seedKey = "seed"
@@ -80,8 +134,11 @@ public struct IrisSigningKeyStore: Sendable {
     /// wrote and returns that instead of generating its own.
     public func loadOrCreate() throws -> IrisSigningKey {
         if keychain.areWritesBlocked { throw StoreError.writesBlocked }
+        if keychain.usesInMemoryStore && !allowEphemeral { throw StoreError.notPersistent }
+        let recorded = readMarker()
         var minted: IrisSigningKey?
         var corrupt = false
+        var missing = false
         try keychain.updateSecretsOrThrow(service: service) { secrets in
             if let seed = secrets[Self.seedKey] {
                 guard let existing = IrisSigningKey(base64Seed: seed) else {
@@ -91,13 +148,40 @@ public struct IrisSigningKeyStore: Sendable {
                 minted = existing
                 return
             }
+            guard recorded == nil else { missing = true; return }
             let fresh = IrisSigningKey()
             secrets[Self.seedKey] = fresh.base64Seed
             minted = fresh
         }
+        if let recorded, missing { throw StoreError.keyMissing(fingerprint: recorded.publicKeyFingerprint) }
         if corrupt { throw StoreError.corruptSeed }
         guard let key = minted else { throw StoreError.corruptSeed }
+        // A key minted now, or one that predates the marker, is recorded, so a later loss is told apart from a first run.
+        if recorded == nil { try writeMarker(for: key) }
         return key
+    }
+
+    /// #1013 K4: the person's answer to `keyMissing`: forgets the lost key's marker and mints a new one. Refused while a
+    /// key is still there, since rotating a working key is out of scope.
+    func makeNewKey() throws -> IrisSigningKey {
+        guard try current() == nil else { throw StoreError.keyPresent }
+        if let marker { try? FileManager.default.removeItem(at: marker) }
+        return try loadOrCreate()
+    }
+
+    /// The marker as recorded, nil when there's none (or no marker file is kept). One that doesn't decode counts as
+    /// present with an unknown fingerprint: a damaged record of a past key must not license a silent re-mint.
+    func readMarker() -> A2AIdentityMarker? {
+        guard let marker, let data = FileManager.default.contents(atPath: marker.path) else { return nil }
+        return (try? JSONDecoder().decode(A2AIdentityMarker.self, from: data))
+            ?? A2AIdentityMarker(principal: "", keyId: "", publicKeyFingerprint: "unknown")
+    }
+
+    private func writeMarker(for key: IrisSigningKey) throws {
+        guard let marker else { return }
+        let record = A2AIdentityMarker(principal: principal, keyId: principal, publicKeyFingerprint: key.publicKeyFingerprint)
+        try FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(record).write(to: marker, options: .atomic)
     }
 
     /// `nil` only if `loadOrCreate` was never called for this service; any Keychain read failure
@@ -116,4 +200,11 @@ public struct IrisSigningKeyStore: Sendable {
     public func publicKeyWireString() throws -> String {
         try loadOrCreate().publicKeyWireString
     }
+}
+
+/// #1013 K3: who this build signs as.
+enum A2AIdentity {
+    /// `iris` for the installed app, `iris-dev` for a dev build, so a peer pins each separately (or the dev one not at
+    /// all) and a dev build never signs as the release identity.
+    static func defaultPrincipal(_ identity: BuildIdentity = .current) -> String { identity == .release ? "iris" : "iris-dev" }
 }
