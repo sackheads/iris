@@ -218,6 +218,8 @@ final class GuardVerdictStore: @unchecked Sendable {
                 print("[guard-verdicts] \(file.lastPathComponent) doesn't decode; it serves nothing until it's rewritten.")
             }
         }
+        // A pending record wins over another process's forget of the same key inside one debounce: on disk a forgotten
+        // key and one never written look the same (dev-3). A forget saves at once, so that window is the debounce only.
         for (key, entry) in pendingRecords { entries[key] = entry }
         for (key, used) in pendingUsed {
             if var entry = entries[key] { entry.used = max(entry.used, used); entries[key] = entry }
