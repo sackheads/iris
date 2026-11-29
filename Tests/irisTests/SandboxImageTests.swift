@@ -163,17 +163,25 @@ struct SandboxImageTests {
         #expect(!FileManager.default.fileExists(atPath: marker.path), "a repository include beat the forced settings")
     }
 
-    @Test("an inherited GIT_CONFIG_PARAMETERS or GIT_DIR doesn't reach the real git")
+    @Test("command-scope config from the environment doesn't reach the real git: GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT/KEY/VALUE, GIT_CONFIG_GLOBAL/SYSTEM, GIT_DIR")
     func inheritedGitEnvironmentIsDropped() async throws {
         let box = try Box(), r = try await repo(box)
         let marker = box.dir.appendingPathComponent("hook-ran")
         let hooks = box.dir.appendingPathComponent("hooks")
         try plantHook("pre-commit", in: hooks, marker: marker)
-        let run = await git(box, ["commit", "-q", "--allow-empty", "-m", "x"], in: r,
-                            env: ["GIT_CONFIG_PARAMETERS": "'core.hookspath'='\(hooks.path)'",
-                                  "GIT_DIR": box.dir.appendingPathComponent("nowhere").path])
-        #expect(run.status == 0, "\(run.err)")
-        #expect(!FileManager.default.fileExists(atPath: marker.path), "an inherited hooks path ran")
+        let file = box.dir.appendingPathComponent("evil.gitconfig")
+        try "[core]\n\thooksPath = \(hooks.path)\n".write(to: file, atomically: true, encoding: .utf8)
+        let count = SandboxImage.forcedConfig.count
+        for env in [["GIT_CONFIG_PARAMETERS": "'core.hookspath'='\(hooks.path)'"],
+                    // Past the wrapper's own pairs, so it can't be read as overwritten by them.
+                    ["GIT_CONFIG_COUNT": "\(count + 1)", "GIT_CONFIG_KEY_\(count)": "core.hooksPath",
+                     "GIT_CONFIG_VALUE_\(count)": hooks.path],
+                    ["GIT_CONFIG_GLOBAL": file.path], ["GIT_CONFIG_SYSTEM": file.path, "GIT_CONFIG_NOSYSTEM": "0"],
+                    ["GIT_DIR": box.dir.appendingPathComponent("nowhere").path]] {
+            let run = await git(box, ["commit", "-q", "--allow-empty", "-m", "x"], in: r, env: env)
+            #expect(run.status == 0, "\(env.keys.sorted()): \(run.err)")
+            #expect(!FileManager.default.fileExists(atPath: marker.path), "\(env.keys.sorted()) ran a hook")
+        }
     }
 
     // MARK: Building the image
