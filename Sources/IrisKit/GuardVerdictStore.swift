@@ -51,18 +51,43 @@ final class GuardVerdictStore: @unchecked Sendable {
     /// The version for a read judged under that canary prompt kind (#1356: the clause joins only the instruction-channel one's).
     let version: @Sendable (InjectionGuard.GuardConfigFingerprint, InjectionGuard.CanaryPromptKind) async -> String?
     let runsToKeep: @Sendable (InjectionGuard.GuardConfigFingerprint) -> Int
+    /// How long a record or forget waits for others before the store is saved (#1412, as #1402's trust list): a burst
+    /// is one encode. A hit's `used` never schedules a save of its own; it rides the next one, or the flush at quit.
+    /// Nil saves at once, hits included (write-through), for a caller that reads the file straight after.
+    private let debounce: TimeInterval?
+    /// On a dispatch queue, never `Task.sleep`, so a held cooperative pool can't hold the save (Invariant 4).
+    private let saveQueue = DispatchQueue(label: "iris.guard-verdicts.save")
+
+    /// #1412: the store as last read from the file or written to it. Every call re-stats the file, and a change on
+    /// disk (a delete by hand, a `--run-job`'s verdicts) is reloaded before the answer.
+    private var entries: [String: Entry] = [:]
+    private var stamp: FileStamp?
+    private var loaded = false
+    /// This process's changes not yet saved, by kind, so a reload re-applies each as what it was: a judgement is put
+    /// back, a hit's `used` only on a key the file still has (a verdict deleted on disk stays deleted), and a removal
+    /// (a forget, an expiry, an eviction) stays removed.
+    private var pendingRecords: [String: Entry] = [:]
+    private var pendingUsed: [String: Date] = [:]
+    private var pendingRemovals: Set<String> = []
+    private var saveScheduled = false
+    /// For tests: runs just after a save's rename and before its stamp is kept, still under the lock.
+    var afterSaveForTesting: (() -> Void)?
+    /// For tests: how often the file was decoded and encoded.
+    private(set) var decodes = 0
+    private(set) var encodes = 0
 
     init(file: URL, now: @escaping @Sendable () -> Date = { Date() },
          version: @escaping @Sendable (InjectionGuard.GuardConfigFingerprint, InjectionGuard.CanaryPromptKind) async -> String? = {
              await GuardVersion.current($0, kind: $1)
          },
          runsToKeep: @escaping @Sendable (InjectionGuard.GuardConfigFingerprint) -> Int = GuardVerdictStore.runsToKeep,
-         capacity: Int = GuardVerdictStore.defaultCapacity) {
+         capacity: Int = GuardVerdictStore.defaultCapacity, debounce: TimeInterval? = 1) {
         self.file = file
         self.capacity = capacity
         self.now = now
         self.version = version
         self.runsToKeep = runsToKeep
+        self.debounce = debounce
     }
 
     /// How many agreeing SAFE judgements keep a verdict: one for llama.cpp's greedy decode, two for anything that
@@ -75,20 +100,21 @@ final class GuardVerdictStore: @unchecked Sendable {
         SHA256.hash(data: Data("\(cacheKey)\u{0}\(version)".utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// The kept SAFE verdict for `key`, if one is confirmed and younger than the TTL; marks it used.
+    /// The kept SAFE verdict for `key`, if one is confirmed and younger than the TTL; marks it used, in memory.
     func safeVerdict(_ key: String) -> Entry? {
         lock.withLock {
-            var entries = load()
+            refreshIfChanged()
             guard var entry = entries[key], entry.confirmed else { return nil }
             let at = now()
             guard at.timeIntervalSince(entry.judged) < Self.ttl else {
-                entries.removeValue(forKey: key)
-                save(entries)
+                remove(key)
+                if debounce == nil { save() }
                 return nil
             }
             entry.used = at
             entries[key] = entry
-            save(entries)
+            if pendingRecords[key] != nil { pendingRecords[key] = entry } else { pendingUsed[key] = at }
+            if debounce == nil { save() }
             return entry
         }
     }
@@ -97,43 +123,125 @@ final class GuardVerdictStore: @unchecked Sendable {
     /// TTL still counts from the first.
     func recordSafe(_ key: String, tier2Skipped: Bool, runs: Int = 1) {
         lock.withLock {
+            refreshIfChanged()
             let at = now()
-            var entries = load().filter { at.timeIntervalSince($0.value.judged) < Self.ttl }
+            let entry: Entry
             if runs <= 1 {
-                entries[key] = Entry(judged: at, used: at, tier2Skipped: tier2Skipped, confirmed: true)
-            } else if let first = entries[key] {
-                entries[key] = Entry(judged: first.judged, used: at, tier2Skipped: tier2Skipped, confirmed: true)
+                entry = Entry(judged: at, used: at, tier2Skipped: tier2Skipped, confirmed: true)
+            } else if let first = entries[key], at.timeIntervalSince(first.judged) < Self.ttl {
+                entry = Entry(judged: first.judged, used: at, tier2Skipped: tier2Skipped, confirmed: true)
             } else {
-                entries[key] = Entry(judged: at, used: at, tier2Skipped: tier2Skipped, confirmed: false)
+                entry = Entry(judged: at, used: at, tier2Skipped: tier2Skipped, confirmed: false)
             }
-            if entries.count > capacity {
-                for stale in entries.sorted(by: { $0.value.used < $1.value.used }).prefix(entries.count - capacity) {
-                    entries.removeValue(forKey: stale.key)
-                }
-            }
-            save(entries)
+            entries[key] = entry
+            pendingRecords[key] = entry
+            pendingUsed[key] = nil
+            pendingRemovals.remove(key)
+            enforceLimits()
+            scheduleSave()
         }
     }
 
     /// A block or error on `key`: an unconfirmed first SAFE doesn't survive it.
     func forget(_ key: String) {
         lock.withLock {
-            var entries = load()
-            guard entries.removeValue(forKey: key) != nil else { return }
-            save(entries)
+            refreshIfChanged()
+            guard entries[key] != nil else { return }
+            remove(key)
+            scheduleSave()
         }
     }
 
-    /// Anything that doesn't decode is an empty store.
-    private func load() -> [String: Entry] {
-        guard let data = try? Data(contentsOf: file) else { return [:] }
-        return (try? Self.decoder.decode([String: Entry].self, from: data)) ?? [:]
+    /// Saves this process's pending changes now, re-reading the file first so another writer's verdicts are kept and
+    /// one deleted on disk stays deleted. `within`: how long to wait for the lock (the CLI's exit path bounds it); a
+    /// flush that can't get it in time is skipped, and those reads are judged again next time. Returns whether there
+    /// was nothing left to save.
+    @discardableResult
+    func flush(within: TimeInterval? = nil) -> Bool {
+        if let within {
+            // `Date()` because `NSLock.lock(before:)` takes only a Date; a sleep inside half a second fails closed.
+            guard lock.lock(before: Date().addingTimeInterval(within)) else { return false }
+        } else {
+            lock.lock()
+        }
+        defer { lock.unlock() }
+        saveScheduled = false
+        guard !pendingRecords.isEmpty || !pendingUsed.isEmpty || !pendingRemovals.isEmpty else { return true }
+        refreshIfChanged()
+        save()
+        return true
     }
 
-    private func save(_ entries: [String: Entry]) {
+    // MARK: Under `lock`
+
+    private func remove(_ key: String) {
+        entries[key] = nil
+        pendingRecords[key] = nil
+        pendingUsed[key] = nil
+        pendingRemovals.insert(key)
+    }
+
+    private func scheduleSave() {
+        guard let debounce else { save(); return }
+        guard !saveScheduled else { return }
+        saveScheduled = true
+        // Held strongly until it runs, so a store dropped before its save still saves.
+        saveQueue.asyncAfter(deadline: .now() + debounce) { self.flush() }
+    }
+
+    /// Drops what's past the TTL, then the least recently served over the cap. After a reload's merge, so a pending
+    /// hit counts before anything is evicted.
+    private func enforceLimits() {
+        let at = now()
+        for (key, entry) in entries where at.timeIntervalSince(entry.judged) >= Self.ttl { remove(key) }
+        guard entries.count > capacity else { return }
+        for stale in entries.sorted(by: { $0.value.used < $1.value.used }).prefix(entries.count - capacity) {
+            remove(stale.key)
+        }
+    }
+
+    /// Reloads the store when the file isn't what this process last read or wrote, then re-applies this process's
+    /// pending changes by kind. A file that's missing or doesn't decode keeps nothing beyond those (it fails closed).
+    private func refreshIfChanged() {
+        let current = FileStamp(of: file)
+        guard !loaded || current != stamp else { return }
+        loaded = true
+        stamp = current
+        entries = [:]
+        if current != nil, let data = try? Data(contentsOf: file) {
+            decodes += 1
+            if let decoded = try? Self.decoder.decode([String: Entry].self, from: data) {
+                entries = decoded
+            } else {
+                print("[guard-verdicts] \(file.lastPathComponent) doesn't decode; it serves nothing until it's rewritten.")
+            }
+        }
+        for (key, entry) in pendingRecords { entries[key] = entry }
+        for (key, used) in pendingUsed {
+            if var entry = entries[key] { entry.used = max(entry.used, used); entries[key] = entry }
+        }
+        for key in pendingRemovals { entries[key] = nil }
+        enforceLimits()
+    }
+
+    private func save() {
         guard let data = try? Self.encoder.encode(entries) else { return }
+        encodes += 1
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: file, options: .atomic)
+        // Stamped before the rename, as the trust list's save is (#1487): a stat after it could take another
+        // writer's rename for ours. A rename keeps the stamp.
+        let temp = file.deletingLastPathComponent().appendingPathComponent(".\(file.lastPathComponent).\(UUID().uuidString)")
+        guard (try? data.write(to: temp)) != nil else { return }
+        let written = FileStamp(of: temp)
+        guard rename(temp.path, file.path) == 0 else {
+            try? FileManager.default.removeItem(at: temp)
+            return
+        }
+        afterSaveForTesting?()
+        stamp = written
+        pendingRecords = [:]
+        pendingUsed = [:]
+        pendingRemovals = []
     }
 
     private static let encoder: JSONEncoder = { let e = JSONEncoder(); e.dateEncodingStrategy = .secondsSince1970; return e }()
