@@ -22,14 +22,14 @@ enum A2AWireFrame {
         guard let encoded = frame.envelopeBytes else { throw FrameDecodeError.missingRequiredField("envelopeBytes") }
         guard let envelopeBytes = Data(base64Encoded: encoded) else { throw FrameDecodeError.invalidField("envelopeBytes") }
         let signature: Data
-        if let sig = identity.sig {
+        if verifiedBy == PeerSigner.directVerifiedBy {
+            guard let sig = identity.sig else { throw FrameDecodeError.missingRequiredField("identity.sig") }
             guard let decoded = Data(base64Encoded: sig) else { throw FrameDecodeError.invalidField("identity.sig") }
             signature = decoded
-        } else if verifiedBy == PeerSigner.directVerifiedBy {
-            throw FrameDecodeError.missingRequiredField("identity.sig")
         } else {
-            // A relay attestation carries no signature; the verifier refuses it by `verifiedBy` first
-            // (`gateway_attested_rejected`), so it gets romar's own reason code rather than "missing sig".
+            // Anything else is a relay attestation, whatever its `sig` holds. The verifier refuses it by
+            // `verifiedBy` before it reads a signature (`gateway_attested_rejected`), so it keeps romar's own
+            // reason code rather than one about the sig (dev-1).
             signature = Data()
         }
         return SignedFrameParts(principal: principal, keyId: identity.keyId, verifiedBy: verifiedBy,

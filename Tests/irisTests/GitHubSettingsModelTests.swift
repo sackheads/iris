@@ -234,11 +234,10 @@ struct GitHubSettingsModelTests {
         var writers = Set<String>()
         for url in try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) where url.pathExtension == "swift" {
             let text = try String(contentsOf: url, encoding: .utf8)
-            // A `["token"]` write counts unless its line names another item's service (#931: the A2A
-            // gateway's token); a write whose service isn't spelled on the line still counts.
+            // A `["token"]` write counts unless its line names the A2A gateway's own item (#931); any other
+            // item, or a write whose service isn't spelled on the line, still counts (dev-1).
             let tokenWrite = text.split(separator: "\n").contains { line in
-                line.contains("[\"token\"] =")
-                    && !(line.contains("KeychainManager.") && line.contains("Service)") && !line.contains("KeychainManager.githubService"))
+                line.contains("[\"token\"] =") && !line.contains("service: KeychainManager.a2aGatewayService)")
             }
             if text.contains("setGuardedBlob(.githubAllowedRepos") || tokenWrite { writers.insert(url.lastPathComponent) }
         }
