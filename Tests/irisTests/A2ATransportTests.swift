@@ -146,7 +146,7 @@ struct A2ATransportTests {
         let host = "redirect-\(UUID().uuidString.lowercased()).test"
         let transport = A2ATransport(baseURL: URL(string: "https://\(host)/base")!, bearerToken: "secret-token-value",
                                      session: URLSession(configuration: config))
-        await #expect(throws: A2AError.http(status: 307, message: "")) {
+        await #expect(throws: A2AError.redirected(status: 307, location: "http://\(host)/base/a2a/clomp")) {
             let _: A2ATask = try await transport.rpc(addressee: "clomp", method: "tasks/get", params: SendParams(id: "x"))
         }
         let mine = RedirectingProtocol.requests.filter { $0.url?.host == host }

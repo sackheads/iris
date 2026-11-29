@@ -9,6 +9,8 @@ enum A2AError: Error, Equatable, LocalizedError {
     case invalidAddressee(String)
     /// A non-200 status, with the gateway's `error` text when it sent one.
     case http(status: Int, message: String)
+    /// A 3xx, never followed: a gateway that moved is a settings change, not a hop to take silently.
+    case redirected(status: Int, location: String)
     /// A JSON-RPC error object, e.g. -32602 invalid params, -32003 task not owned.
     case rpc(code: Int, message: String)
     /// A 200 that isn't the JSON-RPC response this call asked for.
@@ -20,6 +22,8 @@ enum A2AError: Error, Equatable, LocalizedError {
         case .notConfigured(let what): "A2A isn't set up: no usable \(what) (Settings → Integrations)."
         case .invalidAddressee(let name): "\"\(Self.shown(name))\" isn't an agent name the gateway accepts."
         case .http(let status, let message): "The A2A gateway answered HTTP \(status)\(message.isEmpty ? "" : ": \(message)")."
+        case .redirected(let status, let location):
+            "The A2A gateway answered HTTP \(status), a redirect to \(location.isEmpty ? "nowhere named" : location). Iris doesn't follow it: if the gateway moved, change its URL in Settings."
         case .rpc(let code, let message): "The A2A gateway refused the call (\(code)): \(message)"
         case .malformedResponse(let what): "The A2A gateway's reply wasn't usable: \(what)."
         case .responseTooLarge: "The A2A gateway's reply was over \(A2ATransport.maxResponseBytes / 1024) KiB."
@@ -78,6 +82,9 @@ struct A2ATransport: Sendable {
         for try await byte in bytes {
             guard data.count < Self.maxResponseBytes else { throw A2AError.responseTooLarge }
             data.append(byte)
+        }
+        if (300..<400).contains(http.statusCode) {
+            throw A2AError.redirected(status: http.statusCode, location: A2AError.shown(http.value(forHTTPHeaderField: "Location") ?? ""))
         }
         guard http.statusCode == 200 else {
             let message = (try? JSONDecoder().decode(HTTPErrorBody.self, from: data))?.error ?? ""
