@@ -686,4 +686,18 @@ struct HistoryCompactionEngineTests {
         #expect(paths.isUnderProtectedWriteDir(PendingNotes.owner(paths).url.path))
         #expect(paths.isUnderProtectedWriteDir(PendingNotes.profile("p1", paths: paths).url.path))
     }
+
+    @Test("a profile session stages only untainted notes, into its own file; tainted ones are said and dropped (#1482)")
+    func profileStagesOnlyClean() async throws {
+        let (paths, dir) = try home(); defer { try? FileManager.default.removeItem(at: dir) }
+        let (state, id, _) = try app()
+        let engine = IrisEngine(state: state, client: Client(summary: "s"), retryDelays: [], protectionEnabled: true,
+                                sessionPeerCount: 0, memory: MemoryManager(paths: paths))
+        let said = await engine.stageCompactionNotes(["x"], route: .profile("p1"), tainted: true, conversationId: id, title: "t")
+        #expect(said.contains("weren't saved"))
+        #expect(PendingNotes.profile("p1", paths: paths).load().isEmpty)
+        _ = await engine.stageCompactionNotes(["y"], route: .profile("p1"), tainted: false, conversationId: id, title: "t")
+        #expect(PendingNotes.profile("p1", paths: paths).load().map(\.text) == ["y"])
+        #expect(PendingNotes.owner(paths).load().isEmpty, "never the owner's file")
+    }
 }
