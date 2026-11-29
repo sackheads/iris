@@ -564,7 +564,7 @@ class ConfigManager: @unchecked Sendable {
     }
     /// How many ticks a `/loop` runs before it stops (#190): its spend bound, since every tick
     /// resends the whole conversation. Re-running `/loop` renews it.
-    /// #1421: estimated history tokens past which a loop or goal conversation compacts at its next turn. Capped at
+    /// #1421: estimated history tokens past which a loop, goal or unattended-input conversation compacts at its next turn. Capped at
     /// half the model's context by `HistoryCompaction.budget`.
     var historyCompactionBudget: Int {
         didSet { store.set(historyCompactionBudget, forKey: "HISTORY_COMPACTION_BUDGET") }

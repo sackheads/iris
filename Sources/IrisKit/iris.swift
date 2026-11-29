@@ -3811,7 +3811,7 @@ actor IrisEngine {
     /// grapheme cluster has no size bound, so a grapheme cap is no cap (#187 review).
     static let rotationSummaryMaxInputBytes = 200_000
 
-    /// #1421: compacts a loop's or goal's history at the start of a turn, once it's over budget (`HistoryCompaction`).
+    /// #1421: compacts a conversation's history at the start of a turn, once it's past its trigger (`HistoryCompaction.Scope`).
     /// The summary is one `.easy` call with no tools. In a conversation that has read outside text it's guarded at
     /// tier 3 and stays wrapped, and the conversation stays tainted: a summary can't launder outside text. If no summary
     /// can be had, nothing is compacted, unless the history is past the hard limit, when the oldest turns are dropped
@@ -3852,13 +3852,10 @@ actor IrisEngine {
                                            primaryProvider: ConfigManager.shared.primaryProvider,
                                            summaryModel: ConfigManager.shared.getModel(for: .easy))
         guard let plan = HistoryCompaction.plan(snapshot.history, ownerTexts: snapshot.owner, inboxItems: inboxItems,
-                                                settings: settings, contextWindow: window) else { return }
+                                                settings: settings, contextWindow: window, scope: snapshot.scope) else { return }
 
-        // #1421: a plain typed chat is never summarised (that's the owner's call); it gets only the hard drop below.
-        guard snapshot.scope == .summarize || plan.overHardLimit else { return }
-        let summary = snapshot.scope == .summarize
-            ? await compactionSummary(snapshot.history, plan: plan, ownerTexts: snapshot.owner, settings: settings, tainted: snapshot.tainted, conversationId: conversationId)
-            : nil
+        let summary = await compactionSummary(snapshot.history, plan: plan, ownerTexts: snapshot.owner,
+                                              settings: settings, tainted: snapshot.tainted, conversationId: conversationId)
         let head: Content, kind: String
         if let summary {
             let cut = HistoryCompaction.summaryInput(snapshot.history, plan: plan, ownerTexts: snapshot.owner,
@@ -3879,9 +3876,7 @@ actor IrisEngine {
         let after = await MainActor.run { localState.conversations.first { $0.id == conversationId }.map { HistoryCompaction.tokens($0.history) } ?? 0 }
         let notice = kind == "summarized"
             ? "Compacted \(plan.turns) earlier turns into a summary to save context (about \(plan.tokensBefore / 1000)k → \(after / 1000)k tokens). Your own messages from them are kept word for word."
-            : snapshot.scope == .summarize
-                ? "Dropped \(plan.turns) earlier turns without a summary: this conversation reached its context limit and no summary could be made. Anything decided in them that isn't repeated since is lost to the agent."
-                : "Dropped \(plan.turns) earlier turns: this conversation reached its context limit. Your own messages from them are kept word for word, but the rest is lost to the agent; the transcript keeps everything. A new conversation (/new) starts fresh."
+            : "Dropped \(plan.turns) earlier turns without a summary: this conversation reached its context limit and no summary could be made. Anything decided in them that isn't repeated since is lost to the agent."
         await pushToUI(role: .system, text: notice, conversationId: conversationId)
         await hooks.fireHistoryCompacted(.init(conversationId: conversationId.uuidString, kind: kind, turns: plan.turns,
                                                tokensBefore: plan.tokensBefore, tokensAfter: after, tainted: snapshot.tainted),

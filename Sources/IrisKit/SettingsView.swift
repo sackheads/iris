@@ -1115,7 +1115,7 @@ struct SettingsView: View {
                     Stepper("Compact unattended history past: \(config.historyCompactionBudget / 1000)k tokens",
                             value: Binding(get: { config.historyCompactionBudget },
                                            set: { config.historyCompactionBudget = max(8_000, $0) }), in: 8_000...500_000, step: 8_000)
-                        .help("Once the history of a loop, a goal, or a conversation that has taken a peer's message, an alarm or an event passes this (estimated), its next turn replaces the older turns with a summary, keeping the recent ones and every message you typed verbatim. At most half the model's context. A chat you only type in is never summarised.")
+                        .help("Once the history of a loop, a goal, or a conversation that has taken a peer's message, an alarm or an event passes this (estimated), its next turn replaces the older turns with a summary, keeping the recent ones and every message you typed verbatim. At most half the model's context. A chat you only type in compacts the same way once it passes 75% of the model's context.")
                     // Steps a minute at a time over the stored seconds, so a hand-edited 90 stays 90.
                     Stepper("Subagent turn timeout: \(SubagentManager.describe(seconds: Double(config.subagentTurnTimeoutSeconds)))",
                             value: Binding(get: { config.subagentTurnTimeoutSeconds },

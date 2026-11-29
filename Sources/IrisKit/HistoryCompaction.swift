@@ -14,6 +14,8 @@ enum HistoryCompaction {
         var tail: Int = 16_000
         /// The fraction of the context past which, with no summary to be had, the oldest turns are dropped.
         var hardLimitFraction: Double = 0.9
+        /// #1421: the fraction of the context past which a plain typed chat (`Scope.late`) compacts.
+        var lateFraction: Double = 0.75
         /// The summary call's input, newest first (the previous summary carries what came before).
         var maxSummaryInputBytes: Int = 120_000
     }
@@ -33,8 +35,11 @@ enum HistoryCompaction {
         return 128_000
     }
 
-    static func budget(_ settings: Settings, contextWindow: Int) -> Int {
-        min(settings.budget, contextWindow / 2)
+    static func budget(_ settings: Settings, contextWindow: Int, scope: Scope = .budget) -> Int {
+        switch scope {
+        case .budget: return min(settings.budget, contextWindow / 2)
+        case .late: return Int(Double(contextWindow) * settings.lateFraction)
+        }
     }
 
     static func tokens(_ history: some Collection<Content>) -> Int {
@@ -133,9 +138,9 @@ enum HistoryCompaction {
     /// `inboxItems`: the items whose delivered answers may be the owner's words (`IrisEngine.inboxAnswersMayBeOwnersWords`).
     /// Each entry delivering one becomes an owner Part in its place, with that delivery's decision, like a message he typed.
     static func plan(_ history: [Content], ownerTexts: Set<String>, inboxItems: Set<String> = [],
-                     settings: Settings, contextWindow: Int) -> Plan? {
+                     settings: Settings, contextWindow: Int, scope: Scope = .budget) -> Plan? {
         let total = tokens(history)
-        guard total > budget(settings, contextWindow: contextWindow) else { return nil }
+        guard total > budget(settings, contextWindow: contextWindow, scope: scope) else { return nil }
         // The earliest turn start whose suffix fits the tail; the last turn stays whole even if it alone is bigger.
         let starts = history.indices.filter { $0 > 0 && isTurnStart(history[$0]) }
         guard let last = starts.last else { return nil }
@@ -162,15 +167,15 @@ enum HistoryCompaction {
                     overHardLimit: Double(total) >= Double(contextWindow) * settings.hardLimitFraction)
     }
 
-    /// #1421: how far a conversation's history may be compacted. `summarize`, at the budget: a loop, a goal, or a
-    /// conversation that has ever taken unattended input (a peer's message, an alarm, an event, an Inbox arrival; sticky,
-    /// `hasUnattendedInput`), the fleet's sessions with or without a /loop. `hardDropOnly`: a plain typed chat, whose
-    /// owner decides whether it's ever summarised; it only drops its oldest turns at the hard limit, where the provider
-    /// would otherwise refuse it.
-    enum Scope: Equatable { case summarize, hardDropOnly }
+    /// #1421: when a conversation's history compacts. `budget`, at the budget setting: a loop, a goal, or a conversation
+    /// that has ever taken unattended input (a peer's message, an alarm, an event, an Inbox arrival; sticky,
+    /// `hasUnattendedInput`), the fleet's sessions with or without a /loop. `late`, at `lateFraction` of the context: a
+    /// plain typed chat (Brian, 11-28: "yes, let's auto-compact"), the same summary and verbatim owner messages, later.
+    /// Both keep the hard drop as the backstop.
+    enum Scope: Equatable { case budget, late }
 
     static func scope(of c: Conversation) -> Scope {
-        c.loop != nil || c.activeGoal != nil || c.hasUnattendedInput ? .summarize : .hardDropOnly
+        c.loop != nil || c.activeGoal != nil || c.hasUnattendedInput ? .budget : .late
     }
 
     static let summaryInstruction = """
