@@ -373,7 +373,7 @@ struct SettingsView: View {
                 // #239: providers a subagent or an agent profile may run on besides the primary.
                 SubagentProvidersSection(config: config)
                 // #1429 slice 5: each profile's `model:`, with a picker that writes only that line.
-                AgentProfileModelsSection(config: config)
+                AgentProfileModelsSection(config: config, appState: state)
             }
             .formStyle(.grouped)
             .padding(20)

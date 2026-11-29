@@ -4,6 +4,8 @@ import SwiftUI
 /// line (`AgentProfileStore.writeProfileModel`), never another key. The only caller of that write.
 struct AgentProfileModelsSection: View {
     @Bindable var config: ConfigManager
+    /// Settings' `AppState`, for the editor (#961).
+    let appState: AppState
     var store = AgentProfileStore()
     var keychain: KeychainManager = .shared
 
@@ -59,7 +61,7 @@ struct AgentProfileModelsSection: View {
             Button("Edit…") { editing = profile }
         }
         .sheet(isPresented: Binding(get: { editing?.name == profile.name }, set: { if !$0 { editing = nil } })) {
-            if let editing { AgentProfileEditorSheet(profile: editing, store: store) { revision += 1 } }
+            if let editing { AgentProfileEditorSheet(profile: editing, store: store, appState: appState) { revision += 1 } }
         }
     }
 

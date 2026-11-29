@@ -6,7 +6,8 @@ import SwiftUI
 struct AgentProfileEditorSheet: View {
     let profile: AgentProfile
     var store = AgentProfileStore()
-    var appState: AppState = .shared
+    /// For the profile's users and the known tool and skill names; Settings passes its own.
+    let appState: AppState
     /// Called after a save, or a refusal that re-read the file, so the list re-reads it.
     var onChange: () -> Void
 
