@@ -76,7 +76,8 @@ enum SandboxImage {
     /// git's global options it knows (an unknown one is refused, so a new option that takes a value can't hide a `-c`
     /// behind it: dev-3, `--attr-source`), and refuses a caller's `-c` or `--config-env` naming a forced key (section
     /// and key, any subsection, any case) or an `include`/`includeIf` section, whose file would set any key at command
-    /// scope (dev-3), and `--exec-path`. It drops every inherited `GIT_*` but the identity, forces the settings at
+    /// scope (dev-3), and `--exec-path`. The refusal is the only guard there: a caller's `-c` is read after
+    /// `GIT_CONFIG_COUNT`, so it would win (dev-1, measured on git 2.54). It drops every inherited `GIT_*` but the identity, forces the settings at
     /// command scope, and execs the real git. It never looks at the subcommand or its options: in the box, local git is
     /// free (#1435's reframe).
     static func wrapperScript(real: String = realGit) -> String {
