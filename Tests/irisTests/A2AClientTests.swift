@@ -1,0 +1,420 @@
+import Foundation
+import Testing
+@testable import IrisKit
+
+/// #931 A2: the outbound client against a local fake gateway (`MockURLProtocol`, never the live one). Nothing in the
+/// app calls the client until A2b, so the rules it carries are pinned here: every send signed, every received frame
+/// verified and bound to its call, an unverifiable frame never a result, and every stream ending on a bound.
+@Suite("A2A outbound client (#931 A2)", .timeLimit(.minutes(1)))
+struct A2AClientTests {
+    private static let base = URL(string: "https://gateway.test")!
+
+    /// The peer's side: a key the registry pins for `clomp`, signing the events the fake gateway streams.
+    private struct Peer {
+        let key = IrisSigningKey()
+        let profile = "clomp"
+
+        func frame(_ payload: A2APayload, taskId: String, correlationId: String?, envelopeId: String = "env-\(UUID().uuidString.lowercased())",
+                   from: String? = nil) throws -> String {
+            let envelope = A2AEnvelope(envelopeId: envelopeId, correlationId: correlationId, taskId: taskId, ts: A2AClient.rfc3339(Date()),
+                                       from: .init(session: from ?? profile, profile: from ?? profile), to: nil, payload: payload)
+            let parts = PeerSigner(key: key).sign(envelopeBytes: try envelope.signedBytes(), principal: from ?? profile, keyId: nil)
+            return String(decoding: try A2AWireFrame.bytes(for: parts), as: UTF8.self)
+        }
+
+        func status(_ state: String, final: Bool, taskId: String, correlationId: String?, envelopeId: String? = nil) throws -> String {
+            try frame(.statusUpdate(A2AStatusUpdate(taskId: taskId, status: A2AStatus(state: state), isFinal: final)),
+                      taskId: taskId, correlationId: correlationId, envelopeId: envelopeId ?? "env-\(UUID().uuidString.lowercased())")
+        }
+
+        func artifact(_ text: String, taskId: String, correlationId: String?) throws -> String {
+            try frame(.artifactUpdate(A2AArtifactUpdate(taskId: taskId, contextId: nil,
+                                                        artifact: A2AArtifact(artifactId: "art-1", name: "result", parts: [.text(text)]),
+                                                        append: false, lastChunk: true)),
+                      taskId: taskId, correlationId: correlationId)
+        }
+    }
+
+    /// The gateway's own TaskDeadlineExpired status, as romar's `publishSupervisorFailure` writes it: flat, unsigned.
+    private static func supervisorFailure(taskId: String, reason: String = "TaskDeadlineExpired") -> String {
+        #"{"protocol":"a2a-jetstream/0.4","envelopeId":"sup-1","taskId":"\#(taskId)","ts":"\#(A2AClient.rfc3339(Date()))","from":{"session":"a2a-gateway","profile":"a2a-gateway"},"to":null,"identity":null,"authority":null,"kind":"status-update","payload":{"taskId":"\#(taskId)","status":{"state":"failed","message":{"role":"agent","messageId":"sup-x","parts":[{"kind":"text","text":"\#(reason)"}]}},"final":true}}"#
+    }
+
+    private static func sse(_ events: [(seq: UInt64, kind: String, data: String)]) -> String {
+        events.map { "id: \($0.seq)\nevent: \($0.kind)\ndata: \($0.data)\n\n" }.joined() + ": keepalive\n\n"
+    }
+
+    /// The fake gateway: answers `message/send` for whatever task the signed frame names, and each `tasks/resubscribe`
+    /// with the next scripted SSE body, built from the task the send named.
+    private final class Gateway: @unchecked Sendable {
+        typealias Script = (_ taskId: String, _ correlationId: String?) throws -> String
+        private let lock = NSLock()
+        private var scripts: [Script]
+        private(set) var requests: [URLRequest] = []
+        private(set) var sentEnvelope: A2AEnvelope?
+        private(set) var sentFrame: SignedFrameParts?
+
+        init(_ scripts: [Script]) { self.scripts = scripts }
+
+        var resubscribes: [URLRequest] { lock.withLock { requests.filter { Self.method($0) == "tasks/resubscribe" } } }
+        var all: [URLRequest] { lock.withLock { requests } }
+
+        static func method(_ request: URLRequest) -> String? {
+            (request.bodyData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })?["method"] as? String
+        }
+
+        func handle(_ request: URLRequest) throws -> (HTTPURLResponse, Data) {
+            let body = try #require(request.bodyData.flatMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+            let id = body["id"] as? String ?? ""
+            lock.withLock { requests.append(request) }
+            switch body["method"] as? String {
+            case "message/send":
+                let frame = try JSONSerialization.data(withJSONObject: try #require((body["params"] as? [String: Any])?["frame"]))
+                let parts = try A2AWireFrame.parts(from: frame)
+                let envelope = try A2AEnvelope.decode(parts.envelopeBytes)
+                lock.withLock { sentEnvelope = envelope; sentFrame = parts }
+                let json = #"{"jsonrpc":"2.0","id":"\#(id)","result":{"kind":"task","id":"\#(envelope.taskId ?? "")","status":{"state":"submitted"}}}"#
+                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!,
+                        Data(json.utf8))
+            case "tasks/resubscribe":
+                let (envelope, script): (A2AEnvelope?, Script?) = lock.withLock { (sentEnvelope, scripts.isEmpty ? nil : scripts.removeFirst()) }
+                let text = try script?(envelope?.taskId ?? "", envelope?.correlationId) ?? ""
+                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!,
+                        Data(text.utf8))
+            default:
+                return (HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+            }
+        }
+    }
+
+    private struct Rig {
+        let client: A2AClient
+        let gateway: Gateway
+        let peer: Peer
+        let dir: URL
+        let remove: () -> Void
+        func done() { remove(); try? FileManager.default.removeItem(at: dir) }
+    }
+
+    private static func rig(_ scripts: [Gateway.Script], signingKey: (@Sendable () throws -> IrisSigningKey)? = nil,
+                            limits: A2AClient.Limits = .init(idleSeconds: 30, reconnects: 2, undecidedRetries: 2, backoffSeconds: [0])) throws -> Rig {
+        let peer = Peer()
+        let gateway = Gateway(scripts)
+        let (session, remove) = MockURLProtocol.scopedSession { try gateway.handle($0) }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("a2a-client-\(UUID().uuidString)")
+        let registry = PeerKeyRegistry(paths: IrisPaths(root: dir))
+        try registry.enroll(RegisteredKey(profile: peer.profile, keyId: peer.profile, publicKey: peer.key.publicKeyWireString))
+        let iris = IrisSigningKey()
+        var client = A2AClient(transport: A2ATransport(baseURL: base, bearerToken: "tok", session: session), principal: "iris-dev",
+                               signingKey: signingKey ?? { iris }, registry: registry)
+        client.limits = limits
+        client.pause = { _ in }
+        return Rig(client: client, gateway: gateway, peer: peer, dir: dir, remove: remove)
+    }
+
+    private static func collect(_ stream: AsyncThrowingStream<A2AEnvelope, Error>) async -> ([A2AEnvelope], Error?) {
+        var got: [A2AEnvelope] = []
+        do { for try await e in stream { got.append(e) } } catch { return (got, error) }
+        return (got, nil)
+    }
+
+    // MARK: Send
+
+    @Test("a send is one signed frame for the addressee, from Iris's principal, with a task id Iris minted and a deadline")
+    func sendIsSigned() async throws {
+        let r = try Self.rig([]); defer { r.done() }
+        let sent = try await r.client.send(to: "clomp", .init(parts: [.text("summarize the NATS changes")], deadlineSeconds: 120))
+        let envelope = try #require(r.gateway.sentEnvelope)
+        let parts = try #require(r.gateway.sentFrame)
+        #expect(parts.verifiedBy == "ed25519" && parts.principal == "iris-dev")
+        #expect(envelope.kind == "message" && envelope.to?.profile == "clomp" && envelope.from.profile == "iris-dev")
+        #expect(A2AClient.isIrisTaskId(try #require(envelope.taskId)) && sent.task.id == envelope.taskId)
+        #expect(sent.outstanding == OutstandingRequest(addressee: "clomp", taskId: envelope.taskId!, correlationId: envelope.correlationId))
+        #expect(envelope.deadline != nil && envelope.envelopeId.unicodeScalars.count >= 16)
+        guard case .message(let message) = envelope.payload else { Issue.record("not a message"); return }
+        #expect(message.parts == [.text("summarize the NATS changes")])
+    }
+
+    @Test("a message Iris can't sign is never sent: it throws before any request")
+    func noUnsignedSend() async throws {
+        struct NoKey: Error {}
+        let r = try Self.rig([], signingKey: { throw NoKey() }); defer { r.done() }
+        await #expect(throws: A2AClientError.cannotSign("NoKey()")) {
+            _ = try await r.client.send(to: "clomp", .init(parts: [.text("hi")]))
+        }
+        let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(got.isEmpty && error as? A2AClientError == .cannotSign("NoKey()"))
+        #expect(r.gateway.all.isEmpty, "nothing reached the gateway")
+    }
+
+    @Test("a minted task id is the gateway's grammar with Iris's prefix, and random")
+    func taskIds() {
+        let ids = (0..<50).map { _ in A2AClient.mintTaskId() }
+        #expect(ids.allSatisfy { A2AClient.isIrisTaskId($0) && $0.count == 30 })
+        #expect(Set(ids).count == 50)
+        #expect(!A2AClient.isIrisTaskId("clomp--abcd") && !A2AClient.isIrisTaskId("iris--ABCD"))
+    }
+
+    // MARK: Stream
+
+    @Test("the stream resubscribes from the task's start, so an event published before it opened is read, and ends on a verified final")
+    func happyPath() async throws {
+        var peer: Peer?
+        let r = try Self.rig([{ t, c in
+            Self.sse([(1, "status-update", try peer!.status("working", final: false, taskId: t, correlationId: c)),
+                      (2, "artifact-update", try peer!.artifact("Here are the changes", taskId: t, correlationId: c)),
+                      (3, "status-update", try peer!.status("completed", final: true, taskId: t, correlationId: c))])
+        }]); defer { r.done() }
+        peer = r.peer
+        let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(error == nil, "\(String(describing: error))")
+        #expect(got.map(\.kind) == ["status-update", "artifact-update", "status-update"])
+        let resubscribe = try #require(r.gateway.resubscribes.first)
+        #expect(resubscribe.value(forHTTPHeaderField: "Last-Event-ID") == nil, "from the start, never past an event")
+        #expect(resubscribe.value(forHTTPHeaderField: "Accept") == "text/event-stream")
+        #expect(r.gateway.resubscribes.count == 1)
+    }
+
+    @Test("a terminal state ends the stream even when the peer leaves final out")
+    func terminalWithoutFinal() async throws {
+        var peer: Peer?
+        let r = try Self.rig([{ t, c in Self.sse([(1, "status-update", try peer!.status("completed", final: false, taskId: t, correlationId: c))]) }])
+        defer { r.done() }
+        peer = r.peer
+        let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(error == nil && got.count == 1 && r.gateway.resubscribes.count == 1)
+    }
+
+    @Test("a forged event, one from another peer and one replayed from another call each end the stream, and nothing after is read")
+    func refusedFrames() async throws {
+        let stranger = Peer()
+        let other = A2AClient.mintTaskId()
+        let cases: [(String, (Peer, String, String?) throws -> String, String)] = [
+            ("an unknown key", { _, t, c in try stranger.status("completed", final: true, taskId: t, correlationId: c) }, "invalid_signature"),
+            ("another task (a replay from another call)", { p, _, c in try p.status("completed", final: true, taskId: other, correlationId: c) },
+             "events_request_mismatch"),
+            ("another peer", { _, t, c in try stranger.frame(.statusUpdate(A2AStatusUpdate(taskId: t, status: A2AStatus(state: "completed"), isFinal: true)),
+                                                              taskId: t, correlationId: c, from: "rune") }, "unknown_key"),
+        ]
+        for (name, forge, reason) in cases {
+            var peer: Peer?
+            let r = try Self.rig([{ t, c in
+                Self.sse([(1, "status-update", try forge(peer!, t, c)),
+                          (2, "status-update", try peer!.status("completed", final: true, taskId: t, correlationId: c))])
+            }])
+            peer = r.peer
+            let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+            #expect(got.isEmpty, "\(name): nothing yielded")
+            guard case .verificationFailed(let who, let why, _) = error as? A2AStreamError else { Issue.record("\(name): \(String(describing: error))"); r.done(); continue }
+            #expect(who == "clomp" && why == reason, "\(name)")
+            #expect(r.gateway.resubscribes.count == 1, "\(name): no reconnect")
+            r.done()
+        }
+    }
+
+    @Test("a redelivered frame is yielded once")
+    func redelivery() async throws {
+        var peer: Peer?
+        let r = try Self.rig([{ t, c in
+            let working = try peer!.status("working", final: false, taskId: t, correlationId: c, envelopeId: "env-redelivered-0001")
+            return Self.sse([(1, "status-update", working), (2, "status-update", working),
+                             (3, "status-update", try peer!.status("completed", final: true, taskId: t, correlationId: c))])
+        }]); defer { r.done() }
+        peer = r.peer
+        let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(error == nil && got.count == 2)
+    }
+
+    @Test("a drop reconnects from the last decided frame: verified or dropped as unverifiable, never past one")
+    func resumesFromTheCursor() async throws {
+        var peer: Peer?
+        let r = try Self.rig([
+            { t, c in Self.sse([(4, "status-update", try peer!.status("working", final: false, taskId: t, correlationId: c)),
+                                (5, "status-update", #"{"protocol":"a2a-jetstream/0.4","identity":null,"kind":"status-update","payload":{"status":{"state":"working"}}}"#)]) },
+            { t, c in Self.sse([(6, "status-update", try peer!.status("completed", final: true, taskId: t, correlationId: c))]) },
+        ]); defer { r.done() }
+        peer = r.peer
+        let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(error == nil && got.count == 2)
+        #expect(r.gateway.resubscribes.map { $0.value(forHTTPHeaderField: "Last-Event-ID") } == [nil, "5"])
+    }
+
+    @Test("a frame whose check can't be decided holds the cursor, and is fetched again after the backoff (seen set full)")
+    func undecidedHoldsTheCursor() async throws {
+        var peer: Peer?
+        let full = Once()
+        let r = try Self.rig([
+            { t, c in Self.sse([(1, "status-update", try peer!.status("working", final: false, taskId: t, correlationId: c)),
+                                (2, "status-update", try peer!.status("completed", final: true, taskId: t, correlationId: c))]) },
+            { t, c in Self.sse([(2, "status-update", try peer!.status("completed", final: true, taskId: t, correlationId: c))]) },
+        ])
+        defer { r.done() }
+        peer = r.peer
+        let registry = r.client.registry
+        var client = r.client
+        let seen = CallSeenSet()
+        client.verifyOverride = { parts, context in
+            let envelope = try A2AEnvelope.decode(parts.envelopeBytes)
+            if Self.isFinal(envelope), full.first() { throw PeerVerificationError(reason: .seenSetFull, envelopeId: envelope.envelopeId) }
+            return try PeerSignatureVerifier(registry: registry, seenSet: seen).verifyAndAdmit(parts, context: context, decode: A2AEnvelope.decode)
+        }
+        let (got, error) = await Self.collect(client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(error == nil && got.count == 2)
+        #expect(r.gateway.resubscribes.map { $0.value(forHTTPHeaderField: "Last-Event-ID") } == [nil, "1"], "not past the undecided frame")
+    }
+
+    @Test("a caller defect from the verifier ends the stream as an Iris bug, with no reconnect")
+    func verifierDefect() async throws {
+        var peer: Peer?
+        let r = try Self.rig([{ t, c in Self.sse([(1, "status-update", try peer!.status("working", final: false, taskId: t, correlationId: c))]) }])
+        defer { r.done() }
+        peer = r.peer
+        var client = r.client
+        client.verifyOverride = { _, _ in throw VerifierUsageError(message: "outstanding on inbox") }
+        let (got, error) = await Self.collect(client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(got.isEmpty && error as? A2AStreamError == .implementationDefect("outstanding on inbox"))
+        #expect(r.gateway.resubscribes.count == 1)
+    }
+
+    @Test("the gateway's own TaskDeadlineExpired status and then a close: ended without a verified result, its claim marked unverified")
+    func supervisorThenClose() async throws {
+        let r = try Self.rig([{ t, _ in Self.sse([(7, "status-update", Self.supervisorFailure(taskId: t))]) }]); defer { r.done() }
+        let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(got.isEmpty)
+        let claim = A2AUnverifiedClaim(state: "failed", reason: "TaskDeadlineExpired", isFinal: true)
+        #expect(error as? A2AStreamError == .endedWithoutVerifiedResult(dropped: 1, claim: claim))
+        #expect((error as? A2AStreamError)?.errorDescription?.contains("failed: TaskDeadlineExpired (the gateway's claim, unverified)") == true)
+        #expect(r.gateway.resubscribes.count == 1, "nothing more comes after the gateway's final")
+    }
+
+    @Test("a supervisor frame dressed up as signed is still refused")
+    func forgedSupervisor() async throws {
+        let r = try Self.rig([{ t, _ in
+            let flat = Data(Self.supervisorFailure(taskId: t).utf8)
+            let dressed = #"{"identity":{"verifiedBy":"ed25519","principal":"clomp","sig":"\#(Data(repeating: 7, count: 64).base64EncodedString())"},"envelopeBytes":"\#(flat.base64EncodedString())"}"#
+            return Self.sse([(1, "status-update", dressed)])
+        }]); defer { r.done() }
+        let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(got.isEmpty)
+        guard case .verificationFailed(_, let reason, _) = error as? A2AStreamError else { Issue.record("\(String(describing: error))"); return }
+        #expect(reason == "invalid_signature")
+    }
+
+    // MARK: Bounds
+
+    @Test("a stream with no frames at all ends at its bound with a typed error, never a hang")
+    func endsAtTheBound() async throws {
+        let (session, scope, remove) = Hanging.session(); defer { remove() }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("a2a-client-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let iris = IrisSigningKey()
+        var client = A2AClient(transport: A2ATransport(baseURL: Self.base, bearerToken: "t", session: session), principal: "iris-dev",
+                               signingKey: { iris }, registry: PeerKeyRegistry(paths: IrisPaths(root: dir)))
+        client.limits = .init(idleSeconds: 30, reconnects: 2, undecidedRetries: 2, backoffSeconds: [0], graceSeconds: 0.3)
+        client.pause = { _ in }
+        let started = TestClock.now()
+        let (got, error) = await Self.collect(client.stream(to: "clomp", .init(parts: [.text("hi")], deadlineSeconds: 1)))
+        #expect(got.isEmpty && error as? A2AStreamError == .timedOut(dropped: 0, claim: nil))
+        #expect(TestClock.seconds(since: started) < 10)
+        #expect(Hanging.resubscribes(scope) == 1)
+    }
+
+    @Test("a quiet connection is a dropped one: it reconnects, and gives up after its reconnects with no verified result")
+    func idleReconnects() async throws {
+        let (session, scope, remove) = Hanging.session(); defer { remove() }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("a2a-client-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let iris = IrisSigningKey()
+        var client = A2AClient(transport: A2ATransport(baseURL: Self.base, bearerToken: "t", session: session), principal: "iris-dev",
+                               signingKey: { iris }, registry: PeerKeyRegistry(paths: IrisPaths(root: dir)))
+        client.limits = .init(idleSeconds: 0.2, reconnects: 2, undecidedRetries: 2, backoffSeconds: [0])
+        client.pause = { _ in }
+        let (got, error) = await Self.collect(client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(got.isEmpty && error as? A2AStreamError == .endedWithoutVerifiedResult(dropped: 0, claim: nil))
+        #expect(Hanging.resubscribes(scope) == 3, "the first try and two reconnects")
+    }
+
+    // MARK: Card
+
+    @Test("the agent card is a GET of the addressee's well-known path, with the token; a bad addressee is refused first")
+    func agentCard() async throws {
+        let box = Box()
+        let (session, remove) = MockURLProtocol.scopedSession { request in
+            box.add(request)
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                    Data(#"{"name":"clomp","version":"0.4.0","capabilities":{"streaming":true}}"#.utf8))
+        }
+        defer { remove() }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("a2a-client-\(UUID().uuidString)")
+        let iris = IrisSigningKey()
+        let client = A2AClient(transport: A2ATransport(baseURL: Self.base, bearerToken: "tok", session: session), principal: "iris-dev",
+                               signingKey: { iris }, registry: PeerKeyRegistry(paths: IrisPaths(root: dir)))
+        let card = try await client.agentCard("clomp")
+        #expect(card.name == "clomp" && card.capabilities?.streaming == true)
+        let request = try #require(box.all.first)
+        #expect(request.url?.absoluteString == "https://gateway.test/a2a/clomp/.well-known/agent-card.json")
+        #expect(request.httpMethod == "GET" && request.value(forHTTPHeaderField: "Authorization") == "Bearer tok")
+        await #expect(throws: A2AError.invalidAddressee("../v1")) { _ = try await client.agentCard("../v1") }
+        #expect(box.all.count == 1)
+    }
+
+    // MARK: Helpers
+
+    private static func isFinal(_ envelope: A2AEnvelope) -> Bool {
+        if case .statusUpdate(let update) = envelope.payload { return update.isFinal }
+        return false
+    }
+
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var used = false
+        func first() -> Bool { lock.withLock { defer { used = true }; return !used } }
+    }
+
+    private final class Box: @unchecked Sendable {
+        private let lock = NSLock()
+        private var requests: [URLRequest] = []
+        func add(_ request: URLRequest) { lock.withLock { requests.append(request) } }
+        var all: [URLRequest] { lock.withLock { requests } }
+    }
+
+    /// Answers `message/send` with a task and every `tasks/resubscribe` with an open stream that never sends a byte or
+    /// finishes, until the client gives it up.
+    final class Hanging: URLProtocol, @unchecked Sendable {
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var counts: [String: Int] = [:]
+        static let header = "X-Iris-Hanging-Scope"
+
+        static func session() -> (URLSession, String, () -> Void) {
+            let scope = UUID().uuidString
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [Hanging.self]
+            config.httpAdditionalHeaders = [header: scope]
+            return (URLSession(configuration: config), scope, { _ = lock.withLock { counts.removeValue(forKey: scope) } })
+        }
+
+        static func resubscribes(_ scope: String) -> Int { lock.withLock { counts[scope] ?? 0 } }
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func stopLoading() {}
+
+        override func startLoading() {
+            let body = request.bodyData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let id = body?["id"] as? String ?? ""
+            if body?["method"] as? String == "message/send" {
+                let frame = (body?["params"] as? [String: Any])?["frame"]
+                let taskId = frame.flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+                    .flatMap { try? A2AWireFrame.parts(from: $0) }.flatMap { try? A2AEnvelope.decode($0.envelopeBytes) }?.taskId ?? ""
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(#"{"jsonrpc":"2.0","id":"\#(id)","result":{"kind":"task","id":"\#(taskId)","status":{"state":"submitted"}}}"#.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+                return
+            }
+            if let scope = request.value(forHTTPHeaderField: Self.header) { Self.lock.withLock { Self.counts[scope, default: 0] += 1 } }
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        }
+    }
+}
