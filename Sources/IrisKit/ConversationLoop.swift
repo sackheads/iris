@@ -200,6 +200,8 @@ struct ConversationLoop: Codable, Equatable, Sendable {
             }
             guard !trimmed.isEmpty else { return .invalid("Say what the loop should do after its flags. " + usage) }
         }
+        // A flag given twice, or one `/loop` doesn't know, isn't the start of a prompt.
+        if trimmed.hasPrefix("--") { return .invalid("`\(trimmed.split(separator: " ").first ?? "")` isn't a `/loop` flag here: it takes `--unattended` and `--ticks N`, once each. " + usage) }
         // `Stop.` and `stop!` are the command with punctuation (#684 review).
         switch trimmed.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".!?,;:")) {
         case "", "status": return .status
