@@ -1,0 +1,95 @@
+import Foundation
+
+/// #1482 (Brian: "some trigger that fires. Having it be like reflect is fine"): what a compaction's summary call found
+/// worth keeping from the turns it replaced, staged for the next reflection to consolidate. The file is read by nothing
+/// but that reflection: it reaches no prompt, so a staged note is never live until reflection takes it in.
+///
+/// One file per memory owner: `config/pending-notes.jsonl` for the owner, `profiles/<id>/pending.jsonl` for a bound
+/// profile's own memory. Both are protected writes, so no model tool can forge a note (an untainted one would be folded
+/// in without a hold). A note keeps its source conversation's name and whether that conversation had read outside text.
+struct PendingNote: Codable, Equatable, Sendable {
+    var id: UUID
+    var at: Date
+    var conversationId: UUID
+    var conversationTitle: String
+    var tainted: Bool
+    var text: String
+}
+
+final class PendingNotes: @unchecked Sendable {
+    let url: URL
+    /// One for every instance: the engine stages and `AppState` consumes through instances of their own.
+    private static let lock = NSLock()
+    private var lock: NSLock { Self.lock }
+
+    init(url: URL) { self.url = url }
+
+    static func owner(_ paths: IrisPaths) -> PendingNotes {
+        PendingNotes(url: paths.configDir.appendingPathComponent("pending-notes.jsonl"))
+    }
+
+    static func profile(_ id: String, paths: IrisPaths) -> PendingNotes {
+        PendingNotes(url: paths.profilesDir.appendingPathComponent(id).appendingPathComponent("pending.jsonl"))
+    }
+
+    /// Appends `notes`; false when the file couldn't be written.
+    @discardableResult
+    func append(_ notes: [PendingNote]) -> Bool {
+        guard !notes.isEmpty else { return true }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        var data = Data()
+        for note in notes {
+            guard let line = try? encoder.encode(note) else { return false }
+            data.append(line)
+            data.append(0x0A)
+        }
+        return lock.withLock {
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if let handle = try? FileHandle(forWritingTo: url) {
+                    defer { try? handle.close() }
+                    try handle.seekToEnd()
+                    try handle.write(contentsOf: data)
+                } else {
+                    try data.write(to: url, options: .atomic)
+                }
+                return true
+            } catch {
+                return false
+            }
+        }
+    }
+
+    /// Every note staged so far, oldest first. A line that doesn't decode is skipped, not fatal.
+    func load() -> [PendingNote] {
+        lock.withLock { Self.decode(FileManager.default.contents(atPath: url.path) ?? Data()) }
+    }
+
+    /// Removes the notes with these ids, keeping any staged since they were read.
+    func remove(_ ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        lock.withLock {
+            let kept = Self.decode(FileManager.default.contents(atPath: url.path) ?? Data()).filter { !ids.contains($0.id) }
+            if kept.isEmpty {
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            var data = Data()
+            for note in kept {
+                guard let line = try? encoder.encode(note) else { continue }
+                data.append(line)
+                data.append(0x0A)
+            }
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    private static func decode(_ data: Data) -> [PendingNote] {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return data.split(separator: 0x0A).compactMap { try? decoder.decode(PendingNote.self, from: Data($0)) }
+    }
+}

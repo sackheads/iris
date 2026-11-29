@@ -252,9 +252,9 @@ struct HistoryCompactionEngineTests {
     }
 
     private func turn(_ state: AppState, _ id: UUID, client: Client, settings: HistoryCompaction.Settings,
-                      canary: String = "SAFE", hooks: HookManager = HookManager()) async {
+                      canary: String = "SAFE", hooks: HookManager = HookManager(), memory: MemoryManager? = nil) async {
         let engine = IrisEngine(state: state, client: client, retryDelays: [], protectionEnabled: true, sessionPeerCount: 0,
-                                hooks: hooks, historyCompaction: settings)
+                                memory: memory, hooks: hooks, historyCompaction: settings)
         let health = GuardTierHealth()
         await GuardTierHealth.$scoped.withValue(health) {
             await CoreMLEvaluator.$scopedModel.withValue(.init(PassingTier2())) {
@@ -594,5 +594,94 @@ struct HistoryCompactionEngineTests {
         #expect(event.conversationId == id.uuidString && event.kind == "summarized" && event.turns > 0 && !event.tainted)
         let raw = try String(contentsOf: dir.appendingPathComponent("HistoryCompacted.json"), encoding: .utf8)
         #expect(!raw.contains("board line") && !raw.contains(Self.ownerWords[0]), "no history text reaches the hook")
+    }
+
+    // MARK: #1482: notes worth keeping, staged for reflection
+
+    private func home() throws -> (IrisPaths, URL) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1482-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return (IrisPaths(root: dir), dir)
+    }
+
+    private let reply = "S\n\nWorth keeping:\n- Brian prefers rebase merges\n- the pilot runs on the home Mac"
+
+    @Test("the reply splits at the last marker; bullets become notes, `- none` none, no marker nil; long ones cut, many capped")
+    func splitNotes() {
+        let both = HistoryCompaction.splitNotes(reply)
+        #expect(both.summary == "S")
+        #expect(both.notes == ["Brian prefers rebase merges", "the pilot runs on the home Mac"])
+        #expect(HistoryCompaction.splitNotes("S\nWorth keeping:\n- none").notes == [])
+        #expect(HistoryCompaction.splitNotes("just a summary").notes == nil)
+        #expect(HistoryCompaction.splitNotes("just a summary").summary == "just a summary")
+        let quoted = HistoryCompaction.splitNotes("He said Worth keeping: is a heading.\nWorth keeping:\n- x")
+        #expect(quoted.summary == "He said Worth keeping: is a heading.", "only a marker at a line's start, the last one")
+        let long = HistoryCompaction.splitNotes("S\nWorth keeping:\n- " + String(repeating: "a", count: 500))
+        #expect(long.notes?.first?.count == HistoryCompaction.maxNoteLength)
+        let many = HistoryCompaction.splitNotes("S\nWorth keeping:\n" + (1...30).map { "- n\($0)" }.joined(separator: "\n"))
+        #expect(many.notes?.count == HistoryCompaction.maxNotesPerCompaction)
+    }
+
+    @Test("an owner conversation's compaction asks for notes and stages them, out of the summary, saying so (#1482)")
+    func notesAreStaged() async throws {
+        let (paths, dir) = try home(); defer { try? FileManager.default.removeItem(at: dir) }
+        let (state, id, _) = try app()
+        let client = Client(summary: reply)
+        await turn(state, id, client: client, settings: settings, memory: MemoryManager(paths: paths))
+        let prompt = client.summaryRequests.first?.contents.first?.parts.first?.text ?? ""
+        #expect(prompt.hasSuffix(HistoryCompaction.notesInstruction), "the ask comes after the transcript")
+        #expect(!headText(state, id).contains("rebase merges"), "the notes never join the summary")
+        let staged = PendingNotes.owner(paths).load()
+        #expect(staged.map(\.text) == ["Brian prefers rebase merges", "the pilot runs on the home Mac"])
+        #expect(staged.allSatisfy { !$0.tainted && $0.conversationId == id })
+        let conv = try #require(state.conversations.first { $0.id == id })
+        #expect(conv.messages.contains { $0.content.contains("2 notes worth keeping were saved for the next memory reflection") })
+    }
+
+    @Test("after a guest's text no notes are asked for, and nothing is staged (#1246, #1482)")
+    func noNotesAfterGuestInput() async throws {
+        let (paths, dir) = try home(); defer { try? FileManager.default.removeItem(at: dir) }
+        let (state, id, _) = try app()
+        let idx = try #require(state.conversations.firstIndex { $0.id == id })
+        state.conversations[idx].hasGuestInput = true
+        let client = Client(summary: reply)
+        await turn(state, id, client: client, settings: settings, memory: MemoryManager(paths: paths))
+        #expect(client.summaryRequests.count == 1)
+        #expect(!(client.summaryRequests.first?.contents.first?.parts.first?.text ?? "").contains(HistoryCompaction.notesMarker))
+        #expect(PendingNotes.owner(paths).load().isEmpty)
+    }
+
+    @Test("a reflection gets untainted notes in its prompt; tainted ones become ONE held fact, labelled, never in a prompt (#1482)")
+    func reflectionTakesNotes() async throws {
+        let (paths, dir) = try home(); defer { try? FileManager.default.removeItem(at: dir) }
+        let (state, id, _) = try app(loop: false)
+        let store = PendingNotes.owner(paths)
+        let other = UUID()
+        func note(_ text: String, tainted: Bool, title: String = "planner") -> PendingNote {
+            PendingNote(id: UUID(), at: Date(), conversationId: other, conversationTitle: title, tainted: tainted, text: text)
+        }
+        let dirty = (1...25).map { note("from a PR body \($0) [link](http://x)", tainted: true) }
+        #expect(store.append([note("Brian prefers rebase merges", tainted: false)] + dirty))
+        let engine = IrisEngine(state: state, client: Client(summary: "s"), retryDelays: [], protectionEnabled: true,
+                                sessionPeerCount: 0, memory: MemoryManager(paths: paths))
+        let taken = await engine.takeCompactionNotes(route: .owner, conversationId: id)
+        #expect(taken.section.contains("- [planner] Brian prefers rebase merges"))
+        #expect(!taken.section.contains("PR body"), "outside text never reaches the reflection's prompt")
+        let held = state.pendingContextWrites.filter { $0.toolName == "save_fact" }
+        #expect(held.count == 1, "one item for the whole bundle")
+        let content = held.first?.args["content"]?.stringValue ?? ""
+        #expect(content.split(separator: "\n").count == HistoryCompaction.maxNotesPerCompaction)
+        #expect(content.hasPrefix("[planner] from a PR body 1 [link](http://x)"), "each line exactly as it would be saved")
+        #expect(held.first?.firstLine.contains("5 more over the 20-line cap dropped") == true)
+        #expect(store.load().map(\.text) == ["Brian prefers rebase merges"], "the held ones leave the file; the clean one waits")
+        await engine.clearCompactionNotes(route: .owner, ids: taken.consumed)
+        #expect(store.load().isEmpty, "cleared once the reflection is through")
+    }
+
+    @Test("a forged note can't be planted: both staging files are protected writes (#1482)")
+    func stagingIsProtected() throws {
+        let (paths, dir) = try home(); defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(paths.isUnderProtectedWriteDir(PendingNotes.owner(paths).url.path))
+        #expect(paths.isUnderProtectedWriteDir(PendingNotes.profile("p1", paths: paths).url.path))
     }
 }

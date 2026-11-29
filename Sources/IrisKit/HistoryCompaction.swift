@@ -193,15 +193,52 @@ enum HistoryCompaction {
     /// the sections after them leave unused (dev-2's #1441 review), so a short transcript doesn't strand the folded
     /// messages. Whatever is cut is marked. A folded message isn't also a transcript line, and every line is
     /// neutralised, so nothing in it can close its block.
-    static func summaryPrompt(_ history: [Content], plan: Plan, ownerTexts: Set<String>, settings: Settings) -> String {
-        summaryInput(history, plan: plan, ownerTexts: ownerTexts, settings: settings).prompt
+    static func summaryPrompt(_ history: [Content], plan: Plan, ownerTexts: Set<String>, settings: Settings,
+                              askNotes: Bool = false) -> String {
+        summaryInput(history, plan: plan, ownerTexts: ownerTexts, settings: settings, askNotes: askNotes).prompt
+    }
+
+    /// #1482: the line the summary call starts its notes with, when asked for them.
+    static let notesMarker = "Worth keeping:"
+    static let notesInstruction = """
+
+
+    After the summary, on a line of its own, write `\(notesMarker)` and then, one per line starting with `- `, the durable \
+    facts from these turns worth remembering in other conversations too: about the user, their decisions and preferences, \
+    standing arrangements. Not the conversation's own progress or open items, which the summary keeps. Write `- none` if \
+    nothing qualifies.
+    """
+    /// The longest note kept, and the most in one compaction; a longer one is cut, the rest dropped (#1482).
+    static let maxNoteLength = 300
+    static let maxNotesPerCompaction = 20
+
+    /// The summary call's reply split into the summary and its notes. `notes` is nil when the marker is missing (the
+    /// call didn't do it); empty for `- none`. The marker counts only at a line's start, and only the last one, so a
+    /// summary quoting the words isn't cut short.
+    static func splitNotes(_ reply: String) -> (summary: String, notes: [String]?) {
+        let lines = reply.components(separatedBy: "\n")
+        guard let at = lines.lastIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix(notesMarker) }) else {
+            return (reply, nil)
+        }
+        let summary = lines[..<at].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        var notes: [String] = []
+        for line in lines[(at + 1)...] {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            guard t.hasPrefix("- ") || t.hasPrefix("* ") else { continue }
+            let note = String(t.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+            guard !note.isEmpty, note.lowercased() != "none", note.lowercased() != "none." else { continue }
+            notes.append(String(note.prefix(maxNoteLength)))
+        }
+        return (summary, Array(notes.prefix(maxNotesPerCompaction)))
     }
 
     /// `summaryPrompt`, and how many folded owner messages didn't reach it whole (dropped, or cut), for the head's note.
     static func summaryInput(_ history: [Content], plan: Plan, ownerTexts: Set<String>,
-                             settings: Settings) -> (prompt: String, foldedCut: Int) {
+                             settings: Settings, askNotes: Bool = false) -> (prompt: String, foldedCut: Int) {
         let transcriptOpen = "\n\n<transcript>\n", transcriptClose = "\n</transcript>"
+        let notesAsk = askNotes ? notesInstruction : ""
         var room = settings.maxSummaryInputBytes - summaryInstruction.utf8.count - transcriptOpen.utf8.count - transcriptClose.utf8.count
+            - notesAsk.utf8.count
         // Every transcript line, newest first, before any is cut. The previous head is in `<previous_summary>` already,
         // and a folded message in its own section.
         let foldedTexts = Set(plan.foldedOwner)
@@ -226,6 +263,7 @@ enum HistoryCompaction {
         }
         if lines.count < candidates.count { lines.append(transcriptOmitted) }
         let prompt = summaryInstruction + prior + folded.text + transcriptOpen + lines.reversed().joined(separator: "\n") + transcriptClose
+            + notesAsk
         return (prompt, plan.foldedOwner.count - folded.whole)
     }
 
