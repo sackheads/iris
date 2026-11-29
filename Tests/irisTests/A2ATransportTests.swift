@@ -105,6 +105,65 @@ struct A2ATransportTests {
                 && A2ATransport.isValidAddressee(String(repeating: "a", count: 63)))
     }
 
+    /// Answers an https call with a same-host 307 to http, as a hostile or misconfigured hop would, and
+    /// records every request it's asked to load, so a followed redirect shows up as an http request.
+    final class RedirectingProtocol: URLProtocol, @unchecked Sendable {
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var loaded: [URLRequest] = []
+        static var requests: [URLRequest] { lock.withLock { loaded } }
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func stopLoading() {}
+
+        override func startLoading() {
+            Self.lock.withLock { Self.loaded.append(request) }
+            let url = request.url!
+            if url.scheme == "https" {
+                var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+                components.scheme = "http"
+                let target = components.url!
+                let response = HTTPURLResponse(url: url, statusCode: 307, httpVersion: "HTTP/1.1",
+                                               headerFields: ["Location": target.absoluteString])!
+                var next = request
+                next.url = target
+                client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: response)
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocolDidFinishLoading(self)
+            } else {
+                let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(#"{"jsonrpc":"2.0","id":"x","result":{}}"#.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            }
+        }
+    }
+
+    @Test("a redirect is never followed, so a same-host https-to-http hop can't carry the token in clear (dev-2)")
+    func redirectsAreRefused() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RedirectingProtocol.self]
+        let host = "redirect-\(UUID().uuidString.lowercased()).test"
+        let transport = A2ATransport(baseURL: URL(string: "https://\(host)/base")!, bearerToken: "secret-token-value",
+                                     session: URLSession(configuration: config))
+        await #expect(throws: A2AError.http(status: 307, message: "")) {
+            let _: A2ATask = try await transport.rpc(addressee: "clomp", method: "tasks/get", params: SendParams(id: "x"))
+        }
+        let mine = RedirectingProtocol.requests.filter { $0.url?.host == host }
+        #expect(mine.map { $0.url?.scheme } == ["https"], "only the https call was made: \(mine.compactMap(\.url))")
+    }
+
+    @Test("a reply over 1 MiB is refused as it's read")
+    func replyCap() async throws {
+        let big = String(repeating: "a", count: A2ATransport.maxResponseBytes + 10)
+        let (session, remove) = MockURLProtocol.scopedSession { Self.reply($0) { _ in big } }
+        defer { remove() }
+        let transport = A2ATransport(baseURL: Self.base, bearerToken: "t", session: session)
+        await #expect(throws: A2AError.responseTooLarge) {
+            let _: A2ATask = try await transport.rpc(addressee: "clomp", method: "tasks/get", params: SendParams(id: "x"))
+        }
+    }
+
     private static func isolated() -> (ConfigManager, KeychainManager, () -> Void) {
         let name = "iris-a2a-gateway-\(UUID().uuidString)"
         let store = UserDefaults(suiteName: name)!

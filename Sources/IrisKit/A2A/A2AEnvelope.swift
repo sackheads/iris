@@ -57,11 +57,13 @@ enum A2AWireFrame {
 }
 
 /// The signed envelope `B` (romar#396 §3): who sent it to whom, its replay id and time, and a
-/// payload by kind. Wire input is attacker-controlled, so a required field that's absent is refused
-/// (`FrameDecodeError.missingRequiredField`), never defaulted: `envelopeId`, `ts`, `from` and
+/// payload by kind. Wire input is attacker-controlled, so a required envelope field that's absent
+/// is refused by name (`FrameDecodeError.missingRequiredField`), never defaulted: `envelopeId`, `ts`, `from` and
 /// `protocol` and `payload` on every kind, and `to` on the `.in` kinds. A `message`'s deadline stays optional here
 /// so the verifier refuses its absence with romar's own `deadline_missing`. `authority` is never
-/// read: the relay's tier is untrusted (romar#396 §7.5).
+/// read: the relay's tier is untrusted (romar#396 §7.5). A required field nested deeper (a party's
+/// `profile`, a part's `text`, a status update's `taskId`) fails as a `DecodingError` instead: no
+/// romar code names it either way, and both are decided the same, consume-and-drop.
 struct A2AEnvelope: Codable, Sendable, Equatable {
     struct Party: Codable, Sendable, Equatable {
         let session: String?
@@ -308,7 +310,8 @@ struct A2AStatusUpdate: Codable, Sendable, Equatable {
     let taskId: String
     let contextId: String?
     let status: A2AStatus
-    /// The stream's last event when true.
+    /// The stream's last event when true. Absent reads as false: the stream's end is also decided by a
+    /// terminal `state` (A2), so a peer that leaves it out can't hold a stream open past its task.
     let isFinal: Bool
 
     private enum CodingKeys: String, CodingKey {
