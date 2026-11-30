@@ -226,7 +226,12 @@ struct IrisPaths: Sendable {
     /// #1435: `vcs`'s bare mirrors, one per repository: only the broker writes them.
     var vcsDir: URL { root.appendingPathComponent("vcs") }
 
-    var protectedWriteDirs: [URL] { [configDir, pluginsDir, exchangeDir, profilesDir, vcsDir] }
+    /// #1514: what Iris stages for a later step, such as a compaction's notes for the next reflection
+    /// (`PendingNotes.owner`). Protected, so no model tool can forge an entry; not first-party, so a
+    /// `read_file` of it taints: an entry can hold a tainted conversation's words.
+    var stagingDir: URL { root.appendingPathComponent("staging") }
+
+    var protectedWriteDirs: [URL] { [configDir, pluginsDir, exchangeDir, profilesDir, vcsDir, stagingDir] }
 
     /// The protected directories as a phrase for a refusal, from `protectedWriteDirs` itself so a text
     /// that names them cannot drift from the check that refuses (#889): "`config/`, `plugins/`,

@@ -1036,7 +1036,7 @@ struct ViewWholeBlockedCallTests {
 struct ProtectedDirectoryTextTests {
     @Test func theCardAndTheModelsRefusalNameEveryProtectedDirectory() {
         let names = IrisPaths.default.protectedWriteDirs.map(\.lastPathComponent)
-        #expect(Set(names) == ["config", "plugins", "exchange", "profiles", "vcs"], "the check protects these five: \(names)")
+        #expect(Set(names) == ["config", "plugins", "exchange", "profiles", "vcs", "staging"], "the check protects these six: \(names)")
         for name in names {
             #expect(EventCard.protectedNotApprovable.contains("`\(name)/`"), "card text omits \(name): \(EventCard.protectedNotApprovable)")
             #expect(IrisEngine.protectedWriteRefusal(tool: "write_file").contains(name), "refusal omits \(name)")
@@ -1044,7 +1044,7 @@ struct ProtectedDirectoryTextTests {
     }
 
     @Test func thePhraseIsAReadableList() {
-        #expect(IrisPaths.protectedWriteDirPhrase() == "`config/`, `plugins/`, `exchange/`, `profiles/` or `vcs/`")
-        #expect(IrisPaths.protectedWriteDirPhrase(prefix: "~/.iris/", slash: false) == "`~/.iris/config`, `~/.iris/plugins`, `~/.iris/exchange`, `~/.iris/profiles` or `~/.iris/vcs`")
+        #expect(IrisPaths.protectedWriteDirPhrase() == "`config/`, `plugins/`, `exchange/`, `profiles/`, `vcs/` or `staging/`")
+        #expect(IrisPaths.protectedWriteDirPhrase(prefix: "~/.iris/", slash: false) == "`~/.iris/config`, `~/.iris/plugins`, `~/.iris/exchange`, `~/.iris/profiles`, `~/.iris/vcs` or `~/.iris/staging`")
     }
 }

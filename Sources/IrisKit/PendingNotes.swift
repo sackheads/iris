@@ -4,9 +4,10 @@ import Foundation
 /// worth keeping from the turns it replaced, staged for the next reflection to consolidate. The file is read by nothing
 /// but that reflection: it reaches no prompt, so a staged note is never live until reflection takes it in.
 ///
-/// One file per memory owner: `config/pending-notes.jsonl` for the owner, `profiles/<id>/pending.jsonl` for a bound
+/// One file per memory owner: `staging/pending-notes.jsonl` for the owner, `profiles/<id>/pending.jsonl` for a bound
 /// profile's own memory. Both are protected writes, so no model tool can forge a note (an untainted one would be folded
 /// in without a hold). A note keeps its source conversation's name and whether that conversation had read outside text.
+/// The owner's file holds tainted notes, so it isn't under `config/`, whose reads are first-party and never taint (#1514).
 struct PendingNote: Codable, Equatable, Sendable {
     var id: UUID
     var at: Date
@@ -25,7 +26,41 @@ final class PendingNotes: @unchecked Sendable {
     init(url: URL) { self.url = url }
 
     static func owner(_ paths: IrisPaths) -> PendingNotes {
-        PendingNotes(url: paths.configDir.appendingPathComponent("pending-notes.jsonl"))
+        let notes = PendingNotes(url: paths.stagingDir.appendingPathComponent("pending-notes.jsonl"))
+        notes.migrate(from: legacyOwnerURL(paths))
+        return notes
+    }
+
+    /// #1514: where the owner's notes were staged before, under first-party `config/`.
+    static func legacyOwnerURL(_ paths: IrisPaths) -> URL { paths.configDir.appendingPathComponent("pending-notes.jsonl") }
+
+    /// #1514: moves the notes staged at `legacy` into this file, once, under the shared lock. The merge is by note id, the
+    /// result is written atomically, and only then is `legacy` removed: a crash between the two leaves both files, and the
+    /// next call merges them again without a duplicate. A pending note is never lost. `afterWrite` (tests) runs between
+    /// the merged write and the removal, where a crash would leave both files.
+    func migrate(from legacy: URL, afterWrite: () -> Void = {}) {
+        lock.withLock {
+            guard let old = FileManager.default.contents(atPath: legacy.path) else { return }
+            let current = Self.decode(FileManager.default.contents(atPath: url.path) ?? Data())
+            let seen = Set(current.map(\.id))
+            let merged = (current + Self.decode(old).filter { !seen.contains($0.id) }).sorted { $0.at < $1.at }
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Self.encode(merged).write(to: url, options: .atomic)
+            } catch {
+                return   // `legacy` stays, and the next call tries again
+            }
+            afterWrite()
+            try? FileManager.default.removeItem(at: legacy)
+        }
+    }
+
+    private static func encode(_ notes: [PendingNote]) -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        var data = Data()
+        for note in notes { if let line = try? encoder.encode(note) { data.append(line); data.append(0x0A) } }
+        return data
     }
 
     static func profile(_ id: String, paths: IrisPaths) -> PendingNotes {

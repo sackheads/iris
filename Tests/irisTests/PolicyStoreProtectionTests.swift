@@ -132,7 +132,7 @@ struct PolicyStoreNamesTests {
     func namesFollowIrisPaths() {
         let names = IrisPaths(root: URL(fileURLWithPath: "\(home)/.iris")).protectedWriteDirs.map(\.lastPathComponent)
         #expect(names.contains("profiles") && names.contains("config"))
-        #expect(PolicyStores.directoryNames == ["profiles", "a2a-peers", "config", "plugins", "exchange", "vcs"])
+        #expect(PolicyStores.directoryNames == ["profiles", "a2a-peers", "config", "plugins", "exchange", "vcs", "staging"])
         #expect(Set(names).isSubset(of: Set(PolicyStores.directoryNames)), "#1115: every protected directory is a store a shell write is caught for")
     }
 
