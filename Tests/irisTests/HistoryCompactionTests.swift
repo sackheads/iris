@@ -725,9 +725,10 @@ struct HistoryCompactionEngineTests {
         #expect(PendingNotes(url: newURL).append(already))
         // Where a crash would land: the merged file is written and the old one is still there.
         var bothAtTheCrash = false
+        // The hook runs under PendingNotes' lock, so it reads the file itself; `load()` there would wait on that lock.
         PendingNotes(url: newURL).migrate(from: legacyURL) {
-            bothAtTheCrash = FileManager.default.fileExists(atPath: legacyURL.path)
-                && PendingNotes(url: newURL).load().count == 3
+            let lines = (FileManager.default.contents(atPath: newURL.path) ?? Data()).split(separator: 0x0A)
+            bothAtTheCrash = FileManager.default.fileExists(atPath: legacyURL.path) && lines.count == 3
         }
         #expect(bothAtTheCrash, "the merge is written before the old file goes")
         // The next launch after such a crash: the merged file, and the old one beside it.
