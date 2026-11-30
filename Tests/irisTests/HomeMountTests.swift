@@ -26,6 +26,30 @@ struct HomeMountTests {
         }
     }
 
+    /// #814 E: a workspace inside Iris's memory, skills or rules, or holding SOUL, USER or memory.md, would let the VM
+    /// rewrite standing prompt context that every conversation reads as first-party, untainted: the hold on a tainted
+    /// turn's write (`ContextHolds`) is on the tools, not on a command in the VM. The protected stores are guarded too.
+    @Test("a workspace in Iris's memory, skills or rules, or holding one, is refused; library, artifacts and workspaces pass")
+    func irisContextFolders() throws {
+        func refused(_ p: String) -> Bool { HomeMount.reason(for: p, home: home, paths: paths, release: nil, devHome: nil) != nil }
+        for p in ["/Users/me/.iris/memory", "/Users/me/.iris/memory/skills", "/Users/me/.iris/memory/skills/x",
+                  "/Users/me/.iris/rules", "/Users/me/.iris/rules/sub", "/Users/me/.iris/memory/SOUL.md",
+                  "/Users/me/.iris/exchange", "/Users/me/.iris/profiles", "/Users/me/.iris/vcs/o/n.git"] {
+            #expect(refused(p), "\(p)")
+        }
+        for p in ["/Users/me/.iris/memory/library", "/Users/me/.iris/memory/artifacts/a", "/Users/me/.iris/workspaces/w"] {
+            #expect(!refused(p), "\(p)")
+        }
+        // Through a link: a folder that resolves into rules/ is judged where it lands.
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("iris-814-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let real = IrisPaths(root: base.appendingPathComponent(".iris"))
+        try FileManager.default.createDirectory(at: real.rulesDir, withIntermediateDirectories: true)
+        let link = base.appendingPathComponent("innocent")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real.rulesDir)
+        #expect(HomeMount.reason(for: link.path, home: base.path + "/elsewhere", paths: real, release: nil, devHome: nil) != nil)
+    }
+
     @Test("a dev build guards the installed app's settings as well as its own")
     func devGuardsRelease() {
         let dev = IrisPaths(root: URL(fileURLWithPath: "/tmp/dev-home/.iris-dev"))

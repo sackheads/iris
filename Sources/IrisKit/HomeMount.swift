@@ -61,6 +61,19 @@ enum HomeMount {
                 return "it is or holds Iris's own settings, which decide what runs without asking"
             }
         }
+        // #814: and the rest of what a model's tools may write only with a person's say: the other protected stores,
+        // and the standing context every conversation reads as Iris's own (SOUL, USER, memory.md, skills, rules). A
+        // tainted turn's write to those is held (`ContextHolds`), but a command in the VM isn't a tool call.
+        let context = guarded.flatMap { home in
+            home.protectedWriteDirs.filter { $0 != home.configDir && $0 != home.pluginsDir }
+                + [home.soulMd, home.userMd, home.memoryMd, home.skillsDir, home.rulesDir]
+        }
+        for dir in context.map(\.path) {
+            let d = IrisPaths.canonicalPath(dir).lowercased()
+            if p == d || p.hasPrefix(d + "/") || d.hasPrefix(p + "/") {
+                return "it is or holds Iris's own memory, skills, rules or stores, which every conversation trusts as Iris's own"
+            }
+        }
         return nil
     }
 
