@@ -141,9 +141,11 @@ struct A2AInboxTests {
         }
     }
 
-    private func waitFor(_ done: () -> Bool) async throws {
+    /// Fails the test at its bound: a wait that ran out would otherwise let the expectations after it pass vacuously.
+    private func waitFor(_ done: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
         let deadline = TestClock.deadline(10)
         while !done(), TestClock.now() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        if !done() { Issue.record("waited 10 s and it never happened", sourceLocation: sourceLocation) }
     }
 
     @Test("a verified task is acked, then held, then answered with Iris's signed rejected status; a forged one is acked and refused")
