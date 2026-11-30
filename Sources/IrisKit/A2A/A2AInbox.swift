@@ -26,6 +26,8 @@ final class A2AInbox: @unchecked Sendable {
         /// Re-checks of an undecided frame, and the wait before each, inside the gateway's 5 s ack window.
         var undecidedRetries = 3
         var undecidedPauseSeconds: Double = 0.5
+        /// How long after an undecided frame arrives its retries may run, leaving the rest of the 5 s window to the ack.
+        var undecidedBudgetSeconds: Double = 1.5
         /// An ack's whole request, inside the gateway's 5 s window.
         var ackTimeoutSeconds: Double = 4
     }
@@ -168,7 +170,11 @@ final class A2AInbox: @unchecked Sendable {
     // MARK: One delivery
 
     /// Where a delivery's ack and answer go: read from the frame before it's verified, so a refused frame can still be
-    /// acked and answered. Never trusted for anything else.
+    /// acked and answered. Never trusted for anything else. It's the same parse the gateway made of this frame when it
+    /// enqueued it (`decodePeerFrame` then `CheckSubjectAgreement`, `iris_relay.go`), and the gateway keys the pending
+    /// ack by the URL's task id alone, the body's `envelopeId` unused, so a wrong guess here costs only this frame's
+    /// ack (dev-2). The task id must pass the gateway's own grammar (`ValidSubjectToken`, a DNS-1123 label), or Iris
+    /// couldn't name it in a URL the gateway accepts.
     struct Route: Sendable, Equatable {
         let taskId: String
         let envelopeId: String
@@ -189,15 +195,30 @@ final class A2AInbox: @unchecked Sendable {
         case unroutable(String)
     }
 
-    func handle(_ data: String) async {
-        var disposition = decide(data)
-        var retries = 0
-        while case .undecided = disposition, retries < limits.undecidedRetries {
-            retries += 1
-            try? await pause(limits.undecidedPauseSeconds)
-            disposition = decide(data)
+    /// Every decision but an undecided one is quick, so it's acted on here, in the read loop. An undecided frame is
+    /// retried off the loop, so a run of them can't push the frames behind it past their own 5 s windows (dev-1): the
+    /// gateway starts each window when it enqueues the frame and signs Iris off on a miss. Its retries stop within
+    /// `undecidedBudgetSeconds` of arrival, leaving the ack its time.
+    ///
+    /// A follow-up task (the hold and the answer, or an undecided frame's retries) isn't cancelled by `stop`: its frame
+    /// was already acked or is about to be, its hold writes the owner's Inbox once, and an answer after a sign-off just
+    /// gets the gateway's 409 (dev-1).
+    @discardableResult
+    func handle(_ data: String) async -> Task<Void, Never>? {
+        let disposition = decide(data)
+        guard case .undecided = disposition else { return await act(on: disposition) }
+        let arrived = clock.now()
+        return Task { [self] in
+            var current = disposition
+            var retries = 0
+            while case .undecided = current, retries < limits.undecidedRetries,
+                  clock.now() - arrived + limits.undecidedPauseSeconds <= limits.undecidedBudgetSeconds {
+                retries += 1
+                try? await pause(limits.undecidedPauseSeconds)
+                current = decide(data)
+            }
+            await act(on: current)?.value
         }
-        await act(on: disposition)
     }
 
     /// Acks inline, in the read loop, so the next delivery's 5 s window isn't spent waiting on this one; the hold and the
@@ -277,7 +298,8 @@ final class A2AInbox: @unchecked Sendable {
         } catch let error as VerifierUsageError {
             return .defect(error.message)
         } catch {
-            return .refused(route, reason: A2AError.shown("\(error)"))
+            // The detail is logged (the verifier logs every rejection); the unverified sender gets only the kind (dev-2).
+            return .refused(route, reason: "an unreadable frame")
         }
     }
 
