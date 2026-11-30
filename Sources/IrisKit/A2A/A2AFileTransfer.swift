@@ -12,6 +12,9 @@ enum A2AFileTransfer {
     static let maxFileBytes = 64 * 1024 * 1024
     /// Chunks of one file: the cap's worth of full 128 KiB chunks.
     static let maxChunks = maxFileBytes / inlineLimit
+    /// Files in one answer, as many as one send may attach (dev-1: an empty file costs no bytes, so bytes alone don't
+    /// bound how many stores, refs and lines an answer makes).
+    static let maxFiles = ArtifactLimits.perSend
 
     // MARK: Outbound
 
@@ -95,14 +98,17 @@ enum A2AFileTransfer {
         case tooLarge(artifactId: String)
         case digestMismatch(artifactId: String)
         case unreadable(artifactId: String, why: String)
+        case tooManyFiles(artifactId: String)
 
+        /// Each ends the answer: Iris stops reading it (files already stored stay, each shown with its own line).
         var errorDescription: String? {
             switch self {
-            case .incomplete(let id, let why): "The peer's file \(A2AError.shown(id)) arrived incomplete (\(why)), so none of it was kept."
+            case .incomplete(let id, let why): "The peer's file \(A2AError.shown(id)) arrived incomplete (\(why)), so none of it was kept and Iris stopped reading the answer."
             case .tooLarge(let id):
-                "The peer's file \(A2AError.shown(id)) passed the \(ArtifactError.size(Int64(maxFileBytes))) or \(maxChunks)-chunk limit for an answer, so none of it was kept."
-            case .digestMismatch(let id): "The peer's file \(A2AError.shown(id)) doesn't match the SHA-256 it signed, so none of it was kept."
-            case .unreadable(let id, let why): "The peer's file \(A2AError.shown(id)) couldn't be read (\(why)), so none of it was kept."
+                "The peer's file \(A2AError.shown(id)) passed the \(ArtifactError.size(Int64(maxFileBytes))) or \(maxChunks)-chunk limit for an answer, so none of it was kept and Iris stopped reading the answer."
+            case .digestMismatch(let id): "The peer's file \(A2AError.shown(id)) doesn't match the SHA-256 it signed, so none of it was kept and Iris stopped reading the answer."
+            case .unreadable(let id, let why): "The peer's file \(A2AError.shown(id)) couldn't be read (\(why)), so none of it was kept and Iris stopped reading the answer."
+            case .tooManyFiles(let id): "The peer's file \(A2AError.shown(id)) is past the \(maxFiles) files an answer may carry, so Iris stopped reading the answer."
             }
         }
     }
@@ -110,7 +116,8 @@ enum A2AFileTransfer {
     /// Rebuilds the files of one answer from its verified `artifact-update` frames (planner's A3 rulings). An artifact
     /// with a file part starts with `append` false, continues with `append` true, and ends with `lastChunk`, strictly in
     /// that order: a continuation with no start, a second start, a chunk after the last, or an answer that ends before
-    /// the last (`finish`) each throw `incomplete`, and nothing of that file is kept. A frame with neither `append` nor
+    /// the last (`finish`) each throw `incomplete`, nothing of that file is kept, and the answer ends there. One answer
+    /// carries at most `maxFiles` files, and an artifact carries one file part. A frame with neither `append` nor
     /// `lastChunk` is a whole file in one frame, as A2A sends an unchunked artifact. When the peer signed a SHA-256 the
     /// whole file is checked against it; without one, inline chunks carry no whole-file integrity beyond each frame's
     /// own signature. A part named by `uri` must carry its signed SHA-256 and is downloaded and checked whole.
@@ -135,11 +142,14 @@ enum A2AFileTransfer {
             }
             guard !files.isEmpty else { return [] }
             if finished.contains(id) { throw ReceiveError.incomplete(artifactId: id, why: "a chunk after its last") }
+            // One file per artifact, so a frame's parts can't be joined under one name (dev-1).
+            guard files.count == 1 else { throw ReceiveError.unreadable(artifactId: id, why: "several files in one artifact") }
+            if open[id] == nil, finished.count + open.count >= maxFiles { throw ReceiveError.tooManyFiles(artifactId: id) }
             let name = Self.safeName(files.first?.name ?? update.artifact.name, fallback: id)
 
             if let byURI = files.first(where: { $0.uri != nil }) {
                 // An object is a whole file: one part, in one frame that's neither a continuation nor half of a chunked one.
-                guard files.count == 1, update.append != true, open[id] == nil, let uri = byURI.uri else {
+                guard update.append != true, open[id] == nil, let uri = byURI.uri else {
                     throw ReceiveError.incomplete(artifactId: id, why: "a stored object mixed with chunks")
                 }
                 guard let sha = byURI.sha256, A2ATransport.isSHA256(sha) else {

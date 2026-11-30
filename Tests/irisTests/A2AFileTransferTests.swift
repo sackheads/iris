@@ -203,6 +203,24 @@ struct A2AFileTransferTests {
         }
     }
 
+    @Test("an answer carries at most maxFiles files, empty ones included, and an artifact carries one file part (dev-1)")
+    func fileCount() async throws {
+        var a = A2AFileTransfer.Assembler()
+        for i in 0..<A2AFileTransfer.maxFiles {
+            #expect(try await a.feed(Self.update("f\(i)", Data(), append: nil, last: nil), download: Self.noDownload).count == 1)
+        }
+        await #expect(throws: A2AFileTransfer.ReceiveError.tooManyFiles(artifactId: "one-more")) {
+            _ = try await a.feed(Self.update("one-more", Data(), append: nil, last: nil), download: Self.noDownload)
+        }
+        var b = A2AFileTransfer.Assembler()
+        let two = A2AArtifactUpdate(taskId: "t", contextId: nil, artifact: A2AArtifact(artifactId: "two", name: nil, parts: [
+            .file(.init(name: "a", mimeType: nil, bytes: Data("a".utf8).base64EncodedString())),
+            .file(.init(name: "b", mimeType: nil, bytes: Data("b".utf8).base64EncodedString()))]), append: nil, lastChunk: nil)
+        await #expect(throws: A2AFileTransfer.ReceiveError.unreadable(artifactId: "two", why: "several files in one artifact")) {
+            _ = try await b.feed(two, download: Self.noDownload)
+        }
+    }
+
     @Test("a uri part needs its signed SHA-256, and is downloaded and checked whole")
     func uriParts() async throws {
         let data = Data("object".utf8)
@@ -352,6 +370,18 @@ struct A2AFileCommandTests {
         #expect(ArtifactStore(paths: w.paths).allHashes().isEmpty)
     }
 
+    @Test("a uri part naming another task's object is refused before any download (dev-1)")
+    func otherTasksObject() async throws {
+        let peer = IrisSigningKey()
+        let sha = ArtifactStore.sha256(Data("x".utf8))
+        let gateway = FileGateway(peer: peer, chunks: [], uri: "/v1/objects/clomp--0123456789ab/\(sha)", uriSHA: sha)
+        let w = try world(gateway, peerKey: peer); defer { w.done() }
+        w.state.sendMessage("/a2a ask clomp send it")
+        try await wait(w) { messages(w).contains { $0.content.contains("· stopped") } }
+        #expect(messages(w).contains { $0.content.contains("isn't an object of this task") })
+        #expect(gateway.gets == 0 && ArtifactStore(paths: w.paths).allHashes().isEmpty)
+    }
+
     /// Answers a send with the given file chunks (one artifact), then a completed status; records uploads and the send.
     final class FileGateway: @unchecked Sendable {
         let peer: IrisSigningKey
@@ -361,11 +391,15 @@ struct A2AFileCommandTests {
         private let lock = NSLock()
         private var _sent: A2AEnvelope?
         private var _puts: [String] = []
+        private var _gets = 0
+        let uri: String?
+        let uriSHA: String?
         var sent: A2AEnvelope? { lock.withLock { _sent } }
         var puts: [String] { lock.withLock { _puts } }
+        var gets: Int { lock.withLock { _gets } }
 
-        init(peer: IrisSigningKey, chunks: [Data], sha: String? = nil, lastChunk: Bool = true) {
-            self.peer = peer; self.chunks = chunks; self.sha = sha; self.lastChunk = lastChunk
+        init(peer: IrisSigningKey, chunks: [Data], sha: String? = nil, lastChunk: Bool = true, uri: String? = nil, uriSHA: String? = nil) {
+            self.peer = peer; self.chunks = chunks; self.sha = sha; self.lastChunk = lastChunk; self.uri = uri; self.uriSHA = uriSHA
         }
 
         private func frame(_ payload: A2APayload, taskId: String, correlationId: String?) throws -> String {
@@ -376,6 +410,10 @@ struct A2AFileCommandTests {
         }
 
         func handle(_ request: URLRequest) throws -> (HTTPURLResponse, Data) {
+            if request.httpMethod == "GET" {
+                lock.withLock { _gets += 1 }
+                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data("x".utf8))
+            }
             if request.httpMethod == "PUT" {
                 let path = request.url?.path ?? ""
                 lock.withLock { _puts.append(path) }
@@ -404,6 +442,11 @@ struct A2AFileCommandTests {
                                                   sha256: last ? sha : nil))
                     events.append(try frame(.artifactUpdate(A2AArtifactUpdate(taskId: t, contextId: nil, artifact: A2AArtifact(artifactId: "log", name: "file", parts: [part]),
                                                                               append: i > 0, lastChunk: last && lastChunk)), taskId: t, correlationId: c))
+                }
+                if let uri {
+                    let part = A2APart.file(.init(name: "obj.bin", mimeType: nil, uri: uri, sha256: uriSHA))
+                    events.append(try frame(.artifactUpdate(A2AArtifactUpdate(taskId: t, contextId: nil, artifact: A2AArtifact(artifactId: "obj", name: "file", parts: [part]),
+                                                                              append: nil, lastChunk: true)), taskId: t, correlationId: c))
                 }
                 events.append(try frame(.statusUpdate(A2AStatusUpdate(taskId: t, status: A2AStatus(state: "completed"), isFinal: true)), taskId: t, correlationId: c))
                 return reply("text/event-stream", events.enumerated().map { "id: \($0.offset + 1)\nevent: x\ndata: \($0.element)\n\n" }.joined())
