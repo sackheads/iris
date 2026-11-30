@@ -113,12 +113,18 @@ struct VCSLoopHoldTests {
         }
     }
 
-    @Test("an attended loop's tick, and an unattended run that isn't a loop, are still refused as before")
+    @Test("an attended loop's tick, and an unattended tick with no role (no caller), are still refused as before")
     func otherTurnsUnchanged() async throws {
         let state = try state(), recorder = Recorder()
         let attended = dev(state, unattended: false)
         let (_, result) = try await tick(state, attended, try scoped(recorder))
         #expect(result.contains("has read outside text"), Comment(rawValue: result))
+        #expect(try state.store.inbox.openItems().isEmpty && recorder.sent.isEmpty)
+        // No role: no caller, so nothing for Brian to approve either; refused as before, with no item.
+        let roleless = dev(state)
+        state.conversations[state.conversations.firstIndex { $0.id == roleless }!].role = nil
+        let (_, refused) = try await tick(state, roleless, try scoped(recorder))
+        #expect(refused.contains(VCSTool.noCallerRefusal), Comment(rawValue: refused))
         #expect(try state.store.inbox.openItems().isEmpty && recorder.sent.isEmpty)
     }
 }
