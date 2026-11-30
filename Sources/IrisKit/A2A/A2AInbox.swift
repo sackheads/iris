@@ -23,6 +23,8 @@ final class A2AInbox: @unchecked Sendable {
         var idleSeconds: Double = 45
         /// Waits before each reconnect, the last repeating (romar §4.6: 1 s, 2 s, 5 s, then 15 s).
         var backoffSeconds: [Double] = [1, 2, 5, 15]
+        /// A connection that stayed open this long resets the backoff; a shorter one counts as another drop.
+        var healthySeconds: Double = 60
         /// Re-checks of an undecided frame, and the wait before each, inside the gateway's 5 s ack window.
         var undecidedRetries = 3
         var undecidedPauseSeconds: Double = 0.5
@@ -64,6 +66,9 @@ final class A2AInbox: @unchecked Sendable {
     let onHeld: @Sendable (Held) async -> Void
     var onStatus: @Sendable (Status) -> Void = { _ in }
     var onDefect: @Sendable (String) -> Void = { _ in }
+    /// A delivery with no task id the gateway could have routed: it can't be acked or answered, so the gateway fails the
+    /// task at 5 s and signs Iris off; the inbox reconnects, backing off (`nextAttempt`). Logged, and reported here.
+    var onUnroutable: @Sendable (String) -> Void = { why in print("[A2A inbox] a delivery Iris can't ack or answer: \(why)") }
 
     private let lock = NSLock()
     private var loop: Task<Void, Never>?
@@ -105,13 +110,12 @@ final class A2AInbox: @unchecked Sendable {
     private func run() async {
         var attempt = 0
         while !Task.isCancelled {
-            onStatus(attempt == 0 ? .connecting : .retrying(lastDrop))
+            onStatus(attempt == 0 ? .connecting : .retrying(Self.dropNote(lastDrop, drops: attempt)))
+            var openedAt: Double?
             do {
-                var connected = false
                 for try await event in transport.inboxEvents(idleSeconds: limits.idleSeconds, clock: clock) {
-                    if event.event == A2ATransport.openEvent, !connected {
-                        connected = true
-                        attempt = 0
+                    if event.event == A2ATransport.openEvent, openedAt == nil {
+                        openedAt = clock.now()
                         startHeartbeat()
                         onStatus(.connected)
                     }
@@ -134,12 +138,25 @@ final class A2AInbox: @unchecked Sendable {
             }
             stopHeartbeat()
             guard !Task.isCancelled else { break }
+            attempt = Self.nextAttempt(after: attempt, lasted: openedAt.map { clock.now() - $0 }, healthy: limits.healthySeconds)
             let waits = limits.backoffSeconds
-            let wait = waits.isEmpty ? 0 : waits[min(attempt, waits.count - 1)]
-            attempt += 1
+            let wait = waits.isEmpty ? 0 : waits[min(attempt - 1, waits.count - 1)]
             do { try await pause(wait) } catch { break }
         }
         stopHeartbeat()
+    }
+
+    /// The drop count after a connection ends: back to 1 only after one that stayed open `healthy` seconds, else one
+    /// more. A gateway that keeps closing the inbox (re-delivering a frame Iris can't route, say, and signing Iris off
+    /// for the missed ack) backs off to the cap instead of reconnecting every second (the planner's #1529 ruling).
+    static func nextAttempt(after attempt: Int, lasted: Double?, healthy: Double) -> Int {
+        if let lasted, lasted >= healthy { return 1 }
+        return attempt + 1
+    }
+
+    /// What Settings shows while reconnecting: why, and how many drops in a row, so a loop is visible.
+    static func dropNote(_ why: String, drops: Int) -> String {
+        drops > 1 ? "\(why); \(drops) drops in a row" : why
     }
 
     private var lastDrop: String {
@@ -254,7 +271,7 @@ final class A2AInbox: @unchecked Sendable {
             onDefect(message)
             return nil
         case .unroutable(let why):
-            print("[A2A inbox] a delivery Iris can't ack or answer: \(why)")
+            onUnroutable(why)
             return nil
         }
     }
