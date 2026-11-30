@@ -36,8 +36,10 @@ final class PendingNotes: @unchecked Sendable {
 
     /// #1514: moves the notes staged at `legacy` into this file, once, under the shared lock. The merge is by note id, the
     /// result is written atomically, and only then is `legacy` removed: a crash between the two leaves both files, and the
-    /// next call merges them again without a duplicate. A pending note is never lost. `afterWrite` (tests) runs between
-    /// the merged write and the removal, where a crash would leave both files.
+    /// next call merges them again without a duplicate. A pending note is never lost. If the removal itself fails while
+    /// the process runs on, the old file stays, and once its notes are taken a later call merges them back in: they're
+    /// folded in again, the safe side of losing one (dev-2). `afterWrite` (tests) runs between the merged write and the
+    /// removal, where a crash would leave both files.
     func migrate(from legacy: URL, afterWrite: () -> Void = {}) {
         lock.withLock {
             guard let old = FileManager.default.contents(atPath: legacy.path) else { return }
