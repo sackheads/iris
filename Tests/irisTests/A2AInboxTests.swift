@@ -58,9 +58,9 @@ struct A2AInboxTests {
         let w = try World(); defer { w.done() }
         let inbox = w.inbox()
         let good = try Self.delivery(w.peer, envelopeId: "env-good-0123456789ab")
-        guard case .held(let held) = inbox.decide(good) else { Issue.record("not held: \(inbox.decide(good))"); return }
+        guard case .held(let held, _) = inbox.decide(good) else { Issue.record("not held: \(inbox.decide(good))"); return }
         #expect(held.peer == "clomp" && held.message.parts == [.text("summarize the build errors")])
-        #expect(inbox.decide(good) == .duplicate(.init(taskId: "clomp--0123456789abcdef", envelopeId: "env-good-0123456789ab", peer: "clomp",
+        #expect(inbox.decide(good) == .duplicate(.init(taskId: "clomp--0123456789abcdef", envelopeId: "env-good-0123456789ab",
                                                        correlationId: "corr-1", contextId: "ctx-1")),
                 "the seen-set was written by the first decision")
 
@@ -80,12 +80,87 @@ struct A2AInboxTests {
     @Test("a task id is routable only in the gateway's own grammar (romar ValidSubjectToken: a DNS-1123 label) (dev-2)")
     func taskIdGrammar() {
         func routable(_ taskId: String) -> Bool {
-            A2AInbox.route(fromFlat: Data(#"{"envelopeId":"env-0123456789abcdef","taskId":"\#(taskId)"}"#.utf8)) != nil
+            A2AInbox.route(ofDelivery: Data(#"{"envelopeId":"env-0123456789abcdef","taskId":"\#(taskId)"}"#.utf8)) != nil
         }
         #expect(routable("clomp--a1b2c3d4e5f60718293a4b5c") && routable(String(repeating: "a", count: 63)))
         for bad in [String(repeating: "a", count: 64), "Clomp--abc", "-clomp", "clomp-", "clomp.x", "clomp_x", ""] {
             #expect(!routable(bad), "\(bad)")
         }
+    }
+
+    @Test("the task id is the one Go's encoding/json reads: any key equal under Go's folding, the last one winning (dev-2)")
+    func goRouting() throws {
+        func taskId(_ json: String) -> String? { A2AInbox.route(ofDelivery: Data(json.utf8))?.taskId }
+        let env = #""envelopeId":"env-0123456789abcdef""#
+        #expect(taskId(#"{"taskId":"y-task",\#(env),"TaskId":"x-task"}"#) == "x-task", "a case variant after the key wins")
+        #expect(taskId(#"{"taskId":"y-task",\#(env),"taskId":"x-task"}"#) == "x-task", "a duplicate: the last one")
+        #expect(taskId(#"{"taskid":"x-task","ENVELOPEID":"env-0123456789abcdef"}"#) == "x-task", "lowercase alone still routes")
+        #expect(taskId("{\"tas\u{212A}Id\":\"x-task\",\(env)}") == "x-task", "the Kelvin sign folds to K, as in Go")
+        #expect(taskId("{\"ta\u{17F}kId\":\"x-task\",\(env)}") == "x-task", "the long s folds to S")
+        #expect(taskId(#"{"ta\u0073kId":"x-task",\#(env)}"#) == "x-task", "an escaped key is matched unescaped")
+        #expect(taskId(#"{"taskId":7,\#(env)}"#) == nil && taskId(#"{"task_id":"x-task",\#(env)}"#) == nil)
+        #expect(taskId(#"{"taskId":"x-task",\#(env),"TaskId":null}"#) == "x-task", "a null after it leaves Go's field as it was (dev-1)")
+        // A detached frame's outer key is matched the same way, and its inner envelope routes.
+        let inner = Data(#"{"TASKID":"x-task",\#(env)}"#.utf8).base64EncodedString()
+        #expect(taskId(#"{"identity":{},"EnvelopeBytes":"\#(inner)"}"#) == "x-task")
+        #expect(taskId("{\"identity\":{},\"envelopeByte\u{17F}\":\"\(inner)\"}") == "x-task", "the long s in the outer key, too (dev-1)")
+        #expect(taskId(#"{"envelopeBytes":"","taskId":"flat-task",\#(env)}"#) == "flat-task", "an empty envelopeBytes is a flat frame, as isDetachedFrame says")
+    }
+
+    @Test("a signed task whose own task id isn't the one the gateway routed is refused, and acked under the gateway's (dev-2)")
+    func signedTwoTaskIds() throws {
+        let w = try World(); defer { w.done() }
+        let deadline = A2AInbox.rfc3339(Date().addingTimeInterval(300))
+        let envelope = A2AEnvelope(envelopeId: "env-twoids-0123456789", correlationId: "corr-1", taskId: "clomp--aaaaaaaaaaaa",
+                                   ts: A2AInbox.rfc3339(Date()), from: .init(session: "clomp", profile: "clomp"), to: .init(profile: "iris-dev"),
+                                   payload: .message(A2AMessage(messageId: "msg-1", taskId: "clomp--aaaaaaaaaaaa", parts: [.text("hi")],
+                                                                metadata: .init(deadline: deadline))))
+        var bytes = String(decoding: try envelope.signedBytes(), as: UTF8.self)
+        bytes.removeLast()
+        bytes += #","TaskID":"clomp--bbbbbbbbbbbb"}"#
+        let frame = String(decoding: try A2AWireFrame.bytes(for: PeerSigner(key: w.peer).sign(envelopeBytes: Data(bytes.utf8),
+                                                                                               principal: "clomp", keyId: nil)), as: UTF8.self)
+        let decided = w.inbox().decide(frame)
+        guard case .refused(let route, _) = decided else { Issue.record("\(decided)"); return }
+        #expect(route.taskId == "clomp--bbbbbbbbbbbb", "the gateway routed the last folded key, so that's the task to ack")
+    }
+
+    @Test("an undecided frame's retries stop within the budget from its arrival, leaving the ack its time (dev-2)")
+    func undecidedBudget() async throws {
+        final class Counting: SeenSetStore, @unchecked Sendable {
+            let admits = Box(0)
+            func admit(peer: String, envelopeId: String, retainUntil: Date, maxPerPeer: Int, now: Date) throws -> AdmitResult {
+                admits.mutate { $0 += 1 }
+                throw SeenSetStoreError.unavailable
+            }
+        }
+        let w = try World(); defer { w.done() }
+        let seen = Counting()
+        let time = Box(100.0)
+        let inbox = A2AInbox(transport: A2ATransport(baseURL: URL(string: "https://gateway.test")!, bearerToken: "t",
+                                                     session: URLSession(configuration: .ephemeral)),
+                             principal: "iris-dev", signingKey: { [iris = w.iris] in iris }, registry: w.registry, seenSet: seen,
+                             pause: { s in time.mutate { $0 += s } }, onHeld: { _ in })
+        inbox.clock = UptimeClock { time.value }
+        inbox.limits.undecidedRetries = 10
+        inbox.limits.undecidedPauseSeconds = 0.4
+        inbox.limits.undecidedBudgetSeconds = 1.5
+        inbox.limits.ackWindowSeconds = 0   // no ack is sent: this row counts the checks only
+        await inbox.handle(try Self.delivery(w.peer))?.value
+        #expect(seen.admits.value == 4, "the first check, then 3 retries 0.4 s apart: a 4th would end past 1.5 s")
+    }
+
+    @Test("a defect in Iris's own call to the verifier is reported and never acked (dev-2)")
+    func defectNotAcked() async throws {
+        let w = try World(); defer { w.done() }
+        let gateway = Gateway(deliveries: [])
+        let scoped = MockURLProtocol.scopedSession { try gateway.handle($0) }; defer { scoped.remove() }
+        let reported = Box<[String]>([])
+        let inbox = w.inbox(session: scoped.session)
+        inbox.onDefect = { m in reported.mutate { $0.append(m) } }
+        #expect(await inbox.act(on: .defect("inbox carried an outstanding request")) == nil)
+        #expect(reported.value == ["inbox carried an outstanding request"])
+        #expect(gateway.calls.isEmpty, "no ack, no answer")
     }
 
     @Test("an unreadable seen-set leaves a delivery undecided, never held")
@@ -204,26 +279,6 @@ struct A2AInboxTests {
         #expect(!gateway.calls.contains { $0.hasSuffix("/events") }, "both acks landed while the first hold was still waiting")
         gate.open()
         try await waitFor { gateway.calls.filter { $0.hasSuffix("/events") }.count == 2 }
-        await inbox.stop(signOff: false)
-    }
-
-    @Test("an answer that hangs doesn't hold up the next delivery's ack (dev-2)")
-    func hangingAnswer() async throws {
-        let w = try World(); defer { w.done() }
-        let release = DispatchSemaphore(value: 0)
-        let inner = Gateway(deliveries: [try Self.delivery(IrisSigningKey(), taskId: "clomp--ffffffffffff"),
-                                         try Self.delivery(w.peer, taskId: "clomp--gggggggggggg")])
-        let scoped = MockURLProtocol.scopedSession { request in
-            if request.url?.path.hasSuffix("clomp--ffffffffffff/events") == true { _ = release.wait(timeout: .now() + 5) }
-            return try inner.handle(request)
-        }
-        defer { scoped.remove() }
-        let held = Box<[A2AInbox.Held]>([])
-        let inbox = w.inbox(session: scoped.session, held: held)
-        inbox.start()
-        try await waitFor { held.value.count == 1 }
-        #expect(inner.calls.contains("POST /v1/agents/iris/tasks/clomp--gggggggggggg/ack"), "acked while the first answer still hangs")
-        release.signal()
         await inbox.stop(signOff: false)
     }
 

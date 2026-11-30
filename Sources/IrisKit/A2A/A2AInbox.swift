@@ -28,8 +28,10 @@ final class A2AInbox: @unchecked Sendable {
         var undecidedPauseSeconds: Double = 0.5
         /// How long after an undecided frame arrives its retries may run, leaving the rest of the 5 s window to the ack.
         var undecidedBudgetSeconds: Double = 1.5
-        /// An ack's whole request, inside the gateway's 5 s window.
-        var ackTimeoutSeconds: Double = 4
+        /// The gateway's ack window, counted here from when Iris read the frame (the gateway's own count began a little
+        /// earlier, at enqueue). An ack gets what's left of it, less `ackMarginSeconds`, as a whole-request bound.
+        var ackWindowSeconds: Double = 5
+        var ackMarginSeconds: Double = 0.5
     }
 
     /// A verified task, as the owner's Inbox shows it.
@@ -178,14 +180,14 @@ final class A2AInbox: @unchecked Sendable {
     struct Route: Sendable, Equatable {
         let taskId: String
         let envelopeId: String
-        let peer: String?
         let correlationId: String?
         let contextId: String?
     }
 
     /// What one delivery turned out to be.
     enum Disposition: Equatable {
-        case held(Held)
+        /// A verified task, and the route the gateway gave it, which names the same task (`decide` checks).
+        case held(Held, Route)
         /// A verified `cancel`: nothing of the task runs, so there's nothing to stop.
         case cancel(Route)
         case duplicate(Route)
@@ -205,9 +207,9 @@ final class A2AInbox: @unchecked Sendable {
     /// gets the gateway's 409 (dev-1).
     @discardableResult
     func handle(_ data: String) async -> Task<Void, Never>? {
-        let disposition = decide(data)
-        guard case .undecided = disposition else { return await act(on: disposition) }
         let arrived = clock.now()
+        let disposition = decide(data)
+        guard case .undecided = disposition else { return await act(on: disposition, arrived: arrived) }
         return Task { [self] in
             var current = disposition
             var retries = 0
@@ -217,18 +219,18 @@ final class A2AInbox: @unchecked Sendable {
                 try? await pause(limits.undecidedPauseSeconds)
                 current = decide(data)
             }
-            await act(on: current)?.value
+            await act(on: current, arrived: arrived)?.value
         }
     }
 
     /// Acks inline, in the read loop, so the next delivery's 5 s window isn't spent waiting on this one; the hold and the
     /// answer run after it, off the loop (dev-1). Returns that follow-up, for tests to await.
     @discardableResult
-    func act(on disposition: Disposition) async -> Task<Void, Never>? {
+    func act(on disposition: Disposition, arrived: Double? = nil) async -> Task<Void, Never>? {
+        let arrived = arrived ?? clock.now()
+        func ack(_ route: Route) async -> Bool { await self.ack(route, arrived: arrived) }
         switch disposition {
-        case .held(let held):
-            let route = Route(taskId: held.envelope.taskId ?? "", envelopeId: held.envelope.envelopeId, peer: held.peer,
-                              correlationId: held.envelope.correlationId, contextId: held.envelope.contextId)
+        case .held(let held, let route):
             guard await ack(route) else { return nil }
             return Task { [self] in
                 await onHeld(held)
@@ -262,26 +264,25 @@ final class A2AInbox: @unchecked Sendable {
     /// The decision for one `task-delivery` frame. Pure but for the seen-set write the verifier makes.
     func decide(_ data: String) -> Disposition {
         let bytes = Data(data.utf8)
+        // The task the gateway is waiting on an ack for, read as it read it, before anything else (dev-2).
+        guard let route = Self.route(ofDelivery: bytes) else { return .unroutable("no task id the gateway could have routed") }
         let parts: SignedFrameParts
         do {
             parts = try A2AWireFrame.parts(from: bytes)
         } catch {
             // Unsigned (a flat envelope) or malformed: refused, never read as unsigned (F4).
-            guard let route = Self.route(fromFlat: bytes) else { return .unroutable("not a frame Iris can read") }
             return .refused(route, reason: "unsigned or malformed frame")
-        }
-        guard let route = Self.route(fromEnvelopeBytes: parts.envelopeBytes) else {
-            return .unroutable("no task id in the envelope")
         }
         let context = VerificationContext(selfProfile: principal, channel: .inbox, outstanding: nil, now: now())
         do {
             let envelope = try verifier.verifyAndAdmit(parts, context: context, decode: A2AEnvelope.decode)
             switch envelope.payload {
             case .message(let message):
+                // The task Iris read must be the one the gateway routed, or the frame says two things at once.
                 guard let taskId = envelope.taskId, taskId == route.taskId else {
-                    return .refused(route, reason: "a task with no task id")
+                    return .refused(route, reason: "a task id the gateway didn't route")
                 }
-                return .held(Held(peer: envelope.fromProfile, envelope: envelope, message: message))
+                return .held(Held(peer: envelope.fromProfile, envelope: envelope, message: message), route)
             case .cancel:
                 return .cancel(route)
             default:
@@ -303,32 +304,30 @@ final class A2AInbox: @unchecked Sendable {
         }
     }
 
-    static func route(fromEnvelopeBytes bytes: Data) -> Route? {
-        guard let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { return nil }
-        return route(fromObject: object)
-    }
-
-    static func route(fromFlat bytes: Data) -> Route? {
-        guard let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { return nil }
-        return route(fromObject: object)
-    }
-
-    private static func route(fromObject object: [String: Any]) -> Route? {
-        guard let taskId = object["taskId"] as? String, A2ATransport.isValidAddressee(taskId),
-              let envelopeId = object["envelopeId"] as? String, !envelopeId.isEmpty, envelopeId.count <= 128 else { return nil }
-        let peer = ((object["from"] as? [String: Any])?["profile"] as? String).flatMap { A2ATransport.isValidAddressee($0) ? $0 : nil }
-        return Route(taskId: taskId, envelopeId: envelopeId, peer: peer,
-                     correlationId: (object["correlationId"] as? String).map(A2AError.shown),
-                     contextId: (object["contextId"] as? String).map(A2AError.shown))
+    /// The route of a delivered frame, from `A2AGatewayRoute` (the gateway's own reading), when its task id passes the
+    /// gateway's grammar (`ValidSubjectToken`, a DNS-1123 label) and its envelope id is a sane length.
+    static func route(ofDelivery bytes: Data) -> Route? {
+        guard let fields = A2AGatewayRoute.fields(ofDelivery: bytes), A2ATransport.isValidAddressee(fields.taskId),
+              !fields.envelopeId.isEmpty, fields.envelopeId.count <= 128 else { return nil }
+        return Route(taskId: fields.taskId, envelopeId: fields.envelopeId,
+                     correlationId: fields.correlationId.map(A2AError.shown), contextId: fields.contextId.map(A2AError.shown))
     }
 
     // MARK: Ack and answer
 
     /// The two-phase ack (romar §4.3). False when the gateway refused it or it couldn't be sent: the task isn't Iris's.
-    private func ack(_ route: Route) async -> Bool {
+    /// Bounded as a whole by what's left of the window since `arrived`, so a slow gateway can't stretch it past (dev-1);
+    /// with nothing left, it isn't sent, since the gateway has already failed the task.
+    private func ack(_ route: Route, arrived: Double) async -> Bool {
+        let left = limits.ackWindowSeconds - limits.ackMarginSeconds - (clock.now() - arrived)
+        guard left > 0 else { return false }
         let body = (try? JSONSerialization.data(withJSONObject: ["envelopeId": route.envelopeId])) ?? Data()
-        do { return try await transport.postAgent(["tasks", route.taskId, "ack"], body: body, timeout: limits.ackTimeoutSeconds) == .ok }
-        catch { return false }
+        let transport = transport, taskId = route.taskId
+        do {
+            return try await withTimeout(seconds: left) {
+                try await transport.postAgent(["tasks", taskId, "ack"], body: body, timeout: left)
+            } == .ok
+        } catch { return false }
     }
 
     /// A signed, final `rejected` status for the task, posted to its events (romar §4.4), Iris's frame forwarded as is.
