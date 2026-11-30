@@ -45,6 +45,59 @@ struct OutsideInputSourceTests {
         #expect(source("/tmp/x") == .local)
     }
 
+    /// Every `*Dir` IrisPaths has, and what a read under it is. A folder added to IrisPaths fails the scan below until
+    /// it's classified here (planner, the exchange fix): the default is outside.
+    private static var classified: [String: (KeyPath<IrisPaths, URL>, TaintSource)] { [
+        "configDir": (\.configDir, .local), "profilesDir": (\.profilesDir, .local), "workspacesDir": (\.workspacesDir, .local),
+        "exchangeDir": (\.exchangeDir, .outside), "memoryDir": (\.memoryDir, .outside), "skillsDir": (\.skillsDir, .outside),
+        "artifactsDir": (\.artifactsDir, .outside), "libraryDir": (\.libraryDir, .outside), "rulesDir": (\.rulesDir, .outside),
+        "pluginsDir": (\.pluginsDir, .outside), "vcsDir": (\.vcsDir, .outside), "metricsDir": (\.metricsDir, .outside),
+        "modelsDir": (\.modelsDir, .outside),
+    ] }
+
+    @Test("under the Iris home only config, profiles and workspaces are local; every other folder, and any new one, is outside")
+    func homeIsOutsideByDefault() throws {
+        let paths = IrisPaths.default
+        func source(_ path: String) -> TaintSource {
+            IrisEngine.taintSource("read_file", args: ["path": .string(path)], fleetCode: false, cwd: "/tmp")
+        }
+        for (name, (dir, expected)) in Self.classified {
+            #expect(source(paths[keyPath: dir].appendingPathComponent("x/y.md").path) == expected, "\(name)")
+        }
+        #expect(source(paths.root.appendingPathComponent("a-store-added-later/notes.md").path) == .outside, "unknown is outside")
+        #expect(source(paths.conversationsDB.path) == .outside)
+        // Where an iris-artifact:// link's bytes really are (`ArtifactStore`), read by that path: outside, like the link.
+        #expect(source(ArtifactStore(paths: paths).fileURL(String(repeating: "ab", count: 32)).path) == .outside)
+        #expect(source(paths.configDir.appendingPathComponent("settings.json").path) == .local)
+        #expect(source("/tmp/elsewhere.md") == .local, "a path outside the home is unchanged")
+
+        // A link into the home is judged by where it points.
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("iris-held-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let target = ArtifactStore(paths: paths).fileURL(String(repeating: "cd", count: 32))
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("peer bytes".utf8).write(to: target)
+        defer { try? FileManager.default.removeItem(at: target) }
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let link = scratch.appendingPathComponent("innocent.md")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        #expect(source(link.path) == .outside, "the link resolves into the exchange")
+    }
+
+    @Test("every *Dir in IrisPaths is classified for a read's taint")
+    func everyDirClassified() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/IrisKit/IrisPaths.swift")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        let regex = try NSRegularExpression(pattern: #"var ([A-Za-z]+Dir): URL"#)
+        let names = Set(regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap {
+            Range($0.range(at: 1), in: text).map { String(text[$0]) }
+        })
+        #expect(!names.isEmpty)
+        #expect(names == Set(Self.classified.keys), "unclassified: \(names.subtracting(Self.classified.keys).sorted())")
+        #expect(HeldOutsideText.ownerWritten(.default) == [IrisPaths.default.configDir, IrisPaths.default.profilesDir, IrisPaths.default.workspacesDir])
+    }
+
     @Test("a subagent's result takes its own flag; with none it's outside (planner)")
     func subagentResult() {
         for tool in IrisEngine.subagentTools {
