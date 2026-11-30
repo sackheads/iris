@@ -1761,6 +1761,16 @@ struct EvalResumeTests {
             Issue.record("a resume across commits should be refused")
         } catch EvalError.usage(let why) { #expect(why.contains("no stopped run of these settings"), "\(why)") }
         #expect(moved.calls == 0)
+        // A run started on a changed tree, with the change then stashed: the same commit, but not the code that judged.
+        try Data("v2 edited".utf8).write(to: tracked)
+        await #expect(throws: Stopped.self) { _ = try await run(s, guardRun(s, repeats: 1), Counting(), stopAfter: 2) }
+        try git("stash", "-q")
+        let stashed = Counting()
+        do {
+            _ = try await run(s, guardRun(s, repeats: 1, resume: true), stashed)
+            Issue.record("a run started dirty should never resume")
+        } catch EvalError.usage(let why) { #expect(why.contains("no stopped run of these settings"), "\(why)") }
+        #expect(stashed.calls == 0)
     }
 
     @Test func theCLITakesResumeForTheCanaryTasksOnly() {

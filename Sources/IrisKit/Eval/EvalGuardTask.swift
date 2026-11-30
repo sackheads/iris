@@ -501,10 +501,10 @@ extension EvalRunner {
         // #1509: everything that changes a judgement. A cloud fingerprint holds the run's date, so the spec stands in for
         // it, and a resume the next day is still the same run.
         // The code that judged, too: a resume after a pull would mix two versions' judgements under the new commit, and a
-        // tree with changes can't be pinned at all.
+        // tree with changes can't be pinned at all, so a run started on one never resumes (stashing them doesn't make it so).
         let git = await EvalEnvironment.gitState(repoRoot)
         let identity: [String: String] = [
-            "format": "1", "iris_commit": git?.commit ?? "none", "task": run.task, "configuration": configuration,
+            "format": "1", "iris_commit": git?.commit ?? "none", "iris_dirty": git.map { $0.dirty ? "yes" : "no" } ?? "none", "task": run.task, "configuration": configuration,
             "dataset": "\(dataset.manifest.family) v\(dataset.manifest.version)",
             "dataset_sha256": dataset.sha256s.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ","),
             "split": run.split, "sample": run.sample.map(String.init) ?? "full",
@@ -521,7 +521,7 @@ extension EvalRunner {
         do {
         if run.resume {
             if git?.dirty == true {
-                throw EvalError.usage("--resume: the checkout has uncommitted changes, so the code that made the kept judgements can't be pinned; commit or stash them first")
+                throw EvalError.usage("--resume: the checkout has uncommitted changes, so the code judging now can't be pinned to the code that made the kept judgements. Only a run started on a clean checkout resumes, on the same commit, still clean")
             }
             guard let rows = try progress.load() else {
                 let others = progress.others()
