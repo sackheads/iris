@@ -258,6 +258,17 @@ enum A2APart: Codable, Sendable, Equatable {
         /// Standard base64, inline (at most 128 KiB decoded, gateway-enforced); else `uri`.
         let bytes: String?
         let uri: String?
+        /// Lowercase hex SHA-256 of the whole file. Inside the signed descriptor, so a `uri` part's fetched bytes are
+        /// checked against what the peer signed (romar peer-signature spec, "URI file parts"); required on a `uri` part.
+        let sha256: String?
+
+        init(name: String?, mimeType: String?, bytes: String? = nil, uri: String? = nil, sha256: String? = nil) {
+            self.name = name
+            self.mimeType = mimeType
+            self.bytes = bytes
+            self.uri = uri
+            self.sha256 = sha256
+        }
     }
 
     case text(String)

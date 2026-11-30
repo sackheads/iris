@@ -1,8 +1,8 @@
 import Foundation
 
 /// Iris's outbound A2A client (#931 A2): it asks a peer behind the gateway for its card, sends it a signed message,
-/// and streams back the peer's answer, verifying every frame before a caller sees it. Nothing calls it yet: the typed
-/// `/a2a` commands that do arrive in A2b.
+/// and streams back the peer's answer, verifying every frame before a caller sees it. Its only caller is the typed
+/// `/a2a` command (A2b), and files ride on it through `A2AFileTransfer` (A3).
 ///
 /// What it trusts and what it doesn't:
 /// - **Sends are always signed.** A message Iris can't sign (no key, a key store that refuses) throws before any
@@ -60,11 +60,15 @@ struct A2AClient: Sendable {
         /// Seconds from now; romar caps a message's deadline at 24 h after its `ts`.
         var deadlineSeconds: Double = 300
         var queuePolicy = "drop-if-offline"
+        /// A task id the caller minted (`mintTaskId`) before the send, so a file could be uploaded under it first
+        /// (#931 A3, romar §5.2). Nil mints one at the send.
+        var taskId: String?
 
-        init(parts: [A2APart], contextId: String? = nil, deadlineSeconds: Double = 300) {
+        init(parts: [A2APart], contextId: String? = nil, deadlineSeconds: Double = 300, taskId: String? = nil) {
             self.parts = parts
             self.contextId = contextId
             self.deadlineSeconds = deadlineSeconds
+            self.taskId = taskId
         }
     }
 
@@ -76,15 +80,18 @@ struct A2AClient: Sendable {
     }
 
     /// Signs and sends one message (`message/send` with `params.frame`, the gateway's signed path), with a task id Iris
-    /// mints. Throws `A2AClientError.cannotSign` before any request when it can't sign.
+    /// mints, or the caller's own minted one. Throws `A2AClientError.cannotSign` before any request when it can't sign.
     func send(to addressee: String, _ message: Outbound) async throws -> Sent {
         guard A2ATransport.isValidAddressee(addressee) else { throw A2AError.invalidAddressee(addressee) }
+        if let given = message.taskId, !Self.isIrisTaskId(given) {
+            throw A2AError.malformedResponse("\"\(A2AError.shown(given))\" isn't a task id Iris mints")
+        }
         let key: IrisSigningKey
         do { key = try signingKey() } catch { throw A2AClientError.cannotSign(A2AError.shown("\(error)")) }
 
         let at = now()
         let deadline = at.addingTimeInterval(min(max(message.deadlineSeconds, 1), 24 * 60 * 60))
-        let taskId = Self.mintTaskId()
+        let taskId = message.taskId ?? Self.mintTaskId()
         let correlationId = "corr-\(UUID().uuidString.lowercased())"
         let envelope = A2AEnvelope(
             envelopeId: "iris-\(UUID().uuidString.lowercased())", correlationId: correlationId, taskId: taskId,

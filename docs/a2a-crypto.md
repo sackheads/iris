@@ -83,6 +83,13 @@ unsigned status frames are kept only as its unverified claim, never as the answe
   and token). `A2AClient.swift` is the outbound client: it signs every message it sends, and verifies every frame it
   streams back against the call it belongs to. A frame it can't verify (the gateway's own status) is never shown as
   the answer. Its only caller is the typed `/a2a` command (`A2ACommand.swift`, [slash commands](slash_commands.md)).
+- Files (#931 A3, `A2AFileTransfer.swift`): a file you send is inline up to 128 KiB, and above that uploaded to the
+  gateway's object store under the task id Iris mints for the send, up to 64 MiB. Either way its SHA-256 is inside
+  the part Iris signs. A peer's file in an answer is rebuilt from its signed chunks strictly in order (start, then
+  continuations, then the last), or downloaded by its signed `uri` from this gateway only and checked against its
+  signed SHA-256. A gap, a repeat, a missing last chunk, a digest that doesn't match, or more than 64 MiB in one answer
+  keeps none of it. Inline chunks with no signed digest carry no whole-file check beyond each frame's own signature.
+  A kept file goes to the exchange (`exchange/`), and a read of it is outside text.
 
 ## The exact wire contract lives elsewhere
 
