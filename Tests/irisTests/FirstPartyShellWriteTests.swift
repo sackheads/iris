@@ -50,16 +50,21 @@ struct FirstPartyShellWriteTests {
         "env X=1 rm -rf ~/.iris",
         "command mv x ~/.iris/memory",
         "echo ~/.iris/memory | xargs rm -rf",
-        // A wrapper's option arguments can't be told from its program, so a writer anywhere after it counts (dev-3).
+        // A writer named anywhere in the pipeline counts: through wrappers, assignments and shell syntax (dev-1, dev-3).
         "sudo -u bob rm -rf ~/.iris/memory",
         "env -i rm -rf ~/.iris",
         "echo ~/.iris/memory | xargs -I{} rm -rf {}",
         "nice -n 5 rm -rf ~/.iris/memory",
         "FOO=1 rm -rf ~/.iris/memory",
         "timeout 5 rm -rf ~/.iris",
+        "timeout 60 tar -x -C ~/.iris/memory",
         "caffeinate -i rm -rf ~/.iris/memory",
         "stdbuf -o0 mv x ~/.iris/memory",
         "arch -arm64 rm -rf ~/.iris",
+        "{ rm -rf ~/.iris/memory; }",
+        "if true; then rm -rf ~/.iris/memory; fi",
+        // The fail-safe cost, kept on purpose (dev-1's round 3): a writer's name as a word asks too.
+        "ls ~/.iris | grep tar",
     ])
     func ancestorsFlagged(_ command: String) {
         #expect(writes(command), Comment(rawValue: command))
@@ -111,8 +116,6 @@ struct FirstPartyShellWriteTests {
         // Read-only commands never reach the match (`ReadOnlyCommand`), unpackers and find among the words or not (dev-1, dev-3).
         "find ~/.iris/memory -name '*.md'",
         "grep -r rm ~/.iris",
-        "ls ~/.iris | grep tar",
-        "ls ~/.iris/memory | grep -c rm > /tmp/count",
         "echo find rm tar > ~/.iris/memory/library/words.md",
     ])
     func notFlagged(_ command: String) {

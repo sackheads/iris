@@ -153,12 +153,11 @@ enum PolicyStores {
         // A pipeline is one unit, so `echo ~/.iris/memory | xargs rm -rf` is seen whole.
         for segment in plain(command).split(whereSeparator: { ";&()`\n".contains($0) }) {
             let words = tokens(String(segment))
-            // A folder that holds them counts only where a command that replaces, unpacks into or removes a folder runs in
-            // the pipeline (`rm -rf ~/.iris/memory`, `tar -x -C ~/.iris`, `sudo mv x ~/.iris`, `… | xargs rm -rf`): `cd
-            // ~/.iris`, a read of the folder, or `grep tar` doesn't write it (dev-1's and dev-3's reviews).
-            let replaces = segment.split(separator: "|").contains { stage in
-                commandWords(of: stage).contains { ancestorWriters.contains(String($0.split(separator: "/").last ?? "")) }
-            }
+            // A folder that holds them counts only where a command that replaces, unpacks into or removes a folder is named
+            // in the pipeline (`rm -rf ~/.iris/memory`, `tar -x -C ~/.iris`, `X=1 sudo -u b rm …`, `{ rm …; }`): `cd
+            // ~/.iris` or a read of the folder doesn't write it. Any word counts, not only a program's position: a list of
+            // wrappers and shell syntax fails open where it's short, and this fails safe (`ls ~/.iris | grep tar` asks).
+            let replaces = words.contains { ancestorWriters.contains(String($0.split(separator: "/").last ?? "")) }
             for token in words {
                 if let rel = homeRelative(token, roots: roots), let hit = firstPartyHit(rel), !hit.isAncestor || replaces { return hit.path }
                 // A relative path from a workspace in a home: `memory/SOUL.md` from the home, `SOUL.md` from `memory/`. A
@@ -176,20 +175,6 @@ enum PolicyStores {
 
     /// The commands that replace, unpack into or remove a whole folder they're given.
     private static let ancestorWriters: Set<String> = ["rm", "mv", "cp", "rsync", "ditto", "ln", "tar", "bsdtar", "unzip", "find"]
-
-    /// The words of a pipeline stage that may be the program it runs: its first word, or, when that's a wrapper (`sudo`,
-    /// `env`, `xargs`, …), every word after it, since an option's argument (`sudo -u bob rm`, `xargs -I{} rm`) can't be
-    /// told from the program by text (dev-3's review). A wrapped read that names a writer's name asks: rare, and safe.
-    private static func commandWords(of stage: Substring) -> [String] {
-        // A leading `NAME=value` sets the program's environment; it isn't the program (`FOO=1 rm …`, dev-3).
-        let words = stage.split(whereSeparator: \.isWhitespace).drop { $0.contains("=") && !$0.hasPrefix("-") }
-            .map { String($0.split(separator: "/").last ?? "") }
-        guard let first = words.first else { return [] }
-        return wrappers.contains(first) ? words : [first]
-    }
-
-    private static let wrappers: Set<String> = ["sudo", "env", "command", "xargs", "nohup", "time", "nice", "exec", "doas",
-                                                "timeout", "caffeinate", "stdbuf", "arch"]
 
     /// A command's words: split on whitespace and redirections, and on `=` (`of=path`).
     private static func tokens(_ text: String) -> [String] {
