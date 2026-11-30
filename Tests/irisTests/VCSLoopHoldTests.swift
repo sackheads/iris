@@ -60,15 +60,18 @@ struct VCSLoopHoldTests {
     }
 
     /// One tick in which the model calls `vcs pr_create`; returns the engine and what the dispatcher answered.
-    private func tick(_ state: AppState, _ id: UUID, _ scoped: VCSTool.Scoped) async throws -> (IrisEngine, String) {
+    private func tick(_ state: AppState, _ id: UUID, _ scoped: VCSTool.Scoped, principal: Principal = .main) async throws -> (IrisEngine, String) {
         let call = Part(text: nil, functionCall: FunctionCall(name: VCSTool.name, args: Self.args), functionResponse: nil,
                         thought_signature: nil, thoughtSignature: nil)
-        let engine = IrisEngine(state: state, tier: .medium, principal: .main,
+        let engine = IrisEngine(state: state, tier: .medium, principal: principal,
                                 client: FakeLLMClient(responses: [reply([call]), reply([Part(text: "left it for the owner")])]),
                                 retryDelays: [], protectionEnabled: false, sessionPeerCount: 0, githubToolsEnabled: true)
-        try await VCSTool.$scoped.withValue(scoped) {
-            let turn = Task { await engine.processInput("tick", source: IrisEngine.loopSource, conversationId: id) }
-            try await value(of: turn)
+        // A delegate takes the mark of the tick that started it (`UnattendedLoop.turn`), so it's set here for every principal.
+        try await UnattendedLoop.$turn.withValue(true) {
+            try await VCSTool.$scoped.withValue(scoped) {
+                let turn = Task { await engine.processInput("tick", source: IrisEngine.loopSource, conversationId: id) }
+                try await value(of: turn)
+            }
         }
         let results = state.conversations.first { $0.id == id }?.history.flatMap(\.parts).compactMap(\.functionResponse)
             .compactMap { $0.response["result"]?.stringValue } ?? []
@@ -125,6 +128,11 @@ struct VCSLoopHoldTests {
         state.conversations[state.conversations.firstIndex { $0.id == roleless }!].role = nil
         let (_, refused) = try await tick(state, roleless, try scoped(recorder))
         #expect(refused.contains(VCSTool.noCallerRefusal), Comment(rawValue: refused))
+        #expect(try state.store.inbox.openItems().isEmpty && recorder.sent.isEmpty)
+        // A delegate of an unattended tick (dev-3's review): a subagent has no vcs caller, so nothing is held for it.
+        let delegated = dev(state)
+        let (_, subagent) = try await tick(state, delegated, try scoped(recorder), principal: .subagent)
+        #expect(!subagent.contains("Not run: this loop runs unattended"), Comment(rawValue: subagent))
         #expect(try state.store.inbox.openItems().isEmpty && recorder.sent.isEmpty)
     }
 }
