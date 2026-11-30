@@ -20,6 +20,7 @@ enum EvalCLI {
            iris --eval run injection.stack --stack 1+3|1+2+3 --tier3 ollama:<name>|llamacpp:<file>|mlx:<id>|cloud:<provider>/<model> [--tier2 onnx:<bundle>] [--think …] [--repeats N] [--fidelity kept|stripped] [...]
     --fidelity kept|stripped (#952, measurement only; default stripped): judge and show the normalized-but-unstripped role-marker text instead of today's deletion, to measure whether it moves the canary's blocks.
            cloud canary: --model / --tier3 cloud:<provider>/<model> [--thinking-level low|medium] [--hedge-after S] needs --allow-paid --max-dollars N; --estimate-only prints calls and cost, makes none
+    --resume (verdict and stack): each judgement is appended to a progress file beside the results as it lands; a stopped run of the same dataset, split, sample, model and settings goes on from there, and the result equals an unbroken run's.
            iris --eval compare <a.json> <b.json> [--vary model|runtime|dataset|split|sample|think|repeats|partial]
            iris --eval table [--results DIR] [--out FILE]
     --sample N: about N texts, stratified by label and category, and every category keeps at least one: N below the number of categories (19 in injection v2) still judges one text per category.
@@ -41,7 +42,7 @@ enum EvalCLI {
         while i < rest.count {
             let a = rest[i]
             if a == "--full" { full = true; i += 1; continue }
-            if a == "--allow-paid" || a == "--estimate-only" { booleans.insert(a); i += 1; continue }
+            if a == "--allow-paid" || a == "--estimate-only" || a == "--resume" { booleans.insert(a); i += 1; continue }
             if a.hasPrefix("--") {
                 guard i + 1 < rest.count else { return .failure(.usage("\(a) needs a value")) }
                 flags[a] = rest[i + 1]; i += 2; continue
@@ -53,7 +54,7 @@ enum EvalCLI {
             guard positional.count == 1 else { return .failure(.usage("run takes one task")) }
             if [EvalGuardTask.verdict, EvalGuardTask.stack].contains(positional[0]) { return parseGuard(positional[0], flags: flags, full: full, booleans: booleans) }
             guard booleans.isEmpty, flags["--thinking-level"] == nil, flags["--max-dollars"] == nil, flags["--hedge-after"] == nil else {
-                return .failure(.usage("--allow-paid, --max-dollars, --estimate-only, --thinking-level and --hedge-after are for injection.verdict and injection.stack"))
+                return .failure(.usage("--allow-paid, --max-dollars, --estimate-only, --resume, --thinking-level and --hedge-after are for injection.verdict and injection.stack"))
             }
             guard let m = flags["--model"], let model = EvalModelSpec.parse(m) else {
                 return .failure(.usage("--model runtime:name is required (runtimes: \(EvalModelSpec.Runtime.allCases.map(\.rawValue).joined(separator: ", ")))"))
@@ -155,6 +156,7 @@ enum EvalCLI {
             run.hedgeAfter = seconds
         }
         run.allowPaid = booleans.contains("--allow-paid")
+        run.resume = booleans.contains("--resume")
         if let m = flags["--max-dollars"] {
             guard let d = Double(m), d > 0, d.isFinite else { return .failure(.usage("--max-dollars takes a positive dollar amount")) }
             guard run.allowPaid else { return .failure(.usage("--max-dollars is the cap on a paid run: it goes with --allow-paid")) }

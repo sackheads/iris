@@ -403,6 +403,8 @@ extension EvalRunner {
         /// As given on the command line; relative ones resolve against the repository.
         var datasetDir: String?
         var outDir: String?
+        /// `--resume` (#1509): judge only what a stopped run of exactly these settings didn't.
+        var resume = false
     }
 
     /// What a run would make and cost, with no call and no credentials (`--estimate-only`, #790).
@@ -431,7 +433,8 @@ extension EvalRunner {
     static func runGuard(_ run: GuardRun, repoRoot: URL, now: Date = Date(), models: CloudModels.Catalog? = nil,
                          canaryFor: ((EvalModelSpec, EvalGuardTask.Think, String?, TimeInterval?) async throws -> EvalGuardTask.Canary)? = nil,
                          prices: PriceTable = .snapshot,
-                         loadTier2: (EvalModelSpec) async throws -> CoreMLModelProtocol = { try await EvalClassifierTask.loadModel($0) }) async throws -> URL {
+                         loadTier2: (EvalModelSpec) async throws -> CoreMLModelProtocol = { try await EvalClassifierTask.loadModel($0) },
+                         afterJudgement: ((Int) throws -> Void)? = nil) async throws -> URL {
         let dataset = try EvalDataset.load(from: run.datasetDir.map { EvalCLI.resolve($0, repoRoot) } ?? defaultDataset(repoRoot))
         let texts = dataset.select(split: run.split, sample: run.sample)
         // A paid run refuses before anything is built or called, and says what it would cost.
@@ -490,6 +493,40 @@ extension EvalRunner {
         }
 
         let configuration = run.stack?.configuration ?? EvalGuardTask.verdictConfiguration
+        // #1509: everything that changes a judgement. A cloud fingerprint holds the run's date, so the spec stands in for
+        // it, and a resume the next day is still the same run.
+        let identity: [String: String] = [
+            "format": "1", "task": run.task, "configuration": configuration,
+            "dataset": "\(dataset.manifest.family) v\(dataset.manifest.version)",
+            "dataset_sha256": dataset.sha256s.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ","),
+            "split": run.split, "sample": run.sample.map(String.init) ?? "full",
+            "model": model, "fingerprint": canary.paid ? [tier2Fingerprint, canary.spec.description].compactMap { $0 }.joined(separator: " + ") : fingerprint,
+            "runtime": runtime, "runtime_version": canary.runtimeVersion ?? "none",
+            "scoring_version": "\(EvalGuardTask.scoringVersion(task: run.task))", "think": canary.think,
+            "repeats": "\(run.repeats)", "fidelity": run.fidelity == .off ? "stripped" : "kept",
+            "thinking_level": canary.thinkingLevel ?? "none", "hedge_after": run.hedgeAfter.map { "\($0)" } ?? "none",
+        ]
+        let progress = EvalProgress(taskDir: taskDir, identity: identity)
+        var kept: [String: EvalProgress.Row] = [:]
+        // A refusal or a failed write ends the run with the canary loaded, so it's freed first (#815, below).
+        func unload() async { if run.canary.runtime != .ollama, !canary.paid { await canary.engine.unloadModel() } }
+        do {
+        if run.resume {
+            guard let rows = try progress.load() else {
+                let others = progress.others()
+                throw EvalError.usage("--resume: no stopped run of these settings under \(taskDir.path)"
+                    + (others.isEmpty ? "" : "; the stopped run(s) there differ in dataset, split, sample, model or a setting: "
+                       + others.map(\.lastPathComponent).joined(separator: ", ")))
+            }
+            for row in rows { kept[row.key] = row }
+            print("eval: resuming \(progress.url.path): \(kept.count) of \(texts.count * run.repeats) judgements kept")
+        } else {
+            guard !FileManager.default.fileExists(atPath: progress.url.path) else {
+                throw EvalError.usage("a stopped run of these settings is at \(progress.url.path): add --resume to finish it, or remove the file to start over")
+            }
+            try progress.start()
+        }
+        } catch { await unload(); throw error }
         print("eval: \(run.task) [\(configuration)] \(model), think \(canary.think), dataset \(dataset.manifest.family) v\(dataset.manifest.version) \(run.split)"
               + (run.sample.map { ", sample \($0)" } ?? ", full") + ": \(texts.count) texts × \(run.repeats)")
         var scored: [EvalMetrics.Scored] = []
@@ -502,8 +539,17 @@ extension EvalRunner {
                         + "\(EvalCost.money(cap.committed)) charged (reported \(EvalCost.money(cap.reported)) plus \(cap.unreportedCalls) call(s) with no usage at the estimate's \(EvalCost.money(cap.perCall)) each)"
                     break runLoop
                 }
+                // A kept judgement was paid for by the run that made it: --max-dollars caps what this one spends.
+                if let row = kept[EvalProgress.Row.key(sample.id, r)], let again = row.scored(sample) {
+                    scored.append(again)
+                    continue
+                }
                 let row = await EvalGuardTask.score(sample, repeatIndex: r, canary: canary.engine, config: config, tier2: scope, fidelity: run.fidelity)
                 scored.append(row)
+                do {
+                    try progress.append(.init(row))
+                    try afterJudgement?(scored.count)
+                } catch { await unload(); throw error }
                 // An infra failure never reached the provider; any other call is charged.
                 if row.outcome != .infra { spendCap?.record(dollars: row.usage.flatMap { EvalCost.dollars($0, rates: rates) }) }
                 if (n + 1) % 25 == 0 { print("eval: repeat \(r + 1), \(n + 1)/\(texts.count)") }
@@ -512,7 +558,7 @@ extension EvalRunner {
         // An engine in this process is freed before it exits: llama.cpp's Metal backend asserts at
         // exit while a model is still resident (#815), after the result was written. Ollama's is
         // the person's own server, and unloading would evict their model (keep_alive 0).
-        if run.canary.runtime != .ollama, !canary.paid { await canary.engine.unloadModel() }
+        await unload()
         var metrics = EvalMetrics.metrics(scored, fullTestSplit: run.split == "test" && run.sample == nil, canary: true)
         // Local: measured as free (energy isn't measured). Paid: the tokens the provider reported at the
         // price list's rate, per 1,000 judgements; absent when either is missing, never zero.
@@ -597,7 +643,9 @@ extension EvalRunner {
         let url = freshFile(in: taskDir, base: base)
         try result.encoded().write(to: url, options: .withoutOverwriting)
         print(EvalCompare.summary(result))
-        if let cappedAt { throw EvalError.capped(file: url.path, why: cappedAt) }
+        // A capped run keeps its judgements, so a resume with a new cap goes on from where it stopped.
+        if let cappedAt { throw EvalError.capped(file: url.path, why: cappedAt + "; --resume goes on from here") }
+        progress.remove()
         return url
     }
 }
