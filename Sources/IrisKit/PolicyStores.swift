@@ -125,13 +125,11 @@ enum PolicyStores {
     /// What holds them: removing, moving or copying over one of these writes them all.
     static let firstPartyAncestors = ["", "memory"]
 
-    /// The first-party path a text names, for the dialog's warning; nil when it names none.
+    /// The first-party path a text names, for the dialog's warning; nil when it names none. The same match as the gate,
+    /// against this build's homes, so whatever asks says why (dev-3's review).
     static func firstPartyNamed(in text: String) -> String? {
-        for token in tokens(plain(text)) {
-            guard let rel = homeRelative(token, roots: []), let hit = firstPartyHit(rel), !hit.isAncestor else { continue }
-            return hit.path
-        }
-        return nil
+        let homes = [IrisPaths.default, IrisPaths.release] + [IrisPaths.overriddenDevHome].compactMap { $0 }
+        return firstPartyMatch(text, roots: roots(of: homes), base: nil)
     }
 
     /// Whether a host command names a first-party path by any spelling: under `.iris/` or `.iris-dev/`, by a home's
@@ -139,11 +137,19 @@ enum PolicyStores {
     /// built at run time (`$(…)`, a variable, or a `cd` inside the command) is not seen; a glob or brace in a folder
     /// that holds one of them counts as naming it.
     static func commandNamesFirstParty(_ command: String, paths: IrisPaths, release: IrisPaths, workspace: String?) -> Bool {
-        let homes = [paths, release] + [IrisPaths.overriddenDevHome].compactMap { $0 }
-        let roots = Array(Set(homes.flatMap { [$0.root.path, IrisPaths.realPath($0.root.path)] }.map { $0.lowercased() }))
+        let roots = roots(of: [paths, release] + [IrisPaths.overriddenDevHome].compactMap { $0 })
         let base = workspace.flatMap { homeRelative(plain(IrisPaths.realPath($0)), roots: roots) }
         // Run from inside a first-party folder, any write is to it.
         if let base, firstPartyDirectories.contains(where: { base == $0 || base.hasPrefix($0 + "/") }) { return true }
+        return firstPartyMatch(command, roots: roots, base: base) != nil
+    }
+
+    private static func roots(of homes: [IrisPaths]) -> [String] {
+        Array(Set(homes.flatMap { [$0.root.path, IrisPaths.realPath($0.root.path)] }.map { $0.lowercased() }))
+    }
+
+    /// The first-party path `command` writes, named for the dialog, or nil. `base` is the workspace's path in a home.
+    private static func firstPartyMatch(_ command: String, roots: [String], base: String?) -> String? {
         // A pipeline is one unit, so `echo ~/.iris/memory | xargs rm -rf` is seen whole.
         for segment in plain(command).split(whereSeparator: { ";&()`\n".contains($0) }) {
             let words = tokens(String(segment))
@@ -152,18 +158,18 @@ enum PolicyStores {
             // `cd ~/.iris` or a read of the folder doesn't write it (dev-1's review).
             let replaces = words.contains { ancestorWriters.contains(String($0.split(separator: "/").last ?? "")) }
             for token in words {
-                if let rel = homeRelative(token, roots: roots), let hit = firstPartyHit(rel), !hit.isAncestor || replaces { return true }
+                if let rel = homeRelative(token, roots: roots), let hit = firstPartyHit(rel), !hit.isAncestor || replaces { return hit.path }
                 // A relative path from a workspace in a home: `memory/SOUL.md` from the home, `SOUL.md` from `memory/`. A
                 // bare word naming a folder (`rules`, `memory`) is that folder only as a `replaces` operand: from a home
                 // pinned as a second brain's workspace, `echo my rules > memory/library/n.md` writes a note.
                 if let base, !token.hasPrefix("/"), !token.hasPrefix("~"), !token.hasPrefix("$"),
                    let rel = normalized(base.isEmpty ? token : base + "/" + token), let hit = firstPartyHit(rel) {
                     let bareFolder = !token.contains("/") && (hit.isAncestor || !firstPartyFiles.contains(hit.path))
-                    if bareFolder ? replaces : (!hit.isAncestor || replaces) { return true }
+                    if bareFolder ? replaces : (!hit.isAncestor || replaces) { return hit.path }
                 }
             }
         }
-        return false
+        return nil
     }
 
     /// The commands that replace, unpack into or remove a whole folder they're given.
@@ -205,7 +211,7 @@ enum PolicyStores {
     private static func firstPartyHit(_ rel: String) -> (path: String, isAncestor: Bool)? {
         if let file = firstPartyFiles.first(where: { rel == $0 }) { return (file, false) }
         if let dir = firstPartyDirectories.first(where: { rel == $0 || rel.hasPrefix($0 + "/") }) { return (dir + "/", false) }
-        if firstPartyAncestors.contains(rel) { return (rel + "/", true) }
+        if firstPartyAncestors.contains(rel) { return (rel.isEmpty ? "Iris's folder" : rel + "/", true) }
         let parts = rel.split(separator: "/", omittingEmptySubsequences: false)
         if let glob = parts.firstIndex(where: { $0.contains(where: { "*?[{".contains($0) }) }),
            firstPartyAncestors.contains(parts[..<glob].joined(separator: "/")) {

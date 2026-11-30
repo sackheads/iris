@@ -115,6 +115,14 @@ struct FirstPartyShellWriteTests {
         let soul = try #require(GuardedSettings.approvalWarning(for: "echo x >> ~/.iris/memory/SOUL.md"))
         #expect(soul.contains("`memory/soul.md`") && soul.contains("memory, skills or rules"), Comment(rawValue: soul))
         #expect(GuardedSettings.approvalWarning(for: "echo x > ~/.iris/memory/library/n.md") == nil)
+        // A whole folder, and a path under this build's home spelled absolutely, are named too (dev-3's review).
+        let folder = try #require(GuardedSettings.approvalWarning(for: "rm -rf ~/.iris/memory"))
+        #expect(folder.contains("`memory/`"), Comment(rawValue: folder))
+        let home = try #require(GuardedSettings.approvalWarning(for: "tar -xf x.tar -C ~/.iris-dev"))
+        #expect(home.contains("`Iris's folder`"), Comment(rawValue: home))
+        let absolute = try #require(GuardedSettings.approvalWarning(for: "echo x > \(IrisPaths.default.rulesDir.path)/r.md"))
+        #expect(absolute.contains("`rules/`"), Comment(rawValue: absolute))
+        #expect(GuardedSettings.approvalWarning(for: "cd ~/.iris && echo hi > /tmp/x") == nil)
         let store = try #require(GuardedSettings.approvalWarning(for: "echo x > ~/.iris/profiles/g.json && echo y > ~/.iris/rules/r.md"))
         #expect(store.contains("access policy"))
     }
