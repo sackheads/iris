@@ -108,23 +108,35 @@ struct A2ATransport: Sendable {
     func events<Params: Encodable & Sendable>(addressee: String, method: String, params: Params, lastEventId: UInt64?,
                                               idleSeconds: Double, boundUptime: Double,
                                               clock: UptimeClock = .live) -> AsyncThrowingStream<StreamEvent, Error> {
+        sse(idleSeconds: idleSeconds, boundUptime: boundUptime, clock: clock) {
+            var (request, rpcId) = try rpcRequest(addressee: addressee, method: method, params: params, accept: "text/event-stream")
+            if let lastEventId { request.setValue(String(lastEventId), forHTTPHeaderField: "Last-Event-ID") }
+            let id = rpcId
+            // A 200 that isn't a stream is a JSON-RPC error (an unowned task, a bad Last-Event-ID).
+            return (request, { data in let _: JSONValue = try Self.result(of: data, id: id, method: method) })
+        }
+    }
+
+    /// The SSE loop both streams share: `make` builds the request and says what a non-stream 200 means (it throws,
+    /// or the stream fails as `malformedResponse`).
+    private func sse(idleSeconds: Double, boundUptime: Double, clock: UptimeClock, announceOpen: Bool = false,
+                     make: @escaping @Sendable () throws -> (URLRequest, @Sendable (Data) throws -> Void))
+        -> AsyncThrowingStream<StreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let watchdog = StreamWatchdog(idleSeconds: idleSeconds, boundUptime: boundUptime, clock: clock)
             let task = Task {
                 do {
-                    var (request, id) = try rpcRequest(addressee: addressee, method: method, params: params,
-                                                       accept: "text/event-stream")
-                    if let lastEventId { request.setValue(String(lastEventId), forHTTPHeaderField: "Last-Event-ID") }
+                    let (request, nonStream) = try make()
                     let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirects.shared)
                     let http = try Self.httpResponse(response)
                     let type = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
                     guard http.statusCode == 200, type.hasPrefix("text/event-stream") else {
                         let data = try await Self.readCapped(bytes, expected: http.expectedContentLength)
                         try Self.checkStatus(http, body: data)
-                        // A 200 that isn't a stream is a JSON-RPC error (an unowned task, a bad Last-Event-ID).
-                        let _: JSONValue = try Self.result(of: data, id: id, method: method)
-                        throw A2AError.malformedResponse("\(method) answered without a stream")
+                        try nonStream(data)
+                        throw A2AError.malformedResponse("\(request.url?.lastPathComponent ?? "the call") answered without a stream")
                     }
+                    if announceOpen { continuation.yield(StreamEvent(seq: nil, event: Self.openEvent, data: "")) }
                     var lines = SSELineBuffer()
                     var parser = SSEParser()
                     var seq: UInt64?
@@ -152,6 +164,72 @@ struct A2ATransport: Sendable {
             watchdog.start { task.cancel() }
             continuation.onTermination = { _ in task.cancel(); watchdog.cancel() }
         }
+    }
+
+    // MARK: Iris's own inbox (#931 B1)
+
+    /// `<base>/v1/agents/iris/…`. The gateway names Iris's inbox `iris` whatever principal a build signs as; the
+    /// token decides whose inbox it is (romar iris-client-spec §4).
+    func agentURL(_ components: [String]) -> URL {
+        (["v1", "agents", "iris"] + components).reduce(baseURL) { $0.appendingPathComponent($1) }
+    }
+
+    /// Iris's inbox (`GET /v1/agents/iris/inbox`): the gateway's `task-delivery` events, read until the server
+    /// closes or nothing, not even its 15 s keepalive, arrives for `idleSeconds`. It has no bound of its own. Its first
+    /// event is always `openEvent`, Iris's own, once the gateway has answered 200 with a stream: the gateway's
+    /// `: connected` is an SSE comment, which no event carries.
+    func inboxEvents(idleSeconds: Double, clock: UptimeClock = .live) -> AsyncThrowingStream<StreamEvent, Error> {
+        let url = agentURL(["inbox"])
+        let token = bearerToken
+        return sse(idleSeconds: idleSeconds, boundUptime: .infinity, clock: clock, announceOpen: true) {
+            var request = URLRequest(url: url)
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+            return (request, { _ in })
+        }
+    }
+
+    /// How the gateway answered a POST to Iris's inbox endpoints: done, or a 409 naming why the task is past it
+    /// (`TaskAlreadyTerminal`, `TaskNotAckedOrNotInFlight`). Anything else throws.
+    /// The inbox stream's first event, Iris's own; no gateway event name starts with `:`.
+    static let openEvent = ":open"
+
+    enum AgentPost: Equatable, Sendable {
+        case ok
+        case conflict(String)
+    }
+
+    /// One POST under `/v1/agents/iris/` (a heartbeat, an ack, a task's event), its body JSON as given.
+    func postAgent(_ components: [String], body: Data) async throws -> AgentPost {
+        for component in components where !Self.isValidAddressee(component) && !["heartbeat", "tasks", "ack", "events"].contains(component) {
+            throw A2AError.invalidAddressee(component)
+        }
+        var request = URLRequest(url: agentURL(components))
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirects.shared)
+        let http = try Self.httpResponse(response)
+        let data = try await Self.readCapped(bytes, expected: http.expectedContentLength)
+        if http.statusCode == 409 {
+            return .conflict(A2AError.shown((try? JSONDecoder().decode(HTTPErrorBody.self, from: data))?.error ?? "conflict"))
+        }
+        try Self.checkStatus(http, body: data)
+        return .ok
+    }
+
+    /// `DELETE /v1/agents/iris/inbox`: Iris signs off now, so the gateway marks it offline at once and queues or fails
+    /// what arrives, per each task's `queuePolicy`.
+    func deleteInbox() async throws {
+        var request = URLRequest(url: agentURL(["inbox"]))
+        request.httpMethod = "DELETE"
+        request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirects.shared)
+        let http = try Self.httpResponse(response)
+        let data = try await Self.readCapped(bytes, expected: http.expectedContentLength)
+        if (200..<300).contains(http.statusCode) { return }
+        try Self.checkStatus(http, body: data)
     }
 
     // MARK: Object store (#931 A3)
