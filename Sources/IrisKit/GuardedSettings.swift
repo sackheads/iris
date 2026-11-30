@@ -162,6 +162,10 @@ enum GuardedSettings {
                      "--set-github-token", "--set-github-repos", "--set-github-login", "--clear-github-token", "--git-credential-helper"].first { text.contains($0) }
         guard let named else {
             // #974 Task 9b: a policy store is Iris's own access policy, not a setting.
+            // #814 A: and the memory, skills and rules every conversation reads as Iris's own.
+            if PolicyStores.named(in: details) == nil, let path = PolicyStores.firstPartyNamed(in: details) {
+                return "This names Iris's own memory, skills or rules (`\(path)`). Every conversation reads them as Iris's own, unchecked, so a change there steers every later turn. Deny it unless you meant to."
+            }
             guard let store = PolicyStores.named(in: details) else { return nil }
             return "This names Iris's own access policy or configuration (`\(store)`). A command or file that changes it can widen what a guest, a peer, a profile or a later command may do. Deny it unless you meant to."
         }

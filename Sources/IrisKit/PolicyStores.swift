@@ -76,6 +76,7 @@ enum PolicyStores {
     /// of either home's store (and its real path), or a command run from inside a store directory.
     static func commandNamesStore(_ command: String, paths: IrisPaths, release: IrisPaths, workspace: String?) -> Bool {
         if named(in: command) != nil { return true }
+        if commandNamesFirstParty(command, paths: paths, release: release, workspace: workspace) { return true }
         let plainCommand = plain(command)
         // #1478: with an IRIS_DEV_HOME override, ~/.iris-dev's stores count too (`overriddenDevHome`).
         let dirs = ([paths, release] + [IrisPaths.overriddenDevHome].compactMap { $0 })
@@ -111,5 +112,103 @@ enum PolicyStores {
             }
         }
         return false
+    }
+
+    // MARK: - #814 A: what every conversation reads as Iris's own
+
+    /// The files `IrisEngine.isFirstPartyRead` returns unguarded, relative to a home (less `config/`, a store above).
+    /// Every model-tool route to them is held on a tainted turn (#813), but a shell write ran unasked under YOLO or an
+    /// allow rule. Only these: `memory/library/`, `memory/artifacts/` and the fact stores aren't read first-party, and a
+    /// second brain writes them all day (#814).
+    static let firstPartyFiles = ["memory/soul.md", "memory/user.md", "memory/memory.md"]
+    static let firstPartyDirectories = ["memory/skills", "rules"]
+    /// What holds them: removing, moving or copying over one of these writes them all.
+    static let firstPartyAncestors = ["", "memory"]
+
+    /// The first-party path a text names, for the dialog's warning; nil when it names none.
+    static func firstPartyNamed(in text: String) -> String? {
+        for token in tokens(plain(text)) {
+            guard let rel = homeRelative(token, roots: []), let hit = firstPartyHit(rel), !hit.isAncestor else { continue }
+            return hit.path
+        }
+        return nil
+    }
+
+    /// Whether a host command names a first-party path by any spelling: under `.iris/` or `.iris-dev/`, by a home's
+    /// absolute or real path, or relative to a workspace inside a home. Best effort, like the stores above: a path
+    /// built at run time (`$(…)`, a variable, or a `cd` inside the command) is not seen; a glob or brace in a folder
+    /// that holds one of them counts as naming it.
+    static func commandNamesFirstParty(_ command: String, paths: IrisPaths, release: IrisPaths, workspace: String?) -> Bool {
+        let homes = [paths, release] + [IrisPaths.overriddenDevHome].compactMap { $0 }
+        let roots = Array(Set(homes.flatMap { [$0.root.path, IrisPaths.realPath($0.root.path)] }.map { $0.lowercased() }))
+        let base = workspace.flatMap { homeRelative(plain(IrisPaths.realPath($0)), roots: roots) }
+        // Run from inside a first-party folder, any write is to it.
+        if let base, firstPartyDirectories.contains(where: { base == $0 || base.hasPrefix($0 + "/") }) { return true }
+        for segment in plain(command).split(whereSeparator: { ";|&()`\n".contains($0) }) {
+            let words = tokens(String(segment))
+            // A folder that holds them counts only as the operand of a command that replaces or removes it
+            // (`rm -rf ~/.iris/memory`, `mv x ~/.iris`): `cd ~/.iris` or a read of the folder doesn't write it.
+            let replaces = words.first.map { ancestorWriters.contains(String($0.split(separator: "/").last ?? "")) } ?? false
+            for token in words {
+                var rels: [String] = []
+                if let rel = homeRelative(token, roots: roots) { rels.append(rel) }
+                // A relative path from a workspace in a home: `memory/SOUL.md` from the home, `SOUL.md` from `memory/`.
+                if let base, !token.hasPrefix("/"), !token.hasPrefix("~"), !token.hasPrefix("$"),
+                   let rel = normalized(base.isEmpty ? token : base + "/" + token) { rels.append(rel) }
+                for rel in rels {
+                    guard let hit = firstPartyHit(rel) else { continue }
+                    if !hit.isAncestor || replaces { return true }
+                }
+            }
+        }
+        return false
+    }
+
+    /// The commands that replace or remove a whole folder they're given.
+    private static let ancestorWriters: Set<String> = ["rm", "mv", "cp", "rsync", "ditto", "ln"]
+
+    /// A command's words: split on whitespace and redirections, and on `=` (`of=path`).
+    private static func tokens(_ text: String) -> [String] {
+        text.split { $0.isWhitespace || "<>=".contains($0) }.map(String.init)
+    }
+
+    /// `token`'s path inside an Iris home, normalized (`""` for the home itself), or nil when it isn't in one.
+    private static func homeRelative(_ token: String, roots: [String]) -> String? {
+        for root in roots where token == root || token.hasPrefix(root + "/") {
+            return normalized(String(token.dropFirst(root.count)))
+        }
+        for home in [".iris", ".iris-dev"] {
+            var rest = Substring(token)
+            while let range = rest.range(of: home) {
+                let before = range.lowerBound == token.startIndex ? nil : token[token.index(before: range.lowerBound)]
+                let after = rest[range.upperBound...]
+                if before == nil || before == "/", after.isEmpty || after.hasPrefix("/") { return normalized(String(after)) }
+                rest = rest[range.upperBound...]
+            }
+        }
+        return nil
+    }
+
+    /// Without `.` and empty components, `..` applied; nil when `..` climbs out of the start.
+    private static func normalized(_ path: String) -> String? {
+        var parts: [Substring] = []
+        for part in path.split(separator: "/") where part != "." {
+            if part == ".." { if parts.popLast() == nil { return nil } } else { parts.append(part) }
+        }
+        return parts.joined(separator: "/")
+    }
+
+    /// The first-party path `rel` writes, if any: one of the five or under one, an ancestor, or a glob in a component
+    /// that one of the five or an ancestor sits in (`memory/*.md`, `.iris/*`).
+    private static func firstPartyHit(_ rel: String) -> (path: String, isAncestor: Bool)? {
+        if let file = firstPartyFiles.first(where: { rel == $0 }) { return (file, false) }
+        if let dir = firstPartyDirectories.first(where: { rel == $0 || rel.hasPrefix($0 + "/") }) { return (dir + "/", false) }
+        if firstPartyAncestors.contains(rel) { return (rel + "/", true) }
+        let parts = rel.split(separator: "/", omittingEmptySubsequences: false)
+        if let glob = parts.firstIndex(where: { $0.contains(where: { "*?[{".contains($0) }) }),
+           firstPartyAncestors.contains(parts[..<glob].joined(separator: "/")) {
+            return (rel, false)
+        }
+        return nil
     }
 }
