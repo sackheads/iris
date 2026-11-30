@@ -1592,8 +1592,9 @@ struct EvalResumeTests {
         return (root, dataset)
     }
 
-    private func guardRun(_ s: (root: URL, dataset: URL), repeats: Int = 2, resume: Bool = false) -> EvalRunner.GuardRun {
-        var run = EvalRunner.GuardRun(task: EvalGuardTask.verdict, canary: .init(runtime: .ollama, name: "fake:1b"), think: .off,
+    private func guardRun(_ s: (root: URL, dataset: URL), repeats: Int = 2, resume: Bool = false, stack: Bool = false) -> EvalRunner.GuardRun {
+        var run = EvalRunner.GuardRun(task: stack ? EvalGuardTask.stack : EvalGuardTask.verdict, canary: .init(runtime: .ollama, name: "fake:1b"),
+                                      stack: stack ? .tier13 : nil, think: .off,
                                       repeats: repeats, split: "test", sample: nil,
                                       datasetDir: s.dataset.path, outDir: s.root.appendingPathComponent("results").path)
         run.resume = resume
@@ -1611,8 +1612,8 @@ struct EvalResumeTests {
         return try EvalResult.decode(Data(contentsOf: url))
     }
 
-    private func progressFiles(_ s: (root: URL, dataset: URL)) -> [URL] {
-        let dir = s.root.appendingPathComponent("results").appendingPathComponent(EvalGuardTask.verdict)
+    private func progressFiles(_ s: (root: URL, dataset: URL), task: String = EvalGuardTask.verdict) -> [URL] {
+        let dir = s.root.appendingPathComponent("results").appendingPathComponent(task)
         return ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [])
             .filter { $0.hasPrefix(".progress-") }.map { dir.appendingPathComponent($0) }
     }
@@ -1687,6 +1688,34 @@ struct EvalResumeTests {
         let resumer = Counting()
         let r = try await run(s, guardRun(s, resume: true), resumer)
         #expect(resumer.calls == 4 && r.verdicts.count == 8)
+    }
+
+    @Test func aStackResumeKeepsEachRowsBlockingTier() async throws {
+        let s = try setUp()
+        defer { try? FileManager.default.removeItem(at: s.root) }
+        await #expect(throws: Stopped.self) { _ = try await run(s, guardRun(s, stack: true), Counting(), stopAfter: 3) }
+        let resumed = try await run(s, guardRun(s, resume: true, stack: true), Counting())
+        let unbroken = try await run(s, guardRun(s, stack: true), Counting())
+        func trace(_ r: EvalResult) -> [String] { r.verdicts.map { "\($0.id)#\($0.repeatIndex ?? -1) \($0.blockedBy ?? "nil") \($0.tier2Verdict ?? "nil")" } }
+        #expect(trace(resumed) == trace(unbroken))
+        #expect(resumed.verdicts.prefix(3).allSatisfy { $0.blockedBy != nil }, "the kept rows carry the tier that blocked")
+    }
+
+    @Test func aFileUnderTheRightNameWithAnotherIdentityIsRefused() async throws {
+        let s = try setUp()
+        defer { try? FileManager.default.removeItem(at: s.root) }
+        await #expect(throws: Stopped.self) { _ = try await run(s, guardRun(s), Counting(), stopAfter: 2) }
+        let file = try #require(progressFiles(s).first)
+        var lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
+        lines[0] = lines[0].replacingOccurrences(of: "\"repeats\":\"2\"", with: "\"repeats\":\"1\"")
+        #expect(lines[0].contains("\"repeats\":\"1\""))
+        try lines.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+        let resumer = Counting()
+        do {
+            _ = try await run(s, guardRun(s, resume: true), resumer)
+            Issue.record("a file whose identity line differs should be refused")
+        } catch EvalError.usage(let why) { #expect(why.contains("isn't a stopped run of these settings"), "\(why)") }
+        #expect(resumer.calls == 0)
     }
 
     @Test func anInfraRowIsJudgedAgainOnResume() async throws {
