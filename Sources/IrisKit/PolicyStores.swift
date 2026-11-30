@@ -177,18 +177,13 @@ enum PolicyStores {
     /// The commands that replace, unpack into or remove a whole folder they're given.
     private static let ancestorWriters: Set<String> = ["rm", "mv", "cp", "rsync", "ditto", "ln", "tar", "bsdtar", "unzip", "find"]
 
-    /// The programs a pipeline stage runs: its first word, and through a wrapper (`sudo`, `env`, `command`, `xargs`, …)
-    /// the next word that isn't an option or an assignment.
+    /// The words of a pipeline stage that may be the program it runs: its first word, or, when that's a wrapper (`sudo`,
+    /// `env`, `xargs`, …), every word after it, since an option's argument (`sudo -u bob rm`, `xargs -I{} rm`) can't be
+    /// told from the program by text (dev-3's review). A wrapped read that names a writer's name asks: rare, and safe.
     private static func commandWords(of stage: Substring) -> [String] {
-        var words = stage.split(whereSeparator: \.isWhitespace).map(String.init)[...]
-        var programs: [String] = []
-        while let word = words.first {
-            let program = String(word.split(separator: "/").last ?? "")
-            programs.append(program)
-            guard wrappers.contains(program) else { break }
-            words = words.dropFirst().drop { $0.hasPrefix("-") || $0.contains("=") }
-        }
-        return programs
+        let words = stage.split(whereSeparator: \.isWhitespace).map { String($0.split(separator: "/").last ?? "") }
+        guard let first = words.first else { return [] }
+        return wrappers.contains(first) ? words : [first]
     }
 
     private static let wrappers: Set<String> = ["sudo", "env", "command", "xargs", "nohup", "time", "nice", "exec", "doas"]

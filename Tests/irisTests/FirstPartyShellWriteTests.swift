@@ -50,6 +50,11 @@ struct FirstPartyShellWriteTests {
         "env X=1 rm -rf ~/.iris",
         "command mv x ~/.iris/memory",
         "echo ~/.iris/memory | xargs rm -rf",
+        // A wrapper's option arguments can't be told from its program, so a writer anywhere after it counts (dev-3).
+        "sudo -u bob rm -rf ~/.iris/memory",
+        "env -i rm -rf ~/.iris",
+        "echo ~/.iris/memory | xargs -I{} rm -rf {}",
+        "nice -n 5 rm -rf ~/.iris/memory",
     ])
     func ancestorsFlagged(_ command: String) {
         #expect(writes(command), Comment(rawValue: command))
