@@ -87,8 +87,9 @@ unsigned status frames are kept only as its unverified claim, never as the answe
   gateway's object store under the task id Iris mints for the send, up to 64 MiB. Either way its SHA-256 is inside
   the part Iris signs. A peer's file in an answer is rebuilt from its signed chunks strictly in order (start, then
   continuations, then the last), or downloaded by its signed `uri` from this gateway only and checked against its
-  signed SHA-256. A gap, a repeat, a missing last chunk, a digest that doesn't match, or more than 64 MiB in one answer
-  keeps none of it. Inline chunks with no signed digest carry no whole-file check beyond each frame's own signature.
+  signed SHA-256, and only an object of the same task. A gap, a repeat, a missing last chunk, a digest that doesn't
+  match, two files in one artifact, more than 64 MiB, or more than 10 files in one answer keeps none of that file, and
+  Iris stops reading the answer there. Inline chunks with no signed digest carry no whole-file check beyond each frame's own signature.
   A kept file goes to the exchange (`exchange/`), and a read of it is outside text.
 
 ## The exact wire contract lives elsewhere

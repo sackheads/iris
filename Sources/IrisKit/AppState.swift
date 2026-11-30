@@ -8397,7 +8397,15 @@ class AppState {
                     for try await envelope in client.stream(to: peer, .init(parts: parts, taskId: taskId)) {
                         // A result's file is reassembled (or downloaded), checked and stored before anything shows it.
                         if case .artifactUpdate(let update) = envelope.payload {
-                            let received = try await files.feed(update) { try await client.transport.getObject(uri: $0, sha256: $1) }
+                            let received = try await files.feed(update) { uri, sha in
+                                // Only this task's objects (dev-1): a peer's file part can't make Iris fetch another task's.
+                                guard client.transport.objectPath(of: uri)?.hasPrefix("/v1/objects/\(taskId)/") == true else {
+                                    throw A2AError.malformedResponse("\"\(A2AError.shown(uri))\" isn't an object of this task")
+                                }
+                                return try await client.transport.getObject(uri: uri, sha256: sha)
+                            }
+                            // A stored file counts as a result, toward the cap on shown events (dev-1).
+                            results += received.count
                             for file in received {
                                 // Up to 64 MiB hashed and written: off the main actor.
                                 let side = try await Task.detached {
