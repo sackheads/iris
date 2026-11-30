@@ -46,6 +46,17 @@ struct FirstPartyShellWriteTests {
         #expect(writes(command), Comment(rawValue: command))
     }
 
+    @Test("a home not spelled .iris is seen by its absolute path, after = too")
+    func customHome() {
+        let root = "/tmp/iris-814a-custom-\(UUID().uuidString)/state"
+        let paths = IrisPaths(root: URL(fileURLWithPath: root))
+        let p = PermissionManager(paths: paths, identity: .dev, release: paths)
+        func flags(_ command: String) -> Bool { p.writesPolicyStore(toolName: "run_command", details: command, workspace: nil, inSandbox: false) }
+        #expect(flags("dd if=x of=\(root)/memory/SOUL.md"))
+        #expect(flags("cp x \(root)/rules/r.md"))
+        #expect(!flags("dd if=x of=\(root)/memory/library/n.md"))
+    }
+
     @Test("relative to a workspace inside the home: flagged")
     func relative() {
         let memory = "\(Self.root)/memory"
@@ -55,6 +66,7 @@ struct FirstPartyShellWriteTests {
         #expect(writes("echo x > skills/a/SKILL.md", cwd: memory))
         #expect(writes("echo x > ../USER.md", cwd: "\(memory)/library"))
         #expect(writes("touch anything.md", cwd: "\(memory)/skills/a"), "run from inside a first-party folder")
+        #expect(writes("git pull", cwd: "\(memory)/skills"), "a write that names no path, run from inside one")
         #expect(writes("rm -rf memory", cwd: Self.root))
     }
 
