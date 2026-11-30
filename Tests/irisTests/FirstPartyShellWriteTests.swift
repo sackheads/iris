@@ -98,6 +98,10 @@ struct FirstPartyShellWriteTests {
         "ls ~/.iris/memory; echo hi > /tmp/x",
         "cat ~/.iris/memory/SOUL.md",
         "ls ~/.iris/rules",
+        // Read-only commands never reach the match (`ReadOnlyCommand`), unpackers and find among the words or not (dev-1, dev-3).
+        "find ~/.iris/memory -name '*.md'",
+        "grep -r rm ~/.iris",
+        "ls ~/.iris | grep tar",
     ])
     func notFlagged(_ command: String) {
         #expect(!writes(command), Comment(rawValue: command))
