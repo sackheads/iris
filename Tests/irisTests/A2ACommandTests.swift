@@ -134,6 +134,19 @@ struct A2ACommandTests {
         m.state.sendMessage("/a2a card clomp")
         #expect(m.state.conversations.first { $0.id == leaf }?.messages.last?.content == AppState.a2aRefusedForOutsideInput)
         #expect(m.made.count == 0)
+
+        // Three levels down, with the guest's messages only at the root: a walk that stops after one step misses it.
+        let d = try world(); defer { d.done() }
+        let mid = d.state.createNewConversation(isBackground: false, select: true)
+        let low = d.state.createNewConversation(isBackground: false, select: true)
+        let lowest = d.state.createNewConversation(isBackground: false, select: true)
+        d.state.linkDelegate(mid, of: d.cid)
+        d.state.linkDelegate(low, of: mid)
+        d.state.linkDelegate(lowest, of: low)
+        Self.edit(d.state, d.cid) { $0.hasGuestInput = true }
+        d.state.sendMessage("/a2a card clomp")
+        #expect(d.state.conversations.first { $0.id == lowest }?.messages.last?.content == AppState.a2aRefusedForOutsideInput)
+        #expect(d.made.count == 0)
     }
 
     @Test("an ask shows Iris's headers and the peer's verified answer quoted, as display-only output the model never reads")
