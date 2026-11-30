@@ -107,6 +107,78 @@ struct A2AInboxTests {
         #expect(taskId(#"{"envelopeBytes":"","taskId":"flat-task",\#(env)}"#) == "flat-task", "an empty envelopeBytes is a flat frame, as isDetachedFrame says")
     }
 
+    @Test("what Go accepts, Iris routes: a lone surrogate or invalid UTF-8 anywhere, deep nesting, a base64 with line breaks (#1529 ruling)")
+    func goLeniency() throws {
+        func taskId(_ bytes: [UInt8]) -> String? { A2AInbox.route(ofDelivery: Data(bytes))?.taskId }
+        func taskId(_ json: String) -> String? { taskId(Array(json.utf8)) }
+        let env = #""envelopeId":"env-0123456789abcdef""#
+        #expect(taskId(#"{"note":"\ud800 alone","taskId":"x-task",\#(env)}"#) == "x-task", "a lone surrogate in a skipped string")
+        #expect(taskId(#"{"note":["\udc00"],"taskId":"x-task",\#(env)}"#) == "x-task", "and one inside a skipped value")
+        #expect(taskId(#"{"n\ud800te":"x","taskId":"x-task",\#(env)}"#) == "x-task", "and one in a key")
+        let invalid = Array(#"{"note":""#.utf8) + [0xFF, 0xC3] + Array(#"","taskId":"x-task",\#(env)}"#.utf8)
+        #expect(taskId(invalid) == "x-task", "invalid UTF-8 becomes U+FFFD, as in Go")
+        let deep = String(repeating: "[", count: 9_999) + String(repeating: "]", count: 9_999)
+        #expect(taskId(#"{"note":\#(deep),"taskId":"x-task",\#(env)}"#) == "x-task", "9,999 levels deep, skipped without recursion")
+        let tooDeep = String(repeating: "[", count: 10_001) + String(repeating: "]", count: 10_001)
+        #expect(taskId(#"{"note":\#(tooDeep),"taskId":"x-task",\#(env)}"#) == nil, "past Go's limit Go fails too, and the gateway drops it")
+        let inner = Data(#"{"taskId":"x-task",\#(env)}"#.utf8).base64EncodedString()
+        let wrapped = String(inner.prefix(8)) + "\\r\\n" + String(inner.dropFirst(8))
+        #expect(taskId(#"{"identity":{},"envelopeBytes":"\#(wrapped)"}"#) == "x-task", "base64.StdEncoding skips \\r and \\n")
+        let spaced = String(inner.prefix(8)) + " " + String(inner.dropFirst(8))
+        #expect(taskId(#"{"identity":{},"envelopeBytes":"\#(spaced)"}"#) == nil, "but nothing else, as in Go")
+    }
+
+    @Test("a signed task with a lone surrogate deep in its text is routed and acked, as Go reads it, and refused, not held (dev-2)")
+    func loneSurrogateInText() async throws {
+        let w = try World(); defer { w.done() }
+        // Swift strings can't hold a lone surrogate, so the signed bytes are edited: the text becomes `\ud800`.
+        let placeholder = "SURROGATE-PLACEHOLDER"
+        let deadline = A2AInbox.rfc3339(Date().addingTimeInterval(300))
+        let envelope = A2AEnvelope(envelopeId: "env-surrogate-01234567", correlationId: "corr-1", taskId: "clomp--jjjjjjjjjjjj",
+                                   ts: A2AInbox.rfc3339(Date()), from: .init(session: "clomp", profile: "clomp"), to: .init(profile: "iris-dev"),
+                                   payload: .message(A2AMessage(messageId: "msg-1", taskId: "clomp--jjjjjjjjjjjj", parts: [.text(placeholder)],
+                                                                metadata: .init(deadline: deadline))))
+        let bytes = String(decoding: try envelope.signedBytes(), as: UTF8.self).replacingOccurrences(of: placeholder, with: #"\ud800"#)
+        let frame = String(decoding: try A2AWireFrame.bytes(for: PeerSigner(key: w.peer).sign(envelopeBytes: Data(bytes.utf8),
+                                                                                               principal: "clomp", keyId: nil)), as: UTF8.self)
+        let gateway = Gateway(deliveries: [frame])
+        let scoped = MockURLProtocol.scopedSession { try gateway.handle($0) }; defer { scoped.remove() }
+        let held = Box<[A2AInbox.Held]>([])
+        let inbox = w.inbox(session: scoped.session, held: held)
+        inbox.start()
+        try await waitFor { gateway.calls.contains("POST /v1/agents/iris/tasks/clomp--jjjjjjjjjjjj/events") }
+        await inbox.stop(signOff: false)
+        #expect(gateway.calls.contains("POST /v1/agents/iris/tasks/clomp--jjjjjjjjjjjj/ack"), "acked under the task Go routed")
+        #expect(held.value.isEmpty, "a text Iris can't decode isn't held")
+    }
+
+    @Test("a gateway that keeps closing the inbox is backed off to the cap and shown; a connection that lasted resets it (#1529 ruling)")
+    func backoffGrowsAndShows() {
+        #expect(A2AInbox.nextAttempt(after: 0, lasted: nil, healthy: 60) == 1)
+        #expect(A2AInbox.nextAttempt(after: 1, lasted: 3, healthy: 60) == 2, "open a few seconds, then signed off: one more drop")
+        #expect(A2AInbox.nextAttempt(after: 3, lasted: 59.9, healthy: 60) == 4)
+        #expect(A2AInbox.nextAttempt(after: 5, lasted: 60, healthy: 60) == 1, "a connection that held resets the count")
+        #expect(A2AInbox.dropNote("the gateway closed the inbox", drops: 3) == "the gateway closed the inbox; 3 drops in a row")
+        #expect(A2AInbox.dropNote("the gateway closed the inbox", drops: 1) == "the gateway closed the inbox")
+    }
+
+    @Test("an unroutable delivery is reported and never acked or answered; the inbox reads on (#1529 ruling)")
+    func unroutableIsReported() async throws {
+        let w = try World(); defer { w.done() }
+        let gateway = Gateway(deliveries: ["not json at all", try Self.delivery(w.peer, taskId: "clomp--iiiiiiiiiiii")])
+        let scoped = MockURLProtocol.scopedSession { try gateway.handle($0) }; defer { scoped.remove() }
+        let held = Box<[A2AInbox.Held]>([])
+        let reported = Box<[String]>([])
+        let inbox = w.inbox(session: scoped.session, held: held)
+        inbox.onUnroutable = { why in reported.mutate { $0.append(why) } }
+        inbox.start()
+        try await waitFor { held.value.count == 1 }
+        await inbox.stop(signOff: false)
+        #expect(reported.value == ["no task id the gateway could have routed"])
+        #expect(gateway.calls.filter { $0.hasPrefix("POST") && !$0.hasSuffix("/heartbeat") }.allSatisfy { $0.contains("clomp--iiiiiiiiiiii") },
+                "nothing was acked or answered for the unroutable frame")
+    }
+
     @Test("a signed task whose own task id isn't the one the gateway routed is refused, and acked under the gateway's (dev-2)")
     func signedTwoTaskIds() throws {
         let w = try World(); defer { w.done() }
@@ -351,10 +423,13 @@ struct A2AInboxTests {
         let again = A2AInbox(transport: A2ATransport(baseURL: URL(string: "https://gateway.test")!, bearerToken: "t", session: s2.session),
                              principal: "iris-dev", signingKey: { [iris = w.iris] in iris }, registry: w.registry, seenSet: CallSeenSet(),
                              pause: { s in waits.mutate { $0.append(s) }; try await Task.sleep(nanoseconds: 20_000_000) }, onHeld: { _ in })
+        let statuses2 = Box<[A2AInbox.Status]>([])
+        again.onStatus = { s in statuses2.mutate { $0.append(s) } }
         again.start()
-        try await waitFor { closing.inboxGets >= 3 }
+        try await waitFor { closing.inboxGets >= 6 }
         await again.stop(signOff: false)
-        #expect(Array(waits.value.prefix(2)) == [1, 1], "each connect that opened resets the backoff to its first step")
+        #expect(Array(waits.value.prefix(5)) == [1, 2, 5, 15, 15], "connections that close at once back off to the cap, not 1 s forever")
+        #expect(statuses2.value.contains(.retrying("the gateway closed the inbox; 3 drops in a row")), "the run of drops is shown")
     }
 
     @Test("the heartbeat posts with no active task, and stops with the inbox")
