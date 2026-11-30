@@ -102,6 +102,8 @@ struct FirstPartyShellWriteTests {
         "find ~/.iris/memory -name '*.md'",
         "grep -r rm ~/.iris",
         "ls ~/.iris | grep tar",
+        "ls ~/.iris/memory | grep -c rm > /tmp/count",
+        "echo find rm tar > ~/.iris/memory/library/words.md",
     ])
     func notFlagged(_ command: String) {
         #expect(!writes(command), Comment(rawValue: command))
