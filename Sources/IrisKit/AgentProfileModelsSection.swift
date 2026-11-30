@@ -114,7 +114,7 @@ struct AgentProfileModelsSection: View {
             }
             HStack {
                 Button("Edit…") { editing = profile }
-                Button("Duplicate…") { copying = profile; newName = profile.name + "-copy"; naming = true }
+                Button("Duplicate…") { copying = profile; newName = String(profile.name.prefix(27)) + "-copy"   // within the 32-character name limit (dev-1); naming = true }
                 Button("Delete…", role: .destructive) { deleting = profile }
             }
         }
