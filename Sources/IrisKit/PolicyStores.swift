@@ -181,12 +181,15 @@ enum PolicyStores {
     /// `env`, `xargs`, …), every word after it, since an option's argument (`sudo -u bob rm`, `xargs -I{} rm`) can't be
     /// told from the program by text (dev-3's review). A wrapped read that names a writer's name asks: rare, and safe.
     private static func commandWords(of stage: Substring) -> [String] {
-        let words = stage.split(whereSeparator: \.isWhitespace).map { String($0.split(separator: "/").last ?? "") }
+        // A leading `NAME=value` sets the program's environment; it isn't the program (`FOO=1 rm …`, dev-3).
+        let words = stage.split(whereSeparator: \.isWhitespace).drop { $0.contains("=") && !$0.hasPrefix("-") }
+            .map { String($0.split(separator: "/").last ?? "") }
         guard let first = words.first else { return [] }
         return wrappers.contains(first) ? words : [first]
     }
 
-    private static let wrappers: Set<String> = ["sudo", "env", "command", "xargs", "nohup", "time", "nice", "exec", "doas"]
+    private static let wrappers: Set<String> = ["sudo", "env", "command", "xargs", "nohup", "time", "nice", "exec", "doas",
+                                                "timeout", "caffeinate", "stdbuf", "arch"]
 
     /// A command's words: split on whitespace and redirections, and on `=` (`of=path`).
     private static func tokens(_ text: String) -> [String] {

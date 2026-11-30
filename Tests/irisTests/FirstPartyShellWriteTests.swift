@@ -55,6 +55,11 @@ struct FirstPartyShellWriteTests {
         "env -i rm -rf ~/.iris",
         "echo ~/.iris/memory | xargs -I{} rm -rf {}",
         "nice -n 5 rm -rf ~/.iris/memory",
+        "FOO=1 rm -rf ~/.iris/memory",
+        "timeout 5 rm -rf ~/.iris",
+        "caffeinate -i rm -rf ~/.iris/memory",
+        "stdbuf -o0 mv x ~/.iris/memory",
+        "arch -arm64 rm -rf ~/.iris",
     ])
     func ancestorsFlagged(_ command: String) {
         #expect(writes(command), Comment(rawValue: command))
