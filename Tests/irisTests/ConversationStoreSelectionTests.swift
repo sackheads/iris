@@ -28,6 +28,12 @@ struct ConversationStoreSelectionTests {
         // The fake-lane perf run: volatile defaults but the real IrisPaths.
         #expect(ConversationStore.shouldIsolate(xctestLinked: false, headless: false, volatileDefaults: true))
         #expect(ConversationStore.shouldIsolate(xctestLinked: true, headless: true, volatileDefaults: true))
+        // #1522: an IRIS_DEV_HOME override's settings are a volatile copy too, but its store is the override home's own.
+        #expect(ConversationStore.shouldIsolate(xctestLinked: false, headless: false, volatileDefaults: true, devHomeOverride: true) == false)
+        #expect(ConversationStore.shouldIsolate(xctestLinked: false, headless: false, volatileDefaults: false, devHomeOverride: true) == false)
+        // ...and never lets a test process or a headless run onto a disk store.
+        #expect(ConversationStore.shouldIsolate(xctestLinked: true, headless: false, volatileDefaults: true, devHomeOverride: true))
+        #expect(ConversationStore.shouldIsolate(xctestLinked: false, headless: true, volatileDefaults: true, devHomeOverride: true))
     }
 
     @Test("a fresh AppState loads what its store holds, in order, and applies the load-time repairs")
