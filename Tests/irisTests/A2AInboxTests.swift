@@ -77,6 +77,17 @@ struct A2AInboxTests {
         if case .unroutable = inbox.decide(#"{"envelopeId":"e","taskId":"../x"}"#) {} else { Issue.record("a bad task id can't be acked") }
     }
 
+    @Test("a task id is routable only in the gateway's own grammar (romar ValidSubjectToken: a DNS-1123 label) (dev-2)")
+    func taskIdGrammar() {
+        func routable(_ taskId: String) -> Bool {
+            A2AInbox.route(fromFlat: Data(#"{"envelopeId":"env-0123456789abcdef","taskId":"\#(taskId)"}"#.utf8)) != nil
+        }
+        #expect(routable("clomp--a1b2c3d4e5f60718293a4b5c") && routable(String(repeating: "a", count: 63)))
+        for bad in [String(repeating: "a", count: 64), "Clomp--abc", "-clomp", "clomp-", "clomp.x", "clomp_x", ""] {
+            #expect(!routable(bad), "\(bad)")
+        }
+    }
+
     @Test("an unreadable seen-set leaves a delivery undecided, never held")
     func undecided() throws {
         struct Down: SeenSetStore {
@@ -192,6 +203,59 @@ struct A2AInboxTests {
         gate.open()
         try await waitFor { gateway.calls.filter { $0.hasSuffix("/events") }.count == 2 }
         await inbox.stop(signOff: false)
+    }
+
+    @Test("an answer that hangs doesn't hold up the next delivery's ack (dev-2)")
+    func hangingAnswer() async throws {
+        let w = try World(); defer { w.done() }
+        let release = DispatchSemaphore(value: 0)
+        let inner = Gateway(deliveries: [try Self.delivery(IrisSigningKey(), taskId: "clomp--ffffffffffff"),
+                                         try Self.delivery(w.peer, taskId: "clomp--gggggggggggg")])
+        let scoped = MockURLProtocol.scopedSession { request in
+            if request.url?.path.hasSuffix("clomp--ffffffffffff/events") == true { _ = release.wait(timeout: .now() + 5) }
+            return try inner.handle(request)
+        }
+        defer { scoped.remove() }
+        let held = Box<[A2AInbox.Held]>([])
+        let inbox = w.inbox(session: scoped.session, held: held)
+        inbox.start()
+        try await waitFor { held.value.count == 1 }
+        #expect(inner.calls.contains("POST /v1/agents/iris/tasks/clomp--gggggggggggg/ack"), "acked while the first answer still hangs")
+        release.signal()
+        await inbox.stop(signOff: false)
+    }
+
+    @Test("undecided deliveries are retried off the read loop: a verified one behind them is acked first (dev-2)")
+    func undecidedOffTheLoop() async throws {
+        /// Unavailable for the first two envelope ids it sees, every time; fresh for the rest.
+        final class Flaky: SeenSetStore, @unchecked Sendable {
+            let down: Set<String>
+            let inner = CallSeenSet()
+            init(down: Set<String>) { self.down = down }
+            func admit(peer: String, envelopeId: String, retainUntil: Date, maxPerPeer: Int, now: Date) throws -> AdmitResult {
+                if down.contains(envelopeId) { throw SeenSetStoreError.unavailable }
+                return try inner.admit(peer: peer, envelopeId: envelopeId, retainUntil: retainUntil, maxPerPeer: maxPerPeer, now: now)
+            }
+        }
+        let w = try World(); defer { w.done() }
+        let gateway = Gateway(deliveries: [try Self.delivery(w.peer, taskId: "clomp--hhhhhhhhhhh1", envelopeId: "env-down-000000000001"),
+                                           try Self.delivery(w.peer, taskId: "clomp--hhhhhhhhhhh2", envelopeId: "env-down-000000000002"),
+                                           try Self.delivery(w.peer, taskId: "clomp--hhhhhhhhhhh3", envelopeId: "env-up-00000000000003")])
+        let scoped = MockURLProtocol.scopedSession { try gateway.handle($0) }; defer { scoped.remove() }
+        let inbox = A2AInbox(transport: A2ATransport(baseURL: URL(string: "https://gateway.test")!, bearerToken: "t", session: scoped.session),
+                             principal: "iris-dev", signingKey: { [iris = w.iris] in iris }, registry: w.registry,
+                             seenSet: Flaky(down: ["env-down-000000000001", "env-down-000000000002"]),
+                             pause: { s in try await Task.sleep(nanoseconds: UInt64(s * 1_000_000_000)) }, onHeld: { _ in })
+        inbox.limits.undecidedPauseSeconds = 0.2
+        inbox.start()
+        try await waitFor { gateway.calls.filter { $0.hasSuffix("/events") }.count == 3 }
+        await inbox.stop(signOff: false)
+        let calls = gateway.calls
+        let verified = try #require(calls.firstIndex(of: "POST /v1/agents/iris/tasks/clomp--hhhhhhhhhhh3/ack"))
+        for task in ["clomp--hhhhhhhhhhh1", "clomp--hhhhhhhhhhh2"] {
+            let undecided = try #require(calls.firstIndex(of: "POST /v1/agents/iris/tasks/\(task)/ack"))
+            #expect(verified < undecided, "the verified task's ack didn't wait for \(task)'s retries")
+        }
     }
 
     @Test("an ack the gateway refuses (its 5 s window passed) leaves the task unheld and unanswered")
