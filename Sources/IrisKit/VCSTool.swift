@@ -61,6 +61,12 @@ enum VCSTool {
         return ownerAttended ? .owner : nil
     }
 
+    /// #1520: whether `refusal` is `taintRefusal`'s for this call's action, the one refusal an unattended loop holds.
+    static func isTaintRefusal(_ refusal: String, args: [String: JSONValue]) -> Bool {
+        guard let action = (args["action"]?.stringValue).flatMap(Action.init(rawValue:)) else { return false }
+        return refusal == taintRefusal(action, tainted: true, ownerAttended: false)
+    }
+
     /// #1520: why an unattended loop's tainted write is in Brian's Inbox rather than run.
     static let loopHeldReason = "This loop has read outside text, and this vcs call sends words outside this Mac, so only you can approve it."
 
