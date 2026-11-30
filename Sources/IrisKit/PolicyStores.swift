@@ -144,11 +144,13 @@ enum PolicyStores {
         let base = workspace.flatMap { homeRelative(plain(IrisPaths.realPath($0)), roots: roots) }
         // Run from inside a first-party folder, any write is to it.
         if let base, firstPartyDirectories.contains(where: { base == $0 || base.hasPrefix($0 + "/") }) { return true }
-        for segment in plain(command).split(whereSeparator: { ";|&()`\n".contains($0) }) {
+        // A pipeline is one unit, so `echo ~/.iris/memory | xargs rm -rf` is seen whole.
+        for segment in plain(command).split(whereSeparator: { ";&()`\n".contains($0) }) {
             let words = tokens(String(segment))
-            // A folder that holds them counts only as the operand of a command that replaces or removes it
-            // (`rm -rf ~/.iris/memory`, `mv x ~/.iris`): `cd ~/.iris` or a read of the folder doesn't write it.
-            let replaces = words.first.map { ancestorWriters.contains(String($0.split(separator: "/").last ?? "")) } ?? false
+            // A folder that holds them counts only where a command that replaces, unpacks into or removes a folder appears
+            // (`rm -rf ~/.iris/memory`, `tar -x -C ~/.iris`, `sudo mv x ~/.iris`; anywhere, so a wrapper can't hide it):
+            // `cd ~/.iris` or a read of the folder doesn't write it (dev-1's review).
+            let replaces = words.contains { ancestorWriters.contains(String($0.split(separator: "/").last ?? "")) }
             for token in words {
                 if let rel = homeRelative(token, roots: roots), let hit = firstPartyHit(rel), !hit.isAncestor || replaces { return true }
                 // A relative path from a workspace in a home: `memory/SOUL.md` from the home, `SOUL.md` from `memory/`. A
@@ -164,8 +166,8 @@ enum PolicyStores {
         return false
     }
 
-    /// The commands that replace or remove a whole folder they're given.
-    private static let ancestorWriters: Set<String> = ["rm", "mv", "cp", "rsync", "ditto", "ln"]
+    /// The commands that replace, unpack into or remove a whole folder they're given.
+    private static let ancestorWriters: Set<String> = ["rm", "mv", "cp", "rsync", "ditto", "ln", "tar", "bsdtar", "unzip", "find"]
 
     /// A command's words: split on whitespace and redirections, and on `=` (`of=path`).
     private static func tokens(_ text: String) -> [String] {
