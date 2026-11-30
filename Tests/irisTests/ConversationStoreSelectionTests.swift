@@ -220,7 +220,17 @@ struct ConversationStoreSelectionTests {
         let damagedId = damaged.id
         store.failInjection = { $0 == damagedId }
 
-        let a = AppState(store: store, tier2Provisioning: .provisioned, tier3Provisioning: .provisioned)
+        // Its own settings, not `ConfigManager.shared`: the shared one hands its one-time launch notices (the guarded
+        // settings' "moved into the Keychain") to the first state in the process that shows notices, which is this one
+        // whenever it runs first, alone always (#1523).
+        let suite = "iris-repairnotice-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            IrisDefaults.removeSuiteFile(named: suite, in: IrisDefaults.preferencesDirectory)
+        }
+        let a = AppState(store: store, tier2Provisioning: .provisioned, tier3Provisioning: .provisioned,
+                         guardedConfig: ConfigManager(store: defaults))
         #expect(a.conversations.map(\.title) == ["healthy"])
         #expect(a.loadedRepairFailed == [damagedId])
         // Exactly one notice: the repair-failed conversation's id is absent from `loadedIds`
