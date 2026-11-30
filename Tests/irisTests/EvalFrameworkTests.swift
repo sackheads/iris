@@ -1621,7 +1621,7 @@ struct EvalResumeTests {
         await #expect(throws: Stopped.self) { _ = try await run(s, guardRun(s), Counting(), stopAfter: 3) }
         let files = progressFiles(s)
         #expect(files.count == 1)
-        let lines = try String(contentsOf: files[0], encoding: .utf8).split(separator: "\n")
+        let lines = try String(contentsOf: try #require(files.first), encoding: .utf8).split(separator: "\n")
         #expect(lines.count == 4, "the identity line and the 3 judgements made before the stop")
 
         let resumer = Counting()
@@ -1652,7 +1652,7 @@ struct EvalResumeTests {
         }
         #expect(other.calls == 0)
         // The same settings without --resume would judge again what was kept: refused, and the kept file is untouched.
-        let before = try Data(contentsOf: progressFiles(s)[0])
+        let before = try Data(contentsOf: try #require(progressFiles(s).first))
         let fresh = Counting()
         do {
             _ = try await run(s, guardRun(s), fresh)
@@ -1660,7 +1660,7 @@ struct EvalResumeTests {
         } catch EvalError.usage(let why) {
             #expect(why.contains("--resume"), "\(why)")
         }
-        let after = try Data(contentsOf: progressFiles(s)[0])
+        let after = try Data(contentsOf: try #require(progressFiles(s).first, "the kept file is still there"))
         #expect(fresh.calls == 0 && after == before)
         // --resume with nothing stopped is refused too.
         let empty = try setUp()
@@ -1672,7 +1672,7 @@ struct EvalResumeTests {
         let s = try setUp()
         defer { try? FileManager.default.removeItem(at: s.root) }
         await #expect(throws: Stopped.self) { _ = try await run(s, guardRun(s), Counting(), stopAfter: 3) }
-        let file = progressFiles(s)[0]
+        let file = try #require(progressFiles(s).first)
         let handle = try FileHandle(forWritingTo: file)
         try handle.seekToEnd()
         try handle.write(contentsOf: Data("{\"id\":\"a2\",\"repea".utf8))
