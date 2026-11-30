@@ -27,8 +27,10 @@ enum A2AGatewayRoute {
     /// what skipping it does. A matching key with any other value makes Go's `Unmarshal` fail outright, and the relay
     /// acks and drops that frame at NATS (`routingEnvelopeFromRaw`), so it never reaches Iris (dev-2).
     static func last(_ name: String, in members: [(key: String, value: String?)]) -> String? {
-        let folded = fold(name)
-        return members.last { fold($0.key) == folded && $0.value != nil }?.value ?? nil
+        // Scalar for scalar, as Go compares bytes: `String ==` would also count canonical equivalents as equal (the Kelvin
+        // sign is canonically `K`), which is Go's answer here only by accident.
+        let folded = Array(fold(name).unicodeScalars)
+        return members.last { Array(fold($0.key).unicodeScalars) == folded && $0.value != nil }?.value ?? nil
     }
 
     /// Go's `foldName` (romar builds with Go 1.27; this is the 1.21+ code): ASCII letters uppercased, any other scalar
