@@ -118,7 +118,8 @@ enum A2AFileTransfer {
     /// that order: a continuation with no start, a second start, a chunk after the last, or an answer that ends before
     /// the last (`finish`) each throw `incomplete`, nothing of that file is kept, and the answer ends there. One answer
     /// carries at most `maxFiles` files, and an artifact carries one file part. A frame with neither `append` nor
-    /// `lastChunk` is a whole file in one frame, as A2A sends an unchunked artifact. When the peer signed a SHA-256 the
+    /// `lastChunk` is a whole file in one frame, as A2A sends an unchunked artifact; one with `append` false and no
+    /// `lastChunk` is a start, so it's refused when the answer ends without its last chunk. When the peer signed a SHA-256 the
     /// whole file is checked against it; without one, inline chunks carry no whole-file integrity beyond each frame's
     /// own signature. A part named by `uri` must carry its signed SHA-256 and is downloaded and checked whole.
     struct Assembler {

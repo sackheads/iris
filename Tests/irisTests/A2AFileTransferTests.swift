@@ -197,6 +197,13 @@ struct A2AFileTransferTests {
         await #expect(throws: A2AFileTransfer.ReceiveError.tooLarge(artifactId: "f")) {
             for _ in 0..<A2AFileTransfer.maxChunks { _ = try await a.feed(Self.update("f", Data([1]), append: true, last: false), download: Self.noDownload) }
         }
+        // The cap is per answer, not per file: two whole files that fit alone pass it together (dev-2).
+        var big = A2AFileTransfer.Assembler()
+        let half = Data(repeating: 1, count: A2AFileTransfer.maxFileBytes / 2 + 1)
+        #expect(try await big.feed(Self.update("one", half, append: nil, last: nil), download: Self.noDownload).count == 1)
+        await #expect(throws: A2AFileTransfer.ReceiveError.tooLarge(artifactId: "two")) {
+            _ = try await big.feed(Self.update("two", half, append: nil, last: nil), download: Self.noDownload)
+        }
         var b = A2AFileTransfer.Assembler()
         await #expect(throws: A2AFileTransfer.ReceiveError.digestMismatch(artifactId: "f")) {
             _ = try await b.feed(Self.update("f", Data("abc".utf8), append: false, last: true, sha: String(repeating: "0", count: 64)), download: Self.noDownload)

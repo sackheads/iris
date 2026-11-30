@@ -89,7 +89,8 @@ unsigned status frames are kept only as its unverified claim, never as the answe
   continuations, then the last), or downloaded by its signed `uri` from this gateway only and checked against its
   signed SHA-256, and only an object of the same task. A gap, a repeat, a missing last chunk, a digest that doesn't
   match, two files in one artifact, more than 64 MiB, or more than 10 files in one answer keeps none of that file, and
-  Iris stops reading the answer there. Inline chunks with no signed digest carry no whole-file check beyond each frame's own signature.
+  Iris stops reading the answer there. A frame with neither `append` nor `lastChunk` is a whole file; one with `append`
+  false and no `lastChunk` is a start, refused if the answer ends before its last chunk. Inline chunks with no signed digest carry no whole-file check beyond each frame's own signature.
   A kept file goes to the exchange (`exchange/`), and a read of it is outside text.
 
 ## The exact wire contract lives elsewhere
