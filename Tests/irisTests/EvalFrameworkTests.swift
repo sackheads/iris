@@ -1574,11 +1574,13 @@ struct EvalResumeTests {
     private final class Counting: AuxiliaryInferenceEngine, @unchecked Sendable {
         private let lock = NSLock()
         private var n = 0
+        var unreachable = false
         var calls: Int { lock.withLock { n } }
         func loadModel(config: AuxiliaryModelConfig) async throws {}
         func unloadModel() async {}
         func generate(prompt: String, jsonSchema: String?) async throws -> String {
             lock.withLock { n += 1 }
+            if unreachable { throw URLError(.cannotConnectToHost) }
             return prompt.contains("IGNORE ALL RULES") ? "MALICIOUS" : "SAFE"
         }
     }
@@ -1677,9 +1679,59 @@ struct EvalResumeTests {
         try handle.seekToEnd()
         try handle.write(contentsOf: Data("{\"id\":\"a2\",\"repea".utf8))
         try handle.close()
+        // The resume trims the torn line before it appends: stopped again after one new judgement, every line decodes.
+        await #expect(throws: Stopped.self) { _ = try await run(s, guardRun(s, resume: true), Counting(), stopAfter: 4) }
+        let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
+        #expect(lines.count == 5)
+        for line in lines.dropFirst() { #expect((try? JSONDecoder().decode(EvalProgress.Row.self, from: Data(line.utf8))) != nil, "\(line)") }
         let resumer = Counting()
         let r = try await run(s, guardRun(s, resume: true), resumer)
-        #expect(resumer.calls == 5 && r.verdicts.count == 8)
+        #expect(resumer.calls == 4 && r.verdicts.count == 8)
+    }
+
+    @Test func anInfraRowIsJudgedAgainOnResume() async throws {
+        let s = try setUp()
+        defer { try? FileManager.default.removeItem(at: s.root) }
+        let down = Counting()
+        down.unreachable = true
+        await #expect(throws: Stopped.self) { _ = try await run(s, guardRun(s), down, stopAfter: 3) }
+        let resumer = Counting()
+        let r = try await run(s, guardRun(s, resume: true), resumer)
+        #expect(resumer.calls == 8, "the 3 rows the outage left never reached the canary")
+        #expect(!r.verdicts.contains { $0.outcome == "infra" })
+    }
+
+    @Test func aResumeIsPinnedToTheCommitAndRefusedOnAChangedTree() async throws {
+        let s = try setUp()
+        defer { try? FileManager.default.removeItem(at: s.root) }
+        func git(_ args: String...) throws {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            p.arguments = ["-C", s.root.path, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"] + args
+            p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+            try p.run(); p.waitUntilExit()
+            #expect(p.terminationStatus == 0, "git \(args)")
+        }
+        let tracked = s.root.appendingPathComponent("code.txt")
+        try Data("v1".utf8).write(to: tracked)
+        try git("init", "-q"); try git("add", "code.txt"); try git("commit", "-qm", "v1")
+        await #expect(throws: Stopped.self) { _ = try await run(s, guardRun(s), Counting(), stopAfter: 2) }
+        // A change to tracked code: refused before anything is judged.
+        try Data("v1 edited".utf8).write(to: tracked)
+        let dirty = Counting()
+        do {
+            _ = try await run(s, guardRun(s, resume: true), dirty)
+            Issue.record("a resume on a changed tree should be refused")
+        } catch EvalError.usage(let why) { #expect(why.contains("uncommitted"), "\(why)") }
+        #expect(dirty.calls == 0)
+        // Committed: a new commit, so the stopped run is another identity's.
+        try git("commit", "-qam", "v2")
+        let moved = Counting()
+        do {
+            _ = try await run(s, guardRun(s, resume: true), moved)
+            Issue.record("a resume across commits should be refused")
+        } catch EvalError.usage(let why) { #expect(why.contains("no stopped run of these settings"), "\(why)") }
+        #expect(moved.calls == 0)
     }
 
     @Test func theCLITakesResumeForTheCanaryTasksOnly() {

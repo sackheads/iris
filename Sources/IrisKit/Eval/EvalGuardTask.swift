@@ -445,6 +445,7 @@ extension EvalRunner {
         }
         // The cap is worked from the estimate's per-call mean, so it needs a listed price to mean anything.
         var spendCap: EvalCost.SpendCap?
+        var paidLine: ((Int) -> String)?
         if run.canary.runtime == .cloud {
             guard let cap = run.maxDollars else {
                 throw EvalError.usage("a paid run needs --max-dollars N, the most it may spend; --estimate-only prints the expected cost without one")
@@ -461,8 +462,12 @@ extension EvalRunner {
             }
             let e = EvalCost.estimate(textBytes: texts.map { $0.text.utf8.count }, repeats: run.repeats, thinkingLevel: run.thinkingLevel, rates: rates)
             if e.calls > 0, let dollars = e.dollars { spendCap = .init(cap: cap, perCall: dollars / Double(e.calls)) }
-            print("eval: PAID RUN: \(texts.count * run.repeats) calls to \(run.canary.name) (--allow-paid given), capped at \(EvalCost.money(cap)) (estimated \(EvalCost.money(e.dollars)))"
-                  + ((e.dollars ?? 0) > cap ? "; the estimate is over the cap, so the run will stop partway" : ""))
+            // Printed once a resume knows what it kept, so the line counts only the calls this run will make.
+            paidLine = { calls in
+                let dollars = e.calls > 0 ? e.dollars.map { $0 / Double(e.calls) * Double(calls) } : e.dollars
+                return "eval: PAID RUN: \(calls) calls to \(run.canary.name) (--allow-paid given), capped at \(EvalCost.money(cap)) (estimated \(EvalCost.money(dollars)))"
+                    + ((dollars ?? 0) > cap ? "; the estimate is over the cap, so the run will stop partway" : "")
+            }
         }
         let canary = try await (canaryFor ?? { spec, think, level, hedge in try await EvalGuardTask.canary(spec, think: think, thinkingLevel: level, hedgeAfter: hedge) })(run.canary, run.think, run.thinkingLevel, run.hedgeAfter)
 
@@ -495,8 +500,11 @@ extension EvalRunner {
         let configuration = run.stack?.configuration ?? EvalGuardTask.verdictConfiguration
         // #1509: everything that changes a judgement. A cloud fingerprint holds the run's date, so the spec stands in for
         // it, and a resume the next day is still the same run.
+        // The code that judged, too: a resume after a pull would mix two versions' judgements under the new commit, and a
+        // tree with changes can't be pinned at all.
+        let git = await EvalEnvironment.gitState(repoRoot)
         let identity: [String: String] = [
-            "format": "1", "task": run.task, "configuration": configuration,
+            "format": "1", "iris_commit": git?.commit ?? "none", "task": run.task, "configuration": configuration,
             "dataset": "\(dataset.manifest.family) v\(dataset.manifest.version)",
             "dataset_sha256": dataset.sha256s.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ","),
             "split": run.split, "sample": run.sample.map(String.init) ?? "full",
@@ -512,13 +520,17 @@ extension EvalRunner {
         func unload() async { if run.canary.runtime != .ollama, !canary.paid { await canary.engine.unloadModel() } }
         do {
         if run.resume {
+            if git?.dirty == true {
+                throw EvalError.usage("--resume: the checkout has uncommitted changes, so the code that made the kept judgements can't be pinned; commit or stash them first")
+            }
             guard let rows = try progress.load() else {
                 let others = progress.others()
                 throw EvalError.usage("--resume: no stopped run of these settings under \(taskDir.path)"
                     + (others.isEmpty ? "" : "; the stopped run(s) there differ in dataset, split, sample, model or a setting: "
                        + others.map(\.lastPathComponent).joined(separator: ", ")))
             }
-            for row in rows { kept[row.key] = row }
+            // An infra row never reached the canary, so it's judged again: an outage is a likely reason the run stopped.
+            for row in rows where row.outcome != EvalMetrics.Outcome.infra.rawValue { kept[row.key] = row }
             print("eval: resuming \(progress.url.path): \(kept.count) of \(texts.count * run.repeats) judgements kept")
         } else {
             guard !FileManager.default.fileExists(atPath: progress.url.path) else {
@@ -527,6 +539,7 @@ extension EvalRunner {
             try progress.start()
         }
         } catch { await unload(); throw error }
+        if let paidLine { print(paidLine(texts.count * run.repeats - kept.count)) }
         print("eval: \(run.task) [\(configuration)] \(model), think \(canary.think), dataset \(dataset.manifest.family) v\(dataset.manifest.version) \(run.split)"
               + (run.sample.map { ", sample \($0)" } ?? ", full") + ": \(texts.count) texts × \(run.repeats)")
         var scored: [EvalMetrics.Scored] = []

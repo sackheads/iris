@@ -62,9 +62,17 @@ struct EvalProgress {
     }
 
     /// The judgements a stopped run of exactly this identity kept, or nil when there's none. A file whose identity line
-    /// differs (a hash collision, or a hand edit) is refused. A last line cut off mid-write is dropped.
+    /// differs (a hash collision, or a hand edit) is refused. A last line cut off mid-write is dropped, and cut from the
+    /// file, so the next append starts a line of its own rather than join it.
     func load() throws -> [Row]? {
-        guard let data = FileManager.default.contents(atPath: url.path) else { return nil }
+        guard var data = FileManager.default.contents(atPath: url.path) else { return nil }
+        if let last = data.last, last != 0x0A {
+            data = data.lastIndex(of: 0x0A).map { data[...$0] } ?? Data()
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try handle.truncate(atOffset: UInt64(data.count))
+            try handle.synchronize()
+        }
         var lines = data.split(separator: 0x0A, omittingEmptySubsequences: true)
         guard !lines.isEmpty, let head = try? JSONDecoder().decode([String: String].self, from: Data(lines.removeFirst())),
               head == identity else {
