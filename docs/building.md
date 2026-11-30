@@ -49,6 +49,9 @@ following symlinks). When it's in use, a launch notice and Settings > Updates na
   `vcs` are off; a local model works), and its settings are a throwaway copy of your dev settings, so nothing it writes
   reaches `~/.iris-dev`'s settings or the dev Keychain. A hand seed copies no Keychain items then.
   `IRIS_DEV_HOME_SHARE_DEV_STATE=1` shares both instead: the dev Keychain items and the dev settings, read and written.
+- **Its conversations are on disk, in that home.** Either way, the app opens the override home's
+  `conversations.sqlite` and migrates it, so a seeded store is what you see. The throwaway settings copy doesn't make
+  the store in-memory, as it does for a fake-lane `--perf` run (#1522).
 - **`~/.iris` and `~/.iris-dev` stay protected.** Their `config/`, `plugins/` and other protected folders are off limits
   to a process on an override home, as the installed app's are to any dev process.
 - **It has its own lock.** The single-instance lock is per home, so a dev build on an override home and one on

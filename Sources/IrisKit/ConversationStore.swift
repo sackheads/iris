@@ -2276,16 +2276,19 @@ extension ConversationStore {
     /// Spec §1: on disk only in a normal app process. The test bundle links XCTest (the same
     /// signal `IrisDefaults` uses); headless runs set `HeadlessMode`; a fake-lane perf run has
     /// volatile defaults but the real `IrisPaths`, and must not open the user's database.
+    /// An `IRIS_DEV_HOME` override (#1478) also has volatile defaults, but its `IrisPaths` is the
+    /// scratch home it names, whose store is the one it was pointed at to open (#1522).
     /// The §1 rule as a pure function, so it can be tested as a truth table rather than only
     /// through whichever process the suite happens to run in.
-    static func shouldIsolate(xctestLinked: Bool, headless: Bool, volatileDefaults: Bool) -> Bool {
-        xctestLinked || headless || volatileDefaults
+    static func shouldIsolate(xctestLinked: Bool, headless: Bool, volatileDefaults: Bool, devHomeOverride: Bool = false) -> Bool {
+        xctestLinked || headless || (volatileDefaults && !devHomeOverride)
     }
 
     static func makeDefault() -> ConversationStore {
         let isolated = shouldIsolate(xctestLinked: NSClassFromString("XCTestCase") != nil,
                                      headless: HeadlessMode.isEnabled,
-                                     volatileDefaults: IrisDefaults.isVolatileCopy)
+                                     volatileDefaults: IrisDefaults.isVolatileCopy,
+                                     devHomeOverride: DevHomeOverride.active != nil)
         if !isolated { return openOrFallBack(at: IrisPaths.default.conversationsDB) }
         return try! inMemory()
     }
