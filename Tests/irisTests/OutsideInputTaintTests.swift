@@ -48,14 +48,14 @@ struct OutsideInputSourceTests {
     /// Every `*Dir` IrisPaths has, and what a read under it is. A folder added to IrisPaths fails the scan below until
     /// it's classified here (planner, the exchange fix): the default is outside.
     private static var classified: [String: (KeyPath<IrisPaths, URL>, TaintSource)] { [
-        "configDir": (\.configDir, .local), "profilesDir": (\.profilesDir, .local), "workspacesDir": (\.workspacesDir, .local),
+        "configDir": (\.configDir, .local), "profilesDir": (\.profilesDir, .outside), "workspacesDir": (\.workspacesDir, .local),
         "exchangeDir": (\.exchangeDir, .outside), "memoryDir": (\.memoryDir, .outside), "skillsDir": (\.skillsDir, .outside),
         "artifactsDir": (\.artifactsDir, .outside), "libraryDir": (\.libraryDir, .outside), "rulesDir": (\.rulesDir, .outside),
         "pluginsDir": (\.pluginsDir, .outside), "vcsDir": (\.vcsDir, .outside), "metricsDir": (\.metricsDir, .outside),
         "modelsDir": (\.modelsDir, .outside),
     ] }
 
-    @Test("under the Iris home only config, profiles and workspaces are local; every other folder, and any new one, is outside")
+    @Test("under the Iris home only config and workspaces are local; every other folder, profiles included, and any new one, is outside")
     func homeIsOutsideByDefault() throws {
         let paths = IrisPaths.default
         func source(_ path: String) -> TaintSource {
@@ -69,6 +69,8 @@ struct OutsideInputSourceTests {
         // Where an iris-artifact:// link's bytes really are (`ArtifactStore`), read by that path: outside, like the link.
         #expect(source(ArtifactStore(paths: paths).fileURL(String(repeating: "ab", count: 32)).path) == .outside)
         #expect(source(paths.configDir.appendingPathComponent("settings.json").path) == .local)
+        // A bound profile's own memory and staged notes, written from its turns (#1517 review).
+        #expect(source(paths.profilesDir.appendingPathComponent("guest-reader/pending.jsonl").path) == .outside)
         #expect(source("/tmp/elsewhere.md") == .local, "a path outside the home is unchanged")
 
         // A link into the home is judged by where it points.
@@ -95,7 +97,7 @@ struct OutsideInputSourceTests {
         })
         #expect(!names.isEmpty)
         #expect(names == Set(Self.classified.keys), "unclassified: \(names.subtracting(Self.classified.keys).sorted())")
-        #expect(HeldOutsideText.ownerWritten(.default) == [IrisPaths.default.configDir, IrisPaths.default.profilesDir, IrisPaths.default.workspacesDir])
+        #expect(HeldOutsideText.ownerWritten(.default) == [IrisPaths.default.configDir, IrisPaths.default.workspacesDir])
     }
 
     @Test("a subagent's result takes its own flag; with none it's outside (planner)")
