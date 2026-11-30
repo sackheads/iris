@@ -199,8 +199,9 @@ struct A2ATransport: Sendable {
         case conflict(String)
     }
 
-    /// One POST under `/v1/agents/iris/` (a heartbeat, an ack, a task's event), its body JSON as given. `timeout` bounds
-    /// the whole request: an ack has to land inside the gateway's 5 s window or it's worthless.
+    /// One POST under `/v1/agents/iris/` (a heartbeat, an ack, a task's event), its body JSON as given. `timeout` is
+    /// `URLRequest`'s idle timeout, reset by every byte, not a bound on the whole request; a caller that needs one (the
+    /// inbox's ack) wraps the call in `withTimeout` (dev-1).
     func postAgent(_ components: [String], body: Data, timeout: TimeInterval = 30) async throws -> AgentPost {
         for component in components where !Self.isValidAddressee(component) && !["heartbeat", "tasks", "ack", "events"].contains(component) {
             throw A2AError.invalidAddressee(component)
