@@ -52,7 +52,7 @@ struct OutsideInputSourceTests {
         "exchangeDir": (\.exchangeDir, .outside), "memoryDir": (\.memoryDir, .outside), "skillsDir": (\.skillsDir, .outside),
         "artifactsDir": (\.artifactsDir, .outside), "libraryDir": (\.libraryDir, .outside), "rulesDir": (\.rulesDir, .outside),
         "pluginsDir": (\.pluginsDir, .outside), "vcsDir": (\.vcsDir, .outside), "metricsDir": (\.metricsDir, .outside),
-        "modelsDir": (\.modelsDir, .outside),
+        "modelsDir": (\.modelsDir, .outside), "stagingDir": (\.stagingDir, .outside),
     ] }
 
     @Test("under the Iris home only config and workspaces are local; every other folder, profiles included, and any new one, is outside")
@@ -69,6 +69,8 @@ struct OutsideInputSourceTests {
         // Where an iris-artifact:// link's bytes really are (`ArtifactStore`), read by that path: outside, like the link.
         #expect(source(ArtifactStore(paths: paths).fileURL(String(repeating: "ab", count: 32)).path) == .outside)
         #expect(source(paths.configDir.appendingPathComponent("settings.json").path) == .local)
+        // The owner's staged compaction notes, which hold a tainted conversation's words (#1514).
+        #expect(source(PendingNotes.owner(paths).url.path) == .outside)
         // A bound profile's own memory and staged notes, written from its turns (#1517 review).
         #expect(source(paths.profilesDir.appendingPathComponent("guest-reader/pending.jsonl").path) == .outside)
         #expect(source("/tmp/elsewhere.md") == .local, "a path outside the home is unchanged")
