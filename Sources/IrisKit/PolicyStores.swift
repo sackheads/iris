@@ -153,10 +153,12 @@ enum PolicyStores {
         // A pipeline is one unit, so `echo ~/.iris/memory | xargs rm -rf` is seen whole.
         for segment in plain(command).split(whereSeparator: { ";&()`\n".contains($0) }) {
             let words = tokens(String(segment))
-            // A folder that holds them counts only where a command that replaces, unpacks into or removes a folder appears
-            // (`rm -rf ~/.iris/memory`, `tar -x -C ~/.iris`, `sudo mv x ~/.iris`; anywhere, so a wrapper can't hide it):
-            // `cd ~/.iris` or a read of the folder doesn't write it (dev-1's review).
-            let replaces = words.contains { ancestorWriters.contains(String($0.split(separator: "/").last ?? "")) }
+            // A folder that holds them counts only where a command that replaces, unpacks into or removes a folder runs in
+            // the pipeline (`rm -rf ~/.iris/memory`, `tar -x -C ~/.iris`, `sudo mv x ~/.iris`, `… | xargs rm -rf`): `cd
+            // ~/.iris`, a read of the folder, or `grep tar` doesn't write it (dev-1's and dev-3's reviews).
+            let replaces = segment.split(separator: "|").contains { stage in
+                commandWords(of: stage).contains { ancestorWriters.contains(String($0.split(separator: "/").last ?? "")) }
+            }
             for token in words {
                 if let rel = homeRelative(token, roots: roots), let hit = firstPartyHit(rel), !hit.isAncestor || replaces { return hit.path }
                 // A relative path from a workspace in a home: `memory/SOUL.md` from the home, `SOUL.md` from `memory/`. A
@@ -174,6 +176,22 @@ enum PolicyStores {
 
     /// The commands that replace, unpack into or remove a whole folder they're given.
     private static let ancestorWriters: Set<String> = ["rm", "mv", "cp", "rsync", "ditto", "ln", "tar", "bsdtar", "unzip", "find"]
+
+    /// The programs a pipeline stage runs: its first word, and through a wrapper (`sudo`, `env`, `command`, `xargs`, …)
+    /// the next word that isn't an option or an assignment.
+    private static func commandWords(of stage: Substring) -> [String] {
+        var words = stage.split(whereSeparator: \.isWhitespace).map(String.init)[...]
+        var programs: [String] = []
+        while let word = words.first {
+            let program = String(word.split(separator: "/").last ?? "")
+            programs.append(program)
+            guard wrappers.contains(program) else { break }
+            words = words.dropFirst().drop { $0.hasPrefix("-") || $0.contains("=") }
+        }
+        return programs
+    }
+
+    private static let wrappers: Set<String> = ["sudo", "env", "command", "xargs", "nohup", "time", "nice", "exec", "doas"]
 
     /// A command's words: split on whitespace and redirections, and on `=` (`of=path`).
     private static func tokens(_ text: String) -> [String] {
