@@ -71,8 +71,11 @@ happens: a repo not on the list sends nothing.
     - the list lives in `~/.iris/config/vcs-policy.json`, a protected file, and an unreadable one
       refuses every `pr_create`.
   - **The taint gate:** on a conversation that has read outside text, `push`, `pr_create`, `pr_comment` and
-    `pr_ready` run only on your own attended turn, where you see the call. Unattended, or on a turn a peer
-    started, they're refused and the result says it needs you. `fetch`, `pr_view`, `pr_checks`, `issue_view` and
+    `pr_ready` run only on your own attended turn, where you see the call. On an unattended loop's tick they're held
+    for your Inbox instead (#1520): one item showing every argument (a PR's title and body, a comment's text), which
+    runs that exact call once if you choose to and nothing otherwise. There's no Always allow, since no rule covers it.
+    In a job run, or on a turn a peer started in a conversation that isn't an unattended loop, they're refused and the
+    result says it needs you. `fetch`, `pr_view`, `pr_checks`, `issue_view` and
     `issue_list` are reads and always run. What `pr_view`, `pr_checks` and the issue actions return taints the conversation, and so does a `fetch` of
     someone else's code (above).
   - **Fleet code (#1420):** on a repository marked collaborators-only, another fleet role's work is a milder
@@ -81,8 +84,8 @@ happens: a repo not on the list sends nothing.
     prefix rules for `swift build`, `swift test`, `scripts/test-filter.sh` and `scripts/check-warnings.sh` still count,
     so a reviewer can build and test the branch it fetched. Every other consequence of taint stays: the outbound
     gates, Vibecop's host approve, the secret-read rules, and every other prefix. Any other outside text makes it
-    full taint for good. The main defence is upstream: a tainted author can't `vcs push` unattended, so a poisoned
-    fleet branch needs you to approve it into existence. The mark is the backstop.
+    full taint for good. The main defence is upstream: a tainted author can't `vcs push` unattended without your answer
+    in the Inbox, so a poisoned fleet branch needs you to approve it into existence. The mark is the backstop.
     - **The mark:** in `vcs-policy.json`, `"repos": {"owner/name": {"strangersCanWrite": false,
       "collaboratorsOnlyUntil": "2027-04-28"}}`. GitHub's collaborators-only interaction limit expires (the most it
       lasts is six months), and Iris's account can't read it without admin rights. So the mark carries the limit's
