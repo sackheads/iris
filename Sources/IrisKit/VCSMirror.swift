@@ -42,8 +42,13 @@ actor VCSMirror {
     }
 
     /// The credential for the mirror's own network steps: Iris's helper, which answers only for an allowed repo.
-    static func helperConfig() -> [(key: String, value: String)] {
-        guard let exe = Bundle.main.executablePath else { return [] }
+    /// #1513: under `swift test` this executable is the test runner, so a git asking it for a credential would run the
+    /// whole suite again, nested. There the list is emptied instead: git has no helper to run, and with prompts off a
+    /// credential ask fails at once. Detected as the rest of the product does (`XCTestCase` is linked only into tests).
+    static func helperConfig(underTest: Bool = NSClassFromString("XCTestCase") != nil,
+                             executable: String? = Bundle.main.executablePath) -> [(key: String, value: String)] {
+        if underTest { return [("credential.helper", "")] }
+        guard let exe = executable else { return [] }
         return [("credential.helper", ""), ("credential.helper", "!\(PluginAuthRunner.shellQuoted(exe)) --git-credential-helper"),
                 ("credential.useHttpPath", "true")]
     }
