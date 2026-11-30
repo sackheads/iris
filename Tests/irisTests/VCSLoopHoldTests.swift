@@ -1,0 +1,124 @@
+import Testing
+import Foundation
+@testable import IrisKit
+
+/// #1520: a fleet dev on an unattended loop is tainted by its first brief (a peer message arrives as outside text), so
+/// every `vcs` write on its ticks used to be refused outright (#1435's taint gate), with nothing raised for Brian. The
+/// write is now held like any other call an unattended loop can't make (#1425/#1462): one Inbox item with the exact
+/// call bound to it, which runs on Brian's "Run it once" and not on "Don't run it".
+@MainActor
+@Suite("An unattended loop's tainted vcs write is held for the Inbox (#1520)", .serialized, .timeLimit(.minutes(1)))
+struct VCSLoopHoldTests {
+    final class Recorder: GitHubTransport, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _sent: [String] = []
+        var sent: [String] { lock.withLock { _sent } }
+        func send(_ request: URLRequest, bearer: String) async throws -> (Data, HTTPURLResponse) {
+            lock.withLock { _sent.append("\(request.httpMethod ?? "GET") \(request.url?.path ?? "")") }
+            // pr_create compares the branch with main first (a clean diff), then opens the draft.
+            let reply: [String: Any] = request.url?.path.contains("/compare/") == true ? ["files": [["filename": "Sources/x.swift"]]]
+                : ["number": 9, "html_url": "https://github.com/sackheads/iris/pull/9"]
+            return (try JSONSerialization.data(withJSONObject: reply),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+    }
+
+    private func scoped(_ transport: Recorder) throws -> VCSTool.Scoped {
+        let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)")
+        keychain.replaceSecrets(["token": "ghp_TestToken1234567890abcdef"], service: KeychainManager.githubService)
+        let client = GitHubProxyClient(keychain: keychain, isRepoAllowed: { $0 == "sackheads/iris" }, transport: transport)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1520-policy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return VCSTool.Scoped(client: client, mirror: .shared, policy: VCSPolicyStore(file: dir.appendingPathComponent("vcs-policy.json")))
+    }
+
+    private func state() throws -> AppState {
+        let state = AppState(store: try ConversationStore.inMemory(), tier2Provisioning: .provisioned, tier3Provisioning: .provisioned,
+                             createIfEmpty: false, emitLaunchNotices: false)
+        state.autoApproveTools = false
+        state.vibecopEnabledOverride = false
+        return state
+    }
+
+    /// A dev's conversation: the role, its loop, and the taint its brief left (`sanitizeArrival` marks a peer's
+    /// message `.outside`; `.fleetCode` is what a review of the other dev's PR leaves, #1466).
+    private func dev(_ state: AppState, unattended: Bool = true, taint: TaintSource = .outside) -> UUID {
+        let id = state.createNewConversation(isBackground: false, select: false)
+        let idx = state.conversations.firstIndex { $0.id == id }!
+        state.conversations[idx].role = "dev-a"
+        state.conversations[idx].loop = ConversationLoop(prompt: "continue your brief", intervalSeconds: 600, cap: 5, unattended: unattended)
+        state.markConversationReadUntrusted(id, source: taint)
+        return id
+    }
+
+    private static let args: [String: JSONValue] = ["action": .string("pr_create"), "repo": .string("sackheads/iris"),
+                                                    "head": .string("agent/dev-a/fix-1"), "title": .string("fix: one"),
+                                                    "body": .string("Closes #1.")]
+
+    private func reply(_ parts: [Part]) -> GeminiResponse {
+        GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: parts))], usageMetadata: nil)
+    }
+
+    /// One tick in which the model calls `vcs pr_create`; returns the engine and what the dispatcher answered.
+    private func tick(_ state: AppState, _ id: UUID, _ scoped: VCSTool.Scoped) async throws -> (IrisEngine, String) {
+        let call = Part(text: nil, functionCall: FunctionCall(name: VCSTool.name, args: Self.args), functionResponse: nil,
+                        thought_signature: nil, thoughtSignature: nil)
+        let engine = IrisEngine(state: state, tier: .medium, principal: .main,
+                                client: FakeLLMClient(responses: [reply([call]), reply([Part(text: "left it for the owner")])]),
+                                retryDelays: [], protectionEnabled: false, sessionPeerCount: 0, githubToolsEnabled: true)
+        try await VCSTool.$scoped.withValue(scoped) {
+            let turn = Task { await engine.processInput("tick", source: IrisEngine.loopSource, conversationId: id) }
+            try await value(of: turn)
+        }
+        let results = state.conversations.first { $0.id == id }?.history.flatMap(\.parts).compactMap(\.functionResponse)
+            .compactMap { $0.response["result"]?.stringValue } ?? []
+        return (engine, results.joined(separator: "\n"))
+    }
+
+    @Test("a tainted dev's pr_create on an unattended tick is held, not refused: one Inbox item bound to the exact call, nothing sent",
+          arguments: [TaintSource.outside, .fleetCode])
+    func held(_ taint: TaintSource) async throws {
+        let state = try state(), recorder = Recorder()
+        let id = dev(state, taint: taint)
+        let (_, result) = try await tick(state, id, try scoped(recorder))
+        #expect(result.contains("Not run: this loop runs unattended"), Comment(rawValue: result))
+        #expect(!result.contains("has read outside text"), "the old outright refusal")
+        #expect(recorder.sent.isEmpty, "nothing reached GitHub")
+        let items = try state.store.inbox.openItems()
+        #expect(items.count == 1)
+        let item = try #require(items.first)
+        #expect(item.emitterTainted && item.options.map(\.id) == [UnattendedLoop.runOnceOption, UnattendedLoop.dontRunOption],
+                "the taint gate isn't a rule, so there's no Always allow")
+        #expect(item.situation.contains("pr_create") && item.situation.contains("Closes #1.") && item.situation.contains(VCSTool.loopHeldReason),
+                "Brian reads every argument he'd be sending")
+        let bound = try #require(try state.store.inbox.loopCall(itemId: item.id))
+        #expect(bound.conversationId == id && bound.call.toolName == VCSTool.name && bound.call.args == Self.args)
+    }
+
+    @Test("Run it once sends exactly the held call; Don't run it sends nothing")
+    func answers() async throws {
+        for (choice, runs) in [(UnattendedLoop.runOnceOption, true), (UnattendedLoop.dontRunOption, false)] {
+            let state = try state(), recorder = Recorder()
+            let id = dev(state)
+            let scoped = try scoped(recorder)
+            let (engine, _) = try await tick(state, id, scoped)
+            let item = try #require(try state.store.inbox.openItems().first)
+            try await VCSTool.$scoped.withValue(scoped) {
+                _ = await engine.submitInboxAnswer(itemId: item.id, choice: choice, freeText: nil, deliver: { _, _, _ in .delivered })
+                if runs { try await value(of: try #require(engine.loopApprovalRunForTesting)) }
+            }
+            #expect(recorder.sent == (runs ? ["GET /repos/sackheads/iris/compare/main...agent/dev-a/fix-1", "POST /repos/sackheads/iris/pulls"] : []),
+                    "\(choice): \(recorder.sent)")
+            #expect(try state.store.inbox.loopCall(itemId: item.id)?.ran == true, "\(choice) spends the call either way")
+        }
+    }
+
+    @Test("an attended loop's tick, and an unattended run that isn't a loop, are still refused as before")
+    func otherTurnsUnchanged() async throws {
+        let state = try state(), recorder = Recorder()
+        let attended = dev(state, unattended: false)
+        let (_, result) = try await tick(state, attended, try scoped(recorder))
+        #expect(result.contains("has read outside text"), Comment(rawValue: result))
+        #expect(try state.store.inbox.openItems().isEmpty && recorder.sent.isEmpty)
+    }
+}

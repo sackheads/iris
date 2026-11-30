@@ -2390,7 +2390,8 @@ actor IrisEngine {
 
     /// What the held call showed as its subject: the command, or a file tool's path.
     nonisolated static func approvalDetails(for call: BlockedCall) -> String {
-        call.args["command"]?.stringValue ?? call.args["path"]?.stringValue ?? call.toolName
+        call.args["command"]?.stringValue ?? call.args["path"]?.stringValue
+            ?? (call.toolName == VCSTool.name ? VCSTool.heldDetails(call.args) : call.toolName)
     }
 
     /// #920 slice 4 (Brian, F2): Brian vetoes a timed veto's default. Delivered on the answer's own path as
@@ -7451,6 +7452,19 @@ actor IrisEngine {
             return refusal
         }
         if functionCall.name == VCSTool.name, let refusal = await vcsDispatchRefusal(functionCall, conversationId: conversationId) {
+            // #1520 (the #1435 S1 ruling's second half): on an unattended loop's tick, a tainted write is held for Brian's
+            // Inbox like any other call the loop can't make, rather than refused with nobody told. Fleet-code-only taint is
+            // held the same way: the approval ladder relaxes it only for the fleet build prefixes (`fleetBuildPrefixes`),
+            // never for a send. A call with no caller is refused as before.
+            if UnattendedLoop.turn, refusal != VCSTool.noCallerRefusal, let localState {
+                let details = VCSTool.heldDetails(functionCall.args)
+                await MainActor.run {
+                    localState.recordUnattendedLoopDenial(toolName: VCSTool.name, details: details, args: functionCall.args,
+                                                          workspace: workspacePath, conversationId: conversationId,
+                                                          personOnly: true, reason: VCSTool.loopHeldReason)
+                }
+                return UnattendedLoop.deniedToolResult(tool: VCSTool.name)
+            }
             return refusal
         }
         if Self.jobCreationTools.contains(functionCall.name), isUnattended {
