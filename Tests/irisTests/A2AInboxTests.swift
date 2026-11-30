@@ -173,6 +173,25 @@ struct A2AInboxTests {
         let refused = try A2AEnvelope.decode(try A2AWireFrame.parts(from: try #require(gateway.bodies("/v1/agents/iris/tasks/clomp--bbbbbbbbbbbb/events").first)).envelopeBytes)
         guard case .statusUpdate(let refusal) = refused.payload else { Issue.record("not a status"); return }
         #expect(refusal.status.message?.parts == [.text("Iris refused this task (invalid_signature); nothing ran.")])
+        #expect(refused.to == nil, "a refused frame's sender is unverified, so Iris's signed answer doesn't name it (dev-1)")
+    }
+
+    @Test("a slow hold doesn't hold up the next delivery's ack: acks are inline, the hold and the answer run after (dev-1)")
+    func slowHoldDoesNotDelayAcks() async throws {
+        let w = try World(); defer { w.done() }
+        let gateway = Gateway(deliveries: [try Self.delivery(w.peer, taskId: "clomp--dddddddddddd"),
+                                           try Self.delivery(w.peer, taskId: "clomp--eeeeeeeeeeee")])
+        let scoped = MockURLProtocol.scopedSession { try gateway.handle($0) }; defer { scoped.remove() }
+        let gate = TestGate()
+        let inbox = A2AInbox(transport: A2ATransport(baseURL: URL(string: "https://gateway.test")!, bearerToken: "t", session: scoped.session),
+                             principal: "iris-dev", signingKey: { [iris = w.iris] in iris }, registry: w.registry, seenSet: CallSeenSet(),
+                             pause: { _ in try await Task.sleep(nanoseconds: 20_000_000) }, onHeld: { _ in await gate.wait() })
+        inbox.start()
+        try await waitFor { gateway.calls.contains("POST /v1/agents/iris/tasks/clomp--eeeeeeeeeeee/ack") }
+        #expect(!gateway.calls.contains { $0.hasSuffix("/events") }, "both acks landed while the first hold was still waiting")
+        gate.open()
+        try await waitFor { gateway.calls.filter { $0.hasSuffix("/events") }.count == 2 }
+        await inbox.stop(signOff: false)
     }
 
     @Test("an ack the gateway refuses (its 5 s window passed) leaves the task unheld and unanswered")

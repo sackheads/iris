@@ -26,6 +26,8 @@ final class A2AInbox: @unchecked Sendable {
         /// Re-checks of an undecided frame, and the wait before each, inside the gateway's 5 s ack window.
         var undecidedRetries = 3
         var undecidedPauseSeconds: Double = 0.5
+        /// An ack's whole request, inside the gateway's 5 s window.
+        var ackTimeoutSeconds: Double = 4
     }
 
     /// A verified task, as the owner's Inbox shows it.
@@ -198,26 +200,39 @@ final class A2AInbox: @unchecked Sendable {
         await act(on: disposition)
     }
 
-    func act(on disposition: Disposition) async {
+    /// Acks inline, in the read loop, so the next delivery's 5 s window isn't spent waiting on this one; the hold and the
+    /// answer run after it, off the loop (dev-1). Returns that follow-up, for tests to await.
+    @discardableResult
+    func act(on disposition: Disposition) async -> Task<Void, Never>? {
         switch disposition {
         case .held(let held):
             let route = Route(taskId: held.envelope.taskId ?? "", envelopeId: held.envelope.envelopeId, peer: held.peer,
                               correlationId: held.envelope.correlationId, contextId: held.envelope.contextId)
-            guard await ack(route) else { return }
-            await onHeld(held)
-            await answer(route, text: Self.heldText)
+            guard await ack(route) else { return nil }
+            return Task { [self] in
+                await onHeld(held)
+                await answer(route, to: held.peer, text: Self.heldText)
+            }
         case .cancel(let route), .duplicate(let route):
+            // A duplicate is never answered: its first copy was, or its first ack failed, and then the gateway had
+            // already failed the task (its 5 s window), so there's no one waiting for an answer (dev-1).
             _ = await ack(route)
+            return nil
         case .refused(let route, let reason):
-            guard await ack(route) else { return }
-            await answer(route, text: "Iris refused this task (\(reason)); nothing ran.")
+            guard await ack(route) else { return nil }
+            // No `to`: the sender's name in a refused frame is unverified, so Iris's signature doesn't vouch for it (dev-1).
+            return Task { [self] in await answer(route, to: nil, text: "Iris refused this task (\(reason)); nothing ran.") }
         case .undecided(let route, let reason):
-            guard await ack(route) else { return }
-            await answer(route, text: "Iris couldn't check this task's signature (\(reason)), so it didn't take it; nothing ran.")
+            guard await ack(route) else { return nil }
+            return Task { [self] in
+                await answer(route, to: nil, text: "Iris couldn't check this task's signature (\(reason)), so it didn't take it; nothing ran.")
+            }
         case .defect(let message):
             onDefect(message)
+            return nil
         case .unroutable(let why):
             print("[A2A inbox] a delivery Iris can't ack or answer: \(why)")
+            return nil
         }
     }
 
@@ -290,12 +305,12 @@ final class A2AInbox: @unchecked Sendable {
     /// The two-phase ack (romar §4.3). False when the gateway refused it or it couldn't be sent: the task isn't Iris's.
     private func ack(_ route: Route) async -> Bool {
         let body = (try? JSONSerialization.data(withJSONObject: ["envelopeId": route.envelopeId])) ?? Data()
-        do { return try await transport.postAgent(["tasks", route.taskId, "ack"], body: body) == .ok }
+        do { return try await transport.postAgent(["tasks", route.taskId, "ack"], body: body, timeout: limits.ackTimeoutSeconds) == .ok }
         catch { return false }
     }
 
     /// A signed, final `rejected` status for the task, posted to its events (romar §4.4), Iris's frame forwarded as is.
-    private func answer(_ route: Route, text: String) async {
+    private func answer(_ route: Route, to peer: String?, text: String) async {
         do {
             let key = try signingKey()
             let at = now()
@@ -305,7 +320,7 @@ final class A2AInbox: @unchecked Sendable {
             let envelope = A2AEnvelope(
                 envelopeId: "iris-\(UUID().uuidString.lowercased())", correlationId: route.correlationId, taskId: route.taskId,
                 contextId: route.contextId, ts: Self.rfc3339(at), from: .init(session: principal, profile: principal),
-                to: route.peer.map { .init(profile: $0) },
+                to: peer.map { .init(profile: $0) },
                 payload: .statusUpdate(A2AStatusUpdate(taskId: route.taskId, contextId: route.contextId, status: status, isFinal: true)))
             let frame = try A2AWireFrame.bytes(for: PeerSigner(key: key).sign(envelopeBytes: try envelope.signedBytes(),
                                                                               principal: principal, keyId: nil))
