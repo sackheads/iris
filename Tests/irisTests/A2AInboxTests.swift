@@ -1,0 +1,236 @@
+import Foundation
+import Testing
+@testable import IrisKit
+
+/// #931 B1: Iris's inbox at the gateway, against a local fake gateway, never the live one. Nothing a peer sends runs.
+@Suite("A2A inbox (#931 B1)", .timeLimit(.minutes(1)))
+struct A2AInboxTests {
+    final class Box<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: T
+        init(_ value: T) { stored = value }
+        var value: T {
+            get { lock.withLock { stored } }
+            set { lock.withLock { stored = newValue } }
+        }
+        func mutate(_ change: (inout T) -> Void) { lock.withLock { change(&stored) } }
+    }
+
+    private struct World {
+        let root: URL
+        let iris = IrisSigningKey()
+        let peer = IrisSigningKey()
+        let registry: PeerKeyRegistry
+        init() throws {
+            root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("iris-a2a-inbox-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            registry = PeerKeyRegistry(paths: IrisPaths(root: root))
+            try registry.enroll(RegisteredKey(profile: "clomp", keyId: "clomp", publicKey: peer.publicKeyWireString))
+        }
+        func done() { try? FileManager.default.removeItem(at: root) }
+
+        func inbox(session: URLSession = URLSession(configuration: .ephemeral), seen: SeenSetStore = CallSeenSet(),
+                   held: Box<[A2AInbox.Held]> = Box([])) -> A2AInbox {
+            // A short real pause, so a test whose gateway closes at once doesn't spin on reconnects.
+            A2AInbox(transport: A2ATransport(baseURL: URL(string: "https://gateway.test")!, bearerToken: "t", session: session),
+                     principal: "iris-dev", signingKey: { [iris] in iris }, registry: registry, seenSet: seen,
+                     pause: { _ in try await Task.sleep(nanoseconds: 20_000_000) }, onHeld: { h in held.mutate { $0.append(h) } })
+        }
+    }
+
+    /// A peer's task to Iris, signed by `key` as `from`.
+    private static func delivery(_ key: IrisSigningKey, from: String = "clomp", to: String = "iris-dev", taskId: String = "clomp--0123456789abcdef",
+                                 envelopeId: String = "env-\(UUID().uuidString.lowercased())", text: String = "summarize the build errors",
+                                 payload: A2APayload? = nil) throws -> String {
+        let deadline = A2AInbox.rfc3339(Date().addingTimeInterval(300))
+        let envelope = A2AEnvelope(envelopeId: envelopeId, correlationId: "corr-1", taskId: taskId, contextId: "ctx-1",
+                                   ts: A2AInbox.rfc3339(Date()), from: .init(session: from, profile: from), to: .init(profile: to),
+                                   payload: payload ?? .message(A2AMessage(messageId: "msg-1", taskId: taskId, parts: [.text(text)],
+                                                                           metadata: .init(deadline: deadline))))
+        let parts = PeerSigner(key: key).sign(envelopeBytes: try envelope.signedBytes(), principal: from, keyId: nil)
+        return String(decoding: try A2AWireFrame.bytes(for: parts), as: UTF8.self)
+    }
+
+    // MARK: Deciding one delivery
+
+    @Test("a verified task is held, its replay is a duplicate, and a forged, unsigned or misaddressed one is refused for its reason")
+    func decisions() throws {
+        let w = try World(); defer { w.done() }
+        let inbox = w.inbox()
+        let good = try Self.delivery(w.peer, envelopeId: "env-good-0123456789ab")
+        guard case .held(let held) = inbox.decide(good) else { Issue.record("not held: \(inbox.decide(good))"); return }
+        #expect(held.peer == "clomp" && held.message.parts == [.text("summarize the build errors")])
+        #expect(inbox.decide(good) == .duplicate(.init(taskId: "clomp--0123456789abcdef", envelopeId: "env-good-0123456789ab", peer: "clomp",
+                                                       correlationId: "corr-1", contextId: "ctx-1")),
+                "the seen-set was written by the first decision")
+
+        func refusedReason(_ frame: String) -> String? {
+            if case .refused(_, let reason) = inbox.decide(frame) { return reason } else { return nil }
+        }
+        #expect(refusedReason(try Self.delivery(IrisSigningKey())) == "invalid_signature", "signed with a key the registry doesn't pin")
+        #expect(refusedReason(try Self.delivery(w.peer, to: "someone-else")) == "recipient_mismatch")
+        let status = A2APayload.statusUpdate(A2AStatusUpdate(taskId: "clomp--0123456789abcdef", status: A2AStatus(state: "completed"), isFinal: true))
+        #expect(refusedReason(try Self.delivery(w.peer, payload: status)) == "channel_kind_mismatch", "an event isn't a task")
+        let flat = #"{"envelopeId":"env-flat","taskId":"clomp--0123456789abcdef","from":{"profile":"clomp"},"kind":"message","payload":{}}"#
+        #expect(refusedReason(flat) == "unsigned or malformed frame", "an unsigned frame is refused, never read as unsigned (F4)")
+        if case .unroutable = inbox.decide("not json") {} else { Issue.record("garbage should be unroutable") }
+        if case .unroutable = inbox.decide(#"{"envelopeId":"e","taskId":"../x"}"#) {} else { Issue.record("a bad task id can't be acked") }
+    }
+
+    @Test("an unreadable seen-set leaves a delivery undecided, never held")
+    func undecided() throws {
+        struct Down: SeenSetStore {
+            func admit(peer: String, envelopeId: String, retainUntil: Date, maxPerPeer: Int, now: Date) throws -> AdmitResult {
+                throw SeenSetStoreError.unavailable
+            }
+        }
+        let w = try World(); defer { w.done() }
+        let decided = w.inbox(seen: Down()).decide(try Self.delivery(w.peer))
+        if case .undecided(_, let reason) = decided { #expect(reason == "seen_set_unavailable") } else { Issue.record("\(decided)") }
+    }
+
+    // MARK: Through a fake gateway
+
+    /// Serves one inbox stream of `deliveries`, then closes; records every other call.
+    final class Gateway: @unchecked Sendable {
+        let deliveries: [String]
+        let ackStatus: Int
+        let inboxStatus: Int
+        private let lock = NSLock()
+        private var _calls: [String] = []
+        private var _bodies: [String: [Data]] = [:]
+        private var _inboxGets = 0
+        var calls: [String] { lock.withLock { _calls } }
+        var inboxGets: Int { lock.withLock { _inboxGets } }
+        func bodies(_ path: String) -> [Data] { lock.withLock { _bodies[path] ?? [] } }
+
+        init(deliveries: [String], ackStatus: Int = 200, inboxStatus: Int = 200) {
+            self.deliveries = deliveries; self.ackStatus = ackStatus; self.inboxStatus = inboxStatus
+        }
+
+        func handle(_ request: URLRequest) throws -> (HTTPURLResponse, Data) {
+            let path = request.url?.path ?? ""
+            let method = request.httpMethod ?? "GET"
+            lock.withLock {
+                _calls.append("\(method) \(path)")
+                _bodies[path, default: []].append(request.bodyData ?? Data())
+                if method == "GET" { _inboxGets += 1 }
+            }
+            func reply(_ status: Int, _ type: String, _ body: String) -> (HTTPURLResponse, Data) {
+                (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": type])!, Data(body.utf8))
+            }
+            if method == "GET" {
+                guard inboxStatus == 200 else { return reply(inboxStatus, "application/json", #"{"error":"unauthorized"}"#) }
+                let once = lock.withLock { _inboxGets == 1 }
+                let events = once ? deliveries.map { "event: task-delivery\ndata: \($0)\n\n" }.joined() : ""
+                return reply(200, "text/event-stream", ": connected\n\n: keepalive\n\n" + events)
+            }
+            if path.hasSuffix("/ack"), ackStatus != 200 { return reply(ackStatus, "application/json", #"{"error":"TaskAlreadyTerminal"}"#) }
+            return reply(200, "application/json", #"{"ok":true}"#)
+        }
+    }
+
+    private func waitFor(_ done: () -> Bool) async throws {
+        let deadline = TestClock.deadline(10)
+        while !done(), TestClock.now() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+    }
+
+    @Test("a verified task is acked, then held, then answered with Iris's signed rejected status; a forged one is acked and refused")
+    func endToEnd() async throws {
+        let w = try World(); defer { w.done() }
+        let gateway = Gateway(deliveries: [try Self.delivery(w.peer, taskId: "clomp--aaaaaaaaaaaa"),
+                                           try Self.delivery(IrisSigningKey(), taskId: "clomp--bbbbbbbbbbbb")])
+        let scoped = MockURLProtocol.scopedSession { try gateway.handle($0) }; defer { scoped.remove() }
+        let held = Box<[A2AInbox.Held]>([])
+        let inbox = w.inbox(session: scoped.session, held: held)
+        inbox.start()
+        try await waitFor { gateway.bodies("/v1/agents/iris/tasks/clomp--bbbbbbbbbbbb/events").count == 1
+            && gateway.bodies("/v1/agents/iris/tasks/clomp--aaaaaaaaaaaa/events").count == 1 }
+        await inbox.stop(signOff: true)
+
+        #expect(held.value.map(\.envelope.taskId) == ["clomp--aaaaaaaaaaaa"], "only the verified task reaches the owner's Inbox")
+        let calls = gateway.calls
+        for task in ["clomp--aaaaaaaaaaaa", "clomp--bbbbbbbbbbbb"] {
+            let ack = try #require(calls.firstIndex(of: "POST /v1/agents/iris/tasks/\(task)/ack"), "\(task) acked")
+            let events = try #require(calls.firstIndex(of: "POST /v1/agents/iris/tasks/\(task)/events"), "\(task) answered")
+            #expect(ack < events, "acked before it's answered")
+        }
+        #expect(calls.contains("DELETE /v1/agents/iris/inbox"), "a stop with sign-off tells the gateway")
+
+        // The answer is Iris's own signed frame: it verifies against Iris's key, as the peer would check it.
+        let answer = try #require(gateway.bodies("/v1/agents/iris/tasks/clomp--aaaaaaaaaaaa/events").first)
+        let parts = try A2AWireFrame.parts(from: answer)
+        let peerSide = PeerKeyRegistry(paths: IrisPaths(root: w.root.appendingPathComponent("peer-side")))
+        try peerSide.enroll(RegisteredKey(profile: "iris-dev", keyId: "iris-dev", publicKey: w.iris.publicKeyWireString))
+        let envelope = try PeerSignatureVerifier(registry: peerSide, seenSet: CallSeenSet()).verifyAndAdmit(
+            parts, context: VerificationContext(selfProfile: "clomp", channel: .events,
+                                                outstanding: OutstandingRequest(addressee: "iris-dev", taskId: "clomp--aaaaaaaaaaaa", correlationId: "corr-1"),
+                                                now: Date()),
+            decode: A2AEnvelope.decode)
+        guard case .statusUpdate(let update) = envelope.payload else { Issue.record("not a status"); return }
+        #expect(update.status.state == "rejected" && update.isFinal && envelope.to?.profile == "clomp")
+        #expect(update.status.message?.parts == [.text(A2AInbox.heldText)])
+        let refused = try A2AEnvelope.decode(try A2AWireFrame.parts(from: try #require(gateway.bodies("/v1/agents/iris/tasks/clomp--bbbbbbbbbbbb/events").first)).envelopeBytes)
+        guard case .statusUpdate(let refusal) = refused.payload else { Issue.record("not a status"); return }
+        #expect(refusal.status.message?.parts == [.text("Iris refused this task (invalid_signature); nothing ran.")])
+    }
+
+    @Test("an ack the gateway refuses (its 5 s window passed) leaves the task unheld and unanswered")
+    func refusedAck() async throws {
+        let w = try World(); defer { w.done() }
+        let gateway = Gateway(deliveries: [try Self.delivery(w.peer, taskId: "clomp--cccccccccccc")], ackStatus: 409)
+        let scoped = MockURLProtocol.scopedSession { try gateway.handle($0) }; defer { scoped.remove() }
+        let held = Box<[A2AInbox.Held]>([])
+        let inbox = w.inbox(session: scoped.session, held: held)
+        inbox.start()
+        try await waitFor { gateway.calls.contains("POST /v1/agents/iris/tasks/clomp--cccccccccccc/ack") }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        await inbox.stop(signOff: false)
+        #expect(held.value.isEmpty)
+        #expect(!gateway.calls.contains { $0.hasSuffix("/events") })
+        #expect(!gateway.calls.contains { $0.hasPrefix("DELETE") }, "no sign-off was asked for")
+    }
+
+    @Test("a refused token stops the inbox for good; a closed stream reconnects with backoff")
+    func reconnects() async throws {
+        let w = try World(); defer { w.done() }
+        let denied = Gateway(deliveries: [], inboxStatus: 401)
+        let s1 = MockURLProtocol.scopedSession { try denied.handle($0) }; defer { s1.remove() }
+        let statuses = Box<[A2AInbox.Status]>([])
+        let stopped = w.inbox(session: s1.session)
+        stopped.onStatus = { s in statuses.mutate { $0.append(s) } }
+        stopped.start()
+        try await waitFor { statuses.value.contains { if case .failed = $0 { true } else { false } } }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(denied.inboxGets == 1, "no retry against a refused token")
+        #expect(!stopped.isRunning)
+
+        let closing = Gateway(deliveries: [])
+        let s2 = MockURLProtocol.scopedSession { try closing.handle($0) }; defer { s2.remove() }
+        let waits = Box<[Double]>([])
+        let again = A2AInbox(transport: A2ATransport(baseURL: URL(string: "https://gateway.test")!, bearerToken: "t", session: s2.session),
+                             principal: "iris-dev", signingKey: { [iris = w.iris] in iris }, registry: w.registry, seenSet: CallSeenSet(),
+                             pause: { s in waits.mutate { $0.append(s) }; try await Task.sleep(nanoseconds: 20_000_000) }, onHeld: { _ in })
+        again.start()
+        try await waitFor { closing.inboxGets >= 3 }
+        await again.stop(signOff: false)
+        #expect(Array(waits.value.prefix(2)) == [1, 1], "each connect that opened resets the backoff to its first step")
+    }
+
+    @Test("the heartbeat posts with no active task, and stops with the inbox")
+    func heartbeats() async throws {
+        let w = try World(); defer { w.done() }
+        let gateway = Gateway(deliveries: [])
+        let scoped = MockURLProtocol.scopedSession { try gateway.handle($0) }; defer { scoped.remove() }
+        let inbox = w.inbox(session: scoped.session)
+        inbox.limits.heartbeatSeconds = 0.05
+        inbox.startHeartbeat()
+        try await waitFor { gateway.bodies("/v1/agents/iris/heartbeat").count >= 2 }
+        await inbox.stop(signOff: false)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let settled = gateway.bodies("/v1/agents/iris/heartbeat").count
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(gateway.bodies("/v1/agents/iris/heartbeat").count == settled, "no heartbeat after stop")
+        #expect(gateway.bodies("/v1/agents/iris/heartbeat").first.map { String(decoding: $0, as: UTF8.self) } == #"{"activeTaskIds":[]}"#)
+    }
+}
