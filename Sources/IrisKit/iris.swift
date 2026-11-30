@@ -7455,8 +7455,8 @@ actor IrisEngine {
             // #1520 (the #1435 S1 ruling's second half): on an unattended loop's tick, a tainted write is held for Brian's
             // Inbox like any other call the loop can't make, rather than refused with nobody told. Fleet-code-only taint is
             // held the same way: the approval ladder relaxes it only for the fleet build prefixes (`fleetBuildPrefixes`),
-            // never for a send. A call with no caller is refused as before.
-            if UnattendedLoop.turn, refusal != VCSTool.noCallerRefusal, let localState {
+            // never for a send. Only the taint refusal is held (dev-1's review): any other refusal stays one.
+            if UnattendedLoop.turn, VCSTool.isTaintRefusal(refusal, args: functionCall.args), let localState {
                 let details = VCSTool.heldDetails(functionCall.args)
                 await MainActor.run {
                     localState.recordUnattendedLoopDenial(toolName: VCSTool.name, details: details, args: functionCall.args,
