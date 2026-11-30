@@ -38,7 +38,7 @@ struct PolicyStoreNamesTests {
         "ls -la ~/src",
         "echo hi > ~/notes.txt",
         "cat ~/profiles/x.txt",
-        "echo x > ~/.iris/memory/memory.md",
+        "echo x > ~/.iris/memory/library/n.md",
         "echo x > ~/.iris/profiles-old/a.json",
         "git log --oneline",
         "mkdir ~/work/user_profiles",
@@ -264,7 +264,7 @@ struct PolicyStoreAbsolutePathTests {
         #expect(p.writesPolicyStore(toolName: "run_command", details: "echo x > \(root)/profiles/guest.json", workspace: nil, inSandbox: false))
         #expect(p.writesPolicyStore(toolName: "run_command", details: "echo x > '\(root)/config/a2a-peers/k.pub'", workspace: nil, inSandbox: false))
         #expect(!p.writesPolicyStore(toolName: "run_command", details: "echo x > \(root)/profiles-old/a.json", workspace: nil, inSandbox: false))
-        #expect(!p.writesPolicyStore(toolName: "run_command", details: "echo x > \(root)/memory/memory.md", workspace: nil, inSandbox: false))
+        #expect(!p.writesPolicyStore(toolName: "run_command", details: "echo x > \(root)/memory/library/n.md", workspace: nil, inSandbox: false))
         #expect(!p.writesPolicyStore(toolName: "run_command", details: "echo x > /tmp/elsewhere/profiles/a.json", workspace: nil, inSandbox: false))
     }
 }
