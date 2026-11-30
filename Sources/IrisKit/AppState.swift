@@ -8328,6 +8328,8 @@ class AppState {
 
     /// #931 A2b: the A2A client this conversation's `/a2a` uses. Tests inject a client on a fake gateway.
     @ObservationIgnored var a2aClient: () throws -> A2AClient = { try A2AClient.live() }
+    /// #931 A3: the home whose exchange keeps a peer's files, and whose root `/a2a ask --file` refuses to send from.
+    @ObservationIgnored var a2aPaths: IrisPaths = .default
 
     static let a2aRefusedForOutsideInput = "`/a2a` runs only in a conversation only you have written in: this one, or the one it was delegated from, has a guest's or a peer's messages."
     static let a2aRefusedForBoundSession = "`/a2a` isn't available in a conversation bound to an access profile."
@@ -8360,6 +8362,9 @@ class AppState {
             return
         }
         let makeClient = a2aClient
+        let paths = a2aPaths
+        let ledger = store.artifacts
+        let capBytes = Int64(ConfigManager.shared.artifactExchangeCapMB) * 1024 * 1024
         runThinkingTask(conversationId: convId) { [self] in
             // Display-only, never model history: a peer's words reach no model through this conversation.
             @MainActor func show(_ text: String) { emitCommandOutput(text, format: .system, to: convId) }
@@ -8367,14 +8372,42 @@ class AppState {
             case .card(let peer):
                 do { show(A2ARender.card(try await makeClient().agentCard(peer), peer: peer)) }
                 catch { show(A2ARender.failure(error, peer: peer)) }
-            case .ask(let peer, let text):
+            case .ask(let peer, let text, let filePath):
                 do {
                     let client = try makeClient()
+                    let taskId = A2AClient.mintTaskId()
+                    var parts: [A2APart] = [.text(text)]
+                    if let filePath {
+                        // The owner's own file, never one from Iris's home, a Keychains folder or a credential's shape
+                        // (planner's A3 rulings); read off the main actor.
+                        let homes = [paths, IrisPaths.standard, IrisPaths.release]
+                        let read = await Task.detached { A2AFileTransfer.readOwnersFile(filePath, homes: homes) }.value
+                        let (url, data) = try read.get()
+                        let name = url.lastPathComponent
+                        parts.append(try await A2AFileTransfer.outboundPart(data, name: name, taskId: taskId) {
+                            try await client.transport.putObject(taskId: $0, data: $1)
+                        })
+                        show(A2ARender.fileSent(peer: peer, name: name, bytes: data.count, inline: data.count <= A2AFileTransfer.inlineLimit))
+                    }
                     show(A2ARender.header(peer: peer, ["asking, signed"]))
                     // At most this many status updates and this many results, counted apart, so a peer's chatter can't
                     // hide its result; the end is always shown (dev-2).
                     var statuses = 0, results = 0, noted = false
-                    for try await envelope in client.stream(to: peer, .init(parts: [.text(text)])) {
+                    var files = A2AFileTransfer.Assembler()
+                    for try await envelope in client.stream(to: peer, .init(parts: parts, taskId: taskId)) {
+                        // A result's file is reassembled (or downloaded), checked and stored before anything shows it.
+                        if case .artifactUpdate(let update) = envelope.payload {
+                            let received = try await files.feed(update) { try await client.transport.getObject(uri: $0, sha256: $1) }
+                            for file in received {
+                                // Up to 64 MiB hashed and written: off the main actor.
+                                let side = try await Task.detached {
+                                    try A2AFileTransfer.store(file, peer: peer, taskId: taskId, conversationId: convId,
+                                                              paths: paths, ledger: ledger, capBytes: capBytes)
+                                }.value
+                                show(A2ARender.fileStored(side, peer: peer, taskId: taskId))
+                            }
+                            if A2ARender.isFileOnly(envelope) { continue }
+                        }
                         let isResult = if case .artifactUpdate = envelope.payload { true } else { false }
                         if isResult { results += 1 } else { statuses += 1 }
                         if A2AClient.isTerminal(envelope) || (isResult ? results : statuses) <= A2ARender.eventLimit {
@@ -8384,6 +8417,7 @@ class AppState {
                             show(A2ARender.header(peer: peer, ["more events not shown, until its end"]))
                         }
                     }
+                    try files.finish()
                 } catch is CancellationError {
                     show(A2ARender.header(peer: peer, ["stopped by you"]))
                 } catch {

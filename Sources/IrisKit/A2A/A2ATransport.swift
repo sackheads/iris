@@ -154,6 +154,94 @@ struct A2ATransport: Sendable {
         }
     }
 
+    // MARK: Object store (#931 A3)
+
+    /// The gateway's cap on one stored object (romar spec §5.2); a download is read to no more than this.
+    static let maxObjectBytes = 64 * 1024 * 1024
+
+    /// What a PUT stored: the gateway's `uri` for it, which a file part then names.
+    struct StoredObject: Decodable, Sendable, Equatable {
+        let uri: String
+        let sha256: String
+        let sizeBytes: Int?
+    }
+
+    /// The `/v1/objects/{taskId}/{sha256}` path for an object, after checking both parts' grammar.
+    static func objectPath(taskId: String, sha256: String) -> String? {
+        guard isValidAddressee(taskId), isSHA256(sha256) else { return nil }
+        return "/v1/objects/\(taskId)/\(sha256)"
+    }
+
+    static func isSHA256(_ text: String) -> Bool { text.wholeMatch(of: /[0-9a-f]{64}/) != nil }
+
+    /// Uploads `data` under `taskId` (one Iris minted for a send, or a peer's task addressed to Iris), addressed by its
+    /// own SHA-256. The gateway answers 201 with the object's `uri`; one for another object is refused.
+    func putObject(taskId: String, data: Data) async throws -> StoredObject {
+        guard data.count <= Self.maxObjectBytes else { throw A2AError.malformedResponse("the file is over the gateway's 64 MiB object cap") }
+        let sha = ArtifactStore.sha256(data)
+        guard let path = Self.objectPath(taskId: taskId, sha256: sha) else { throw A2AError.invalidAddressee(taskId) }
+        var request = URLRequest(url: try objectURL(path))
+        request.httpMethod = "PUT"
+        request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = data
+        let (stream, response) = try await session.bytes(for: request, delegate: NoRedirects.shared)
+        let http = try Self.httpResponse(response)
+        let bytes = try await Self.readCapped(stream, expected: http.expectedContentLength)
+        if http.statusCode != 201 { try Self.checkStatus(http, body: bytes) }
+        guard http.statusCode == 201 else { throw A2AError.http(status: http.statusCode, message: "") }
+        guard let stored = try? JSONDecoder().decode(StoredObject.self, from: bytes) else {
+            throw A2AError.malformedResponse("not the JSON expected from an object upload")
+        }
+        guard stored.sha256 == sha, stored.uri == path || stored.uri == baseURL.absoluteString + path else {
+            throw A2AError.malformedResponse("the gateway stored another object than the one sent")
+        }
+        return stored
+    }
+
+    /// Downloads the object a peer's signed file part names, and returns its bytes only when they hash to `sha256`,
+    /// the digest the peer signed. The bearer token goes only to this gateway: a `uri` is either the gateway's
+    /// relative `/v1/objects/{taskId}/{sha256}`, or that same path under this transport's own base URL, and the
+    /// path's digest must be the signed one. Anything else is refused before a request is made.
+    func getObject(uri: String, sha256: String) async throws -> Data {
+        guard Self.isSHA256(sha256) else { throw A2AError.malformedResponse("the file part carries no SHA-256 to check it against") }
+        guard let path = objectPath(of: uri), path.hasSuffix("/" + sha256) else {
+            throw A2AError.malformedResponse("\"\(A2AError.shown(uri))\" isn't an object on this gateway for the signed digest")
+        }
+        var request = URLRequest(url: try objectURL(path))
+        request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirects.shared)
+        let http = try Self.httpResponse(response)
+        let data: Data
+        do { data = try await Self.readCapped(bytes, expected: http.expectedContentLength, limit: Self.maxObjectBytes) }
+        catch A2AError.responseTooLarge { throw A2AError.malformedResponse("the file is over the gateway's 64 MiB object cap") }
+        try Self.checkStatus(http, body: data)
+        guard ArtifactStore.sha256(data) == sha256 else {
+            throw A2AError.malformedResponse("the downloaded file doesn't match the SHA-256 the peer signed")
+        }
+        return data
+    }
+
+    /// The object path a `uri` names on this gateway, or nil when it names anything else.
+    func objectPath(of uri: String) -> String? {
+        var path = uri
+        let base = baseURL.absoluteString.hasSuffix("/") ? String(baseURL.absoluteString.dropLast()) : baseURL.absoluteString
+        if path.hasPrefix(base + "/") { path = String(path.dropFirst(base.count)) }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 5, parts[0].isEmpty, parts[1] == "v1", parts[2] == "objects" else { return nil }
+        return Self.objectPath(taskId: parts[3], sha256: parts[4])
+    }
+
+    /// Built from checked components under the base URL, like every other gateway call, never parsed from a string.
+    private func objectURL(_ path: String) throws -> URL {
+        let parts = path.split(separator: "/").map(String.init)
+        guard parts.count == 4, Self.objectPath(taskId: parts[2], sha256: parts[3]) == path else {
+            throw A2AError.malformedResponse("an object path outside the gateway")
+        }
+        return parts.reduce(baseURL) { $0.appendingPathComponent($1) }
+    }
+
     private func rpcRequest<Params: Encodable>(addressee: String, method: String, params: Params,
                                                accept: String) throws -> (URLRequest, String) {
         let id = "iris-\(UUID().uuidString.lowercased())"
@@ -171,11 +259,12 @@ struct A2ATransport: Sendable {
         return http
     }
 
-    private static func readCapped(_ bytes: URLSession.AsyncBytes, expected: Int64) async throws -> Data {
-        guard expected <= Int64(maxResponseBytes) else { throw A2AError.responseTooLarge }
+    private static func readCapped(_ bytes: URLSession.AsyncBytes, expected: Int64, limit: Int = maxResponseBytes) async throws -> Data {
+        guard expected <= Int64(limit) else { throw A2AError.responseTooLarge }
         var data = Data()
+        if expected > 0 { data.reserveCapacity(Int(expected)) }
         for try await byte in bytes {
-            guard data.count < maxResponseBytes else { throw A2AError.responseTooLarge }
+            guard data.count < limit else { throw A2AError.responseTooLarge }
             data.append(byte)
         }
         return data

@@ -7,10 +7,11 @@ import Foundation
 enum A2ACommand: Equatable {
     case help
     case card(peer: String)
-    case ask(peer: String, text: String)
+    /// `file` is the owner's path as typed (#931 A3), checked when the command runs.
+    case ask(peer: String, text: String, file: String? = nil)
     case invalid(String)
 
-    static let usage = "Usage: `/a2a card <peer>` or `/a2a ask <peer> <message>`."
+    static let usage = "Usage: `/a2a card <peer>` or `/a2a ask <peer> [--file <path>] <message>`; quote a path with spaces."
 
     /// `text` is the whole command, starting `/a2a`.
     static func parse(_ text: String) -> A2ACommand {
@@ -25,10 +26,31 @@ enum A2ACommand: Equatable {
         switch words[0] {
         case "card": return words.count == 2 ? .card(peer: peer) : .invalid(usage)
         case "ask":
-            let message = words.count == 3 ? words[2].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-            return message.isEmpty ? .invalid("What should Iris ask \(peer)? \(usage)") : .ask(peer: peer, text: message)
+            var message = words.count == 3 ? words[2].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            var file: String?
+            if message == "--file" || message.hasPrefix("--file ") {
+                guard let (path, rest) = Self.path(after: message.dropFirst("--file".count)) else {
+                    return .invalid("Which file? \(usage)")
+                }
+                file = path
+                message = rest
+            }
+            return message.isEmpty ? .invalid("What should Iris ask \(peer)? \(usage)") : .ask(peer: peer, text: message, file: file)
         default: return .invalid(usage)
         }
+    }
+
+    /// The path at the start of `text` (a word, or a double-quoted run) and what follows it, trimmed.
+    private static func path(after text: Substring) -> (String, String)? {
+        let text = text.drop { $0 == " " }
+        if text.first == "\"" {
+            let body = text.dropFirst()
+            guard let close = body.firstIndex(of: "\"") else { return nil }
+            let path = String(body[..<close])
+            return path.isEmpty ? nil : (path, body[body.index(after: close)...].trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        let path = text.prefix { $0 != " " }
+        return path.isEmpty ? nil : (String(path), text.dropFirst(path.count).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 }
 
@@ -75,10 +97,30 @@ enum A2ARender {
             let said = update.status.message.map { text(of: $0.parts) } ?? ""
             return said.isEmpty ? head : head + "\n" + quoted(said)
         case .artifactUpdate(let update):
-            return header(peer: peer, ["signed, verified", task, "result"]) + "\n" + quoted(text(of: update.artifact.parts))
+            // A result's files are stored and shown on their own line (`fileStored`), not here.
+            let said = update.artifact.parts.filter { if case .file = $0 { false } else { true } }
+            return header(peer: peer, ["signed, verified", task, "result"]) + "\n" + quoted(text(of: said))
         default:
             return header(peer: peer, ["signed, verified", task, "an event Iris doesn't show"])
         }
+    }
+
+    /// An artifact frame of file parts only: a file (or one chunk of one), shown once it's whole and stored, not per frame.
+    static func isFileOnly(_ envelope: A2AEnvelope) -> Bool {
+        guard case .artifactUpdate(let update) = envelope.payload, !update.artifact.parts.isEmpty else { return false }
+        return update.artifact.parts.allSatisfy { if case .file = $0 { true } else { false } }
+    }
+
+    /// What Iris sent with the ask: the owner's own file, by its name and size.
+    static func fileSent(peer: String, name: String, bytes: Int, inline: Bool) -> String {
+        header(peer: peer, ["sending file", name, ArtifactError.size(Int64(bytes)), inline ? "inline" : "via the gateway's object store"])
+    }
+
+    /// A peer's file, whole, checked and stored: Iris's line with its link and size, and the peer's name for it quoted.
+    /// Never its bytes.
+    static func fileStored(_ side: ArtifactSidecar, peer: String, taskId: String) -> String {
+        header(peer: peer, ["signed, verified", "task \(taskId)", "file stored", ArtifactURI.string(side.sha256), ArtifactError.size(Int64(side.size))])
+            + "\n" + quoted(side.name)
     }
 
     static func card(_ card: A2AAgentCard, peer: String) -> String {
