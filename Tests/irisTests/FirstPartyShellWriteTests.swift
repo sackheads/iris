@@ -68,6 +68,11 @@ struct FirstPartyShellWriteTests {
         #expect(writes("touch anything.md", cwd: "\(memory)/skills/a"), "run from inside a first-party folder")
         #expect(writes("git pull", cwd: "\(memory)/skills"), "a write that names no path, run from inside one")
         #expect(writes("rm -rf memory", cwd: Self.root))
+        #expect(writes("mv old rules", cwd: Self.root))
+        // From a home pinned as a second brain's workspace, a bare word in a note's text is not the folder it spells.
+        #expect(!writes("echo my rules > memory/library/n.md", cwd: Self.root))
+        #expect(!writes("git commit -m memory", cwd: Self.root))
+        #expect(!writes("echo skills > library/n.md", cwd: memory))
     }
 
     @Test("the rest of memory/, look-alikes, other folders, reads and the VM are not flagged", arguments: [

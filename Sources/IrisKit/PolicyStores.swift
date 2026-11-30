@@ -150,14 +150,14 @@ enum PolicyStores {
             // (`rm -rf ~/.iris/memory`, `mv x ~/.iris`): `cd ~/.iris` or a read of the folder doesn't write it.
             let replaces = words.first.map { ancestorWriters.contains(String($0.split(separator: "/").last ?? "")) } ?? false
             for token in words {
-                var rels: [String] = []
-                if let rel = homeRelative(token, roots: roots) { rels.append(rel) }
-                // A relative path from a workspace in a home: `memory/SOUL.md` from the home, `SOUL.md` from `memory/`.
+                if let rel = homeRelative(token, roots: roots), let hit = firstPartyHit(rel), !hit.isAncestor || replaces { return true }
+                // A relative path from a workspace in a home: `memory/SOUL.md` from the home, `SOUL.md` from `memory/`. A
+                // bare word naming a folder (`rules`, `memory`) is that folder only as a `replaces` operand: from a home
+                // pinned as a second brain's workspace, `echo my rules > memory/library/n.md` writes a note.
                 if let base, !token.hasPrefix("/"), !token.hasPrefix("~"), !token.hasPrefix("$"),
-                   let rel = normalized(base.isEmpty ? token : base + "/" + token) { rels.append(rel) }
-                for rel in rels {
-                    guard let hit = firstPartyHit(rel) else { continue }
-                    if !hit.isAncestor || replaces { return true }
+                   let rel = normalized(base.isEmpty ? token : base + "/" + token), let hit = firstPartyHit(rel) {
+                    let bareFolder = !token.contains("/") && (hit.isAncestor || !firstPartyFiles.contains(hit.path))
+                    if bareFolder ? replaces : (!hit.isAncestor || replaces) { return true }
                 }
             }
         }
