@@ -5811,8 +5811,9 @@ class AppState {
     @ObservationIgnored var unattendedLoopDenials: [UUID: (loopId: UUID, calls: [BlockedCall])] = [:]
 
     /// Records a call an unattended loop's turn may not run, and notes it in the transcript the first time.
+    /// `reason` replaces the item's stock reason, for a call held by a gate that isn't the approval ladder (#1520).
     func recordUnattendedLoopDenial(toolName: String, details: String, args: [String: JSONValue], workspace: String?,
-                                    conversationId: UUID?, personOnly: Bool = false) {
+                                    conversationId: UUID?, personOnly: Bool = false, reason: String? = nil) {
         LoopApprovalProbe.current?.noteHeld()
         // A delegate's call is held on the loop of the conversation it works for, where the person sees it.
         guard let child = conversationId else { return }
@@ -5824,7 +5825,7 @@ class AppState {
         entry.calls.append(call)
         unattendedLoopDenials[id] = entry
         appendMessage(role: .system, content: UnattendedLoop.notice(tool: toolName, details: details), to: id)
-        raiseLoopApprovalItem(call: call, details: details, in: id, personOnly: personOnly)
+        raiseLoopApprovalItem(call: call, details: details, in: id, personOnly: personOnly, reason: reason)
     }
 
     /// #1425 A2: saves what Always allow on this call saves, as the dialog's "in project" does when there's a workspace,
@@ -5838,7 +5839,7 @@ class AppState {
 
     /// #1425 A2: one Inbox item asking Brian about a call an unattended loop held, with the exact call bound to it
     /// (`InboxStore.bindLoopCall`). Options: run it once, run it and save the rule Always allow would, or don't.
-    private func raiseLoopApprovalItem(call: BlockedCall, details: String, in id: UUID, personOnly: Bool) {
+    private func raiseLoopApprovalItem(call: BlockedCall, details: String, in id: UUID, personOnly: Bool, reason: String? = nil) {
         guard let c = conversations.first(where: { $0.id == id }) else { return }
         let offer = PermissionRule.alwaysAllowOffer(toolName: call.toolName, details: details, workspace: call.cwd)
         // A prefix rule that would allow this, were the conversation clean: Always allow then won't help (planner).
@@ -5854,8 +5855,8 @@ class AppState {
         }
         options.append(InboxOption(id: UnattendedLoop.dontRunOption, label: "Don't run it", pros: [], cons: []))
         let why = !runnable ? UnattendedLoop.tooLongToShowReason
-            : personOnly ? UnattendedLoop.personOnlyReason
-            : suspendedByTaint ? UnattendedLoop.ruleSuspendedReason : UnattendedLoop.noRuleReason
+            : reason ?? (personOnly ? UnattendedLoop.personOnlyReason
+            : suspendedByTaint ? UnattendedLoop.ruleSuspendedReason : UnattendedLoop.noRuleReason)
         let now = Date()
         let chain = inboxOwnerChain(for: id)
         do {

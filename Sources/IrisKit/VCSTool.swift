@@ -61,6 +61,17 @@ enum VCSTool {
         return ownerAttended ? .owner : nil
     }
 
+    /// #1520: why an unattended loop's tainted write is in Brian's Inbox rather than run.
+    static let loopHeldReason = "This loop has read outside text, and this vcs call sends words outside this Mac, so only you can approve it."
+
+    /// What a held `vcs` call is shown as: the action and what it acts on.
+    static func heldDetails(_ args: [String: JSONValue]) -> String {
+        let action = args["action"]?.stringValue ?? "?"
+        let target = [args["repo"]?.stringValue, args["head"]?.stringValue ?? args["branch"]?.stringValue,
+                      ToolExecutor.positiveInt(args["pr"]).map { "#\($0)" }].compactMap { $0 }
+        return ([action] + target).joined(separator: " ")
+    }
+
     static let noCallerRefusal =
         "vcs is available only to a session with a /role, or to your own attended conversation, so this call was not run."
 
