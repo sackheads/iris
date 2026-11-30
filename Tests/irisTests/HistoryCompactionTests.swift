@@ -690,6 +690,65 @@ struct HistoryCompactionEngineTests {
         #expect(paths.isUnderProtectedWriteDir(PendingNotes.profile("p1", paths: paths).url.path))
     }
 
+    private func note(_ text: String, tainted: Bool = true, at: TimeInterval = 0) -> PendingNote {
+        PendingNote(id: UUID(), at: Date(timeIntervalSince1970: 1_800_000_000 + at), conversationId: UUID(),
+                    conversationTitle: "planner", tainted: tainted, text: text)
+    }
+
+    @Test("the owner's notes are staged outside config/, so a read of them isn't first-party and taints (#1514)")
+    func ownerStagingIsNotFirstParty() throws {
+        let (paths, dir) = try home(); defer { try? FileManager.default.removeItem(at: dir) }
+        let staged = PendingNotes.owner(paths).url.path
+        #expect(staged.hasPrefix(paths.stagingDir.path))
+        #expect(!IrisEngine.isFirstPartyRead(staged, paths: paths), "a read of a tainted conversation's notes must taint")
+        #expect(IrisEngine.isFirstPartyRead(PendingNotes.legacyOwnerURL(paths).path, paths: paths),
+                "precondition: config/ is first-party, which is why the file moved")
+    }
+
+    @Test("notes staged under config/ before #1514 move on first use, every one of them, and the old file goes")
+    func legacyNotesMove() throws {
+        let (paths, dir) = try home(); defer { try? FileManager.default.removeItem(at: dir) }
+        let legacy = PendingNotes(url: PendingNotes.legacyOwnerURL(paths))
+        let staged = [note("from a PR body", at: 1), note("Brian prefers rebase merges", tainted: false, at: 2)]
+        #expect(legacy.append(staged))
+        #expect(PendingNotes.owner(paths).load() == staged)
+        #expect(!FileManager.default.fileExists(atPath: PendingNotes.legacyOwnerURL(paths).path))
+    }
+
+    @Test("a crash between the merged write and the old file's removal loses nothing and duplicates nothing (#1514)")
+    func migrationCrashMidMove() throws {
+        let (paths, dir) = try home(); defer { try? FileManager.default.removeItem(at: dir) }
+        let legacyURL = PendingNotes.legacyOwnerURL(paths)
+        let newURL = paths.stagingDir.appendingPathComponent("pending-notes.jsonl")
+        let old = [note("one", at: 1), note("two", at: 2)], already = [note("three", at: 3)]
+        #expect(PendingNotes(url: legacyURL).append(old))
+        #expect(PendingNotes(url: newURL).append(already))
+        // Where a crash would land: the merged file is written and the old one is still there.
+        var bothAtTheCrash = false
+        PendingNotes(url: newURL).migrate(from: legacyURL) {
+            bothAtTheCrash = FileManager.default.fileExists(atPath: legacyURL.path)
+                && PendingNotes(url: newURL).load().count == 3
+        }
+        #expect(bothAtTheCrash, "the merge is written before the old file goes")
+        // The next launch after such a crash: the merged file, and the old one beside it.
+        #expect(PendingNotes(url: legacyURL).append(old), "the old file the crash left")
+        let after = PendingNotes.owner(paths).load()
+        #expect(after.map(\.text) == ["one", "two", "three"], "\(after.map(\.text))")
+        #expect(!FileManager.default.fileExists(atPath: legacyURL.path))
+    }
+
+    @Test("a tainted note staged under config/ before #1514 still reaches the person's approval (#1514)")
+    func legacyNoteStillHeld() async throws {
+        let (paths, dir) = try home(); defer { try? FileManager.default.removeItem(at: dir) }
+        let (state, id, _) = try app(loop: false)
+        let engine = IrisEngine(state: state, client: Client(summary: "s"), retryDelays: [], protectionEnabled: true,
+                                sessionPeerCount: 0, memory: MemoryManager(paths: paths))
+        #expect(PendingNotes(url: PendingNotes.legacyOwnerURL(paths)).append([note("from a web page")]))
+        _ = await engine.takeCompactionNotes(route: .owner, conversationId: id)
+        let held = try #require(state.pendingContextWrites.first { $0.toolName == "save_fact" })
+        #expect(held.args["content"]?.stringValue == "[planner] from a web page")
+    }
+
     @Test("a profile session stages only untainted notes, into its own file; tainted ones are said and dropped (#1482)")
     func profileStagesOnlyClean() async throws {
         let (paths, dir) = try home(); defer { try? FileManager.default.removeItem(at: dir) }
