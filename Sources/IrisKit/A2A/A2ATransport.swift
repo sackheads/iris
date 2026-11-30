@@ -199,8 +199,9 @@ struct A2ATransport: Sendable {
         case conflict(String)
     }
 
-    /// One POST under `/v1/agents/iris/` (a heartbeat, an ack, a task's event), its body JSON as given.
-    func postAgent(_ components: [String], body: Data) async throws -> AgentPost {
+    /// One POST under `/v1/agents/iris/` (a heartbeat, an ack, a task's event), its body JSON as given. `timeout` bounds
+    /// the whole request: an ack has to land inside the gateway's 5 s window or it's worthless.
+    func postAgent(_ components: [String], body: Data, timeout: TimeInterval = 30) async throws -> AgentPost {
         for component in components where !Self.isValidAddressee(component) && !["heartbeat", "tasks", "ack", "events"].contains(component) {
             throw A2AError.invalidAddressee(component)
         }
@@ -209,6 +210,7 @@ struct A2ATransport: Sendable {
         request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
+        request.timeoutInterval = timeout
         let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirects.shared)
         let http = try Self.httpResponse(response)
         let data = try await Self.readCapped(bytes, expected: http.expectedContentLength)
