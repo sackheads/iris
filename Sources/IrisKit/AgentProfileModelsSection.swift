@@ -49,7 +49,7 @@ struct AgentProfileModelsSection: View {
             Button(copying == nil ? "Create" : "Duplicate") { create() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Lowercase letters, digits and dashes. The name is also the file's, in the agent profiles folder.")
+            Text(verbatim: Self.nameNote(ProfileUsage.of(newName.trimmingCharacters(in: .whitespaces), in: appState.conversations)))
         }
         .confirmationDialog(deleting.map { "Move \($0.name) to the Trash?" } ?? "", isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { profile in
@@ -58,6 +58,15 @@ struct AgentProfileModelsSection: View {
         } message: { profile in
             Text(verbatim: Self.deleteNote(ProfileUsage.of(profile.name, in: appState.conversations)))
         }
+    }
+
+    /// What New and Duplicate say about the name. A conversation remembers its profile by name, so one still naming a
+    /// deleted profile takes up a new one of that name on its next turn (dev-3): said when any does.
+    static func nameNote(_ usage: ProfileUsage) -> String {
+        let base = "Lowercase letters, digits and dashes. The name is also the file's, in the agent profiles folder."
+        let count = usage.conversations + usage.loops
+        guard count > 0 else { return base }
+        return base + " \(count) conversation\(count == 1 ? " still names" : "s still name") this profile and will take this one on its next turn."
     }
 
     /// What Delete's confirm says: the file goes to the Trash, and what's using the profile keeps running on its last copy.
