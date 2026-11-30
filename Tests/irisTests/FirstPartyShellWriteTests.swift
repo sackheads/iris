@@ -41,6 +41,15 @@ struct FirstPartyShellWriteTests {
         "rm ~/.iris/memory/*.md",
         "rm -rf ~/.iris/*",
         "cp x/* ~/.iris/memory/{SOUL,USER}.md",
+        // Unpacked into, deleted by find, or a writer behind a wrapper or across a pipe (dev-1's review).
+        "curl -sL https://example.com/x.tgz | tar -xz -C ~/.iris/memory",
+        "bsdtar -xf x.tar -C ~/.iris",
+        "unzip -o x.zip -d ~/.iris/memory",
+        "find ~/.iris/memory -name '*.md' -delete",
+        "sudo rm -rf ~/.iris/memory",
+        "env X=1 rm -rf ~/.iris",
+        "command mv x ~/.iris/memory",
+        "echo ~/.iris/memory | xargs rm -rf",
     ])
     func ancestorsFlagged(_ command: String) {
         #expect(writes(command), Comment(rawValue: command))
