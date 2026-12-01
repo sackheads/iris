@@ -248,6 +248,8 @@ actor VCSMirror {
             guard await git(["--git-dir=\(store)", "cat-file", "-e", "\(pin.revision)^{commit}"]).ok else {
                 return ("Refused: \(VCSTool.shown(reviewedPin.url)) has no commit \(pin.revision.prefix(12)) on any branch or tag.", outside)
             }
+            // Fresh, so a config planted in the old mirror never reaches a later git. The agent can still change this one
+            // once it's in place; only its sandboxed swift (#1534 S4) reads it, so that change runs nothing outside the box.
             let destination = (repositories as NSString).appendingPathComponent(folder)
             let incoming = (repositories as NSString).appendingPathComponent(".\(folder).iris-incoming")
             try? FileManager.default.removeItem(atPath: incoming)
@@ -286,7 +288,9 @@ actor VCSMirror {
 
     /// `.build/repositories` in the workspace, made if missing, or nil when `.build` or `repositories` is a symbolic
     /// link or the folder resolves outside the workspace: Iris writes there unsandboxed, so it never follows a link the
-    /// agent made. A link swapped in between this check and the clone isn't caught; that needs a call racing this one.
+    /// agent made. A link swapped in between this check and the clone isn't caught, and a parallel tool batch in one turn
+    /// can do it (dev-3). The bound: through it Iris only creates or replaces one folder named `<package>-<8 hex>`,
+    /// holding a mirror of a package main pins, and runs nothing in it.
     static func repositoriesDirectory(_ workspace: String) -> String? {
         var path = workspace
         for component in [".build", "repositories"] {
