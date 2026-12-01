@@ -194,12 +194,6 @@ extension GitHubProxyClient {
     /// #1435 F4 (Brian): marks a draft PR ready for review, which arms its auto-merge, so only one `mayReady` accepts:
     /// the head branch decides (every agent's PR is the same account's, so its author can't). REST has no endpoint
     /// for this; it is the GraphQL `markPullRequestReadyForReview` on the PR's node id from `GET /pulls/{pr}`.
-    /// #1534: a pull request's head branch as GitHub reports it, for the fleet judge's facts; nil when it doesn't say.
-    func headRef(repo: String, pr: Int) async -> String? {
-        guard pr > 0, case .done(let json, _) = await perform(method: "GET", repo: repo, path: "pulls/\(pr)") else { return nil }
-        return (json["head"] as? [String: Any])?["ref"] as? String
-    }
-
     func ready(repo: String, pr: Int, mayReady: (_ head: String) -> String?) async -> String {
         guard pr > 0 else { return "Refused: a pull request number must be positive." }
         let nodeId: String

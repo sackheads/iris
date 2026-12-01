@@ -10,13 +10,16 @@ struct FleetJudgeTargetTests {
     /// GitHub, answering `GET pulls/<n>` with one head ref.
     final class PullHead: GitHubTransport, @unchecked Sendable {
         let head: String
+        let headRepo: String
         private let lock = NSLock()
         private var _paths: [String] = []
         var paths: [String] { lock.withLock { _paths } }
-        init(_ head: String) { self.head = head }
+        init(_ head: String, headRepo: String = "sackheads/iris") { self.head = head; self.headRepo = headRepo }
         func send(_ request: URLRequest, bearer: String) async throws -> (Data, HTTPURLResponse) {
             lock.withLock { _paths.append("\(request.httpMethod ?? "GET") \(request.url?.path ?? "")") }
-            let reply: [String: Any] = ["number": 9, "state": "open", "draft": true, "head": ["ref": head]]
+            let reply: [String: Any] = ["number": 9, "state": "open", "draft": true,
+                                        "head": ["ref": head, "repo": ["full_name": headRepo]],
+                                        "base": ["ref": "main", "repo": ["full_name": "sackheads/iris"]]]
             return (try JSONSerialization.data(withJSONObject: reply),
                     HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
@@ -52,6 +55,10 @@ struct FleetJudgeTargetTests {
         let push = await VCSTool.judgeTarget(["action": .string("push"), "repo": .string("sackheads/iris"),
                                               "branch": .string("agent/dev-a/814")], caller: .role("dev-a"), client: c)
         #expect(push == FleetJudgeTarget(branch: "agent/dev-a/814", whose: .own))
+        // A fork's PR named like a peer's is no fleet role's (dev-1's review).
+        let fork = await VCSTool.judgeTarget(["action": .string("pr_ready"), "repo": .string("sackheads/iris"), "pr": .int(7)],
+                                             caller: .role("dev-a"), client: client(PullHead("agent/dev-b/x", headRepo: "mallory/iris")))
+        #expect(fork == FleetJudgeTarget(branch: "agent/dev-b/x", whose: .notAgent))
         #expect(await VCSTool.judgeTarget(["action": .string("pr_create"), "repo": .string("sackheads/iris")], caller: .role("dev-a"),
                                           client: c) == nil, "other actions have none")
         #expect(await VCSTool.judgeTarget(["action": .string("pr_ready"), "repo": .string("sackheads/iris"), "pr": .int(1)],

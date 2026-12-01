@@ -144,22 +144,22 @@ enum VCSTool {
         return .notAgent
     }
 
-    /// #1534: the branch a role's `push`, `pr_comment` or `pr_ready` acts on, for the fleet judge: the push ref, or the
-    /// PR's head as GitHub reports it (never the agent's words). nil for any other action, a non-role caller, or when
-    /// GitHub doesn't say.
+    /// #1534: the branch a role's `push`, `pr_comment` or `pr_ready` acts on, for the fleet judge: the push ref (the call's
+    /// own branch, which `push` already holds to `agent/<role>/`), or the PR's head as GitHub reports it. A head from a fork
+    /// is no fleet role's, whatever it's named (dev-1's review). nil for any other action, a non-role caller, or when GitHub
+    /// doesn't say.
     static func judgeTarget(_ args: [String: JSONValue], caller: Caller?, client: GitHubProxyClient) async -> FleetJudgeTarget? {
         guard case .role(let role)? = caller, let action = (args["action"]?.stringValue).flatMap(Action.init(rawValue:)),
               let repo = args["repo"]?.stringValue else { return nil }
-        let branch: String?
         switch action {
-        case .push: branch = args["branch"]?.stringValue
+        case .push:
+            guard let branch = args["branch"]?.stringValue else { return nil }
+            return FleetJudgeTarget(branch: branch, whose: whose(head: branch, role: role))
         case .prReady, .prComment:
-            guard let pr = ToolExecutor.positiveInt(args["pr"]) else { return nil }
-            branch = await client.headRef(repo: repo, pr: pr)
+            guard let pr = ToolExecutor.positiveInt(args["pr"]), let head = await client.prHead(repo: repo, pr: pr) else { return nil }
+            return FleetJudgeTarget(branch: head.ref, whose: head.sameRepo ? whose(head: head.ref, role: role) : .notAgent)
         default: return nil
         }
-        guard let branch else { return nil }
-        return FleetJudgeTarget(branch: branch, whose: whose(head: branch, role: role))
     }
 
     static let maxTitleCharacters = 256
