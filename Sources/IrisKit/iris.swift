@@ -2349,10 +2349,11 @@ actor IrisEngine {
             // Any other answer spends the bound call too, so nothing can run it later (dev-3's #1462 review).
             _ = try? store.inbox.claimLoopCallRun(itemId: item.id, at: Date())
             // #1534: the person's Don't run, while the fleet judge is on, sticks like the judge's own DENY.
-            if choice == UnattendedLoop.dontRunOption, ConfigManager.shared.judgeFleetLoops,
-               let bound = try? store.inbox.loopCall(itemId: item.id) {
+            if choice == UnattendedLoop.dontRunOption, let bound = try? store.inbox.loopCall(itemId: item.id) {
                 let localState = state
-                await MainActor.run { localState?.markFleetJudgeDenied(bound.conversationId) }
+                await MainActor.run {
+                    if localState?.fleetJudgeConfig().judgeFleetLoops == true { localState?.markFleetJudgeDenied(bound.conversationId) }
+                }
             }
         }
         // #1425 B: an answer to a loop's spend-cap warning changes that loop's cap, and only such an answer does.

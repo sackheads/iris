@@ -5868,6 +5868,8 @@ class AppState {
 
     /// Tests inject a judge (or none) here; production builds the live one from the settings at each call.
     @ObservationIgnored var fleetJudgeFactory: (ConfigManager) -> Result<FleetJudge.Live, FleetJudge.OffReason> = { FleetJudge.live(config: $0) }
+    /// The settings the judge reads (the toggle, the provider and its credentials). Tests inject their own (Invariant 7).
+    @ObservationIgnored var fleetJudgeConfig: () -> ConfigManager = { .shared }
     /// The conversations already told the judge is off, once each per launch.
     @ObservationIgnored private var fleetJudgeOffNoticed: Set<UUID> = []
 
@@ -5876,8 +5878,8 @@ class AppState {
     /// that qualifies. Its APPROVE runs the call as judged; anything else holds it for the person with the judge's reason,
     /// and a DENY stops judging in that conversation until the person clears it.
     func fleetJudgeOutcome(toolName: String, details: String, args: [String: JSONValue], workspace: String?, inSandbox: Bool,
-                           conversationId: UUID?, heldDetails: String? = nil, personOnly: Bool = false,
-                           config: ConfigManager = .shared) async -> FleetJudgeOutcome {
+                           conversationId: UUID?, heldDetails: String? = nil, personOnly: Bool = false) async -> FleetJudgeOutcome {
+        let config = fleetJudgeConfig()
         guard config.judgeFleetLoops, let id = conversationId, delegationRoot(of: id) == id,
               let c = conversations.first(where: { $0.id == id }), let role = c.role, !c.isBackground, !c.fleetJudgeDenied,
               let workspace, permissions.judgeHardLine(toolName: toolName, details: details, workspace: workspace,
