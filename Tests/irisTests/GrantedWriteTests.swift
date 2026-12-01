@@ -174,11 +174,12 @@ struct GrantedWriteTests {
         #expect(t.names(t.base.appendingPathComponent("MOUNT")) == ["sub"], "nothing was written")
     }
 
-    @Test("a root under the system symlinks — /var/folders, /tmp — opens and writes, staging inside (N-H1)", JudgedSandboxSkip.trait("GrantedWriteTests.rootUnderTmpIsWalkable"))
+    @Test("a root under the system symlinks — /var/folders, spelled either way — opens and writes, staging inside (N-H1)")
     func rootUnderTmpIsWalkable() throws {
         // Every root in this suite lives under NSTemporaryDirectory() (`/var/folders/…`, and `/var` is a
         // symlink to `/private/var`), so the suite itself proves the firmlink case; this test says so
-        // out loud and adds the `/tmp` spelling the Verification demo uses.
+        // out loud and adds a root spelled through `/private`, the shape of the `/tmp` spelling the Verification
+        // demo uses (#1551 moved it from `/tmp` to TMPDIR, so it runs in a role's sandbox).
         let t = try tree(); defer { t.tearDown() }
         #expect(t.root.path.hasPrefix("/var/") || t.root.path.hasPrefix("/private/var/"))
         #expect(IrisPaths.canonicalPath(t.root.path) == t.root.path, "the stored (canonical) spelling is what the walk is handed")
@@ -186,17 +187,27 @@ struct GrantedWriteTests {
         #expect(try t.access.read(relative: ["sub", "tmp.md"]) == "ok")
         #expect(t.names(t.root.appendingPathComponent("sub")) == ["tmp.md"])
 
-        let tmp = URL(fileURLWithPath: "/tmp").appendingPathComponent("iris-gwalk-\(UUID().uuidString)")
+        // The /private spelling `realpath` prints for TMPDIR (`/private/var/folders/…`), the shape `/private/tmp` has;
+        // TMPDIR rather than /tmp, so the test runs inside a role's sandbox (#1551).
+        let tmp = URL(fileURLWithPath: Self.privateSpelledTemp()).appendingPathComponent("iris-gwalk-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmp) }
+        #expect(tmp.path.hasPrefix("/private/"), "the fixture keeps the spelling under test")
         let stored = IrisPaths.canonicalPath(tmp.path)
-        #expect(stored.hasPrefix("/tmp/"), "canonicalPath strips /private (measured)")
+        #expect(!stored.hasPrefix("/private/") && "/private" + stored == tmp.path, "canonicalPath strips /private (measured)")
         try GrantedFileAccess(root: stored).write(relative: ["hello.md"], content: "demo")
         #expect(try String(contentsOf: tmp.appendingPathComponent("hello.md"), encoding: .utf8) == "demo")
 
         // A root that no longer resolves is its own refusal, not a symlink sentence.
         try FileManager.default.removeItem(at: tmp)
         #expect(throws: GrantedFileError.rootUnavailable(stored)) { try GrantedFileAccess(root: stored).write(relative: ["x"], content: "x") }
+    }
+
+    /// TMPDIR as `realpath` prints it, through `/private` (#1551).
+    static func privateSpelledTemp() -> String {
+        guard let r = realpath(NSTemporaryDirectory(), nil) else { return NSTemporaryDirectory() }
+        defer { free(r) }
+        return String(cString: r)
     }
 
     @Test("read_file walks the same way: content back, a missing file named, no descent through a link")

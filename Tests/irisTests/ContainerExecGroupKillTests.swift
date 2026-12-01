@@ -110,16 +110,19 @@ struct ContainerExecGroupKillTests {
         #!/bin/bash
         [ "$1" = exec ] || exit 0
         shift; [ "$1" = -w ] && shift 2; shift
+        # The stub plays the VM on the host: the VM's /tmp is this run's TMPDIR, so the notes and cancel markers
+        # the product writes under /tmp land where a role's sandbox can write them (#1551).
+        vm=/tmp/.iris-exec-; set -- "${@//$vm/\(Self.vmTmp).iris-exec-}"
         if [ "$4" = iris-exec ]; then
-            # The wrapper's note lands in the host's /tmp too: list it for the test's cleanup even
+            # The wrapper's note lands in the host's temp folder too: list it for the test's cleanup even
             # when no killer ever runs (#577).
-            printf '%s\\n' "$(printf %s "$3" | grep -o '/tmp/[.]iris-exec-[A-Za-z0-9-]*[.]pid' | head -1)" >> '\(log).notes'
+            printf '%s\\n' "$(printf %s "$3" | grep -o '/[^ ]*/[.]iris-exec-[A-Za-z0-9-]*[.]pid' | head -1)" >> '\(log).notes'
             # The status is written beside its name and renamed into place (#675): the test polls for
             # the file, and a plain `>` lets it read the file between its creation and the write.
             ( ( trap '' TERM; \(late ? "for i in $(seq 1 500); do [ -e '\(go)' ] && break; sleep 0.02; done; [ -e '\(go)' ] || exit 0; " : "")trap - TERM; set -m; "$@" & wait $!; echo $? > '\(status).tmp' && mv '\(status).tmp' '\(status)' ) & ) </dev/null >/dev/null 2>&1
             sleep \(clientNap)
         else
-            pf=$(printf %s "$3" | grep -o '/tmp/[.]iris-exec-[A-Za-z0-9-]*[.]pid' | head -1)
+            pf=$(printf %s "$3" | grep -o '/[^ ]*/[.]iris-exec-[A-Za-z0-9-]*[.]pid' | head -1)
             echo "$pf" >> '\(log).notes'
             if [ -s "$pf" ]; then echo note >> '\(log)'; else echo none >> '\(log)'; fi
             "$@"; echo done >> '\(log).done'
@@ -127,11 +130,18 @@ struct ContainerExecGroupKillTests {
         """.write(toFile: stub, atomically: true, encoding: .utf8)
     }
 
+    /// The stand-in for the VM's /tmp: this process's TMPDIR, as `realpath` prints it, with its trailing slash.
+    static let vmTmp: String = {
+        guard let r = realpath(NSTemporaryDirectory(), nil) else { return NSTemporaryDirectory() }
+        defer { free(r) }
+        return String(cString: r) + "/"
+    }()
+
     /// Removes the host-side notes and cancel markers a stubbed run listed (#574 review, #577):
-    /// the stub runs the wrapper and killer on the host, so they land in the host's /tmp.
+    /// the stub runs the wrapper and killer on the host, so they land in its stand-in for the VM's /tmp.
     static func removeHostNotes(listedIn log: String) {
         let notes = (try? String(contentsOfFile: log + ".notes", encoding: .utf8)) ?? ""
-        for note in Set(notes.split(separator: "\n").map(String.init)) where note.hasPrefix("/tmp/.iris-exec-") {
+        for note in Set(notes.split(separator: "\n").map(String.init)) where note.hasPrefix(vmTmp + ".iris-exec-") {
             try? FileManager.default.removeItem(atPath: note)
             try? FileManager.default.removeItem(atPath: CLIContainerRuntime.cancelMarker(note))
         }
@@ -163,7 +173,7 @@ struct ContainerExecGroupKillTests {
         call.cancel()
         _ = try? await value(of: call)
         let note = ((try? String(contentsOfFile: log + ".notes", encoding: .utf8)) ?? "")
-            .split(separator: "\n").map(String.init).first { $0.hasPrefix("/tmp/.iris-exec-") }
+            .split(separator: "\n").map(String.init).first { $0.hasPrefix(Self.vmTmp + ".iris-exec-") }
         // The wrapper, not just its command, dies with no chance to remove its own note: the way
         // #577's 41 notes were left, by runs whose kill path was broken.
         if let note, let text = try? String(contentsOfFile: note, encoding: .utf8),
