@@ -18,6 +18,10 @@ enum JudgedSandboxSkip {
         "ViewerZeroLookupTests": "resolves names (DNS), and its sanity check guards every test in it",
         "ViewerZeroConnectionsTests": "resolves names (DNS), and its unblocked arm guards the rest",
         "JudgedSandboxTests": "runs sandbox-exec, which can't nest",
+        "ViewerContentRulesTests.compiles": "compiles a WebKit content rule list, which writes ~/Library/Caches",
+        "ViewerContentRulesTests.documentURLLoadsUnderTheRuleList": "compiles a WebKit content rule list, which writes ~/Library/Caches",
+        "ViewerDocumentInitiatedNavigationTests.metaRefreshToAppScheme": "compiles a WebKit content rule list, which writes ~/Library/Caches",
+        "ViewerDocumentInitiatedNavigationTests.metaRefreshToHTTP": "compiles a WebKit content rule list, which writes ~/Library/Caches",
     ]
 
     static func trait(_ key: String) -> ConditionTrait {
@@ -67,6 +71,10 @@ struct JudgedSandboxSkipListTests {
             "ViewerZeroLookupTests",
             "ViewerZeroConnectionsTests",
             "JudgedSandboxTests",
+            "ViewerContentRulesTests.compiles",
+            "ViewerContentRulesTests.documentURLLoadsUnderTheRuleList",
+            "ViewerDocumentInitiatedNavigationTests.metaRefreshToAppScheme",
+            "ViewerDocumentInitiatedNavigationTests.metaRefreshToHTTP",
         ])
     }
 

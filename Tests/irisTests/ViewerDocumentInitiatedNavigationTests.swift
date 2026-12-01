@@ -25,12 +25,12 @@ import WebKit
 @MainActor
 @Suite("Viewer: a document-initiated navigation away from the trusted page (#896)", .timeLimit(.minutes(1)))
 struct ViewerDocumentInitiatedNavigationTests {
-    @Test("a meta refresh to an unregistered app scheme never navigates the main frame away, and never hangs")
+    @Test("a meta refresh to an unregistered app scheme never navigates the main frame away, and never hangs", JudgedSandboxSkip.trait("ViewerDocumentInitiatedNavigationTests.metaRefreshToAppScheme"))
     func metaRefreshToAppScheme() async throws {
         try await assertMetaRefreshDoesNotEscape(targetHost: "iris-view-test-unregistered-app://evil")
     }
 
-    @Test("a meta refresh to an ordinary http(s) URL never reaches the loopback listener, and never hangs")
+    @Test("a meta refresh to an ordinary http(s) URL never reaches the loopback listener, and never hangs", JudgedSandboxSkip.trait("ViewerDocumentInitiatedNavigationTests.metaRefreshToHTTP"))
     func metaRefreshToHTTP() async throws {
         let listener = try ConnectionCountingServer()
         defer { listener.close() }
