@@ -271,11 +271,13 @@ struct JudgedSandboxTests {
         }
     }
 
-    @Test("a run's TMPDIR must be its own: none, or the user-wide one, throws (dev-1, planner)")
+    @Test("a run's TMPDIR must be strictly inside the user-wide one: none, it, or a parent of it throws (dev-1, planner)")
     func temporaryDirectoryMustBePerRun() throws {
         let shims = URL(fileURLWithPath: "/nonexistent/shims"), ws = FileManager.default.temporaryDirectory.path
+        let parent = FileManager.default.temporaryDirectory.deletingLastPathComponent().path
         for environment in [["PATH": "/usr/bin"], ["TMPDIR": NSTemporaryDirectory()],
-                            ["TMPDIR": FileManager.default.temporaryDirectory.path]] {
+                            ["TMPDIR": FileManager.default.temporaryDirectory.path], ["TMPDIR": parent],
+                            ["TMPDIR": NSHomeDirectory()], ["TMPDIR": "/"]] {
             #expect(throws: JudgedSandbox.SpawnError.sharedTemporaryDirectory) {
                 try JudgedSandbox.spawn("true", workspace: ws, environment: environment, shims: shims, irisHome: URL(fileURLWithPath: ws))
             }
