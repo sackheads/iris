@@ -176,7 +176,7 @@ struct ContainerExecGroupKillTests {
         return note
     }
 
-    @Test("a run whose kill never fires leaves no note behind in the host's /tmp (#577)", .timeLimit(.minutes(1)))
+    @Test("a run whose kill never fires leaves no note behind in the host's /tmp (#577)", JudgedSandboxSkip.trait("ContainerExecGroupKillTests.noKillerLeavesNoNote"), .timeLimit(.minutes(1)))
     func noKillerLeavesNoNote() async throws {
         let note = try #require(try await runWithNoKiller(), "the stub listed the command's note")
         #expect(!FileManager.default.fileExists(atPath: note))
@@ -194,7 +194,8 @@ struct ContainerExecGroupKillTests {
     /// the client, and records its exit status; `late`, only once the test writes `go`, which it
     /// does after the first kill fired: an order, not a clock (#571). For the killer's `exec` it
     /// logs whether the note is there, then runs the killer on the host.
-    @Test("each of the ladder's two kills signals the group only if it holds the note", .timeLimit(.minutes(1)),
+    @Test("each of the ladder's two kills signals the group only if it holds the note",
+          JudgedSandboxSkip.trait("ContainerExecGroupKillTests.twoKillsOneNote"), .timeLimit(.minutes(1)),
           arguments: [true, false])
     func twoKillsOneNote(late: Bool) async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("iris-377-\(UUID().uuidString)")

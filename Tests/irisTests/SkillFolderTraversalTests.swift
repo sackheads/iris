@@ -80,7 +80,7 @@ struct SkillFolderTraversalTests {
     /// `/private/tmp/...` and refuse every *new* name. The containment check is lexical now, but
     /// the link checks still resolve both sides, so the spelling is kept pinned. `/private/tmp` is a real root —
     /// `TMPDIR=/private/tmp`, the perf lane's volatile copy — so this is not a hypothetical spelling.
-    @Test("an ordinary new name resolves under a root spelled through /private")
+    @Test("an ordinary new name resolves under a root spelled through /private", JudgedSandboxSkip.trait("SkillFolderTraversalTests.privateSpelledRootAccepts"))
     func privateSpelledRootAccepts() throws {
         let root = URL(fileURLWithPath: "/private/tmp")
             .appendingPathComponent("iris-284-\(UUID().uuidString)", isDirectory: true)

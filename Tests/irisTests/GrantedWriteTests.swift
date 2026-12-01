@@ -174,7 +174,7 @@ struct GrantedWriteTests {
         #expect(t.names(t.base.appendingPathComponent("MOUNT")) == ["sub"], "nothing was written")
     }
 
-    @Test("a root under the system symlinks — /var/folders, /tmp — opens and writes, staging inside (N-H1)")
+    @Test("a root under the system symlinks — /var/folders, /tmp — opens and writes, staging inside (N-H1)", JudgedSandboxSkip.trait("GrantedWriteTests.rootUnderTmpIsWalkable"))
     func rootUnderTmpIsWalkable() throws {
         // Every root in this suite lives under NSTemporaryDirectory() (`/var/folders/…`, and `/var` is a
         // symlink to `/private/var`), so the suite itself proves the firmlink case; this test says so

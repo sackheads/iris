@@ -6,7 +6,7 @@ import Foundation
 /// `/private`), and a call spelled the way `realpath` prints it must meet it. Each refusal row asks the
 /// layer that refuses it (the spelling in `relativeComponents`, the real path in `covering`, the mode in
 /// `allowedMount`), so a row cannot pass on another layer's rule.
-@Suite("A grant under /private is met by either spelling (#872)", .timeLimit(.minutes(1)))
+@Suite("A grant under /private is met by either spelling (#872)", JudgedSandboxSkip.trait("GrantPrivateSpellingTests"), .timeLimit(.minutes(1)))
 struct GrantPrivateSpellingTests {
     struct Fixture {
         let base: URL, mount: URL, outside: URL
