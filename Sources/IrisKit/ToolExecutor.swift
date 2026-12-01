@@ -673,9 +673,24 @@ struct ToolExecutor {
     /// allowlist, and the turn not being guest-origin (Invariant 6's pattern, applied here too),
     /// and must have already written `gitIdentityRoutingPath`'s file (`writeRoutingFile`) -- this
     /// function only injects the `includeIf` pointing at it, never writes it itself.
+    /// #1534: a host command the fleet judge approved: run with its judged `PATH` in an allowlisted environment, never
+    /// the person's shell setup, and (S4) in a sandbox rooted at `workspace`. Set for the call's task by the dispatcher.
+    struct JudgedRun: Equatable, Sendable {
+        var path: [String]
+        /// The conversation's workspace, as a real path: never derived from the command's own `cd`.
+        var workspace: String
+    }
+    @TaskLocal static var judgedRun: JudgedRun?
+
     nonisolated static func hostSpawn(_ command: String, restrictedPath: [String]?, gitRepository: GitRead.Repository? = nil,
                                       base: [String: String], gitIdentityRepos: [String] = [],
-                                      gitIdentityRoutingPath: String? = nil) -> (executable: String, arguments: [String], environment: [String: String]) {
+                                      gitIdentityRoutingPath: String? = nil,
+                                      judged: JudgedRun? = nil) -> (executable: String, arguments: [String], environment: [String: String]) {
+        // #1534: before the read-only branch, which runs git through its pinned read path; a judged `git commit` must run.
+        if let judged {
+            let env = ReadOnlyCommand.restrictedEnvironment(path: judged.path, base: base)
+            return ("/bin/zsh", ["-f", "-c", command], HostVCSCommands.withoutCredentials(env))
+        }
         if let restrictedPath {
             let restricted = ReadOnlyCommand.restrictedEnvironment(path: restrictedPath, base: base)
             // #607: a git read runs as argv, no shell, with Iris's fixed prefix and overrides.
@@ -917,7 +932,8 @@ struct ToolExecutor {
             (executable, arguments, environment) = Self.hostSpawn(command, restrictedPath: restrictedPath,
                                                                   gitRepository: gitRepository, base: base,
                                                                   gitIdentityRepos: gitIdentityRepos,
-                                                                  gitIdentityRoutingPath: gitIdentityRoutingPath)
+                                                                  gitIdentityRoutingPath: gitIdentityRoutingPath,
+                                                                  judged: Self.judgedRun)
         }
 
         // Its own process group, killed whole on timeout and on Stop: SIGTERM, then SIGKILL (#353).

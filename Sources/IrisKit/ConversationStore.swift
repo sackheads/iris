@@ -937,6 +937,11 @@ final class ConversationStore: Sendable {
                 t.add(column: "outsideInputOptOut", .boolean)
             }
         }
+        // #1534: a fleet judge's DENY, or the person's Deny of a judged call, sticks on the conversation. NULL (never) for
+        // every older row.
+        m.registerMigration("v52_fleet_judge_denied") { db in
+            try db.alter(table: "conversations") { t in t.add(column: "fleetJudgeDenied", .boolean) }
+        }
         return m
     }
 
@@ -1175,14 +1180,14 @@ final class ConversationStore: Sendable {
                     isBackground = ?, isPinned = ?, sessionCard = ?, jobProfile = ?, sandboxGrant = ?,
                     hasUnattendedInput = ?, hasUntrustedToolOutput = ?, outboundAllowedTools = ?, jobOutboundExemptions = ?, prefixMismatchBehavior = ?, role = ?, homeWritableOptIn = ?,
                     agentProfile = ?, agentProfileSnapshot = ?,
-                    loop = ?, modelTier = ?, lastTouchedAt = ?, archivedAutomaticallyAt = ?, inSessions = ?, additionalRoots = ?, vibecopGuidance = ?, accessProfileId = ?, hasGuestInput = ?, hasPeerInput = ?, sidebarGroupId = ?, taintIsFleetCodeOnly = ?, taintHasOutsideInput = ?, outsideInputOptOut = ?
+                    loop = ?, modelTier = ?, lastTouchedAt = ?, archivedAutomaticallyAt = ?, inSessions = ?, additionalRoots = ?, vibecopGuidance = ?, accessProfileId = ?, hasGuestInput = ?, hasPeerInput = ?, sidebarGroupId = ?, taintIsFleetCodeOnly = ?, taintHasOutsideInput = ?, outsideInputOptOut = ?, fleetJudgeDenied = ?
                 WHERE id = ?
                 """, arguments: [c.title, touched, c.workspacePath, c.activeGoal, c.messageCountSinceReflection,
                                  c.goalIterationCount, c.mainAgentSandbox?.rawValue, tokenUsage, contract, result,
                                  evaluation, report, c.isArchived, c.isBackground, c.isPinned, card,
                                  c.jobProfile?.rawValue, grant, c.hasUnattendedInput, c.hasUntrustedToolOutput, outboundAllowed, jobExemptions, c.prefixMismatchBehavior?.rawValue,
                                  c.role, c.homeWritableOptIn, c.agentProfile, profileSnapshot, loop, c.modelTier?.rawValue,
-                                 c.lastTouchedAt, c.archivedAutomaticallyAt, c.inSessions, additionalRoots, c.vibecopGuidance, c.accessProfileId, c.hasGuestInput, c.hasPeerInput, c.sidebarGroupId?.uuidString, c.taintIsFleetCodeOnly, c.taintHasOutsideInput, c.outsideInputOptOut, c.id.uuidString])
+                                 c.lastTouchedAt, c.archivedAutomaticallyAt, c.inSessions, additionalRoots, c.vibecopGuidance, c.accessProfileId, c.hasGuestInput, c.hasPeerInput, c.sidebarGroupId?.uuidString, c.taintIsFleetCodeOnly, c.taintHasOutsideInput, c.outsideInputOptOut, c.fleetJudgeDenied, c.id.uuidString])
         } else {
             let position = (try Int.fetchOne(db, sql: "SELECT COALESCE(MAX(position), 0) FROM conversations") ?? 0) + 1
             try db.execute(sql: """
@@ -1191,14 +1196,14 @@ final class ConversationStore: Sendable {
                     subagentResult, checkpointHistory, lastGoalEvaluation, lastGoalCompletionReport, isArchived,
                     isBackground, isPinned, sessionCard, jobProfile, sandboxGrant, hasUnattendedInput,
                     hasUntrustedToolOutput, outboundAllowedTools, jobOutboundExemptions, prefixMismatchBehavior, role, homeWritableOptIn, agentProfile, agentProfileSnapshot, loop, modelTier,
-                    lastTouchedAt, archivedAutomaticallyAt, inSessions, additionalRoots, vibecopGuidance, accessProfileId, hasGuestInput, hasPeerInput, sidebarGroupId, taintIsFleetCodeOnly, taintHasOutsideInput, outsideInputOptOut)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    lastTouchedAt, archivedAutomaticallyAt, inSessions, additionalRoots, vibecopGuidance, accessProfileId, hasGuestInput, hasPeerInput, sidebarGroupId, taintIsFleetCodeOnly, taintHasOutsideInput, outsideInputOptOut, fleetJudgeDenied)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, arguments: [c.id.uuidString, position, c.title, now, touched, c.workspacePath, c.activeGoal,
                                  c.messageCountSinceReflection, c.goalIterationCount, c.mainAgentSandbox?.rawValue,
                                  tokenUsage, contract, result, history, evaluation, report, c.isArchived,
                                  c.isBackground, c.isPinned, card, c.jobProfile?.rawValue, grant, c.hasUnattendedInput,
                                  c.hasUntrustedToolOutput, outboundAllowed, jobExemptions, c.prefixMismatchBehavior?.rawValue, c.role, c.homeWritableOptIn, c.agentProfile, profileSnapshot, loop, c.modelTier?.rawValue,
-                                 c.lastTouchedAt, c.archivedAutomaticallyAt, c.inSessions, additionalRoots, c.vibecopGuidance, c.accessProfileId, c.hasGuestInput, c.hasPeerInput, c.sidebarGroupId?.uuidString, c.taintIsFleetCodeOnly, c.taintHasOutsideInput, c.outsideInputOptOut])
+                                 c.lastTouchedAt, c.archivedAutomaticallyAt, c.inSessions, additionalRoots, c.vibecopGuidance, c.accessProfileId, c.hasGuestInput, c.hasPeerInput, c.sidebarGroupId?.uuidString, c.taintIsFleetCodeOnly, c.taintHasOutsideInput, c.outsideInputOptOut, c.fleetJudgeDenied])
         }
     }
 
@@ -1565,6 +1570,12 @@ final class ConversationStore: Sendable {
                 }
                 // #925 F3: only a clean true is the owner's opt-out; NULL and garbled read as off, the cautious side.
                 if case .value(let v) = Self.readBool(row, "outsideInputOptOut") { c.outsideInputOptOut = v }
+                // #1534: a garbled value reads as denied, which keeps the judge off: the cautious side. NULL is never.
+                switch Self.readBool(row, "fleetJudgeDenied") {
+                case .value(let v): c.fleetJudgeDenied = v
+                case .null: c.fleetJudgeDenied = false
+                default: c.fleetJudgeDenied = true
+                }
                 // #812: an unreadable list is none. That fails toward asking, which is the safe side.
                 if let s = outboundAllowed {
                     do { c.outboundAllowedTools = try decoder.decode([String].self, from: Data(s.utf8)) }

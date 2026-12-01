@@ -488,6 +488,10 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
     /// not. Set only from the UI (`setOutsideInputOptOut`); no tool, peer, system event or job reaches it, and the
     /// conversation shows it while it's on. Read at the delegation root, like `homeWritableOptIn`.
     var outsideInputOptOut: Bool = false
+    /// #1534: a fleet judge's DENY, or the person's Deny of a judged call, in this conversation. While set, nothing more
+    /// here is judged: every call takes today's ladder until the person clears it. Persisted, so a relaunch doesn't
+    /// reopen a retry-until-approved loop.
+    var fleetJudgeDenied: Bool = false
 
     /// #812: the outbound tools the person allowed in this conversation from the approval card
     /// ("Allow in This Conversation"), part of their exemption list. It covers this conversation
@@ -554,7 +558,7 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, messages, workspacePath, history, tokenUsage, activeGoal, messageCountSinceReflection, mainAgentSandbox, isSubagent, isArchived, isBackground, isPinned, jobProfile, sandboxGrant, goalContract, lastGoalCompletionReport, lastGoalEvaluation, subagentResult, checkpointHistory, sessionCard, updatedAt, hasUnattendedInput, hasUntrustedToolOutput, outboundAllowedTools, jobOutboundExemptions, prefixMismatchBehavior, role, homeWritableOptIn, agentProfile, agentProfileSnapshot, loop, modelTier, lastTouchedAt, archivedAutomaticallyAt, inSessions, additionalRoots, vibecopGuidance, accessProfileId, hasGuestInput, hasPeerInput, sidebarGroupId, taintIsFleetCodeOnly, taintHasOutsideInput, outsideInputOptOut
+        case id, title, messages, workspacePath, history, tokenUsage, activeGoal, messageCountSinceReflection, mainAgentSandbox, isSubagent, isArchived, isBackground, isPinned, jobProfile, sandboxGrant, goalContract, lastGoalCompletionReport, lastGoalEvaluation, subagentResult, checkpointHistory, sessionCard, updatedAt, hasUnattendedInput, hasUntrustedToolOutput, outboundAllowedTools, jobOutboundExemptions, prefixMismatchBehavior, role, homeWritableOptIn, agentProfile, agentProfileSnapshot, loop, modelTier, lastTouchedAt, archivedAutomaticallyAt, inSessions, additionalRoots, vibecopGuidance, accessProfileId, hasGuestInput, hasPeerInput, sidebarGroupId, taintIsFleetCodeOnly, taintHasOutsideInput, outsideInputOptOut, fleetJudgeDenied
     }
 
     init(from decoder: Decoder) throws {
@@ -632,6 +636,7 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
             ?? (hasUntrustedToolOutput && !taintIsFleetCodeOnly)
         // Invariant 1: absent means the owner never opted out, the cautious side.
         outsideInputOptOut = try container.decodeIfPresent(Bool.self, forKey: .outsideInputOptOut) ?? false
+        fleetJudgeDenied = try container.decodeIfPresent(Bool.self, forKey: .fleetJudgeDenied) ?? false
         // Invariant 1: absent means nothing was ever allowed here, so every tainted send asks.
         outboundAllowedTools = try container.decodeIfPresent([String].self, forKey: .outboundAllowedTools) ?? []
         jobOutboundExemptions = try container.decodeIfPresent([String].self, forKey: .jobOutboundExemptions) ?? []
@@ -5440,6 +5445,9 @@ class AppState {
         /// A Vibecop APPROVE of a host read: it runs only as `ReadOnlyCommand` judged it,
         /// `zsh -f` with this `PATH` and nothing else from the environment.
         case vibecopRestricted(path: [String], reason: String)
+        /// #1534: the fleet judge's APPROVE of a loop role's call in its own workspace. A host command runs as judged:
+        /// `zsh -f`, this `PATH`, and an allowlisted environment, with `workspace` (a real path) for the S4 sandbox.
+        case fleetJudge(path: [String], workspace: String, reason: String)
     }
 
     /// What a grader's pre-approval was for: a check the person approved, or a read inside the
@@ -5725,6 +5733,16 @@ class AppState {
                                        conversationId: conversationId, personOnly: true, reason: UnattendedLoop.gitDirReason)
             return nil
         }
+        // #1534: a fleet role's call in its own workspace, decided by the judge in place of a click, before any rule. A
+        // hard line, a stuck Deny or no judge leaves it to the ladder below, as before.
+        if loopUnattended, isOwner {
+            switch await fleetJudgeOutcome(toolName: toolName, details: details, args: args, workspace: workspace,
+                                           inSandbox: inSandbox, conversationId: conversationId) {
+            case .notJudged: break
+            case .approved(let source): return source
+            case .held: return nil
+            }
+        }
         // `humanOnly`: straight to the prompt, bypassing the allowlist below (a standing "yes"
         // from some earlier, different call). Vibecop needs no bypass of its own any more --
         // `#336` made its disabled state "no verdict" rather than an outright APPROVE, so it
@@ -5836,6 +5854,88 @@ class AppState {
         unattendedLoopDenials[id] = entry
         appendMessage(role: .system, content: UnattendedLoop.notice(tool: toolName, details: details), to: id)
         raiseLoopApprovalItem(call: call, details: details, in: id, personOnly: personOnly, reason: reason)
+    }
+
+    // MARK: #1534 the fleet judge
+
+    enum FleetJudgeOutcome: Equatable {
+        /// Not the judge's: the ladder decides, as before.
+        case notJudged
+        case approved(ApprovalSource)
+        /// Held for the person, with the judge's reason; recorded already.
+        case held
+    }
+
+    /// Tests inject a judge (or none) here; production builds the live one from the settings at each call.
+    @ObservationIgnored var fleetJudgeFactory: (ConfigManager) -> Result<FleetJudge.Live, FleetJudge.OffReason> = { FleetJudge.live(config: $0) }
+    /// The conversations already told the judge is off, once each per launch.
+    @ObservationIgnored private var fleetJudgeOffNoticed: Set<UUID> = []
+
+    /// The judge's decision on one call of an unattended loop: only for a role-holding conversation's own call (not a
+    /// delegate's), in its workspace, past every hard line (`judgeHardLine`), with no Deny stuck on it, and with a judge
+    /// that qualifies. Its APPROVE runs the call as judged; anything else holds it for the person with the judge's reason,
+    /// and a DENY stops judging in that conversation until the person clears it.
+    func fleetJudgeOutcome(toolName: String, details: String, args: [String: JSONValue], workspace: String?, inSandbox: Bool,
+                           conversationId: UUID?, config: ConfigManager = .shared) async -> FleetJudgeOutcome {
+        guard config.judgeFleetLoops, let id = conversationId, delegationRoot(of: id) == id,
+              let c = conversations.first(where: { $0.id == id }), let role = c.role, !c.isBackground, !c.fleetJudgeDenied,
+              let workspace, permissions.judgeHardLine(toolName: toolName, details: details, workspace: workspace,
+                                                       inSandbox: inSandbox) == nil else { return .notJudged }
+        let judge: FleetJudge.Live
+        switch fleetJudgeFactory(config) {
+        case .success(let live): judge = live
+        case .failure(let why):
+            if fleetJudgeOffNoticed.insert(id).inserted { appendMessage(role: .system, content: why.notice, to: id) }
+            return .notJudged
+        }
+        let root = IrisPaths.realPath(workspace)
+        var path: [String] = []
+        if toolName == "run_command" {
+            // The person's PATH less home, the workspace and every sandbox-writable root, as a restricted read gets (#612).
+            guard let judged = ReadOnlyCommand.restrictedPath(program: "true", cwd: workspace, lookup: hostLookup()) else { return .notJudged }
+            path = judged
+        }
+        let facts = FleetJudgeFacts(role: role, issue: nil, outsideKinds: Self.fleetJudgeKinds(c).union(FleetJudge.batchKinds))
+        let content = toolName == "write_file" ? args["content"]?.stringValue : nil
+        let verdict = await FleetJudge.decide(toolName: toolName, details: details, writeContent: content,
+                                              path: toolName == "write_file" ? details : nil, workspace: root, facts: facts,
+                                              engine: judge.engine, timeoutSeconds: FleetJudge.timeoutSeconds)
+        switch verdict {
+        case .approve(let reason):
+            return .approved(.fleetJudge(path: path, workspace: root, reason: reason))
+        case .deny(let reason):
+            markFleetJudgeDenied(id)
+            recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace, conversationId: id,
+                                       reason: "The fleet judge refused it: \(reason) Nothing more in this conversation is judged until you clear it.")
+            return .held
+        case .hold(let reason):
+            recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace, conversationId: id,
+                                       reason: "The fleet judge left it to you: \(reason)")
+            return .held
+        }
+    }
+
+    /// The kinds of outside text a conversation has read, from what Iris records about it: never its words.
+    static func fleetJudgeKinds(_ c: Conversation) -> Set<OutsideKind> {
+        var kinds: Set<OutsideKind> = []
+        if c.hasGuestInput { kinds.insert(.guest) }
+        if c.hasPeerInput { kinds.insert(c.taintHasOutsideInput ? .fleetPeerTainted : .fleetPeer) }
+        if c.taintHasOutsideInput { kinds.insert(.unspecifiedOutside) }
+        return kinds
+    }
+
+    /// A Deny sticks: the judge's, or the person's on a held call while the judge is on. Persisted (`fleetJudgeDenied`).
+    func markFleetJudgeDenied(_ id: UUID) {
+        guard let idx = conversations.firstIndex(where: { $0.id == id }), !conversations[idx].fleetJudgeDenied else { return }
+        conversations[idx].fleetJudgeDenied = true
+        markChanged(id, .metadata)
+    }
+
+    /// The person clears a stuck Deny, from the conversation's menu; nothing a model sends reaches it.
+    func clearFleetJudgeDenied(_ id: UUID) {
+        guard let idx = conversations.firstIndex(where: { $0.id == id }), conversations[idx].fleetJudgeDenied else { return }
+        conversations[idx].fleetJudgeDenied = false
+        markChanged(id, .metadata)
     }
 
     /// #1425 A2: saves what Always allow on this call saves, as the dialog's "in project" does when there's a workspace,

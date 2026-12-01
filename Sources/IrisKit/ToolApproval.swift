@@ -8,6 +8,8 @@ import Foundation
 struct ToolApproval: Codable, Equatable, Sendable {
     enum Layer: String, Codable, Sendable {
         case person, autoApprove, allowlist, grant, graderCheck, vibecop, vibecopRestricted
+        /// #1534: the fleet judge approved a loop role's call in its own workspace.
+        case fleetJudge
         /// #1099: YOLO mode is on for this session, so an ordinary tool call runs without asking.
         /// `irisWrite` and `policyWrite` (#1115/#1229) still resolve through the person, and so does
         /// `humanOnly` -- except the #812 tainted-outbound-send gate, which is also `humanOnly` but
@@ -71,6 +73,8 @@ struct ToolApproval: Codable, Equatable, Sendable {
             self.init(layer: .vibecop, detail: reason)
         case .vibecopRestricted(_, let reason):
             self.init(layer: .vibecopRestricted, detail: reason)
+        case .fleetJudge(_, _, let reason):
+            self.init(layer: .fleetJudge, detail: reason)
         }
     }
 
@@ -125,6 +129,8 @@ struct ToolApproval: Codable, Equatable, Sendable {
         case .vibecopRestricted:
             return "Approved by Vibecop as a read-only command, run with a restricted shell"
                 + (shownDetail.map { ": \($0)" } ?? ".")
+        case .fleetJudge:
+            return "Approved by the fleet judge (Settings: Judge fleet loops' calls)" + (shownDetail.map { ": \($0)" } ?? ".")
         case .unknown:
             return "Approved without asking (by a layer this version of Iris does not know)."
         }

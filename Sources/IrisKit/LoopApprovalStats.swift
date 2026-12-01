@@ -54,6 +54,7 @@ struct LoopApprovalRecord: Codable, Equatable, Sendable {
         case .grant: return "grant"
         case .graderCheck: return "grader-check"
         case .vibecop, .vibecopRestricted: return "vibecop"
+        case .fleetJudge: return "fleet-judge"
         }
     }
 }
