@@ -1087,6 +1087,11 @@ struct ToolExecutor {
     static func roleBox(_ spawned: (executable: String, arguments: [String], environment: [String: String]), workspace: String?,
                         routingPath: String?, shims: URL) -> RoleBox {
         guard let workspace, FileManager.default.fileExists(atPath: workspace) else { return .refused(roleWithoutWorkspaceRefusal) }
+        // The box writes the whole workspace, so a workspace at home or above, or holding a startup folder or a credential
+        // store, would leave nothing contained (dev-2): refused as a sandbox mount of it is (#611).
+        if let why = HomeMount.reason(for: workspace) {
+            return .refused("This role conversation's workspace can't be the sandbox's writable root: \(why). Its command was not run.")
+        }
         var run: URL?
         do {
             let made = try JudgedSandbox.makeRunTemporaryDirectory()

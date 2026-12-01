@@ -78,6 +78,18 @@ struct RoleSandboxTests {
         #expect(!FileManager.default.fileExists(atPath: marker))
     }
 
+    @Test("a workspace at home or above, or holding a startup folder, is refused before anything runs (dev-2, #611)")
+    func homeLikeWorkspaceIsRefused() {
+        let shims = FileManager.default.temporaryDirectory.appendingPathComponent("iris-rolebox-shims-\(UUID().uuidString)")
+        for workspace in [NSHomeDirectory(), "/Users", (NSHomeDirectory() as NSString).appendingPathComponent("Library")] {
+            guard case .refused(let why) = ToolExecutor.roleBox((executable: "/usr/bin/true", arguments: [], environment: [:]),
+                                                                workspace: workspace, routingPath: nil, shims: shims) else {
+                Issue.record("\(workspace) was boxed as a writable root"); continue
+            }
+            #expect(why.contains("can't be the sandbox's writable root"), "\(workspace): \(why)")
+        }
+    }
+
     @Test("roleBox re-applies the role's git overrides only where they aren't last already, and names the identity files")
     func roleBoxShape() throws {
         let ws = try Workspace(); defer { ws.remove() }
