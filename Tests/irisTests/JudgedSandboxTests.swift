@@ -35,10 +35,10 @@ struct JudgedSandboxTests {
         func remove() { try? FileManager.default.removeItem(at: root) }
 
         /// `command` in a judged run over this fixture, with `path` as the run's (already filtered) `PATH`.
-        func run(_ command: String, path: String = "/usr/bin:/bin") async throws -> ProcessGroupRunner.Output {
+        func run(_ command: String, path: String = "/usr/bin:/bin", readable: [String] = []) async throws -> ProcessGroupRunner.Output {
             let spawn = try JudgedSandbox.spawn(command, workspace: workspace.path,
                                                 environment: ["PATH": path, "TMPDIR": tmp.path],
-                                                shims: shims, home: home.path, irisHome: irisHome)
+                                                shims: shims, home: home.path, irisHome: irisHome, readable: readable)
             return try await ProcessGroupRunner.capture(executable: spawn.executable, arguments: spawn.arguments,
                                                         environment: spawn.environment, currentDirectory: workspace.path,
                                                         timeoutSeconds: 20).get()
@@ -67,6 +67,22 @@ struct JudgedSandboxTests {
         #expect(visible.status == 0 && text(visible.stdout) == "visible")
         let write = try await fixture.run("print x > \(home)/fine")
         #expect(write.status == 0, "the home under TMP is writable, so the denial above is the deny-list's")
+    }
+
+    @Test("a named file under the deny-list is readable, only it, and never writable (#966's identity files)")
+    func namedFilesReopenForReadingOnly() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let fragment = fixture.irisHome.appendingPathComponent("git-identity").path
+        try "[user]\n\tname = iris".write(toFile: fragment, atomically: true, encoding: .utf8)
+        let read = try await fixture.run("cat \(fragment)", readable: [fragment])
+        #expect(read.status == 0 && text(read.stdout).contains("name = iris"))
+        let sibling = try await fixture.run("cat \(fixture.irisHome.path)/memory.md", readable: [fragment])
+        #expect(sibling.status != 0 && !text(sibling.stdout).contains("secret"), "only the named file reopens")
+        let write = try await fixture.run("print x >> \(fragment)", readable: [fragment])
+        #expect(write.status != 0, "reading, never writing")
+        let unnamed = try await fixture.run("cat \(fragment)")
+        #expect(unnamed.status != 0, "without the name it stays shut")
     }
 
     @Test("writes land in the workspace and TMPDIR, and nowhere else")
@@ -148,7 +164,7 @@ struct JudgedSandboxTests {
         let spawn = try JudgedSandbox.spawn("swift build", workspace: tmp, environment: ["PATH": "/usr/bin:/bin", "TMPDIR": tmp],
                                             shims: shims, home: tmp, irisHome: URL(fileURLWithPath: tmp))
         #expect(spawn.executable == "/usr/bin/sandbox-exec")
-        #expect(Array(spawn.arguments.prefix(2)) == ["-p", JudgedSandbox.profile])
+        #expect(Array(spawn.arguments.prefix(2)) == ["-p", JudgedSandbox.profile()])
         #expect(Array(spawn.arguments.suffix(4)) == ["/bin/zsh", "-f", "-c", "swift build"])
         let parameters = spawn.arguments.filter { $0.contains("=") && !$0.hasPrefix("(") }
         #expect(parameters.count == 4 && parameters.allSatisfy { $0.split(separator: "=", maxSplits: 1)[1].hasPrefix("/private/") })

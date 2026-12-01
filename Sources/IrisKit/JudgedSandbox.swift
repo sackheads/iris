@@ -13,9 +13,12 @@ enum JudgedSandbox {
     static let deniedHomeDirectories = [".ssh", "Library/Keychains", ".iris", ".iris-dev", ".config/gh", ".aws", ".gnupg"]
     static let deniedHomeFiles = [".netrc"]
 
-    /// The profile. Parameters, all real paths: `WS` the workspace, `TMP` the run's `TMPDIR`, `HOME`, `IRISHOME`.
-    /// The deny-list comes last: a later rule wins, so a store under a writable root (a home inside `TMP`) stays shut.
-    static let profile: String = {
+    /// The profile. Parameters, all real paths: `WS` the workspace, `TMP` the run's `TMPDIR`, `HOME`, `IRISHOME`, and
+    /// `READ0`… for each of `readableCount` files re-opened for reading. The deny-list comes after every write allow: a
+    /// later rule wins, so a store under a writable root (a home inside `TMP`) stays shut. Only the named files come
+    /// after it, for reading alone: #966's identity fragment and per-call routing file, which hold a name, an email and
+    /// URL rewrites, never a secret (planner's ruling (a), #1534 S4).
+    static func profile(readableCount: Int = 0) -> String {
         let home = { (path: String) in "(string-append (param \"HOME\") \"/\(path)\")" }
         let denied = deniedHomeDirectories.map { "  (subpath \(home($0)))" }
             + deniedHomeFiles.map { "  (literal \(home($0)))" }
@@ -36,9 +39,9 @@ enum JudgedSandbox {
           (regex #"^/dev/"))
         (deny file-read* file-write*
         \(denied.joined(separator: "\n")))
-
+        \((0..<readableCount).map { "(allow file-read* (literal (param \"READ\($0)\")))\n" }.joined())
         """
-    }()
+    }
 
     /// SwiftPM sandboxes manifests and plugins with `sandbox-exec` itself, and a sandbox can't apply another, so a
     /// plain `swift build` in a judged run fails at once. SwiftPM has no environment switch for it (only swiftc's
@@ -69,17 +72,19 @@ enum JudgedSandbox {
 
     /// `command` as `zsh -f -c` inside the profile. `environment` is the judged run's own (its `PATH` already
     /// filtered); the shim directory goes first on its `PATH`, and `environmentKey` is set.
+    /// `readable`: files the deny-list would shut that this run may read, each exactly (#966's identity files).
     static func spawn(_ command: String, workspace: String, environment: [String: String], shims: URL,
-                      home: String = NSHomeDirectory(), irisHome: URL = IrisPaths.standard.root) throws -> Spawn {
+                      home: String = NSHomeDirectory(), irisHome: URL = IrisPaths.standard.root,
+                      readable: [String] = []) throws -> Spawn {
         let tmp = environment["TMPDIR"] ?? NSTemporaryDirectory()
-        let parameters = try [("WS", workspace), ("TMP", tmp), ("HOME", home), ("IRISHOME", irisHome.path)].flatMap {
-            ["-D", "\($0.0)=\(try realPath($0.1))"]
-        }
+        let named = [("WS", workspace), ("TMP", tmp), ("HOME", home), ("IRISHOME", irisHome.path)]
+            + readable.enumerated().map { ("READ\($0.offset)", $0.element) }
+        let parameters = try named.flatMap { ["-D", "\($0.0)=\(try realPath($0.1))"] }
         var environment = environment
         environment["PATH"] = [shims.path, environment["PATH"]].compactMap { $0 }.joined(separator: ":")
         environment[environmentKey] = "1"
         return Spawn(executable: "/usr/bin/sandbox-exec",
-                     arguments: ["-p", profile] + parameters + ["/bin/zsh", "-f", "-c", command],
+                     arguments: ["-p", profile(readableCount: readable.count)] + parameters + ["/bin/zsh", "-f", "-c", command],
                      environment: environment)
     }
 
