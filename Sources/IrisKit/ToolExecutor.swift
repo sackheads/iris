@@ -866,13 +866,11 @@ struct ToolExecutor {
             let gitOwner = conversationId.map(SandboxSessionManager.containerName(for:))
             var roleConversation = false
             if let conversationId, let isRoleConversation { roleConversation = await isRoleConversation(conversationId) }
-            let guardHooks = gitGuard.hostOverrides(cwd: directory, command: command, owner: gitOwner)
-            if guardHooks != nil || roleConversation {
-                // A role conversation runs no hooks and no fsmonitor, even ones the person set globally: last, so they win.
-                let forced = roleConversation ? Self.roleGitOverrides : []
-                base.merge(await Self.gitOverrideEnvironment(hooks: roleConversation ? "/dev/null" : guardHooks.flatMap { $0 } ?? "/dev/null",
-                                                             base: base, vmWritable: gitGuard.watchedSources(),
-                                                             extra: gitGuard.adoptedOverrides(cwd: directory, command: command, owner: gitOwner) + forced)) { $1 }
+            if let git = Self.hostGitOverrides(guardHooks: gitGuard.hostOverrides(cwd: directory, command: command, owner: gitOwner),
+                                               role: roleConversation) {
+                base.merge(await Self.gitOverrideEnvironment(hooks: git.hooks, base: base, vmWritable: gitGuard.watchedSources(),
+                                                             extra: gitGuard.adoptedOverrides(cwd: directory, command: command, owner: gitOwner)
+                                                                 + git.forced)) { $1 }
             }
             // #607, #758 review: a silent git read runs pinned to the repository judged again here,
             // against the record of every folder a sandbox could write; unreadable or reached, it
@@ -1028,6 +1026,15 @@ struct ToolExecutor {
 
     /// What a role conversation's host git is forced to on top of `WorkspaceGit.overrides`, as `VCSMirror.forcedConfig` is.
     static let roleGitOverrides: [(key: String, value: String)] = [("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false")]
+
+    /// Whether a host command's git gets `WorkspaceGit`'s overrides, with which hooks folder, and what is forced last:
+    /// a watched repository's (`guardHooks`, from `GitConfigGuard.hostOverrides`), or a role conversation's, which runs
+    /// no hooks and no fsmonitor even where the person set them globally. nil: ordinary git, untouched.
+    static func hostGitOverrides(guardHooks: String??, role: Bool) -> (hooks: String, forced: [(key: String, value: String)])? {
+        if role { return ("/dev/null", roleGitOverrides) }
+        guard let guardHooks else { return nil }
+        return (guardHooks ?? "/dev/null", [])
+    }
 
     /// `WorkspaceGit.hostEnvironment` with the person's own global and system values, read with
     /// the git and `PATH` the command will use, from `/` so no repository's config is read. Their
