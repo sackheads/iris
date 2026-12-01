@@ -12,6 +12,9 @@ struct APIError: LocalizedError, Equatable {
     var retryAfter: TimeInterval? = nil
     /// #314: Anthropic's `anthropic-thinking-prefix-mismatch` header on a rejection, when sent.
     var prefixMismatchDiagnosis: String? = nil
+    /// #1560: the provider answered but declined: Gemini's `blockReason` or a safety `finishReason`, Anthropic's
+    /// `refusal`. Set only on an empty reply, so it's never confused with an unreachable provider.
+    var refusal: String? = nil
 
     var errorDescription: String? { message }
 

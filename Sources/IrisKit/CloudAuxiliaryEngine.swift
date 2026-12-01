@@ -151,7 +151,11 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
               let content = candidate.content,
               let part = content.parts.first, 
               let text = part.text else {
-            throw APIError(message: "No text returned from cloud provider for Vibecop.")
+            // #1560: a provider that declined says so, apart from one that couldn't be reached.
+            if let refusal = response.refusalReason {
+                throw APIError(message: "The cloud provider declined to answer (\(refusal)).", refusal: refusal)
+            }
+            throw APIError(message: "No text returned from cloud provider for Vibecop (\(response.emptyReason ?? "no text")).")
         }
         
         return text
