@@ -176,7 +176,9 @@ enum JudgedSandbox {
     /// Where the app keeps the shim: Application Support, under this build's defaults domain. A run can't write
     /// there and the deny-list doesn't cover it.
     static var defaultShimDirectory: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        // A test process keeps it in its own temporary home, never the person's Application Support (invariant 7).
+        if NSClassFromString("XCTestCase") != nil { return IrisPaths.default.root.appendingPathComponent("judged-bin", isDirectory: true) }
+        return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support")
             .appendingPathComponent(IrisDefaults.appDomain)
             .appendingPathComponent("judged-bin", isDirectory: true)

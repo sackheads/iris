@@ -221,6 +221,13 @@ actor IrisEngine {
             return await MainActor.run { state.isGuestOriginTurn(id) || state.isGuestOriginTurn(state.delegationRoot(of: id)) }
         }
         // Fails closed like `isGuestOriginTurn` (dev-1's review): no state, no proof it isn't a role, so no hooks.
+        executor.roleWorkspace = { [weak state] id in
+            guard let state else { return nil }
+            return await MainActor.run {
+                state.conversations.first { $0.id == id }?.workspacePath
+                    ?? state.conversations.first { $0.id == state.delegationRoot(of: id) }?.workspacePath
+            }
+        }
         executor.isRoleConversation = { [weak state] id in
             guard let state else { return true }
             return await MainActor.run {
