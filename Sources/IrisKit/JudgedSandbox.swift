@@ -2,8 +2,10 @@ import Foundation
 
 /// The guard rail a judge-approved host command runs inside (#1534 S4): `sandbox-exec` with no network but loopback (an outbound
 /// connection only to a loopback address: every socket has a local address, so allowing by it allowed every remote; dev-1),
-/// writes only to the workspace and a per-run `TMPDIR` the caller supplies (never the user-wide one, nor `/private/tmp`, where other agents keep
-/// scripts they run unsandboxed; dev-1, planner), and a fixed deny-list of credential stores. Nothing under
+/// writes only to the workspace and the user-wide temporary directory (`/var/folders/…/T/`, which Foundation uses whatever
+/// `TMPDIR` says, so a Swift build or test needs it; planner's ruling (a)), never the shared `/private/tmp`, where other
+/// agents keep scripts they run unsandboxed (dev-1, planner). The residual: other apps' state in the user-wide one, which
+/// a run can write; Iris's own derived data moves out of it. and a fixed deny-list of credential stores. Nothing under
 /// `~/Library/Caches` is writable: SwiftPM's shared cache there feeds the person's own unsandboxed builds (dev-1). It is not a boundary. Reads are default-allow, and `appleevent-send` isn't enforced for a
 /// `sandbox-exec` child (measured: `osascript` still reaches Finder), so Automation consent is the backstop there.
 enum JudgedSandbox {
@@ -38,7 +40,7 @@ enum JudgedSandbox {
     static let commitWritableFiles = ["index", "index.lock", "HEAD", "HEAD.lock", "ORIG_HEAD", "COMMIT_EDITMSG",
                                       "packed-refs", "packed-refs.lock"]
 
-    /// The profile. Parameters, all real paths: `WS` the workspace, `TMP` the run's `TMPDIR`, `HOME`, `IRISHOME`, and
+    /// The profile. Parameters, all real paths: `WS` the workspace, `TMP` the user-wide temporary directory, `HOME`, `IRISHOME`, and
     /// `READ0`… for each of `readableCount` files re-opened for reading. The deny-list comes after every write allow: a
     /// later rule wins, so a store under a writable root (a home inside `TMP`) stays shut. Only the named files come
     /// after it, for reading alone: #966's identity fragment and per-call routing file, which hold a name, an email and
@@ -103,36 +105,36 @@ enum JudgedSandbox {
 
     enum SpawnError: Error, Equatable {
         case unresolvable(String)
-        /// No `TMPDIR`, or one that isn't strictly inside the user-wide one: a run writes its `TMPDIR`, so it must be a
-        /// fresh per-run directory.
+        /// No `TMPDIR`, or one outside the user-wide temporary directory (a parent of it: the home, `/`).
         case sharedTemporaryDirectory
     }
 
     /// `command` as `zsh -f -c` inside the profile. `environment` is the judged run's own (its `PATH` already
     /// filtered); the shim directory goes first on its `PATH`, and `environmentKey` is set.
     /// `readable`: files the deny-list would shut that this run may read, each exactly (#966's identity files).
-    /// The caller must pass a fresh per-run `TMPDIR` in `environment` (an `mkdtemp` directory it removes when the run
-    /// exits), since the run may write it. Without one, or with one that isn't strictly inside the user-wide
-    /// `/var/folders/…/T/` (which, like its parents, holds Iris's derived data and other apps' state), this throws
-    /// `sharedTemporaryDirectory`. dev-1; the planner's ruling makes the
-    /// wiring PR, which owns the run's lifecycle, carry it.
+    /// The caller passes a per-run `TMPDIR` in `environment` (`makeRunTemporaryDirectory`, removed when the run exits) for
+    /// the tools that honour it; Foundation doesn't (it reads `confstr(_CS_DARWIN_USER_TEMP_DIR)`), so the writable root is
+    /// `userTemporaryDirectory`, the user-wide one, injectable for tests. A `TMPDIR` missing or outside it throws
+    /// `sharedTemporaryDirectory`.
     static func spawn(_ command: String, workspace: String, environment: [String: String], shims: URL,
                       home: String = NSHomeDirectory(), irisHome: URL = IrisPaths.standard.root,
-                      readable: [String] = []) throws -> Spawn {
+                      readable: [String] = [], userTemporaryDirectory: String = NSTemporaryDirectory()) throws -> Spawn {
         try wrap(executable: "/bin/zsh", arguments: ["-f", "-c", command], workspace: workspace, environment: environment,
-                 shims: shims, home: home, irisHome: irisHome, readable: readable)
+                 shims: shims, home: home, irisHome: irisHome, readable: readable,
+                 userTemporaryDirectory: userTemporaryDirectory)
     }
 
     /// `executable` with `arguments` inside the profile, as `spawn` runs a command: what `ToolExecutor.hostSpawn` chose
     /// for a role conversation's host command (a shell, or git's own argv for a read), boxed whatever approved it.
     static func wrap(executable: String, arguments: [String], workspace: String, environment: [String: String], shims: URL,
                      home: String = NSHomeDirectory(), irisHome: URL = IrisPaths.standard.root,
-                     readable: [String] = []) throws -> Spawn {
-        // Strictly inside the user-wide one: not it, and not a parent of it (`/var/folders/…`, the home, `/`; dev-1).
-        guard let tmp = environment["TMPDIR"], try realPath(tmp).hasPrefix(realPath(NSTemporaryDirectory()) + "/") else {
-            throw SpawnError.sharedTemporaryDirectory
-        }
-        let named = [("WS", workspace), ("TMP", tmp), ("HOME", home), ("IRISHOME", irisHome.path)]
+                     readable: [String] = [], userTemporaryDirectory: String = NSTemporaryDirectory()) throws -> Spawn {
+        // The user-wide one or inside it, never a parent of it (the home, `/`; dev-1).
+        let userTemporary = try realPath(userTemporaryDirectory)
+        guard let tmp = environment["TMPDIR"] else { throw SpawnError.sharedTemporaryDirectory }
+        let run = try realPath(tmp)
+        guard run == userTemporary || run.hasPrefix(userTemporary + "/") else { throw SpawnError.sharedTemporaryDirectory }
+        let named = [("WS", workspace), ("TMP", userTemporary), ("HOME", home), ("IRISHOME", irisHome.path)]
             + readable.enumerated().map { ("READ\($0.offset)", $0.element) }
         let parameters = try named.flatMap { ["-D", "\($0.0)=\(try realPath($0.1))"] }
         var environment = environment

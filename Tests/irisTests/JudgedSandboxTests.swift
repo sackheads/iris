@@ -47,7 +47,8 @@ struct JudgedSandboxTests {
         func run(_ command: String, path: String = "/usr/bin:/bin", readable: [String] = []) async throws -> ProcessGroupRunner.Output {
             let spawn = try JudgedSandbox.spawn(command, workspace: workspace.path,
                                                 environment: ["PATH": path, "TMPDIR": tmp.path],
-                                                shims: shims, home: home.path, irisHome: irisHome, readable: readable)
+                                                shims: shims, home: home.path, irisHome: irisHome, readable: readable,
+                                                userTemporaryDirectory: tmp.path)
             return try await ProcessGroupRunner.capture(executable: spawn.executable, arguments: spawn.arguments,
                                                         environment: spawn.environment, currentDirectory: workspace.path,
                                                         timeoutSeconds: 20).get()
@@ -307,17 +308,20 @@ struct JudgedSandboxTests {
         #expect(Array(spawned.arguments.suffix(4)) == ["/bin/zsh", "-f", "-c", "git status"])
     }
 
-    @Test("a run's TMPDIR must be strictly inside the user-wide one: none, it, or a parent of it throws (dev-1, planner)")
-    func temporaryDirectoryMustBePerRun() throws {
+    @Test("a run's TMPDIR is the user-wide one or inside it; none, or a parent of it, throws (dev-1, planner (a))")
+    func temporaryDirectoryMustBeUnderTheUserOne() throws {
         let shims = URL(fileURLWithPath: "/nonexistent/shims"), ws = FileManager.default.temporaryDirectory.path
         let parent = FileManager.default.temporaryDirectory.deletingLastPathComponent().path
-        for environment in [["PATH": "/usr/bin"], ["TMPDIR": NSTemporaryDirectory()],
-                            ["TMPDIR": FileManager.default.temporaryDirectory.path], ["TMPDIR": parent],
-                            ["TMPDIR": NSHomeDirectory()], ["TMPDIR": "/"]] {
+        for environment in [["PATH": "/usr/bin"], ["TMPDIR": parent], ["TMPDIR": NSHomeDirectory()], ["TMPDIR": "/"]] {
             #expect(throws: JudgedSandbox.SpawnError.sharedTemporaryDirectory) {
                 try JudgedSandbox.spawn("true", workspace: ws, environment: environment, shims: shims, irisHome: URL(fileURLWithPath: ws))
             }
         }
+        // Foundation writes the user-wide one whatever TMPDIR says, so it's the writable root, and accepted as TMPDIR.
+        let spawn = try JudgedSandbox.spawn("true", workspace: ws, environment: ["TMPDIR": NSTemporaryDirectory()], shims: shims,
+                                            irisHome: URL(fileURLWithPath: ws))
+        let root = try JudgedSandbox.realPath(NSTemporaryDirectory())
+        #expect(spawn.arguments.contains("TMP=\(root)"))
     }
 }
 
