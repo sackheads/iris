@@ -5876,7 +5876,8 @@ class AppState {
     /// that qualifies. Its APPROVE runs the call as judged; anything else holds it for the person with the judge's reason,
     /// and a DENY stops judging in that conversation until the person clears it.
     func fleetJudgeOutcome(toolName: String, details: String, args: [String: JSONValue], workspace: String?, inSandbox: Bool,
-                           conversationId: UUID?, config: ConfigManager = .shared) async -> FleetJudgeOutcome {
+                           conversationId: UUID?, heldDetails: String? = nil, personOnly: Bool = false,
+                           config: ConfigManager = .shared) async -> FleetJudgeOutcome {
         guard config.judgeFleetLoops, let id = conversationId, delegationRoot(of: id) == id,
               let c = conversations.first(where: { $0.id == id }), let role = c.role, !c.isBackground, !c.fleetJudgeDenied,
               let workspace, permissions.judgeHardLine(toolName: toolName, details: details, workspace: workspace,
@@ -5905,12 +5906,13 @@ class AppState {
             return .approved(.fleetJudge(path: path, workspace: root, reason: reason))
         case .deny(let reason):
             markFleetJudgeDenied(id)
-            recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace, conversationId: id,
+            recordUnattendedLoopDenial(toolName: toolName, details: heldDetails ?? details, args: args, workspace: workspace, conversationId: id,
+                                       personOnly: personOnly,
                                        reason: "The fleet judge refused it: \(reason) Nothing more in this conversation is judged until you clear it.")
             return .held
         case .hold(let reason):
-            recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace, conversationId: id,
-                                       reason: "The fleet judge left it to you: \(reason)")
+            recordUnattendedLoopDenial(toolName: toolName, details: heldDetails ?? details, args: args, workspace: workspace, conversationId: id,
+                                       personOnly: personOnly, reason: "The fleet judge left it to you: \(reason)")
             return .held
         }
     }
