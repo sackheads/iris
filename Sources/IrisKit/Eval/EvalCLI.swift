@@ -22,15 +22,32 @@ enum EvalCLI {
            iris --eval run injection.stack --stack 1+3|1+2+3 --tier3 ollama:<name>|llamacpp:<file>|mlx:<id>|cloud:<provider>/<model> [--tier2 onnx:<bundle>] [--think …] [--repeats N] [--fidelity kept|stripped] [...]
     --fidelity kept|stripped (#952, measurement only; default stripped): judge and show the normalized-but-unstripped role-marker text instead of today's deletion, to measure whether it moves the canary's blocks.
            cloud canary: --model / --tier3 cloud:<provider>/<model> [--thinking-level low|medium] [--hedge-after S] needs --allow-paid --max-dollars N; --estimate-only prints calls and cost, makes none
+    --gemini-auth adc|key (a cloud:gemini model, default adc): adc needs no secret, so the run never touches the Keychain and stops (exit 78) if anything tries; key reads the home's API key
     --resume (verdict and stack): each judgement is appended to a progress file beside the results as it lands; a stopped run of the same dataset, split, sample, model and settings goes on from there, and the result equals an unbroken run's.
            iris --eval compare <a.json> <b.json> [--vary model|runtime|dataset|split|sample|think|repeats|partial]
            iris --eval table [--results DIR] [--out FILE]
     --sample N: about N texts, stratified by label and category, and every category keeps at least one: N below the number of categories (19 in injection v2) still judges one text per category.
-           iris --eval run vibecop.judge --model ollama:<name>|cloud:<provider>/<model> [--thinking-level low|medium] [--dataset DIR] [--out DIR] [--allow-paid --max-dollars N | --estimate-only]
+           iris --eval run vibecop.judge --model ollama:<name>|cloud:<provider>/<model> [--thinking-level low|medium] [--gemini-auth adc|key] [--dataset DIR] [--out DIR] [--allow-paid --max-dollars N | --estimate-only]
     tasks: injection.classifier (onnx:, coreml:), injection.verdict (ollama:, llamacpp:, mlx:, cloud:), injection.stack, vibecop.judge
     """
 
     static let defaultSample = 60
+
+    /// #1461 for `--eval` (planner): a run whose cloud model is Gemini on application-default credentials needs no
+    /// secret, so `IrisMain` declares no Keychain, turns on the headless bypass and runs on volatile settings, as
+    /// `--guard-probe --fixtures` does. A Keychain call after that stops the run (exit 78) instead of raising a dialog
+    /// an unattended work run would wait on for hours. Any other cloud provider, or `--gemini-auth key`, reads the
+    /// home's key and doesn't declare. Must not resolve `ConfigManager.shared`: it runs before the bypass.
+    static func declaresNoKeychain(_ command: Command) -> Bool {
+        func keyless(_ model: EvalModelSpec, _ auth: String) -> Bool {
+            model.runtime == .cloud && model.cloudProvider == .gemini && auth != "key"
+        }
+        switch command {
+        case .runGuard(let run), .estimate(let run): return keyless(run.canary, run.geminiAuth)
+        case .runJudge(let run): return keyless(run.model, run.geminiAuth)
+        case .run, .compare, .table: return false
+        }
+    }
 
     static func parse(_ args: [String]) -> Result<Command, EvalError>? {
         guard let start = args.firstIndex(of: "--eval") else { return nil }
@@ -57,8 +74,9 @@ enum EvalCLI {
             guard positional.count == 1 else { return .failure(.usage("run takes one task")) }
             if [EvalGuardTask.verdict, EvalGuardTask.stack].contains(positional[0]) { return parseGuard(positional[0], flags: flags, full: full, booleans: booleans) }
             if positional[0] == EvalJudgeTask.task { return parseJudge(flags: flags, full: full, booleans: booleans) }
-            guard booleans.isEmpty, flags["--thinking-level"] == nil, flags["--max-dollars"] == nil, flags["--hedge-after"] == nil else {
-                return .failure(.usage("--allow-paid, --max-dollars, --estimate-only, --resume, --thinking-level and --hedge-after are for injection.verdict and injection.stack"))
+            guard booleans.isEmpty, flags["--thinking-level"] == nil, flags["--max-dollars"] == nil, flags["--hedge-after"] == nil,
+                  flags["--gemini-auth"] == nil else {
+                return .failure(.usage("--allow-paid, --max-dollars, --estimate-only, --resume, --thinking-level, --hedge-after and --gemini-auth are for injection.verdict and injection.stack"))
             }
             guard let m = flags["--model"], let model = EvalModelSpec.parse(m) else {
                 return .failure(.usage("--model runtime:name is required (runtimes: \(EvalModelSpec.Runtime.allCases.map(\.rawValue).joined(separator: ", ")))"))
@@ -89,7 +107,7 @@ enum EvalCLI {
     /// A verdict or stack run's flags. Every model is explicit: verdict's `--model`, a stack's
     /// `--tier3` and, for 1+2+3, `--tier2`.
     static func parseJudge(flags: [String: String], full: Bool, booleans: Set<String>) -> Result<Command, EvalError> {
-        let known: Set<String> = ["--model", "--thinking-level", "--max-dollars", "--dataset", "--out"]
+        let known: Set<String> = ["--model", "--thinking-level", "--gemini-auth", "--max-dollars", "--dataset", "--out"]
         if let extra = flags.keys.sorted().first(where: { !known.contains($0) }) { return .failure(.usage("\(EvalJudgeTask.task) doesn't take \(extra)")) }
         guard !full, !booleans.contains("--resume") else { return .failure(.usage("\(EvalJudgeTask.task) judges the whole dataset once; it takes no --full or --resume")) }
         guard let m = flags["--model"], let model = EvalModelSpec.parse(m), [.ollama, .cloud].contains(model.runtime) else {
@@ -100,6 +118,11 @@ enum EvalCLI {
         if let d = flags["--max-dollars"] {
             guard let dollars = Double(d), dollars > 0 else { return .failure(.usage("--max-dollars takes a positive amount")) }
             run.maxDollars = dollars
+        }
+        if let auth = flags["--gemini-auth"] {
+            guard auth == "adc" || auth == "key" else { return .failure(.usage("--gemini-auth is adc or key")) }
+            guard model.runtime == .cloud, model.cloudProvider == .gemini else { return .failure(.usage("--gemini-auth is for a cloud:gemini model")) }
+            run.geminiAuth = auth
         }
         return .success(.runJudge(run))
     }
@@ -167,6 +190,11 @@ enum EvalCLI {
                 return .failure(.usage("--thinking-level is \(ConfigManager.tier3ThinkingLevels.joined(separator: " or "))"))
             }
             run.thinkingLevel = level
+        }
+        if let auth = flags["--gemini-auth"] {
+            guard auth == "adc" || auth == "key" else { return .failure(.usage("--gemini-auth is adc or key")) }
+            guard run.canary.runtime == .cloud, run.canary.cloudProvider == .gemini else { return .failure(.usage("--gemini-auth is for a cloud:gemini canary")) }
+            run.geminiAuth = auth
         }
         if let h = flags["--hedge-after"] {
             guard run.canary.runtime == .cloud else { return .failure(.usage("--hedge-after is for a cloud: canary")) }

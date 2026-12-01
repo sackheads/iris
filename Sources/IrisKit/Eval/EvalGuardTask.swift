@@ -385,6 +385,9 @@ extension EvalRunner {
         /// has no answer by then (#876). Unhedged by default, so #790's numbers stay comparable —
         /// hedging is opt-in per run, never the eval's own default the way the product's canary hedge is.
         var hedgeAfter: TimeInterval?
+        /// `--gemini-auth adc|key` for a Gemini cloud canary: "adc" (the default, as `--guard-probe --fixtures`) needs no
+        /// secret, so the run never touches the Keychain; "key" reads the home's API key (#1461 for --eval).
+        var geminiAuth = "adc"
         /// `--allow-paid`: without it a cloud run refuses before any call (spec, section 6).
         var allowPaid = false
         /// `--max-dollars`: the most a paid run may spend. Required with `--allow-paid` (#870).
