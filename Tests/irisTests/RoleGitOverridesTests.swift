@@ -91,6 +91,17 @@ struct RoleGitOverridesTests {
         #expect(pairs.filter { $0.0 == "credential.helper" }.map(\.1) == ["", "osxkeychain"], "the repository's helpers are emptied")
     }
 
+    @Test("a role's command really carries the forced pairs, after the overrides, so a person's global value can't win")
+    func commandCarriesForced() async throws {
+        let dir = URL(fileURLWithPath: IrisPaths.realPath(NSTemporaryDirectory())).appendingPathComponent("iris-rolegit-env-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let out = await executor(role: true).runCommand("env | grep '^GIT_CONFIG_KEY_' | sort -t_ -k4 -n", cwd: dir.path, conversationId: UUID())
+        let hooks = out.components(separatedBy: "=core.hooksPath").count - 1
+        let fsmonitor = out.components(separatedBy: "=core.fsmonitor").count - 1
+        #expect(hooks == 2 && fsmonitor == 2, "the overrides' value and the forced one: \(out)")
+    }
+
     @Test("the engine's executor reads the role from the conversation, or from the one that delegated to it")
     @MainActor
     func engineWiresTheSeam() async throws {
