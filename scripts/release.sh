@@ -50,7 +50,11 @@ DMG_NAME="Iris-$VERSION.dmg"
 RELEASE_URL="https://github.com/$GH_REPO/releases/tag/$TAG"
 ENCLOSURE_URL="https://github.com/$GH_REPO/releases/download/$TAG/$DMG_NAME"
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/iris-release-$VERSION.XXXX")
+# Not under TMPDIR: a fleet role's judged commands can write there (#1534 S4), and this builds what
+# gets signed and shipped. ~/Library/Developer is outside anything they can write.
+RELEASE_ROOT="$HOME/Library/Developer/Iris/Release"
+mkdir -p "$RELEASE_ROOT"
+WORK=$(mktemp -d "$RELEASE_ROOT/$VERSION.XXXX")
 echo "work dir: $WORK"
 DERIVED="$WORK/DerivedData"
 ARCHIVE="$WORK/Iris.xcarchive"
