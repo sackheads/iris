@@ -19,24 +19,31 @@ enum WorkspaceGitDir {
         } || insideGitDirByStructure(real) || completesGitDir(real)
     }
 
-    /// The files git reads from a git dir's root that make it run something, or that make the folder one: a write to
-    /// one of them in a folder that already has `objects/` or `refs/` (either) is a git-dir write, whatever it lacks
-    /// yet. Judging only the finished shape let a config be written first and the git dir completed around it (#907).
+    /// What makes a folder a git dir, or makes git run something from one: a write to any of these in a folder that
+    /// already has a *different* marker is a git-dir write, whatever it lacks yet. Judging only the finished shape let a
+    /// config be written first and the git dir completed around it, in either order, since `write_file` makes missing
+    /// parent folders (#907; dev-2's and the planner's review). The markers are the three things git needs, `HEAD`,
+    /// `objects/` and `refs/`, plus `config`: with one already there, a second can't be written, so `write_file` alone
+    /// never completes one. `hooks/` and `info/` are written-to only, never markers, so a `src/hooks/` folder stays plain.
     static let rootFiles: Set<String> = ["config", "head", "packed-refs"]
-    static let rootFolders = ["hooks/", "info/"]
+    static let rootFolders = ["hooks/", "info/", "objects/", "refs/"]
+    private static let markerFiles = ["head", "config"]
+    private static let markerFolders = ["objects", "refs"]
 
-    /// Whether `realPath` is one of `rootFiles`, or under `rootFolders`, of an ancestor that has `objects/` or `refs/`.
+    /// Whether `realPath` is one of `rootFiles`, or under `rootFolders`, of an ancestor holding a marker other than the
+    /// one this write would make.
     private static func completesGitDir(_ realPath: String) -> Bool {
         let fm = FileManager.default
         var dir = (realPath as NSString).deletingLastPathComponent
         while dir != "/" && !dir.isEmpty {
-            var isDir: ObjCBool = false
-            let hasObjects = fm.fileExists(atPath: dir + "/objects", isDirectory: &isDir) && isDir.boolValue
-            let hasRefs = fm.fileExists(atPath: dir + "/refs", isDirectory: &isDir) && isDir.boolValue
-            if hasObjects || hasRefs {
-                // Case-insensitive, as APFS is: `CONFIG` is the file git reads as `config`.
-                let rel = String(realPath.dropFirst(dir.count + 1)).lowercased()
-                if rootFiles.contains(rel) || rootFolders.contains(where: { rel.hasPrefix($0) }) { return true }
+            // Case-insensitive, as APFS is: `CONFIG` is the file git reads as `config`.
+            let rel = String(realPath.dropFirst(dir.count + 1)).lowercased()
+            let top = rel.split(separator: "/").first.map(String.init) ?? rel
+            if rootFiles.contains(rel) || rootFolders.contains(where: { rel.hasPrefix($0) }) {
+                var isDir: ObjCBool = false
+                let others = markerFiles.contains { $0 != top && fm.fileExists(atPath: dir + "/" + $0, isDirectory: &isDir) && !isDir.boolValue }
+                    || markerFolders.contains { $0 != top && fm.fileExists(atPath: dir + "/" + $0, isDirectory: &isDir) && isDir.boolValue }
+                if others { return true }
             }
             dir = (dir as NSString).deletingLastPathComponent
         }
