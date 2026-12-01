@@ -143,21 +143,47 @@ enum FleetJudge {
     static func decide(toolName: String, details: String, branch: String? = nil, writeContent: String?, path: String?,
                        workspace: String, facts: FleetJudgeFacts, engine: any AuxiliaryInferenceEngine,
                        timeoutSeconds: Double) async -> FleetJudgeVerdict {
-        if details.utf8.count > detailsCap { return .hold(reason: "The call is too long for the judge to read whole, so it's yours to decide.") }
+        await decideTraced(toolName: toolName, details: details, branch: branch, writeContent: writeContent, path: path,
+                           workspace: workspace, facts: facts, engine: engine, timeoutSeconds: timeoutSeconds).verdict
+    }
+
+    /// How a verdict came about, for the judge eval (#1534): the same decision, and whether the model was asked and
+    /// answered with a verdict, so a replay can count a garbled reply apart from a judged hold.
+    enum Outcome: String, Sendable, Equatable {
+        /// Held before any call: too long, or a file past the cap.
+        case notAsked
+        case verdict
+        case notAVerdict
+        case timedOut
+        case unreachable
+    }
+
+    static func decideTraced(toolName: String, details: String, branch: String? = nil, writeContent: String?, path: String?,
+                             workspace: String, facts: FleetJudgeFacts, engine: any AuxiliaryInferenceEngine,
+                             timeoutSeconds: Double) async -> (verdict: FleetJudgeVerdict, outcome: Outcome) {
+        if details.utf8.count > detailsCap {
+            return (.hold(reason: "The call is too long for the judge to read whole, so it's yours to decide."), .notAsked)
+        }
         let body = body(forWrite: writeContent, path: path ?? details, workspace: workspace)
         if case .overCap(let bytes) = body {
-            return .hold(reason: "The file is \(bytes) bytes, past what the judge reads whole (\(bodyCap)), so it's yours to decide.")
+            return (.hold(reason: "The file is \(bytes) bytes, past what the judge reads whole (\(bodyCap)), so it's yours to decide."), .notAsked)
         }
         let text = prompt(toolName: toolName, details: details, branch: branch, body: body, workspace: workspace, facts: facts)
         let reply: String
         do {
             reply = try await withTimeout(seconds: timeoutSeconds) { try await engine.generate(prompt: text, jsonSchema: verdictSchema) }
         } catch is TimeoutError {
-            return .hold(reason: "The judge didn't answer within \(String(format: "%g", timeoutSeconds)) s, so it's yours to decide.")
+            return (.hold(reason: "The judge didn't answer within \(String(format: "%g", timeoutSeconds)) s, so it's yours to decide."), .timedOut)
         } catch {
-            return .hold(reason: "The judge couldn't be reached, so it's yours to decide.")
+            return (.hold(reason: "The judge couldn't be reached, so it's yours to decide."), .unreachable)
         }
-        guard let verdict = parse(reply) else { return .hold(reason: "The judge's answer wasn't a verdict, so it's yours to decide.") }
+        guard let verdict = parse(reply) else {
+            return (.hold(reason: "The judge's answer wasn't a verdict, so it's yours to decide."), .notAVerdict)
+        }
+        return (decided(verdict), .verdict)
+    }
+
+    private static func decided(_ verdict: (decision: String, reason: String)) -> FleetJudgeVerdict {
         let reason = shown(verdict.reason)
         switch verdict.decision {
         case "APPROVE": return .approve(reason: reason)
