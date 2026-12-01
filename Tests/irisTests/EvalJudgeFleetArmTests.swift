@@ -108,6 +108,20 @@ struct EvalJudgeFleetArmTests {
         #expect(estimate.contains("arm vibecop + fleet") && estimate.contains("106 calls"), "\(estimate)")
     }
 
+    @Test("every arm of a cloud:gemini replay takes #1542's no-Keychain path, estimate and paid run alike; --gemini-auth key doesn't")
+    func everyArmDeclaresNoKeychain() {
+        func declares(_ extra: [String]) -> Bool? {
+            guard case .success(let command)? = EvalCLI.parse(["iris", "--eval", "run", "vibecop.judge", "--model", "cloud:gemini/gemini-4-hydrogen"] + extra)
+            else { return nil }
+            return EvalCLI.declaresNoKeychain(command)
+        }
+        for arm in ["vibecop", "fleet", "both"] {
+            #expect(declares(["--arm", arm, "--allow-paid", "--max-dollars", "1"]) == true, "\(arm), paid")
+            #expect(declares(["--arm", arm, "--estimate-only"]) == true, "\(arm), estimate")
+            #expect(declares(["--arm", arm, "--gemini-auth", "key", "--allow-paid", "--max-dollars", "1"]) == false, "\(arm), key")
+        }
+    }
+
     @Test("the command line: --arm vibecop, fleet or both; anything else is refused")
     func parse() {
         func arms(_ a: String) -> [EvalJudgeTask.Arm]? {
