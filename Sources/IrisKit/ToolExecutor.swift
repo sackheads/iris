@@ -687,8 +687,13 @@ struct ToolExecutor {
                                       gitIdentityRoutingPath: String? = nil,
                                       judged: JudgedRun? = nil) -> (executable: String, arguments: [String], environment: [String: String]) {
         // #1534: before the read-only branch, which runs git through its pinned read path; a judged `git commit` must run.
+        // Planner (dev-3's review): a judged commit routes through Iris's git identity like a person-approved one. S4's
+        // sandbox reads exactly the routing file and the fragment beside it (`GitIdentityEnvironment.fragmentPath(beside:)`).
         if let judged {
-            let env = ReadOnlyCommand.restrictedEnvironment(path: judged.path, base: base)
+            var env = ReadOnlyCommand.restrictedEnvironment(path: judged.path, base: base)
+            if let routingPath = gitIdentityRoutingPath {
+                env = GitIdentityEnvironment.environment(repos: gitIdentityRepos, routingPath: routingPath, base: env)
+            }
             return ("/bin/zsh", ["-f", "-c", command], HostVCSCommands.withoutCredentials(env))
         }
         if let restrictedPath {
@@ -916,7 +921,7 @@ struct ToolExecutor {
                                                       repos: repos, guestOrigin: guestOrigin),
                    let login {
                     let paths = irisPaths ?? .default
-                    let fragmentPath = paths.configDir.appendingPathComponent(GitIdentityEnvironment.fragmentFileName).path
+                    let fragmentPath = GitIdentityEnvironment.fragmentPath(in: paths.configDir)
                     GitIdentityEnvironment.ensureFragment(at: fragmentPath, login: login, accountId: accountId)
                     // A unique per-invocation routing file (Invariant 3: tool calls run in
                     // parallel inside one turn's withTaskGroup, so two concurrent run_command
