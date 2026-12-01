@@ -19,7 +19,9 @@ struct VCSLoopHoldTests {
             let reply: [String: Any] = request.url?.path.contains("/compare/") == true ? ["files": [["filename": "Sources/x.swift"]]]
                 // A PR's own page: its head is another role's branch (#1534's target fact).
                 : request.httpMethod == "GET" && request.url?.path.contains("/pulls/") == true
-                    ? ["number": 9, "state": "open", "draft": true, "head": ["ref": "agent/dev-b/1522-devhome-store"]]
+                    ? ["number": 9, "state": "open", "draft": true,
+                       "head": ["ref": "agent/dev-b/1522-devhome-store", "repo": ["full_name": "sackheads/iris"]],
+                       "base": ["ref": "main", "repo": ["full_name": "sackheads/iris"]]]
                 : ["number": 9, "html_url": "https://github.com/sackheads/iris/pull/9"]
             return (try JSONSerialization.data(withJSONObject: reply),
                     HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)

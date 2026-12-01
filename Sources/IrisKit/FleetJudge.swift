@@ -247,8 +247,8 @@ struct FleetJudgeFacts: Sendable, Equatable {
     var role: String
     var issue: Int?
     var outsideKinds: Set<OutsideKind>
-    /// The branch a `push`, `pr_comment` or `pr_ready` acts on, and whose it is: Iris's, from the push ref or GitHub's
-    /// own report of the PR's head, never the agent's words (#1534).
+    /// The branch a `push`, `pr_comment` or `pr_ready` acts on, and whose it is, as Iris judges it: the push ref, or GitHub's
+    /// own report of the PR's head, a fork's counted as no fleet role's (#1534).
     var target: FleetJudgeTarget? = nil
 
     var rendered: String {
