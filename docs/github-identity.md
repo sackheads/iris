@@ -39,6 +39,11 @@ happens: a repo not on the list sends nothing.
     - `push`: the workspace's `branch` to GitHub's branch of the same name. It's never `main`, and a role pushes
       only `agent/<role>/…`. With `force`, it replaces GitHub's branch under a lease on what GitHub had a moment
       before.
+    - `resolve` (#1550): the Swift packages the workspace's `Package.resolved` pins, into `.build/repositories`,
+      so `swift build` works in a role's sandbox, which has no network. Only packages already in `main`'s
+      `Package.resolved` are fetched (a version bump of one is fine). A **new** dependency refuses the whole call: you
+      run `swift package resolve` from your own terminal, or merge the dependency to `main` first. A package at a
+      commit `main` doesn't pin brings code nobody here reviewed, so it taints the conversation.
     - `pr_create`: a draft into `main`, from a branch already pushed. `draft` defaults to `true`.
     - `pr_comment`
     - `pr_ready`: marks a draft PR ready for review, which is a reviewer's lgtm and arms its auto-merge. A role
@@ -60,6 +65,13 @@ happens: a repo not on the list sends nothing.
     out of it, and `fetch` writes refs into it with a fetch that runs in it with Iris's settings forced.
     Neither step runs the workspace's hooks, filters, diff drivers, `core.fsmonitor` or `url.insteadOf`. A
     symlinked `.git`, or one pointing into Iris's folder, is refused.
+  - **How `resolve` fetches:** Iris reads `main`'s `Package.resolved` from its own mirror and contacts each package by
+    `main`'s spelling of its URL, never the workspace's, with no credential. The request names nothing the agent
+    wrote: it fetches every branch and tag into Iris's own copy under `~/.iris/vcs/packages/`, then checks the pinned
+    commit there, so a commit on no branch or tag is refused. Each package's folder in `.build/repositories` (SwiftPM's
+    own name for it) is replaced by a fresh clone of Iris's copy, so a config planted in the old one never runs. A
+    `.build` or `.build/repositories` that is a symbolic link is refused. In the sandbox, `swift build`, `test`,
+    `run` and `package` get `--force-resolved-versions`, so they use only those pins and never fetch.
   - **`push`'s checks, in the mirror:** no protected path in any of the branch's commits (one added and then
     removed still counts), at most 300 files and 5 MB of new content, and no symbolic link pointing outside the
     repository.
@@ -78,8 +90,8 @@ happens: a repo not on the list sends nothing.
     the call would send; only its exact APPROVE runs the call, under the branch rules above, and anything else is held
     as here, with its reason.
     In a job run, or on a turn a peer started in a conversation that isn't an unattended loop, they're refused and the
-    result says it needs you. `fetch`, `pr_view`, `pr_checks`, `issue_view` and
-    `issue_list` are reads and always run. What `pr_view`, `pr_checks` and the issue actions return taints the conversation, and so does a `fetch` of
+    result says it needs you. `fetch`, `resolve`, `pr_view`, `pr_checks`, `issue_view`
+    and `issue_list` are reads and always run. What `pr_view`, `pr_checks` and the issue actions return taints the conversation, and so does a `fetch` of
     someone else's code (above).
   - **Fleet code (#1420):** on a repository marked collaborators-only, another fleet role's work is a milder
     taint. That covers a `fetch` of its `agent/<role>/` branch, or of a PR whose head is one in the same repository

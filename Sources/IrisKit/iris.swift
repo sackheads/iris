@@ -9529,6 +9529,11 @@ actor IrisEngine {
             // #925: someone else's branch or PR head is outside the machine, unless it's fleet code.
             await markReadUntrusted(conversationId, source: VCSTool.fleetProbe?.fleetCode == true ? .fleetCode : .outside)
         }
+        // #1550: a resolve that brought a package at a commit main doesn't pin brought code no one here reviewed.
+        if vcsCaller != nil, result.hasPrefix("Resolved"), (execArgs["action"]?.stringValue) == VCSTool.Action.resolve.rawValue,
+           VCSTool.fleetProbe?.outsideCode == true {
+            await markReadUntrusted(conversationId, source: .outside)
+        }
 
         if name == "write_file", result.hasPrefix("Successfully wrote to "),
            let cid = conversationId, let path = execArgs["path"]?.stringValue {

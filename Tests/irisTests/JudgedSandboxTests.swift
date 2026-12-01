@@ -212,7 +212,7 @@ struct JudgedSandboxTests {
         #expect(text(outside.stderr).contains("not permitted"), "refused by the sandbox: \(text(outside.stderr))")
     }
 
-    @Test("swift on the run's PATH is the shim, which adds --disable-sandbox to the subcommands that build, once")
+    @Test("swift on the run's PATH is the shim, which adds --disable-sandbox and --force-resolved-versions to the subcommands that build, each once")
     func swiftShimAddsTheFlag() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -221,13 +221,18 @@ struct JudgedSandboxTests {
         try "#!/bin/zsh -f\nprint -r -- \"$*\" >> \(fixture.workspace.path)/args\n".write(to: fake, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
 
-        for command in ["swift build -c release", "swift test --disable-sandbox", "swift package resolve", "swift --version"] {
+        for command in ["swift build -c release", "swift test --disable-sandbox", "swift package resolve", "swift --version",
+                        "swift run --force-resolved-versions", "swift build --disable-automatic-resolution",
+                        "swift package --only-use-versions-from-resolved-file --disable-sandbox update"] {
             let output = try await fixture.run(command, path: "\(fixture.fakeBin.path):/usr/bin:/bin")
             #expect(output.status == 0, "\(command): \(text(output.stderr))")
         }
         let args = try String(contentsOf: fixture.workspace.appendingPathComponent("args"), encoding: .utf8)
         #expect(args.components(separatedBy: "\n").dropLast() == [
-            "build --disable-sandbox -c release", "test --disable-sandbox", "package --disable-sandbox resolve", "--version",
+            "build --disable-sandbox --force-resolved-versions -c release", "test --force-resolved-versions --disable-sandbox",
+            "package --disable-sandbox --force-resolved-versions resolve", "--version",
+            "run --disable-sandbox --force-resolved-versions", "build --disable-sandbox --disable-automatic-resolution",
+            "package --only-use-versions-from-resolved-file --disable-sandbox update",
         ])
 
         let overwrite = try await fixture.run("print x > \(fixture.shims.path)/swift")
