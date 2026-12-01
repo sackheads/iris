@@ -5737,7 +5737,7 @@ class AppState {
         // hard line, a stuck Deny or no judge leaves it to the ladder below, as before.
         if loopUnattended, isOwner {
             switch await fleetJudgeOutcome(toolName: toolName, details: details, args: args, workspace: workspace,
-                                           inSandbox: inSandbox, conversationId: conversationId) {
+                                           inSandbox: inSandbox, conversationId: conversationId, isOwner: isOwner) {
             case .notJudged: break
             case .approved(let source): return source
             case .held: return nil
@@ -5879,7 +5879,7 @@ class AppState {
     /// and a DENY stops judging in that conversation until the person clears it.
     func fleetJudgeOutcome(toolName: String, details: String, args: [String: JSONValue], workspace: String?, inSandbox: Bool,
                            conversationId: UUID?, heldDetails: String? = nil, personOnly: Bool = false,
-                           isOwner: Bool = true) async -> FleetJudgeOutcome {
+                           isOwner: Bool) async -> FleetJudgeOutcome {
         let config = fleetJudgeConfig()
         guard config.judgeFleetLoops, isOwner, let id = conversationId, delegationRoot(of: id) == id,
               let c = conversations.first(where: { $0.id == id }), let role = c.role, !c.isBackground, !c.fleetJudgeDenied,

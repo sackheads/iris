@@ -133,7 +133,7 @@ struct TurnOwnershipApprovalTests {
         let source = try String(contentsOf: url, encoding: .utf8)
         #expect(!source.contains("self.binding.isOwner"), "a site reading self.binding.isOwner would ignore a bound turn")
         let sites = source.components(separatedBy: "isOwner: await callIsOwner(conversationId)").count - 1
-        #expect(sites == 5, "the five requestApprovalSource call sites (tainted send, job creation, tool ask, host attach, VM attach), found \(sites)")
+        #expect(sites == 6, "the five requestApprovalSource call sites (tainted send, job creation, tool ask, host attach, VM attach) and the fleet judge's vcs call (#1534), found \(sites)")
     }
 
     @Test("callIsOwner follows the stamp, and no conversation keeps the engine's own")
