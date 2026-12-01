@@ -8,7 +8,8 @@ import Foundation
 /// `swift test` runs what was written (the spec's residual risk).
 extension PermissionManager {
     enum HardLine: String, Equatable, Sendable, CaseIterable {
-        /// Not a call the judge decides at all: another tool, or a sandboxed command (the VM keeps today's ladder).
+        /// Not a call the judge decides at all: another tool, or a sandboxed command (the VM keeps today's ladder). A vcs
+        /// write is the judge's, under `VCSTool`'s own branch rules.
         case notJudged
         /// No workspace, or a path the call names that resolves outside it.
         case outsideWorkspace
@@ -39,6 +40,9 @@ extension PermissionManager {
     /// The first hard line `toolName` with `details` crosses in `workspace`, or nil when the judge may decide it.
     func judgeHardLine(toolName: String, details: String, workspace: String?, inSandbox: Bool = false,
                        home: String = NSHomeDirectory()) -> HardLine? {
+        // A vcs write is the judge's: `VCSTool` itself holds every role to its own `agent/<role>/` branch, a draft PR on
+        // main and protected paths, refusing the rest when the call runs, so no line is needed here.
+        if toolName == VCSTool.name { return nil }
         guard toolName == "write_file" || (toolName == "run_command" && !inSandbox) else { return .notJudged }
         guard let workspace, workspace.hasPrefix("/") else { return .outsideWorkspace }
         let root = IrisPaths.realPath(workspace)
@@ -76,11 +80,11 @@ extension PermissionManager {
             || words.contains(where: { !$0.hasPrefix("-") && SecretReadShape.asks(path: $0, cwd: workspace, workspace: workspace, home: home) }) {
             return .secretShaped
         }
-        if words.contains(where: { $0.contains(".git/") || $0.lowercased().hasSuffix(".git") }) { return .gitDir }
+        let programs = segments.compactMap { $0.words.first }.filter { $0.contains("/") }
+        if (programs + words).contains(where: { $0.lowercased().contains(".git/") || $0.lowercased().hasSuffix(".git") }) { return .gitDir }
         // Every non-option word, resolved and followed through links (a bare word resolves under the workspace, so it
         // costs nothing), and a program spelled as a path: `~/Downloads/x.sh` or `../other/build.sh` runs a file
         // outside it, and `cat linkdir/id_rsa` reads one through a link (dev-1's review). A program by name is PATH's.
-        let programs = segments.compactMap { $0.words.first }.filter { $0.contains("/") }
         let outside = (programs + words.filter { !$0.hasPrefix("-") }).contains { word in
             guard word != "/dev/null" else { return false }
             // `~user/x` names another user's home, which `resolvePath` doesn't expand: outside, as it can't be placed.
