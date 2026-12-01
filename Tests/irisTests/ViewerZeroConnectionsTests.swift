@@ -18,7 +18,7 @@ import WebKit
 /// the "neither" arm is the positive control: it must show a connection, proving the listener and
 /// the matrix can actually detect an unblocked channel rather than passing by construction.
 @MainActor
-@Suite("Viewer: zero connections from a hostile document (#896)", .timeLimit(.minutes(1)))
+@Suite("Viewer: zero connections from a hostile document (#896)", JudgedSandboxSkip.trait("ViewerZeroConnectionsTests"), .timeLimit(.minutes(1)))
 struct ViewerZeroConnectionsTests {
     @Test(
         "a hostile document's connections, by which of CSP and the content rule list are in effect",

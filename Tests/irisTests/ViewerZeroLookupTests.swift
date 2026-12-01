@@ -13,7 +13,7 @@ import WebKit
 /// but NOT for `rel=dns-prefetch`/`rel=prefetch`, which never show up here whether or not WebKit
 /// actually resolves them, which is why dns-prefetch is closed by construction (`RawHTMLSanitizer`, #912) and not by this instrument (dev-2's #904 review finding 1); `ViewerFeatureGate` is on as of #904's flip.
 @MainActor
-@Suite("Viewer: zero DNS lookups (#904)", .timeLimit(.minutes(1)))
+@Suite("Viewer: zero DNS lookups (#904)", JudgedSandboxSkip.trait("ViewerZeroLookupTests"), .timeLimit(.minutes(1)))
 struct ViewerZeroLookupTests {
     private func socksProxyConfiguration(port: UInt16) -> ProxyConfiguration {
         ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!))

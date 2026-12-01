@@ -52,7 +52,7 @@ final class LiveContainerNamesTests {
         #expect(!live.names.contains("iris-b"))
     }
 
-    @Test("every recorded container is deleted, in parallel, each in a process group of its own")
+    @Test("every recorded container is deleted, in parallel, each in a process group of its own", JudgedSandboxSkip.trait("LiveContainerNamesTests.deletesInParallelInTheirOwnGroups"))
     func deletesInParallelInTheirOwnGroups() async throws {
         let live = LiveContainerNames()
         for name in ["iris-a", "iris-b", "iris-c"] { live.add(name) }

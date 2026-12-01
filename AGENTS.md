@@ -208,6 +208,17 @@ because they need something the default suite must not depend on:
 IRIS_REAL_VM=1 scripts/test-filter.sh SandboxRealVMTests
 ```
 
+**Tests that skip in a judged run.** A host command the fleet judge approved runs under
+`sandbox-exec` (`JudgedSandbox`, #1534): no network but loopback, no Unix sockets, writes only to
+the workspace, temp and caches, and a fixed deny-list of credential stores. The run sets
+`IRIS_SANDBOXED=1`, and the few tests that need what it denies skip under it: process listing,
+DNS, and writes to `~/Library/Preferences`. They're listed, with the reason, in
+`JudgedSandboxSkip.reasons` (`Tests/irisTests/JudgedSandboxSkip.swift`), and
+`JudgedSandboxSkipListTests` pins the list to its uses, so adding one is a deliberate change to that
+test. A suite whose oracle needs what is denied skips whole, since its "zero lookups" tests would
+pass without proving anything. CI and attended runs aren't sandboxed, so they run every one. Setting
+the variable by hand skips them locally too, and CI still runs them.
+
 **Never mutate `ConfigManager.shared` in a test.** It is process-global and suites run in
 parallel, so mutating it races — and its setters persist, so a bad value used to outlive the process
 and poison the *next* run (#109). Two seams exist so you don't have to: construct your own

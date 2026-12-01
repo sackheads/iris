@@ -25,7 +25,7 @@ struct VCSMirrorCredentialHelperTests {
         #expect(!pairs.contains { $0.value.contains(exe) || $0.value.hasPrefix("!") })
     }
 
-    @Test("a git asking for a credential with that config is refused at once, and starts no test runner")
+    @Test("a git asking for a credential with that config is refused at once, and starts no test runner", JudgedSandboxSkip.trait("VCSMirrorCredentialHelperTests.credentialAskFailsFast"))
     func credentialAskFailsFast() throws {
         let git = try #require(["/usr/bin/git", "/opt/homebrew/bin/git"].first { FileManager.default.isExecutableFile(atPath: $0) })
         let pairs = VCSMirror.helperConfig()

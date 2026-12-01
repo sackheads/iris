@@ -290,7 +290,7 @@ struct RawHTMLSanitizerTests {
 /// stripper must drive it to zero, and a broken stripper must let it through, through the SAME
 /// proxy instrument #904 built and verified reliable for this one hint type.
 @MainActor
-@Suite("RawHTMLSanitizer live oracle: preconnect through the proxy (#912)", .timeLimit(.minutes(1)))
+@Suite("RawHTMLSanitizer live oracle: preconnect through the proxy (#912)", JudgedSandboxSkip.trait("RawHTMLSanitizerLiveOracleTests"), .timeLimit(.minutes(1)))
 struct RawHTMLSanitizerLiveOracleTests {
     private func socksProxyConfiguration(port: UInt16) -> ProxyConfiguration {
         ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!))

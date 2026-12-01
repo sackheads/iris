@@ -73,7 +73,7 @@ struct VolatileDefaultsTests {
     /// can run it explicitly. Exercised with an explicit `named:` rather than through
     /// `useVolatileCopyOfStandard` itself, which would set the process-global `override` and
     /// pollute every other test in this process (invariant 7).
-    @Test("removeVolatileCopy deletes the named suite's plist from the real preferences directory")
+    @Test("removeVolatileCopy deletes the named suite's plist from the real preferences directory", JudgedSandboxSkip.trait("VolatileDefaultsTests.removeVolatileCopyDeletesTheNamedPlist"))
     func removeVolatileCopyDeletesTheNamedPlist() throws {
         let name = "iris-volatile-removetest-\(UUID().uuidString)"
         let copy = try #require(UserDefaults(suiteName: name))
