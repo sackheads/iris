@@ -134,9 +134,11 @@ enum JudgedSandbox {
         guard let tmp = environment["TMPDIR"] else { throw SpawnError.sharedTemporaryDirectory }
         let run = try realPath(tmp)
         guard run == userTemporary || run.hasPrefix(userTemporary + "/") else { throw SpawnError.sharedTemporaryDirectory }
-        let named = [("WS", workspace), ("TMP", userTemporary), ("HOME", home), ("IRISHOME", irisHome.path)]
-            + readable.enumerated().map { ("READ\($0.offset)", $0.element) }
-        let parameters = try named.flatMap { ["-D", "\($0.0)=\(try realPath($0.1))"] }
+        // What the run may write or read must exist; what it may only be denied may not exist yet (no `~/.iris-dev` on a
+        // fresh Mac or CI's runner, dev-2), and a deny on its spelling still holds once it's made.
+        let strict = [("WS", workspace), ("TMP", userTemporary)] + readable.enumerated().map { ("READ\($0.offset)", $0.element) }
+        let parameters = try strict.flatMap { ["-D", "\($0.0)=\(try realPath($0.1))"] }
+            + [("HOME", home), ("IRISHOME", irisHome.path)].flatMap { ["-D", "\($0.0)=\(deniedPath($0.1))"] }
         var environment = environment
         environment["PATH"] = [shims.path, environment["PATH"]].compactMap { $0 }.joined(separator: ":")
         environment[environmentKey] = "1"
@@ -182,6 +184,20 @@ enum JudgedSandbox {
             .appendingPathComponent("Library/Application Support")
             .appendingPathComponent(IrisDefaults.appDomain)
             .appendingPathComponent("judged-bin", isDirectory: true)
+    }
+
+    /// `realPath` of the nearest part of `path` that exists, with the rest appended as spelled: for a path the profile only
+    /// denies, which may not exist yet. A run can't create it as a link meanwhile, since it can't write there.
+    static func deniedPath(_ path: String) -> String {
+        var existing = URL(fileURLWithPath: path).standardizedFileURL
+        var missing: [String] = []
+        while (try? realPath(existing.path)) == nil, existing.path != "/" {
+            missing.insert(existing.lastPathComponent, at: 0)
+            existing.deleteLastPathComponent()
+        }
+        var resolved = URL(fileURLWithPath: (try? realPath(existing.path)) ?? existing.path)
+        for part in missing { resolved.appendPathComponent(part) }
+        return resolved.path
     }
 
     /// `realpath(3)`: the sandbox matches resolved paths, and Foundation's resolution drops `/private` from them.
