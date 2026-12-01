@@ -83,5 +83,11 @@ struct JudgeHardLinesTests {
         let link = base.appendingPathComponent("ws/out").path
         try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: base.appendingPathComponent("home").path)
         #expect(line("write_file", "out/notes.md") == .outsideWorkspace)
+        // A command's relative word through the same link, and a program spelled as a path outside (dev-1's review).
+        #expect(line("run_command", "cat out/notes.md") == .outsideWorkspace)
+        #expect(line("run_command", "~/Downloads/x.sh") == .outsideWorkspace)
+        #expect(line("run_command", "../../other/build.sh --release") == .outsideWorkspace)
+        #expect(line("run_command", "cat ~root/notes") == .outsideWorkspace)
+        #expect(line("run_command", "scripts/test-filter.sh Foo") == nil, "a workspace script stays the judge's")
     }
 }
