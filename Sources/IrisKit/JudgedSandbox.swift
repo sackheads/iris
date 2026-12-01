@@ -1,0 +1,119 @@
+import Foundation
+
+/// The guard rail a judge-approved host command runs inside (#1534 S4): `sandbox-exec` with no network but loopback,
+/// writes only to the workspace, the temp directories and the caches a build needs, and a fixed deny-list of
+/// credential stores. It is not a boundary. Reads are default-allow, and `appleevent-send` isn't enforced for a
+/// `sandbox-exec` child (measured: `osascript` still reaches Finder), so Automation consent is the backstop there.
+enum JudgedSandbox {
+    /// Set in a judged run, so a test that needs what the profile denies skips itself (`JudgedSandboxSkip`).
+    static let environmentKey = "IRIS_SANDBOXED"
+
+    /// Credential stores a judged run may neither read nor write, under the home. A fixed list (planner, rule 37);
+    /// Iris's own home is denied as well, through `IRISHOME`, wherever an override put it.
+    static let deniedHomeDirectories = [".ssh", "Library/Keychains", ".iris", ".iris-dev", ".config/gh", ".aws", ".gnupg"]
+    static let deniedHomeFiles = [".netrc"]
+
+    /// The profile. Parameters, all real paths: `WS` the workspace, `TMP` the run's `TMPDIR`, `HOME`, `IRISHOME`.
+    /// The deny-list comes last: a later rule wins, so a store under a writable root (a home inside `TMP`) stays shut.
+    static let profile: String = {
+        let home = { (path: String) in "(string-append (param \"HOME\") \"/\(path)\")" }
+        let denied = deniedHomeDirectories.map { "  (subpath \(home($0)))" }
+            + deniedHomeFiles.map { "  (literal \(home($0)))" }
+            + ["  (subpath (param \"IRISHOME\"))"]
+        return """
+        (version 1)
+        (allow default)
+        (deny network*)
+        (allow network* (local ip "localhost:*") (remote ip "localhost:*"))
+        (deny appleevent-send)
+        (deny file-write*)
+        (allow file-write*
+          (subpath (param "WS"))
+          (subpath (param "TMP"))
+          (subpath "/private/tmp")
+          (subpath \(home("Library/Caches")))
+          (subpath \(home("Library/WebKit")))
+          (regex #"^/dev/"))
+        (deny file-read* file-write*
+        \(denied.joined(separator: "\n")))
+
+        """
+    }()
+
+    /// SwiftPM sandboxes manifests and plugins with `sandbox-exec` itself, and a sandbox can't apply another, so a
+    /// plain `swift build` in a judged run fails at once. SwiftPM has no environment switch for it (only swiftc's
+    /// `SWIFTC_DISABLE_SANDBOX`), and build scripts call `swift` themselves, so a `swift` first on `PATH` adds the flag.
+    static let swiftShim = """
+    #!/bin/zsh -f
+    # Iris's judged-run shim (#1534 S4): SwiftPM's own sandbox can't nest inside the judged run's,
+    # so the subcommands that build or run plugins get --disable-sandbox.
+    path=(${path:#${(b)0:A:h}})
+    if [[ ${@[(Ie)--disable-sandbox]} -eq 0 ]]; then
+      case "$1" in
+        build|test|run|package) exec swift "$1" --disable-sandbox "${@:2}" ;;
+      esac
+    fi
+    exec swift "$@"
+
+    """
+
+    struct Spawn: Equatable {
+        let executable: String
+        let arguments: [String]
+        let environment: [String: String]
+    }
+
+    enum SpawnError: Error, Equatable {
+        case unresolvable(String)
+    }
+
+    /// `command` as `zsh -f -c` inside the profile. `environment` is the judged run's own (its `PATH` already
+    /// filtered); the shim directory goes first on its `PATH`, and `environmentKey` is set.
+    static func spawn(_ command: String, workspace: String, environment: [String: String], shims: URL,
+                      home: String = NSHomeDirectory(), irisHome: URL = IrisPaths.standard.root) throws -> Spawn {
+        let tmp = environment["TMPDIR"] ?? NSTemporaryDirectory()
+        let parameters = try [("WS", workspace), ("TMP", tmp), ("HOME", home), ("IRISHOME", irisHome.path)].flatMap {
+            ["-D", "\($0.0)=\(try realPath($0.1))"]
+        }
+        var environment = environment
+        environment["PATH"] = [shims.path, environment["PATH"]].compactMap { $0 }.joined(separator: ":")
+        environment[environmentKey] = "1"
+        return Spawn(executable: "/usr/bin/sandbox-exec",
+                     arguments: ["-p", profile] + parameters + ["/bin/zsh", "-f", "-c", command],
+                     environment: environment)
+    }
+
+    /// Writes the shim into `directory`, read-only, unless it is already there as written. The directory must sit
+    /// outside every path the profile lets a run write, and outside the deny-list, or the run couldn't execute it.
+    @discardableResult
+    static func installShims(in directory: URL) throws -> URL {
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let swift = directory.appendingPathComponent("swift")
+        if (try? String(contentsOf: swift, encoding: .utf8)) != swiftShim {
+            if fileManager.fileExists(atPath: swift.path) {
+                try fileManager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: swift.path)
+                try fileManager.removeItem(at: swift)
+            }
+            try swiftShim.write(to: swift, atomically: true, encoding: .utf8)
+        }
+        try fileManager.setAttributes([.posixPermissions: 0o555], ofItemAtPath: swift.path)
+        return directory
+    }
+
+    /// Where the app keeps the shim: Application Support, under this build's defaults domain. A run can't write
+    /// there and the deny-list doesn't cover it.
+    static var defaultShimDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support")
+            .appendingPathComponent(IrisDefaults.appDomain)
+            .appendingPathComponent("judged-bin", isDirectory: true)
+    }
+
+    /// `realpath(3)`: the sandbox matches resolved paths, and Foundation's resolution drops `/private` from them.
+    static func realPath(_ path: String) throws -> String {
+        guard let resolved = Darwin.realpath(path, nil) else { throw SpawnError.unresolvable(path) }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+}

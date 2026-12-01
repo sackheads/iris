@@ -1,0 +1,201 @@
+import Darwin
+import Foundation
+import Testing
+@testable import IrisKit
+
+/// The judged run's profile, run for real under `sandbox-exec` (#1534 S4). The fixture's home sits inside the run's
+/// writable `TMPDIR` on purpose: the credential deny-list must still win there.
+@Suite("The judged sandbox (#1534 S4)", JudgedSandboxSkip.trait("JudgedSandboxTests"), .timeLimit(.minutes(1)))
+struct JudgedSandboxTests {
+    struct Fixture {
+        let root: URL, workspace: URL, tmp: URL, home: URL, irisHome: URL, outside: URL, shims: URL, fakeBin: URL
+
+        init() throws {
+            let fileManager = FileManager.default
+            let base = fileManager.temporaryDirectory.appendingPathComponent("iris-jsb-\(UUID().uuidString)")
+            try fileManager.createDirectory(at: base, withIntermediateDirectories: true)
+            root = URL(fileURLWithPath: try JudgedSandbox.realPath(base.path))
+            workspace = root.appendingPathComponent("ws")
+            tmp = root.appendingPathComponent("tmp")
+            home = tmp.appendingPathComponent("home")
+            irisHome = root.appendingPathComponent("irishome")
+            outside = root.appendingPathComponent("outside")
+            shims = root.appendingPathComponent("shims")
+            fakeBin = root.appendingPathComponent("fakebin")
+            for dir in [workspace, tmp, home.appendingPathComponent(".ssh"), home.appendingPathComponent(".aws"), irisHome, outside, fakeBin] {
+                try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
+            }
+            try "secret".write(to: home.appendingPathComponent(".ssh/id_test"), atomically: true, encoding: .utf8)
+            try "machine x password y".write(to: home.appendingPathComponent(".netrc"), atomically: true, encoding: .utf8)
+            try "secret".write(to: home.appendingPathComponent(".aws/credentials"), atomically: true, encoding: .utf8)
+            try "visible".write(to: home.appendingPathComponent("visible"), atomically: true, encoding: .utf8)
+            try "secret".write(to: irisHome.appendingPathComponent("memory.md"), atomically: true, encoding: .utf8)
+        }
+
+        func remove() { try? FileManager.default.removeItem(at: root) }
+
+        /// `command` in a judged run over this fixture, with `path` as the run's (already filtered) `PATH`.
+        func run(_ command: String, path: String = "/usr/bin:/bin") async throws -> ProcessGroupRunner.Output {
+            let spawn = try JudgedSandbox.spawn(command, workspace: workspace.path,
+                                                environment: ["PATH": path, "TMPDIR": tmp.path],
+                                                shims: shims, home: home.path, irisHome: irisHome)
+            return try await ProcessGroupRunner.capture(executable: spawn.executable, arguments: spawn.arguments,
+                                                        environment: spawn.environment, currentDirectory: workspace.path,
+                                                        timeoutSeconds: 20).get()
+        }
+    }
+
+    private func text(_ data: Data) -> String { String(decoding: data, as: UTF8.self) }
+
+    @Test("the credential stores can't be read or written, even under a writable root, and the rest of the home can")
+    func credentialStoresAreShut() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let home = fixture.home.path
+        for denied in ["cat \(home)/.ssh/id_test", "cat \(home)/.netrc", "cat \(home)/.aws/credentials",
+                       "ls \(home)/.ssh", "cat \(fixture.irisHome.path)/memory.md"] {
+            let output = try await fixture.run(denied)
+            #expect(output.status != 0, "\(denied) was allowed")
+            #expect(!text(output.stdout).contains("secret") && !text(output.stdout).contains("password"))
+        }
+        let planted = try await fixture.run("print x > \(home)/.ssh/authorized_keys")
+        #expect(planted.status != 0)
+        #expect(!FileManager.default.fileExists(atPath: "\(home)/.ssh/authorized_keys"))
+
+        // Controls: the same home is readable, and writable, outside the deny-list.
+        let visible = try await fixture.run("cat \(home)/visible")
+        #expect(visible.status == 0 && text(visible.stdout) == "visible")
+        let write = try await fixture.run("print x > \(home)/fine")
+        #expect(write.status == 0, "the home under TMP is writable, so the denial above is the deny-list's")
+    }
+
+    @Test("writes land in the workspace and TMPDIR, and nowhere else")
+    func writesAreConfined() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let inWorkspace = try await fixture.run("print x > \(fixture.workspace.path)/out && cat \(fixture.workspace.path)/out")
+        #expect(inWorkspace.status == 0 && text(inWorkspace.stdout) == "x\n")
+        let inTmp = try await fixture.run("print x > \(fixture.tmp.path)/out")
+        #expect(inTmp.status == 0)
+        let outside = try await fixture.run("print x > \(fixture.outside.path)/out")
+        #expect(outside.status != 0)
+        #expect(!FileManager.default.fileExists(atPath: fixture.outside.appendingPathComponent("out").path))
+    }
+
+    @Test("a Unix socket can't be reached, and loopback TCP can")
+    func socketsAndLoopback() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        // A short path: a Unix socket's is capped at 104 bytes, and the temp directory alone is most of that.
+        let socketPath = "/private/tmp/iris-jsb-\(UUID().uuidString.prefix(8)).sock"
+        let unix = try Listener(unixPath: socketPath)
+        defer { unix.close(); unlink(socketPath) }
+        let tcp = try Listener(loopback: ())
+        defer { tcp.close() }
+
+        let connectUnix = "zmodload zsh/net/socket && zsocket \(socketPath)"
+        let control = try await ProcessGroupRunner.capture(executable: "/bin/zsh", arguments: ["-f", "-c", connectUnix],
+                                                           environment: ["PATH": "/usr/bin:/bin"], timeoutSeconds: 20).get()
+        #expect(control.status == 0, "the listener takes a connection outside the sandbox: \(text(control.stderr))")
+        let sandboxed = try await fixture.run(connectUnix)
+        #expect(sandboxed.status != 0)
+        #expect(text(sandboxed.stderr).contains("not permitted"))
+
+        let loopback = try await fixture.run("zmodload zsh/net/tcp && ztcp 127.0.0.1 \(tcp.port)")
+        #expect(loopback.status == 0, "loopback is allowed: \(text(loopback.stderr))")
+    }
+
+    @Test("swift on the run's PATH is the shim, which adds --disable-sandbox to the subcommands that build, once")
+    func swiftShimAddsTheFlag() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try JudgedSandbox.installShims(in: fixture.shims)
+        let fake = fixture.fakeBin.appendingPathComponent("swift")
+        try "#!/bin/zsh -f\nprint -r -- \"$*\" >> \(fixture.workspace.path)/args\n".write(to: fake, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+
+        for command in ["swift build -c release", "swift test --disable-sandbox", "swift package resolve", "swift --version"] {
+            let output = try await fixture.run(command, path: "\(fixture.fakeBin.path):/usr/bin:/bin")
+            #expect(output.status == 0, "\(command): \(text(output.stderr))")
+        }
+        let args = try String(contentsOf: fixture.workspace.appendingPathComponent("args"), encoding: .utf8)
+        #expect(args.components(separatedBy: "\n").dropLast() == [
+            "build --disable-sandbox -c release", "test --disable-sandbox", "package --disable-sandbox resolve", "--version",
+        ])
+
+        let overwrite = try await fixture.run("print x > \(fixture.shims.path)/swift")
+        #expect(overwrite.status != 0, "a run can't rewrite its own shim")
+    }
+
+    @Test("installing the shims writes it read-only, and puts back one that was changed")
+    func installShimsRestores() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let swift = fixture.shims.appendingPathComponent("swift")
+        try JudgedSandbox.installShims(in: fixture.shims)
+        let mode = try FileManager.default.attributesOfItem(atPath: swift.path)[.posixPermissions] as? Int
+        #expect(mode == 0o555)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: swift.path)
+        try "#!/bin/sh\necho changed\n".write(to: swift, atomically: true, encoding: .utf8)
+        try JudgedSandbox.installShims(in: fixture.shims)
+        #expect(try String(contentsOf: swift, encoding: .utf8) == JudgedSandbox.swiftShim)
+    }
+
+    @Test("the spawn resolves every path through /private, puts the shims first on PATH, and marks the run")
+    func spawnShape() throws {
+        let tmp = FileManager.default.temporaryDirectory.path   // /var/folders/…, a symlink into /private/var
+        let shims = URL(fileURLWithPath: "/nonexistent/shims")
+        let spawn = try JudgedSandbox.spawn("swift build", workspace: tmp, environment: ["PATH": "/usr/bin:/bin", "TMPDIR": tmp],
+                                            shims: shims, home: tmp, irisHome: URL(fileURLWithPath: tmp))
+        #expect(spawn.executable == "/usr/bin/sandbox-exec")
+        #expect(Array(spawn.arguments.prefix(2)) == ["-p", JudgedSandbox.profile])
+        #expect(Array(spawn.arguments.suffix(4)) == ["/bin/zsh", "-f", "-c", "swift build"])
+        let parameters = spawn.arguments.filter { $0.contains("=") && !$0.hasPrefix("(") }
+        #expect(parameters.count == 4 && parameters.allSatisfy { $0.split(separator: "=", maxSplits: 1)[1].hasPrefix("/private/") })
+        #expect(spawn.environment["PATH"] == "/nonexistent/shims:/usr/bin:/bin")
+        #expect(spawn.environment[JudgedSandbox.environmentKey] == "1")
+
+        #expect(throws: JudgedSandbox.SpawnError.self) {
+            try JudgedSandbox.spawn("true", workspace: "/nonexistent/ws", environment: [:], shims: shims)
+        }
+    }
+}
+
+/// A listening socket that takes connections into its backlog, enough for a connect to succeed.
+private final class Listener {
+    private var fd: Int32
+    private(set) var port: UInt16 = 0
+
+    init(unixPath: String) throws {
+        fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+            for (index, byte) in unixPath.utf8.prefix(buffer.count - 1).enumerated() { buffer[index] = byte }
+        }
+        let bound = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        guard fd >= 0, bound == 0, listen(fd, 8) == 0 else { throw POSIXError(.EADDRNOTAVAIL) }
+    }
+
+    init(loopback: Void) throws {
+        fd = socket(AF_INET, SOCK_STREAM, 0)
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = 0
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, length) == 0 && listen(fd, 8) == 0 && getsockname(fd, $0, &length) == 0
+            }
+        }
+        guard fd >= 0, bound else { throw POSIXError(.EADDRNOTAVAIL) }
+        port = UInt16(bigEndian: address.sin_port)
+    }
+
+    func close() {
+        if fd >= 0 { Darwin.close(fd); fd = -1 }
+    }
+}
