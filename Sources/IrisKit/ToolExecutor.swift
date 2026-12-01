@@ -1073,9 +1073,6 @@ struct ToolExecutor {
     /// What a role conversation's host git is forced to on top of `WorkspaceGit.overrides`, as `VCSMirror.forcedConfig` is.
     static let roleGitOverrides: [(key: String, value: String)] = [("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false")]
 
-    /// Whether a host command's git gets `WorkspaceGit`'s overrides, with which hooks folder, and what is forced last:
-    /// a watched repository's (`guardHooks`, from `GitConfigGuard.hostOverrides`), or a role conversation's, which runs
-    /// no hooks and no fsmonitor even where the person set them globally. nil: ordinary git, untouched.
     /// #1534 S4: how a role conversation's host command runs, or why it doesn't.
     enum RoleBox {
         case boxed(JudgedSandbox.Spawn, run: URL)
@@ -1139,6 +1136,9 @@ struct ToolExecutor {
         return "\n\nThis role's commands run in a sandbox with no network, so SwiftPM couldn't fetch a dependency that isn't resolved yet. Ask the owner to resolve new or changed dependencies outside the sandbox (`swift package resolve` in this workspace); then the build runs here."
     }
 
+    /// Whether a host command's git gets `WorkspaceGit`'s overrides, with which hooks folder, and what is forced last:
+    /// a watched repository's (`guardHooks`, from `GitConfigGuard.hostOverrides`), or a role conversation's, which runs
+    /// no hooks and no fsmonitor even where the person set them globally. nil: ordinary git, untouched.
     static func hostGitOverrides(guardHooks: String??, role: Bool) -> (hooks: String, forced: [(key: String, value: String)])? {
         if role { return ("/dev/null", roleGitOverrides) }
         guard let guardHooks else { return nil }
