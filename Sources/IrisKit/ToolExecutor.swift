@@ -87,7 +87,7 @@ struct ToolExecutor {
     /// Planner, after dev-2's #1545 finding: whether `conversationId` (or the conversation that delegated to it) holds a
     /// `/role`. Every host command there runs git with `WorkspaceGit`'s overrides and no hooks, whatever approved it, so
     /// a planted hook or fsmonitor doesn't run. Defence in depth: a per-remote or per-driver key (`uploadpack`) can't be
-    /// forced, and S4's sandbox will contain it (planner; in progress). nil, or no conversation: ordinary git, unchanged.
+    /// forced, and S4's role sandbox (`roleBox`) contains it. nil, or no conversation: ordinary git, unchanged.
     var isRoleConversation: (@Sendable (UUID) async -> Bool)?
 
     /// #1534 S4 (planner): a role conversation's workspace (its own, or the conversation that delegated to it), the root
@@ -687,7 +687,7 @@ struct ToolExecutor {
     /// and must have already written `gitIdentityRoutingPath`'s file (`writeRoutingFile`) -- this
     /// function only injects the `includeIf` pointing at it, never writes it itself.
     /// #1534: a host command the fleet judge approved: run with its judged `PATH` in an allowlisted environment, never
-    /// the person's shell setup, and (S4) in a sandbox rooted at `workspace`. Set for the call's task by the dispatcher.
+    /// the person's shell setup, and, as every role conversation's host command does, in the sandbox (`roleBox`). Set for the call's task by the dispatcher.
     struct JudgedRun: Equatable, Sendable {
         var path: [String]
         /// The conversation's workspace, as a real path: never derived from the command's own `cd`.

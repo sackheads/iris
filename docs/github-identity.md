@@ -157,8 +157,8 @@ the one place Iris's credential helper runs.
   clone's own hooks: a repository whose pre-commit checks matter has to run them as a build or test step. A
   conversation without a role is unchanged. This is defence in depth, not a boundary: a setting git names per remote
   or per driver (`remote.<name>.uploadpack`, a `filter.<name>` command) can't be forced this way, so a config planted
-  in a bare mirror under `.build/repositories` can still run a command on fetch. Running every host command of a role
-  in the judged sandbox will close that (#1534 S4, in progress). Needs git 2.31 or later, for `GIT_CONFIG_COUNT`; macOS's own git is
+  in a bare mirror under `.build/repositories` can still run a command on fetch. Every host command of a role runs in the
+  role sandbox, so such a command only ever runs boxed (#1534 S4, [the role sandbox](loops.md)). Needs git 2.31 or later, for `GIT_CONFIG_COUNT`; macOS's own git is
   2.54 (Apple Git-157).
 
   **Until then, on your side:** in **Keychain Access**, open the `github.com` internet password, go to **Access Control**, choose **Confirm before allowing access**, and remove `git-credential-osxkeychain` from the always-allow list. Any helper read then raises a macOS prompt you can refuse, whoever asks. The same goes for any other token you keep there that an agent shouldn't read silently.
