@@ -78,6 +78,13 @@ enum VCSTool {
         return ([action] + target).joined(separator: " ")
     }
 
+    /// #1534: what the fleet judge reads of a vcs write: the held line, then every word it would send outside the Mac.
+    static func judgedDetails(_ args: [String: JSONValue]) -> String {
+        var lines = [heldDetails(args)]
+        for key in ["title", "body"] { if let text = args[key]?.stringValue { lines.append("\(key): \(text)") } }
+        return lines.joined(separator: "\n")
+    }
+
     static let noCallerRefusal =
         "vcs is available only to a session with a /role, or to your own attended conversation, so this call was not run."
 

@@ -7468,14 +7468,26 @@ actor IrisEngine {
             // never for a send. Only the taint refusal is held (dev-1's review): any other refusal stays one.
             if UnattendedLoop.turn, VCSTool.isTaintRefusal(refusal, args: functionCall.args), let localState {
                 let details = VCSTool.heldDetails(functionCall.args)
-                await MainActor.run {
-                    localState.recordUnattendedLoopDenial(toolName: VCSTool.name, details: details, args: functionCall.args,
-                                                          workspace: workspacePath, conversationId: conversationId,
-                                                          personOnly: true, reason: VCSTool.loopHeldReason)
+                // #1534: the fleet judge decides it first, with every word it would send (a title, a body, a comment),
+                // under VCSTool's own branch rules, which still refuse the rest when it runs. Only a non-approve is held.
+                let judged = await localState.fleetJudgeOutcome(toolName: VCSTool.name, details: VCSTool.judgedDetails(functionCall.args),
+                                                                args: functionCall.args, workspace: workspacePath, inSandbox: false,
+                                                                conversationId: conversationId, heldDetails: details,
+                                                                personOnly: true)
+                switch judged {
+                case .approved: break
+                case .held: return UnattendedLoop.deniedToolResult(tool: VCSTool.name)
+                case .notJudged:
+                    await MainActor.run {
+                        localState.recordUnattendedLoopDenial(toolName: VCSTool.name, details: details, args: functionCall.args,
+                                                              workspace: workspacePath, conversationId: conversationId,
+                                                              personOnly: true, reason: VCSTool.loopHeldReason)
+                    }
+                    return UnattendedLoop.deniedToolResult(tool: VCSTool.name)
                 }
-                return UnattendedLoop.deniedToolResult(tool: VCSTool.name)
+            } else {
+                return refusal
             }
-            return refusal
         }
         if Self.jobCreationTools.contains(functionCall.name), isUnattended {
             return Self.unattendedJobCreationRefusal
