@@ -7462,6 +7462,8 @@ actor IrisEngine {
         if principal == .main, let refusal = await toolClassGate(tool: functionCall.name, conversationId: conversationId) {
             return refusal
         }
+        // #1534: a vcs write the fleet judge approved shows and logs as the judge's, not as ungated (dev-3's review).
+        var judgedVCSApproval: ToolApproval?
         if functionCall.name == VCSTool.name, let refusal = await vcsDispatchRefusal(functionCall, conversationId: conversationId) {
             // #1520 (the #1435 S1 ruling's second half): on an unattended loop's tick, a tainted write is held for Brian's
             // Inbox like any other call the loop can't make, rather than refused with nobody told. Fleet-code-only taint is
@@ -7474,9 +7476,9 @@ actor IrisEngine {
                 let judged = await localState.fleetJudgeOutcome(toolName: VCSTool.name, details: VCSTool.judgedDetails(functionCall.args),
                                                                 args: functionCall.args, workspace: workspacePath, inSandbox: false,
                                                                 conversationId: conversationId, heldDetails: details,
-                                                                personOnly: true)
+                                                                personOnly: true, isOwner: await callIsOwner(conversationId))
                 switch judged {
-                case .approved: break
+                case .approved(let source): judgedVCSApproval = ToolApproval(source)
                 case .held: return UnattendedLoop.deniedToolResult(tool: VCSTool.name)
                 case .notJudged:
                     await MainActor.run {
@@ -8967,7 +8969,7 @@ actor IrisEngine {
                         : Self.deniedToolResult
                 }
             } else {
-                await recordApproval(outboundApproval ?? .ungated, pillId: pillId, conversationId: conversationId)
+                await recordApproval(judgedVCSApproval ?? outboundApproval ?? .ungated, pillId: pillId, conversationId: conversationId)
                 result = await executeToolWithHooks(name: functionCall.name, args: callArgs, cwd: workspacePath, conversationId: conversationId, useSandbox: useSandbox, isUnattended: isUnattended, grant: sandboxGrant, grantedMount: grantedMount, approvedWorkspaceRoot: approvedWorkspaceRoot, decidedPath: decidedPath, decidedJobProfile: decidedJobProfile,
                                                     beforeToolFired: jobHooksFired)
             }
