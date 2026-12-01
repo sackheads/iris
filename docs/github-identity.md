@@ -137,6 +137,14 @@ the one place Iris's credential helper runs.
   - The strip and the person-only list stop the **direct** forms: a `git` command, a helper, `security`, or a git variable in the command itself.
   - A script, a hook or an interpreter on a turn you approved, or **any host turn under YOLO**, can still reach the credential in your login keychain. For example: `bash x.sh`, `security -i`, a hook a repository's `core.hooksPath` names, or `python -c`. No check on a command's text can be complete.
   - The full fix is containing host agents: #1435's S5, parked.
+- **No hooks in a role conversation's git.** Every host `run_command` in a conversation with a `/role`, or a delegate
+  of one, runs git with `core.hooksPath=/dev/null`, `core.fsmonitor=false` and the rest of the sandbox's git overrides
+  (no pager, editor, diff or signing program from the repository; its credential helpers emptied). That holds whatever
+  approved the command: the fleet judge, your Inbox "Run it", or an Always-allow rule. The environment is inherited, so
+  the git SwiftPM runs during a build (its mirrors under `.build/repositories`) gets it too. A hook or fsmonitor planted
+  in the role's clone therefore doesn't run, and neither do the clone's own hooks: a repository whose pre-commit
+  checks matter has to run them as a build or test step. A conversation without a role is unchanged. Needs git 2.31
+  or later, for `GIT_CONFIG_COUNT`; macOS's own git is 2.54 (Apple Git-157).
 
   **Until then, on your side:** in **Keychain Access**, open the `github.com` internet password, go to **Access Control**, choose **Confirm before allowing access**, and remove `git-credential-osxkeychain` from the always-allow list. Any helper read then raises a macOS prompt you can refuse, whoever asks. The same goes for any other token you keep there that an agent shouldn't read silently.
 - **In the sandbox VM** git is Iris's wrapper: every local command, no hook, no transport and no credential, and

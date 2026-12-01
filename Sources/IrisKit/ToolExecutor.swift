@@ -84,6 +84,12 @@ struct ToolExecutor {
     /// rather than an unwired seam silently granting it everywhere.
     var isGuestOriginTurn: (@Sendable (UUID) async -> Bool)?
 
+    /// Planner, after dev-2's #1545 finding: whether `conversationId` (or the conversation that delegated to it) holds a
+    /// `/role`. Every host command there runs git with `WorkspaceGit`'s overrides and no hooks, whatever approved it, so
+    /// a hook or fsmonitor planted in its clone, or in a bare mirror under `.build`, doesn't run. nil, or no
+    /// conversation: not a role conversation (ordinary git is unchanged).
+    var isRoleConversation: (@Sendable (UUID) async -> Bool)?
+
     /// Where the no-conversation sandboxed branch of `run_command` finds the `container` CLI, or
     /// nil for "not installed". Injectable so a test can drive that branch against a stub binary
     /// instead of booting a real VM, whose failures under load have nothing to do with Iris (#374).
@@ -878,10 +884,15 @@ struct ToolExecutor {
             }
             var base = ProcessInfo.processInfo.environment
             let gitOwner = conversationId.map(SandboxSessionManager.containerName(for:))
-            if let hooks = gitGuard.hostOverrides(cwd: directory, command: command, owner: gitOwner) {
-                base.merge(await Self.gitOverrideEnvironment(hooks: hooks ?? "/dev/null", base: base,
-                                                             vmWritable: gitGuard.watchedSources(),
-                                                             extra: gitGuard.adoptedOverrides(cwd: directory, command: command, owner: gitOwner))) { $1 }
+            var roleConversation = false
+            if let conversationId, let isRoleConversation { roleConversation = await isRoleConversation(conversationId) }
+            let guardHooks = gitGuard.hostOverrides(cwd: directory, command: command, owner: gitOwner)
+            if guardHooks != nil || roleConversation {
+                // A role conversation runs no hooks and no fsmonitor, even ones the person set globally: last, so they win.
+                let forced = roleConversation ? Self.roleGitOverrides : []
+                base.merge(await Self.gitOverrideEnvironment(hooks: roleConversation ? "/dev/null" : guardHooks.flatMap { $0 } ?? "/dev/null",
+                                                             base: base, vmWritable: gitGuard.watchedSources(),
+                                                             extra: gitGuard.adoptedOverrides(cwd: directory, command: command, owner: gitOwner) + forced)) { $1 }
             }
             // #607, #758 review: a silent git read runs pinned to the repository judged again here,
             // against the record of every folder a sandbox could write; unreadable or reached, it
@@ -1035,6 +1046,9 @@ struct ToolExecutor {
         }
         return false
     }
+
+    /// What a role conversation's host git is forced to on top of `WorkspaceGit.overrides`, as `VCSMirror.forcedConfig` is.
+    static let roleGitOverrides: [(key: String, value: String)] = [("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false")]
 
     /// `WorkspaceGit.hostEnvironment` with the person's own global and system values, read with
     /// the git and `PATH` the command will use, from `/` so no repository's config is read. Their
