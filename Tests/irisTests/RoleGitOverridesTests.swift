@@ -68,15 +68,27 @@ struct RoleGitOverridesTests {
         }
     }
 
-    @Test("a role's git is forced to no hooks and no fsmonitor, last, over the person's own and the repository's")
-    func forcedLast() async {
-        let env = await ToolExecutor.gitOverrideEnvironment(hooks: "/dev/null", base: ProcessInfo.processInfo.environment, vmWritable: [],
-                                                            extra: ToolExecutor.roleGitOverrides)
+    @Test("which overrides a host git gets: a role's no-hooks set, a watched repository's hooks, or none")
+    func decision() throws {
+        let role = try #require(ToolExecutor.hostGitOverrides(guardHooks: nil, role: true))
+        #expect(role.hooks == "/dev/null" && role.forced.map(\.key) == ["core.hooksPath", "core.fsmonitor"])
+        // A role wins over a watched repository's trusted hooks folder: a role's git runs none.
+        let both = try #require(ToolExecutor.hostGitOverrides(guardHooks: .some("/trusted/hooks"), role: true))
+        #expect(both.hooks == "/dev/null" && !both.forced.isEmpty)
+        let watched = try #require(ToolExecutor.hostGitOverrides(guardHooks: .some("/trusted/hooks"), role: false))
+        #expect(watched.hooks == "/trusted/hooks" && watched.forced.isEmpty)
+        #expect(ToolExecutor.hostGitOverrides(guardHooks: nil, role: false) == nil, "ordinary git is untouched")
+    }
+
+    @Test("the forced pairs win over the person's own global hooksPath and fsmonitor; their credential helper stays after the empty one")
+    func forcedOverPersonal() {
+        let personal = ["core.hookspath": ["/Users/me/.githooks"], "core.fsmonitor": ["true"], "credential.helper": ["osxkeychain"]]
+        let env = WorkspaceGit.hostEnvironment(hooks: "/dev/null", personal: personal, extra: ToolExecutor.roleGitOverrides)
         let count = Int(env["GIT_CONFIG_COUNT"] ?? "") ?? 0
         let pairs = (0..<count).map { (env["GIT_CONFIG_KEY_\($0)"] ?? "", env["GIT_CONFIG_VALUE_\($0)"] ?? "") }
         #expect(pairs.last { $0.0 == "core.hooksPath" }?.1 == "/dev/null")
         #expect(pairs.last { $0.0 == "core.fsmonitor" }?.1 == "false")
-        #expect(pairs.contains { $0.0 == "credential.helper" && $0.1.isEmpty }, "the repository's credential helpers are emptied")
+        #expect(pairs.filter { $0.0 == "credential.helper" }.map(\.1) == ["", "osxkeychain"], "the repository's helpers are emptied")
     }
 
     @Test("the engine's executor reads the role from the conversation, or from the one that delegated to it")
