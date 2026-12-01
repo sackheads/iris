@@ -22,6 +22,12 @@ enum JudgedSandboxSkip {
         "ViewerContentRulesTests.documentURLLoadsUnderTheRuleList": "compiles a WebKit content rule list, which writes ~/Library/Caches",
         "ViewerDocumentInitiatedNavigationTests.metaRefreshToAppScheme": "compiles a WebKit content rule list, which writes ~/Library/Caches",
         "ViewerDocumentInitiatedNavigationTests.metaRefreshToHTTP": "compiles a WebKit content rule list, which writes ~/Library/Caches",
+        "GrantedWriteTests.rootUnderTmpIsWalkable": "hard-coded /tmp, which a judged run can't write (#1551)",
+        "ContainerExecGroupKillTests.noKillerLeavesNoNote": "hard-coded /tmp, which a judged run can't write (#1551)",
+        "ContainerExecGroupKillTests.twoKillsOneNote": "hard-coded /tmp, which a judged run can't write (#1551)",
+        "SkillFolderTraversalTests.privateSpelledRootAccepts": "hard-coded /tmp, which a judged run can't write (#1551)",
+        "GrantPrivateSpellingTests": "hard-coded /tmp, which a judged run can't write (#1551): every test builds its fixture under /private/tmp",
+        "GitReadTests": "its oracle (trapsAreReal) can't fire the external-diff and gpg traps in the box, so its no-trap rows would pass without proving anything (#1551)",
     ]
 
     static func trait(_ key: String) -> ConditionTrait {
@@ -75,6 +81,12 @@ struct JudgedSandboxSkipListTests {
             "ViewerContentRulesTests.documentURLLoadsUnderTheRuleList",
             "ViewerDocumentInitiatedNavigationTests.metaRefreshToAppScheme",
             "ViewerDocumentInitiatedNavigationTests.metaRefreshToHTTP",
+            "GrantedWriteTests.rootUnderTmpIsWalkable",
+            "ContainerExecGroupKillTests.noKillerLeavesNoNote",
+            "ContainerExecGroupKillTests.twoKillsOneNote",
+            "SkillFolderTraversalTests.privateSpelledRootAccepts",
+            "GrantPrivateSpellingTests",
+            "GitReadTests",
         ])
     }
 
