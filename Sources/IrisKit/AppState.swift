@@ -488,7 +488,7 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
     /// not. Set only from the UI (`setOutsideInputOptOut`); no tool, peer, system event or job reaches it, and the
     /// conversation shows it while it's on. Read at the delegation root, like `homeWritableOptIn`.
     var outsideInputOptOut: Bool = false
-    /// #1534: a fleet judge's DENY, or the person's Deny of a judged call, in this conversation. While set, nothing more
+    /// #1534: a fleet judge's DENY, or the person's Don't run on any of this loop's Inbox items while the toggle is on. While set, nothing more
     /// here is judged: every call takes today's ladder until the person clears it. Persisted, so a relaunch doesn't
     /// reopen a retry-until-approved loop.
     var fleetJudgeDenied: Bool = false
@@ -5878,9 +5878,10 @@ class AppState {
     /// that qualifies. Its APPROVE runs the call as judged; anything else holds it for the person with the judge's reason,
     /// and a DENY stops judging in that conversation until the person clears it.
     func fleetJudgeOutcome(toolName: String, details: String, args: [String: JSONValue], workspace: String?, inSandbox: Bool,
-                           conversationId: UUID?, heldDetails: String? = nil, personOnly: Bool = false) async -> FleetJudgeOutcome {
+                           conversationId: UUID?, heldDetails: String? = nil, personOnly: Bool = false,
+                           isOwner: Bool = true) async -> FleetJudgeOutcome {
         let config = fleetJudgeConfig()
-        guard config.judgeFleetLoops, let id = conversationId, delegationRoot(of: id) == id,
+        guard config.judgeFleetLoops, isOwner, let id = conversationId, delegationRoot(of: id) == id,
               let c = conversations.first(where: { $0.id == id }), let role = c.role, !c.isBackground, !c.fleetJudgeDenied,
               let workspace, permissions.judgeHardLine(toolName: toolName, details: details, workspace: workspace,
                                                        inSandbox: inSandbox) == nil else { return .notJudged }
