@@ -69,7 +69,8 @@ launch (#578).
 
 To build a real `.app` bundle from the command line instead of Xcode, run
 `scripts/build-app.sh Debug` (needs `brew install xcodegen` and the Metal Toolchain); it builds into
-`$TMPDIR/iris-app-<config>-<hash of the checkout's path>`, one directory per worktree, because a
+`~/Library/Developer/Iris/DerivedData/iris-app-<config>-<hash of the checkout's path>`, one directory per
+worktree, outside `TMPDIR`, which a fleet role's judged commands can write (#1534), because a
 derived-data directory remembers absolute paths and must not be shared between trees (pass a
 directory as the second argument to choose another). Each one is about 5.7 GB and nothing removes
 it with the worktree: delete the `derived data:` path the script prints when the worktree goes
