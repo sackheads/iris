@@ -3,7 +3,9 @@ import Foundation
 @testable import IrisKit
 
 /// #872: a grant given as `/private/tmp/x` is stored as `/tmp/x` (`IrisPaths.canonicalPath` strips
-/// `/private`), and a call spelled the way `realpath` prints it must meet it. Each refusal row asks the
+/// `/private`), and a call spelled the way `realpath` prints it must meet it. The fixtures sit under TMPDIR,
+/// spelled `/private/var/folders/…`, the same shape (`storedSpelling` maps `var` as it maps `tmp`), so they run
+/// inside a role's sandbox, which can't write `/private/tmp` (#1551). Each refusal row asks the
 /// layer that refuses it (the spelling in `relativeComponents`, the real path in `covering`, the mode in
 /// `allowedMount`), so a row cannot pass on another layer's rule.
 @Suite("A grant under /private is met by either spelling (#872)", JudgedSandboxSkip.trait("GrantPrivateSpellingTests"), .timeLimit(.minutes(1)))
@@ -13,15 +15,17 @@ struct GrantPrivateSpellingTests {
         func tearDown() { try? FileManager.default.removeItem(at: base) }
         /// The grant as a person gives it: the /private spelling, stored as the product stores it.
         func grant(readOnly: Bool = false) -> JobGrant {
-            JobGrant(mounts: [ContainerMount(source: IrisPaths.canonicalPath("/private/tmp/" + base.lastPathComponent + "/X"), readOnly: readOnly)])
+            JobGrant(mounts: [ContainerMount(source: IrisPaths.canonicalPath(long), readOnly: readOnly)])
         }
-        var short: String { "/tmp/" + base.lastPathComponent + "/X" }
-        var long: String { "/private" + short }
+        /// `base` is spelled through /private; the short spelling drops it.
+        var long: String { base.path + "/X" }
+        var short: String { String(long.dropFirst("/private".count)) }
     }
 
-    /// Made under /private/tmp with a root of its own.
+    /// Made under TMPDIR, spelled through /private, with a root of its own.
     private func fixture() throws -> Fixture {
-        let base = URL(fileURLWithPath: "/private/tmp/iris872-\(UUID().uuidString)")
+        let base = URL(fileURLWithPath: GrantedWriteTests.privateSpelledTemp()).appendingPathComponent("iris872-\(UUID().uuidString)")
+        precondition(base.path.hasPrefix("/private/"), "the fixture keeps the spelling under test")
         let mount = base.appendingPathComponent("X"), outside = base.appendingPathComponent("Y")
         try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
@@ -79,7 +83,8 @@ struct GrantPrivateSpellingTests {
         let f = try fixture(); defer { f.tearDown() }
         let g = f.grant()
         let name = f.base.lastPathComponent
-        for spelled in ["/privatefoo/tmp/\(name)/X/f", "/private/tmpx/\(name)/X/f", "/private/varx/\(name)/X/f"] {
+        let rest = String(f.short.dropFirst("/var".count).dropLast("/\(name)/X".count))   // "/folders/…/T"
+        for spelled in ["/privatefoo/var\(rest)/\(name)/X/f", "/private/varx\(rest)/\(name)/X/f", "/private/tmpx\(rest)/\(name)/X/f"] {
             #expect(g.relativeComponents(of: spelled, cwd: nil, under: g.mounts[0]) == nil, "spelling layer: \(spelled)")
             #expect(g.allowedMount(toolName: "read_file", details: spelled, cwd: nil) == nil)
         }

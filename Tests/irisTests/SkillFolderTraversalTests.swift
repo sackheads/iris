@@ -78,11 +78,12 @@ struct SkillFolderTraversalTests {
     /// Review finding on #299: `standardizedFileURL` strips a leading `/private` only when the path
     /// exists, so a root spelled that way made a resolved-path guard compare `/tmp/...` against
     /// `/private/tmp/...` and refuse every *new* name. The containment check is lexical now, but
-    /// the link checks still resolve both sides, so the spelling is kept pinned. `/private/tmp` is a real root —
-    /// `TMPDIR=/private/tmp`, the perf lane's volatile copy — so this is not a hypothetical spelling.
-    @Test("an ordinary new name resolves under a root spelled through /private", JudgedSandboxSkip.trait("SkillFolderTraversalTests.privateSpelledRootAccepts"))
+    /// the link checks still resolve both sides, so the spelling is kept pinned. A /private-spelled root is a real
+    /// one — `TMPDIR=/private/tmp`, the perf lane's volatile copy — so this is not a hypothetical spelling. The fixture
+    /// is TMPDIR as `realpath` prints it (`/private/var/…`, the same shape), so it runs in a role's sandbox (#1551).
+    @Test("an ordinary new name resolves under a root spelled through /private")
     func privateSpelledRootAccepts() throws {
-        let root = URL(fileURLWithPath: "/private/tmp")
+        let root = URL(fileURLWithPath: GrantedWriteTests.privateSpelledTemp())
             .appendingPathComponent("iris-284-\(UUID().uuidString)", isDirectory: true)
         let paths = IrisPaths(root: root)
         try paths.ensureDirectories()
