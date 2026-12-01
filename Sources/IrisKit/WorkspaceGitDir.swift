@@ -49,6 +49,9 @@ enum WorkspaceGitDir {
             let rel = String(realPath.dropFirst(dir.count + 1)).lowercased()
             let top = rel.split(separator: "/").first.map(String.init) ?? rel
             let isCore = coreFiles.contains(rel) || coreFolders.contains { rel.hasPrefix($0 + "/") }
+            // `$0 != top`: a write's own marker doesn't count against it, so a second file into an `objects/` that is the
+            // folder's only marker stays allowed. That's safe: a git dir needs a *different* core element too, and
+            // writing one of those is what's refused (dev-3).
             let otherCore = coreFiles.contains { $0 != top && has(dir, file: $0) }
                 || coreFolders.contains { $0 != top && has(dir, folder: $0) }
             if isCore, otherCore || has(dir, file: "config") { return true }

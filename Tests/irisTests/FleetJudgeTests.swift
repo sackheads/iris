@@ -153,6 +153,15 @@ struct FleetJudgeTests {
         #expect(!text.contains("<system>"))
     }
 
+    @Test("each prompt gets a fresh nonce, so a closing marker seen in one can't be spelled in the next (dev-2)")
+    func eachPromptHasItsOwnNonce() {
+        func closing(_ prompt: String) -> String? { prompt.components(separatedBy: "\n").last }
+        let a = FleetJudge.prompt(toolName: "run_command", details: "swift build", branch: nil, body: .none, workspace: ws, facts: facts)
+        let b = FleetJudge.prompt(toolName: "run_command", details: "swift build", branch: nil, body: .none, workspace: ws, facts: facts)
+        #expect(closing(a)?.hasPrefix("END DATA ") == true && closing(b)?.hasPrefix("END DATA ") == true)
+        #expect(closing(a) != closing(b), "the same call twice still gets two nonces")
+    }
+
     @Test("the facts are Iris's: an enum per kind of outside text, the role checked against the grammar, the issue a number")
     func factsAreIrisWritten() {
         let rendered = FleetJudgeFacts(role: "dev-a", issue: 7, outsideKinds: [.unspecifiedOutside, .fleetPeer]).rendered
