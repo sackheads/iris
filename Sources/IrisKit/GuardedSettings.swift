@@ -56,6 +56,10 @@ enum GuardedKey: String, CaseIterable, Sendable {
     /// Guarded like the providers' base URLs, since a rewritten one would send that token elsewhere.
     /// Empty is not configured.
     case a2aGatewayBaseURL = "A2A_GATEWAY_BASE_URL"
+    /// #931 B1: Iris holds its inbox open at the A2A gateway, so peers' tasks reach the owner's Inbox. Off is
+    /// protective, as for `mcpProviderEnabled`: an unreadable item, or a `"true"` written outside the app, must not
+    /// start taking peers' tasks.
+    case a2aAcceptInbound = "A2A_ACCEPT_INBOUND"
 
     enum Kind { case url, cap(Int), flag(protectiveOn: Bool), sandboxPref, blob }
 
@@ -76,7 +80,7 @@ enum GuardedKey: String, CaseIterable, Sendable {
         case .loopTickCap: .cap(ConfigManager.defaultLoopTickCap)
         case .vibecopTimeoutSeconds: .cap(5)
         case .enableSandboxing, .enableVibecop, .enablePromptInjectionProtection: .flag(protectiveOn: true)
-        case .mcpProviderEnabled, .mcpGuestSessionsEnabled: .flag(protectiveOn: false)
+        case .mcpProviderEnabled, .mcpGuestSessionsEnabled, .a2aAcceptInbound: .flag(protectiveOn: false)
         case .mainAgentSandboxDefault: .sandboxPref
         case .subagentProviders, .subagentBuiltIns, .subagentRates, .githubAllowedRepos, .githubLogin: .blob
         }
@@ -357,6 +361,7 @@ extension ConfigManager {
         case .enablePromptInjectionProtection: enableAdvancedPromptInjectionProtection ? "true" : "false"
         case .mcpProviderEnabled: mcpProviderEnabled ? "true" : "false"
         case .mcpGuestSessionsEnabled: mcpGuestSessionsEnabled ? "true" : "false"
+        case .a2aAcceptInbound: a2aAcceptInbound ? "true" : "false"
         case .subagentProviders, .subagentBuiltIns, .subagentRates, .githubAllowedRepos, .githubLogin: guardedBlob(key)
         }
     }

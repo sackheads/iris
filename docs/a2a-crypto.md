@@ -64,6 +64,36 @@ Every frame the client sends and receives travels in romar#396's outer frame
 unsigned, and so is a duplicate key anywhere in the outer frame. On a stream of a peer's answer, the gateway's own
 unsigned status frames are kept only as its unverified claim, never as the answer (#931 A2).
 
+## Tasks from peers (the inbox)
+
+Settings → Integrations → A2A gateway → **Accept tasks from peers** (#931 B1) is off by default. It's a guarded
+setting whose protective value is off, so an unreadable setting, or a `true` written outside the app, leaves it off.
+
+While it's on and Iris runs, Iris keeps its inbox open at the gateway (`GET /v1/agents/iris/inbox`) and heartbeats
+every 15 s. It signs off (`DELETE`) when the Mac sleeps, when Iris quits, and when you turn the setting off, so the
+gateway queues or fails what arrives, per each task's `queuePolicy`. It reopens on wake. A gateway that refuses the
+token stops it until you turn it off and on again, and Settings shows why.
+
+**Nothing a peer sends runs yet.** Each delivered task is decided within the gateway's 5 s ack window, since a missed
+ack fails the task and signs Iris off:
+- **A task that verifies** (signed by a key you pinned for that peer, addressed to this build's principal, fresh, not a
+  replay) is recorded in the replay ledger, acked, and held. It becomes a dismiss-only item in your Inbox, quoting
+  what the peer asked; a file it names isn't downloaded. The peer gets Iris's signed, final `rejected` status saying
+  the task was held and nothing ran.
+- **A replay** is acked and dropped.
+- **Anything else** (a forged or unsigned frame, an unknown key, another recipient) is acked and answered with a
+  signed `rejected` naming the reason, and nothing reaches your Inbox.
+
+A delivery Iris can't read a task id from can't be acked or answered either: the gateway fails that task and signs
+Iris off, and the inbox reconnects. Connections that close quickly back off (1, 2, 5, then 15 s), and Settings shows
+the run of drops and how many deliveries couldn't be read, so a loop is visible.
+
+Delivery is at most once: a crash after the replay record is written, and before the Inbox item, drops that task,
+and its peer sees its deadline pass.
+
+The item's chain is `a2a:<peer>`, which no session has, so no model reads a peer's words through the Inbox. Running a
+peer's task is #931's next step (B2), and waits on the owner's rulings.
+
 ## Where the pieces live
 
 - `IrisSigningKey`/`IrisSigningKeyStore` (`Sources/IrisKit/A2A/Crypto/IrisSigningKey.swift`) —
@@ -83,6 +113,9 @@ unsigned status frames are kept only as its unverified claim, never as the answe
   and token). `A2AClient.swift` is the outbound client: it signs every message it sends, and verifies every frame it
   streams back against the call it belongs to. A frame it can't verify (the gateway's own status) is never shown as
   the answer. Its only caller is the typed `/a2a` command (`A2ACommand.swift`, [slash commands](slash_commands.md)).
+- `A2AInbox.swift` (#931 B1): the inbound side, Iris's inbox at the gateway. It verifies each delivery with
+  `PeerSignatureVerifier` on the `.inbox` channel, acks it, and answers it signed; `AppState.holdA2ATask` makes the
+  Inbox item. It's opened only by the launch gate, the Settings toggle and wake.
 - Files (#931 A3, `A2AFileTransfer.swift`): a file you send is inline up to 128 KiB, and above that uploaded to the
   gateway's object store under the task id Iris mints for the send, up to 64 MiB. Either way its SHA-256 is inside
   the part Iris signs. A peer's file in an answer is rebuilt from its signed chunks strictly in order (start, then

@@ -8338,6 +8338,127 @@ class AppState {
     /// #931 A3: the home whose exchange keeps a peer's files, and whose root `/a2a ask --file` refuses to send from.
     @ObservationIgnored var a2aPaths: IrisPaths = .default
 
+    // MARK: #931 B1: Iris's inbox at the A2A gateway
+
+    /// Open while Settings' "Accept tasks from peers" is on and the app runs; nil otherwise. A peer's task it delivers is
+    /// held in the owner's Inbox (`holdA2ATask`); nothing runs.
+    @ObservationIgnored private(set) var a2aInbox: A2AInbox?
+    /// Where the inbox stands, for Settings.
+    var a2aInboxStatus: A2AInbox.Status = .stopped
+    /// Deliveries the inbox couldn't route since it opened (#1529's ruling: visible to the owner). Each one costs the
+    /// task and a reconnect, so a count that grows is a peer, or a gateway, Iris can't read.
+    var a2aInboxUnroutable = 0
+    /// Tests inject an inbox on a fake gateway.
+    @ObservationIgnored var makeA2AInbox: @MainActor (AppState) throws -> A2AInbox = { try $0.liveA2AInbox() }
+    @ObservationIgnored private var a2aInboxObservers: [NSObjectProtocol] = []
+
+    /// The inbox as Settings configured it: the guarded gateway URL and its token, this build's principal and key, the
+    /// peers pinned in Settings, and the persisted seen-set.
+    func liveA2AInbox(config: ConfigManager = .shared, keychain: KeychainManager = .shared) throws -> A2AInbox {
+        let transport = try A2AConfig.transport(config: config, keychain: keychain)
+        let keys = IrisSigningKeyStore.app(config: config, paths: a2aPaths)
+        return A2AInbox(transport: transport, principal: config.a2aPrincipal, signingKey: { try keys.loadOrCreate() },
+                        registry: PeerKeyRegistry(paths: a2aPaths), seenSet: store.a2aSeen, pause: A2AClient.dispatchPause,
+                        onHeld: { [weak self] held in await self?.holdA2ATask(held) })
+    }
+
+    /// Opens or closes the inbox to match Settings: at launch, when the toggle changes, and on wake.
+    func syncA2AInbox(config: ConfigManager = .shared) {
+        installA2AInboxLifecycle()
+        if config.a2aAcceptInbound {
+            guard a2aInbox == nil else { return }
+            do {
+                let inbox = try makeA2AInbox(self)
+                inbox.onStatus = { [weak self] status in Task { @MainActor in self?.a2aInboxStatus = status } }
+                inbox.onDefect = { message in print("[A2A inbox] an Iris bug in verifying a delivery: \(message)") }
+                inbox.onUnroutable = { [weak self] why in
+                    print("[A2A inbox] a delivery Iris can't ack or answer: \(why)")
+                    Task { @MainActor in self?.a2aInboxUnroutable += 1 }
+                }
+                a2aInboxUnroutable = 0
+                a2aInbox = inbox
+                inbox.start()
+            } catch {
+                a2aInboxStatus = .failed((error as? LocalizedError)?.errorDescription ?? A2AError.shown("\(error)"))
+            }
+        } else {
+            closeA2AInbox(signOff: true)
+        }
+    }
+
+    /// Closes the inbox; with `signOff`, the gateway marks Iris offline at once rather than after its 30 s heartbeat
+    /// window, and queues or fails what arrives, per each task's `queuePolicy`.
+    func closeA2AInbox(signOff: Bool) {
+        guard let inbox = a2aInbox else { return }
+        a2aInbox = nil
+        a2aInboxStatus = .stopped
+        Task { await inbox.stop(signOff: signOff) }
+    }
+
+    /// Quit: signs off within 1.5 s at most, before `_exit` (romar §4.5). The sign-off is a plain request on its own
+    /// task, so blocking here waits on nothing the main actor has to do.
+    func signOffA2AInboxForTermination() {
+        guard let inbox = a2aInbox else { return }
+        a2aInbox = nil
+        let done = DispatchSemaphore(value: 0)
+        Task.detached { await inbox.stop(signOff: true); done.signal() }
+        _ = done.wait(timeout: .now() + 1.5)
+    }
+
+    /// Sleep signs off (the gateway would otherwise count Iris online for 30 s it can't answer in); wake reopens it if
+    /// Settings still says so. Installed once.
+    private func installA2AInboxLifecycle() {
+        guard a2aInboxObservers.isEmpty else { return }
+        let center = NSWorkspace.shared.notificationCenter
+        a2aInboxObservers = [
+            center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.closeA2AInbox(signOff: true) }
+            },
+            center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.syncA2AInbox() }
+            },
+        ]
+    }
+
+    /// A peer's verified task, as a dismiss-only item in the owner's Inbox. Its chain is `a2a:<peer>`, which no session
+    /// has, so no model reads the peer's words through the Inbox; the item is marked tainted all the same. The peer's
+    /// text is quoted, at most `A2ARender.shownLimit`, and a file it names isn't downloaded.
+    func holdA2ATask(_ held: A2AInbox.Held) {
+        let peer = A2AError.shown(held.peer)
+        let taskId = held.envelope.taskId.map(A2AError.shown) ?? "?"
+        let asked = held.message.parts.map { part -> String in
+            switch part {
+            case .text(let text): return text
+            case .data: return "(structured data, not shown)"
+            case .file(let file): return "[file \(file.name ?? "unnamed"), not downloaded]"
+            }
+        }.joined(separator: "\n")
+        let situation = """
+            \(peer) sent Iris this task, signed and verified (task \(taskId)). Iris runs no task from a peer yet, so \
+            nothing ran, and \(peer) was told it was held.
+
+            What \(peer) asked:
+            \(A2ARender.quoted(asked))
+            """
+        let now = Date()
+        let chain = Self.a2aInboxChain(held.peer)
+        do {
+            let item = InboxItem(id: try store.inbox.newItemId(), threadId: try store.inbox.newThreadId(ownerChain: chain),
+                                 ownerChain: chain, emitter: UUID(), emitterLabel: "A2A · \(peer)",
+                                 title: "\(peer) asked Iris for something (held; nothing ran)", situation: situation,
+                                 options: [], responseMode: .notification, routeBack: [], notify: [], deadline: nil,
+                                 vetoDefaultOptionId: nil, emitterTainted: true, state: .open, createdAt: now,
+                                 lastActivityAt: now, answer: nil)
+            guard case .success = try store.inbox.createItem(item, question: situation) else { return }
+            bumpInboxRevision()
+        } catch {
+            print("[A2A inbox] couldn't hold \(peer)'s task \(taskId) in the Inbox: \(error)")
+        }
+    }
+
+    /// #931 B1: the Inbox chain of an A2A peer, `a2a:<principal>`. No session has it.
+    nonisolated static func a2aInboxChain(_ peer: String) -> String { "a2a:" + peer }
+
     static let a2aRefusedForOutsideInput = "`/a2a` runs only in a conversation only you have written in: this one, or the one it was delegated from, has a guest's or a peer's messages."
     static let a2aRefusedForBoundSession = "`/a2a` isn't available in a conversation bound to an access profile."
 

@@ -2,9 +2,14 @@ import SwiftUI
 
 /// Settings → Integrations → A2A gateway (#931 A1): the gateway's URL and bearer token. The URL is a
 /// guarded setting; the token goes in its own Keychain item (`a2aGatewayService`) and is never shown back.
+/// #931 B1: and whether Iris accepts peers' tasks there (a guarded flag, off by default), with the inbox's status.
 struct A2AGatewaySection: View {
     @Bindable var config: ConfigManager
     var keychain: KeychainManager = .shared
+    var inboxStatus: A2AInbox.Status = .stopped
+    var unroutable = 0
+    /// Opens or closes the inbox after the toggle changes.
+    var onInboundChange: () -> Void = {}
 
     @State private var urlDraft = ""
     @State private var tokenDraft = ""
@@ -24,6 +29,14 @@ struct A2AGatewaySection: View {
                 Button("Remove Token", role: .destructive) { removeToken() }
             }
             Text(verbatim: problem ?? status).font(.caption).foregroundColor(problem == nil ? .secondary : .orange)
+            Toggle("Accept tasks from peers", isOn: Binding(get: { config.a2aAcceptInbound },
+                                                            set: { config.a2aAcceptInbound = $0; onInboundChange() }))
+            Text("While Iris runs, it keeps its inbox open at this gateway. A peer's signed task lands in your Inbox for you to read; nothing runs, and the peer is told it was held. Iris signs off when the Mac sleeps or Iris quits.")
+                .font(.caption).foregroundColor(.secondary)
+            if config.a2aAcceptInbound {
+                Text(verbatim: Self.describe(inboxStatus) + Self.describe(unroutable: unroutable)).font(.caption)
+                    .foregroundColor({ if case .failed = inboxStatus { return Color.orange } else { return Color.secondary } }())
+            }
         }
         .onAppear {
             urlDraft = config.a2aGatewayBaseURL
@@ -32,6 +45,20 @@ struct A2AGatewaySection: View {
     }
 
     private func refresh() { status = A2AConfig.status(config: config, keychain: keychain) }
+
+    static func describe(unroutable: Int) -> String {
+        unroutable == 0 ? "" : " \(unroutable) deliver\(unroutable == 1 ? "y" : "ies") Iris couldn't read since it opened (each fails that task and reconnects)."
+    }
+
+    static func describe(_ status: A2AInbox.Status) -> String {
+        switch status {
+        case .stopped: "Inbox: closed."
+        case .connecting: "Inbox: connecting…"
+        case .connected: "Inbox: open."
+        case .retrying(let why): "Inbox: reconnecting (\(why))."
+        case .failed(let why): "Inbox: stopped. \(why) Turn it off and on to try again."
+        }
+    }
 
     private func commitURL() {
         config.a2aGatewayBaseURL = urlDraft.trimmingCharacters(in: .whitespacesAndNewlines)

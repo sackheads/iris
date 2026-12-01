@@ -32,7 +32,7 @@ struct GuardedSettingsTests {
         #expect(GuardedKey.mcpProviderEnabled.protective == "false")
         #expect(GuardedKey.mcpProviderEnabled.builtIn == "false")
         // Every other flag still defaults protective "true" — this key is the one exception.
-        for key in GuardedKey.allCases where key != .mcpProviderEnabled && key != .mcpGuestSessionsEnabled {
+        for key in GuardedKey.allCases where key != .mcpProviderEnabled && key != .mcpGuestSessionsEnabled && key != .a2aAcceptInbound {
             if case .flag = key.kind { #expect(key.protective == "true") }
         }
     }
@@ -70,6 +70,23 @@ struct GuardedSettingsTests {
         #expect(!config.mcpGuestSessionsEnabled)
         config.mcpGuestSessionsEnabled = true
         #expect(ConfigManager(store: store, guardedSecrets: keychain).mcpGuestSessionsEnabled)
+    }
+
+    // MARK: #931 B1 a2aAcceptInbound
+
+    @Test("a2aAcceptInbound is off by default, off when the item can't be read, and a \"true\" from outside doesn't carry")
+    func acceptInboundIsOffUnlessSetHere() {
+        #expect(GuardedKey.a2aAcceptInbound.protective == "false" && GuardedKey.a2aAcceptInbound.builtIn == "false")
+        let carried = GuardedSettings.load(item: .read([:]), defaults: ["A2A_ACCEPT_INBOUND": "true"], defaultsMarker: false)
+        #expect(carried.values[.a2aAcceptInbound] == "false")
+        let unreadable = GuardedSettings.load(item: .unreadable(-25308), defaults: ["A2A_ACCEPT_INBOUND": "true"], defaultsMarker: true)
+        #expect(unreadable.values[.a2aAcceptInbound] == "false")
+        let (store, keychain, suite) = harness()
+        defer { teardown(suite) }
+        let config = ConfigManager(store: store, guardedSecrets: keychain)
+        #expect(!config.a2aAcceptInbound)
+        config.a2aAcceptInbound = true
+        #expect(ConfigManager(store: store, guardedSecrets: keychain).a2aAcceptInbound, "a Settings change persists")
     }
 
     // MARK: #966 githubAllowedRepos
