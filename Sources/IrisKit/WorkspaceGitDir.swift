@@ -19,32 +19,40 @@ enum WorkspaceGitDir {
         } || insideGitDirByStructure(real) || completesGitDir(real)
     }
 
-    /// What makes a folder a git dir, or makes git run something from one: a write to any of these in a folder that
-    /// already has a *different* marker is a git-dir write, whatever it lacks yet. Judging only the finished shape let a
-    /// config be written first and the git dir completed around it, in either order, since `write_file` makes missing
-    /// parent folders (#907; dev-2's and the planner's review). The markers are the three things git needs, `HEAD`,
-    /// `objects/` and `refs/`, plus `config`: with one already there, a second can't be written, so `write_file` alone
-    /// never completes one. `hooks/` and `info/` are written-to only, never markers, so a `src/hooks/` folder stays plain.
-    static let rootFiles: Set<String> = ["config", "head", "packed-refs"]
-    static let rootFolders = ["hooks/", "info/", "objects/", "refs/"]
-    private static let markerFiles = ["head", "config"]
-    private static let markerFolders = ["objects", "refs"]
+    /// What makes a folder a git dir: `HEAD`, plus `objects/` and `refs/` or a `commondir` file (a linked worktree's
+    /// git dir, whose config and hooks come from the dir it names). Writing one of these counts as a git-dir write
+    /// when the folder already holds another, or a `config`; writing anything else git reads there counts when it
+    /// holds one. So `write_file` alone, which makes missing parent folders, can't build a git dir around a planted
+    /// config in any order (#907; dev-2's, dev-3's and the planner's reviews), and a lone `config` beside a
+    /// `src/hooks/` folder stays plain.
+    private static let coreFiles = ["head", "commondir"]
+    private static let coreFolders = ["objects", "refs"]
+    /// What git reads from a git dir that isn't itself core: its config (`config.worktree` when the common repo turns
+    /// worktree config on), the worktree pointer, packed refs, hooks and `info/`.
+    static let rootFiles: Set<String> = ["config", "config.worktree", "gitdir", "packed-refs"]
+    static let rootFolders = ["hooks/", "info/"]
 
-    /// Whether `realPath` is one of `rootFiles`, or under `rootFolders`, of an ancestor holding a marker other than the
-    /// one this write would make.
+    /// Whether writing `realPath` adds to a folder that is, or with this write could become, a git dir.
     private static func completesGitDir(_ realPath: String) -> Bool {
         let fm = FileManager.default
+        func has(_ dir: String, file name: String) -> Bool {
+            var isDir: ObjCBool = false
+            return fm.fileExists(atPath: dir + "/" + name, isDirectory: &isDir) && !isDir.boolValue
+        }
+        func has(_ dir: String, folder name: String) -> Bool {
+            var isDir: ObjCBool = false
+            return fm.fileExists(atPath: dir + "/" + name, isDirectory: &isDir) && isDir.boolValue
+        }
         var dir = (realPath as NSString).deletingLastPathComponent
         while dir != "/" && !dir.isEmpty {
             // Case-insensitive, as APFS is: `CONFIG` is the file git reads as `config`.
             let rel = String(realPath.dropFirst(dir.count + 1)).lowercased()
             let top = rel.split(separator: "/").first.map(String.init) ?? rel
-            if rootFiles.contains(rel) || rootFolders.contains(where: { rel.hasPrefix($0) }) {
-                var isDir: ObjCBool = false
-                let others = markerFiles.contains { $0 != top && fm.fileExists(atPath: dir + "/" + $0, isDirectory: &isDir) && !isDir.boolValue }
-                    || markerFolders.contains { $0 != top && fm.fileExists(atPath: dir + "/" + $0, isDirectory: &isDir) && isDir.boolValue }
-                if others { return true }
-            }
+            let isCore = coreFiles.contains(rel) || coreFolders.contains { rel.hasPrefix($0 + "/") }
+            let otherCore = coreFiles.contains { $0 != top && has(dir, file: $0) }
+                || coreFolders.contains { $0 != top && has(dir, folder: $0) }
+            if isCore, otherCore || has(dir, file: "config") { return true }
+            if !isCore, rootFiles.contains(rel) || rootFolders.contains(where: { rel.hasPrefix($0) }), otherCore { return true }
             dir = (dir as NSString).deletingLastPathComponent
         }
         return false

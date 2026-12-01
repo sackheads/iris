@@ -155,36 +155,71 @@ struct GitDirHostWriteTests {
         }
     }
 
-    @Test("#907, reverse order: write_file makes missing folders, so HEAD first and the rest after is refused after the first")
+    @Test("#907, any order: write_file makes missing folders, yet no order of writes leaves a folder git accepts")
     func gitDirFromAnEmptyFolderInEitherOrder() async throws {
         let t = try JobGrantAllowsTests.tree(); defer { t.tearDown() }
         let (app, cid) = background(t)
         let fm = FileManager.default
-        func exists(_ rel: String) -> Bool { fm.fileExists(atPath: t.proj.appendingPathComponent(rel).path) }
+        // A real repository for a `commondir` to name, so a linked worktree's git dir is a real possibility.
+        let real = t.proj.appendingPathComponent("real.git").path
+        #expect(Self.git(["init", "-q", "--bare", real]) == 0)
+        func content(_ rel: String) -> String {
+            switch (rel as NSString).lastPathComponent.lowercased() {
+            case "head": "ref: refs/heads/main\n"
+            case "commondir": real + "\n"
+            default: "[core]\n\tpager = echo planted\n"
+            }
+        }
         // The gate's answer, and the write itself when it says yes, folders made as `StagedFileWrite` makes them, so
         // each later call sees what the earlier ones left.
         func writeIfAllowed(_ rel: String) async throws -> Bool {
             guard await write(c(t.proj, rel), t, app, cid) else { return false }
             let url = t.proj.appendingPathComponent(rel)
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data("x".utf8).write(to: url)
+            try Data(content(rel).utf8).write(to: url)
             return true
         }
-        // dev-2's order: HEAD makes the folder and is its first marker; everything that would complete it is refused.
-        #expect(try await writeIfAllowed("rev.git/HEAD"), "a lone HEAD is nobody's git dir yet")
-        for rel in ["rev.git/config", "rev.git/hooks/pre-commit", "rev.git/objects/x", "rev.git/refs/heads/x", "rev.git/packed-refs"] {
-            #expect(try await !writeIfAllowed(rel), Comment(rawValue: rel))
+        func isGitDir(_ rel: String) -> Bool { Self.git(["--git-dir", t.proj.appendingPathComponent(rel).path, "rev-parse", "--git-dir"]) == 0 }
+
+        // The control: each layout, written with no gate, is one git accepts, so a refusal below is what stops it.
+        for (dir, files) in [("ctl-bare", ["HEAD", "objects/x", "refs/heads/x", "config"]), ("ctl-wt", ["HEAD", "commondir"])] {
+            for rel in files {
+                let url = t.proj.appendingPathComponent("\(dir)/\(rel)")
+                try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data(content(rel).utf8).write(to: url)
+            }
+            #expect(isGitDir(dir), "control \(dir)")
         }
-        #expect(!exists("rev.git/objects") && !exists("rev.git/refs"), "never a git dir: it lacks objects/ and refs/")
-        // The planner's order: config first, then the three git needs.
-        #expect(try await writeIfAllowed("fwd.git/config"))
-        for rel in ["fwd.git/HEAD", "fwd.git/objects/x", "fwd.git/refs/heads/x"] {
-            #expect(try await !writeIfAllowed(rel), Comment(rawValue: rel))
+
+        // Each order: the first write passes, being nobody's git dir yet; the ones that would complete it are refused.
+        let orders: [(String, String, [String])] = [
+            ("rev.git", "HEAD", ["config", "hooks/pre-commit", "objects/x", "refs/heads/x", "packed-refs", "commondir"]),  // dev-2
+            ("fwd.git", "config", ["HEAD", "objects/x", "refs/heads/x", "commondir"]),                                   // planner
+            ("obj.git", "objects/x", ["refs/heads/x", "HEAD", "config"]),
+            ("wt", "commondir", ["HEAD", "config.worktree", "gitdir"]),                                                   // dev-3
+        ]
+        for (dir, first, rest) in orders {
+            #expect(try await writeIfAllowed("\(dir)/\(first)"), "\(dir): \(first) first")
+            for rel in rest { #expect(try await !writeIfAllowed("\(dir)/\(rel)"), "\(dir): \(rel) after \(first)") }
+            #expect(!isGitDir(dir), "git must not accept \(dir)")
         }
-        // Not markers: a `src/hooks/` folder doesn't make its `config` a git write, and a lone config can be rewritten.
+        // Not markers: a `src/hooks/` folder beside a lone `config` stays plain, and a lone config can be rewritten.
         try fm.createDirectory(at: t.proj.appendingPathComponent("src/hooks"), withIntermediateDirectories: true)
         for rel in ["src/config", "src/hooks/useThing.ts", "fwd.git/config"] {
             #expect(try await writeIfAllowed(rel), Comment(rawValue: rel))
         }
+    }
+
+    /// `git` with `args`, its exit status (output discarded). Short and local, so a blocking wait is fine here.
+    private static func git(_ args: [String]) -> Int32 {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        p.arguments = args
+        p.environment = ["PATH": "/usr/bin:/bin", "HOME": NSTemporaryDirectory(), "GIT_CONFIG_NOSYSTEM": "1"]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return -1 }
+        p.waitUntilExit()
+        return p.terminationStatus
     }
 }
