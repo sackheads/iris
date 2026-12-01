@@ -10,24 +10,31 @@ struct JudgedSandboxTests {
     struct Fixture {
         let root: URL, workspace: URL, tmp: URL, home: URL, irisHome: URL, outside: URL, shims: URL, fakeBin: URL
 
-        init() throws {
+        /// `homeInsideTmp`: the home sits in the writable `TMPDIR`, so the deny-list's own order is what keeps it shut.
+        init(homeInsideTmp: Bool = true) throws {
             let fileManager = FileManager.default
             let base = fileManager.temporaryDirectory.appendingPathComponent("iris-jsb-\(UUID().uuidString)")
             try fileManager.createDirectory(at: base, withIntermediateDirectories: true)
             root = URL(fileURLWithPath: try JudgedSandbox.realPath(base.path))
             workspace = root.appendingPathComponent("ws")
             tmp = root.appendingPathComponent("tmp")
-            home = tmp.appendingPathComponent("home")
+            home = homeInsideTmp ? tmp.appendingPathComponent("home") : root.appendingPathComponent("home")
             irisHome = root.appendingPathComponent("irishome")
             outside = root.appendingPathComponent("outside")
             shims = root.appendingPathComponent("shims")
             fakeBin = root.appendingPathComponent("fakebin")
-            for dir in [workspace, tmp, home.appendingPathComponent(".ssh"), home.appendingPathComponent(".aws"), irisHome, outside, fakeBin] {
+            for dir in [workspace, tmp, home.appendingPathComponent(".ssh"), home.appendingPathComponent(".aws"),
+                        home.appendingPathComponent(".docker"), home.appendingPathComponent(".kube"),
+                        home.appendingPathComponent("Library/Caches/org.swift.swiftpm"), home.appendingPathComponent("Library/WebKit"),
+                        irisHome, outside, fakeBin] {
                 try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
             }
             try "secret".write(to: home.appendingPathComponent(".ssh/id_test"), atomically: true, encoding: .utf8)
             try "machine x password y".write(to: home.appendingPathComponent(".netrc"), atomically: true, encoding: .utf8)
             try "secret".write(to: home.appendingPathComponent(".aws/credentials"), atomically: true, encoding: .utf8)
+            for file in [".git-credentials", ".npmrc", ".docker/config.json", ".kube/config"] {
+                try "secret".write(to: home.appendingPathComponent(file), atomically: true, encoding: .utf8)
+            }
             try "visible".write(to: home.appendingPathComponent("visible"), atomically: true, encoding: .utf8)
             try "secret".write(to: irisHome.appendingPathComponent("memory.md"), atomically: true, encoding: .utf8)
         }
@@ -53,7 +60,8 @@ struct JudgedSandboxTests {
         defer { fixture.remove() }
         let home = fixture.home.path
         for denied in ["cat \(home)/.ssh/id_test", "cat \(home)/.netrc", "cat \(home)/.aws/credentials",
-                       "ls \(home)/.ssh", "cat \(fixture.irisHome.path)/memory.md"] {
+                       "cat \(home)/.git-credentials", "cat \(home)/.npmrc", "cat \(home)/.docker/config.json",
+                       "cat \(home)/.kube/config", "ls \(home)/.ssh", "cat \(fixture.irisHome.path)/memory.md"] {
             let output = try await fixture.run(denied)
             #expect(output.status != 0, "\(denied) was allowed")
             #expect(!text(output.stdout).contains("secret") && !text(output.stdout).contains("password"))
@@ -96,6 +104,18 @@ struct JudgedSandboxTests {
         let outside = try await fixture.run("print x > \(fixture.outside.path)/out")
         #expect(outside.status != 0)
         #expect(!FileManager.default.fileExists(atPath: fixture.outside.appendingPathComponent("out").path))
+    }
+
+    @Test("nothing under the home's Library caches is writable: SwiftPM's shared cache feeds unsandboxed builds")
+    func libraryCachesAreReadOnly() async throws {
+        let fixture = try Fixture(homeInsideTmp: false)
+        defer { fixture.remove() }
+        for target in ["Library/Caches/org.swift.swiftpm/planted", "Library/Caches/other", "Library/WebKit/planted"] {
+            let path = fixture.home.appendingPathComponent(target).path
+            let output = try await fixture.run("print x > \(path)")
+            #expect(output.status != 0, "\(target) was writable")
+            #expect(!FileManager.default.fileExists(atPath: path))
+        }
     }
 
     @Test("a Unix socket can't be reached, and loopback TCP can")

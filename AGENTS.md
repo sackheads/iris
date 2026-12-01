@@ -210,7 +210,7 @@ IRIS_REAL_VM=1 scripts/test-filter.sh SandboxRealVMTests
 
 **Tests that skip in a judged run.** A host command the fleet judge approved runs under
 `sandbox-exec` (`JudgedSandbox`, #1534): no network but loopback, no Unix sockets, writes only to
-the workspace, temp and caches, and a fixed deny-list of credential stores. The run sets
+the workspace and temp, and a fixed (final) deny-list of credential stores. The run sets
 `IRIS_SANDBOXED=1`, and the few tests that need what it denies skip under it: process listing,
 DNS, and writes to `~/Library/Preferences`. They're listed, with the reason, in
 `JudgedSandboxSkip.reasons` (`Tests/irisTests/JudgedSandboxSkip.swift`), and

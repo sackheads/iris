@@ -1,17 +1,17 @@
 import Foundation
 
 /// The guard rail a judge-approved host command runs inside (#1534 S4): `sandbox-exec` with no network but loopback,
-/// writes only to the workspace, the temp directories and the caches a build needs, and a fixed deny-list of
-/// credential stores. It is not a boundary. Reads are default-allow, and `appleevent-send` isn't enforced for a
+/// writes only to the workspace and the temp directories, and a fixed deny-list of credential stores. Nothing under
+/// `~/Library/Caches` is writable: SwiftPM's shared cache there feeds the person's own unsandboxed builds (dev-1). It is not a boundary. Reads are default-allow, and `appleevent-send` isn't enforced for a
 /// `sandbox-exec` child (measured: `osascript` still reaches Finder), so Automation consent is the backstop there.
 enum JudgedSandbox {
     /// Set in a judged run, so a test that needs what the profile denies skips itself (`JudgedSandboxSkip`).
     static let environmentKey = "IRIS_SANDBOXED"
 
-    /// Credential stores a judged run may neither read nor write, under the home. A fixed list (planner, rule 37);
-    /// Iris's own home is denied as well, through `IRISHOME`, wherever an override put it.
+    /// Credential stores a judged run may neither read nor write, under the home. FINAL (planner, rule 37): a new
+    /// candidate is an issue for Brian, never a change here. Iris's own home is denied as well, through `IRISHOME`.
     static let deniedHomeDirectories = [".ssh", "Library/Keychains", ".iris", ".iris-dev", ".config/gh", ".aws", ".gnupg"]
-    static let deniedHomeFiles = [".netrc"]
+    static let deniedHomeFiles = [".netrc", ".git-credentials", ".npmrc", ".docker/config.json", ".kube/config"]
 
     /// The profile. Parameters, all real paths: `WS` the workspace, `TMP` the run's `TMPDIR`, `HOME`, `IRISHOME`, and
     /// `READ0`… for each of `readableCount` files re-opened for reading. The deny-list comes after every write allow: a
@@ -34,8 +34,6 @@ enum JudgedSandbox {
           (subpath (param "WS"))
           (subpath (param "TMP"))
           (subpath "/private/tmp")
-          (subpath \(home("Library/Caches")))
-          (subpath \(home("Library/WebKit")))
           (regex #"^/dev/"))
         (deny file-read* file-write*
         \(denied.joined(separator: "\n")))
