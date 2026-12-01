@@ -66,6 +66,8 @@ struct JudgeHardLinesTests {
         #expect(line("write_file", ".claude/skills/x/SKILL.md") == .instructionFile)
         #expect(line("run_command", "echo x >> agents.md") == .instructionFile, "case-insensitive, as APFS is")
         #expect(line("run_command", "echo 'x") == .unmodelable)
+        // A redirection to a file isn't modelled by the tokenizer, so a shell-made write asks; agents write with write_file.
+        #expect(line("run_command", "echo x > Sources/x.swift") == .unmodelable)
     }
 
     @Test("not the judge's at all: no workspace, another tool, or a sandboxed command")
