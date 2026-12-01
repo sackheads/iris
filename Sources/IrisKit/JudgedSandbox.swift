@@ -5,7 +5,7 @@ import Foundation
 /// writes only to the workspace and the user-wide temporary directory (`/var/folders/…/T/`, which Foundation uses whatever
 /// `TMPDIR` says, so a Swift build or test needs it; planner's ruling (a)), never the shared `/private/tmp`, where other
 /// agents keep scripts they run unsandboxed (dev-1, planner). The residual: other apps' state in the user-wide one, which
-/// a run can write; Iris's own derived data moves out of it. and a fixed deny-list of credential stores. Nothing under
+/// a run can write; Iris's own derived data moves out of it (#1555). There's a fixed deny-list of credential stores. Nothing under
 /// `~/Library/Caches` is writable: SwiftPM's shared cache there feeds the person's own unsandboxed builds (dev-1). It is not a boundary. Reads are default-allow, and `appleevent-send` isn't enforced for a
 /// `sandbox-exec` child (measured: `osascript` still reaches Finder), so Automation consent is the backstop there.
 enum JudgedSandbox {
