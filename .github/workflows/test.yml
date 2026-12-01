@@ -93,7 +93,10 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
-          echo "key=$( { xcodebuild -version; swift --version 2>&1; } | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+          xcode-select -p
+          # The path as well as the version (#1538): SwiftPM checks the toolchain it built with, so a cache
+          # from another Xcode location would rebuild every target although the version text matches.
+          echo "key=$( { xcodebuild -version; swift --version 2>&1; xcode-select -p; } | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       - name: Cache .build
         # v2 (#1538): the build step rebuilt every dependency on top of the v1 cache (2,456 steps, every
