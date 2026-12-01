@@ -383,10 +383,14 @@ struct A2AClientTests {
         var client = A2AClient(transport: A2ATransport(baseURL: Self.base, bearerToken: "t", session: session), principal: "iris-dev",
                                signingKey: { iris }, registry: PeerKeyRegistry(paths: IrisPaths(root: dir)))
         client.limits = .init(idleSeconds: 0.2, reconnects: 2, undecidedRetries: 2, backoffSeconds: [0])
-        client.pause = { _ in }
+        // The client's own reconnects, counted where it makes them: `pause` runs once before each. The mock's count of
+        // loads isn't exact: on a busy runner the idle watchdog can cancel a reconnect before its load starts (#1532).
+        let reconnects = Counter()
+        client.pause = { _ in reconnects.add() }
         let (got, error) = await Self.collect(client.stream(to: "clomp", .init(parts: [.text("hi")])))
         #expect(got.isEmpty && error as? A2AStreamError == .endedWithoutVerifiedResult(dropped: 0, claim: nil))
-        #expect(Hanging.resubscribes(scope) == 3, "the first try and two reconnects")
+        #expect(reconnects.count == 2, "two reconnects after the first try, then it gives up")
+        #expect((1...3).contains(Hanging.resubscribes(scope)), "never more loads than tries")
     }
 
     // MARK: Card
@@ -435,6 +439,13 @@ struct A2AClientTests {
 
     /// Answers `message/send` with a task and every `tasks/resubscribe` with an open stream that never sends a byte or
     /// finishes, until the client gives it up.
+    final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var n = 0
+        func add() { lock.withLock { n += 1 } }
+        var count: Int { lock.withLock { n } }
+    }
+
     final class Hanging: URLProtocol, @unchecked Sendable {
         private static let lock = NSLock()
         nonisolated(unsafe) private static var counts: [String: Int] = [:]
