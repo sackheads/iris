@@ -72,6 +72,13 @@ struct GuardedSettingsTests {
         #expect(ConfigManager(store: store, guardedSecrets: keychain).mcpGuestSessionsEnabled)
     }
 
+    // MARK: #1534 judgeFleetLoops
+
+    @Test("judgeFleetLoops is off by default, off when the item can't be read, and a \"true\" from outside doesn't carry")
+    func judgeFleetLoopsProtectiveOff() {
+        #expect(GuardedKey.judgeFleetLoops.protective == "false" && GuardedKey.judgeFleetLoops.builtIn == "false")
+    }
+
     // MARK: #931 B1 a2aAcceptInbound
 
     @Test("a2aAcceptInbound is off by default, off when the item can't be read, and a \"true\" from outside doesn't carry")
