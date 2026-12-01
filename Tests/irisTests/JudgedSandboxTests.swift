@@ -239,6 +239,24 @@ struct JudgedSandboxTests {
         #expect(overwrite.status != 0, "a run can't rewrite its own shim")
     }
 
+    @Test("an Iris home that doesn't exist yet still builds a profile, and a write there is refused once it does (dev-2)")
+    func missingIrisHomeIsDeniedBySpelling() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        // Inside the writable TMPDIR, so only the IRISHOME deny can refuse the write.
+        let later = fixture.tmp.appendingPathComponent("not-yet/.iris-dev")
+        let spawn = try JudgedSandbox.spawn("mkdir -p \(later.path)/config && print x > \(later.path)/config/planted",
+                                            workspace: fixture.workspace.path, environment: ["PATH": "/usr/bin:/bin", "TMPDIR": fixture.tmp.path],
+                                            shims: fixture.shims, home: fixture.home.path, irisHome: later,
+                                            userTemporaryDirectory: fixture.tmp.path)
+        #expect(spawn.arguments.contains("IRISHOME=\(try JudgedSandbox.realPath(fixture.tmp.path))/not-yet/.iris-dev"))
+        try FileManager.default.createDirectory(at: later, withIntermediateDirectories: true)
+        let output = try await ProcessGroupRunner.capture(executable: spawn.executable, arguments: spawn.arguments,
+                                                          environment: spawn.environment, timeoutSeconds: 20).get()
+        #expect(output.status != 0)
+        #expect(!FileManager.default.fileExists(atPath: later.appendingPathComponent("config/planted").path))
+    }
+
     @Test("installing the shims writes it read-only, and puts back one that was changed")
     func installShimsRestores() throws {
         let fixture = try Fixture()
