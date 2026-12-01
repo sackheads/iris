@@ -8378,8 +8378,7 @@ class AppState {
                 // taking tasks with the toggle off and never signed off (dev-2).
                 Task { @MainActor [weak self] in
                     await closing?.value
-                    guard let self, self.a2aInbox === inbox else { return }
-                    inbox.start()
+                    self?.startA2AInboxIfCurrent(inbox)
                 }
             } catch {
                 a2aInboxStatus = .failed((error as? LocalizedError)?.errorDescription ?? A2AError.shown("\(error)"))
@@ -8387,6 +8386,12 @@ class AppState {
         } else {
             closeA2AInbox(signOff: true)
         }
+    }
+
+    /// Starts `inbox` only if it's still the one Settings asked for: a close since would leave it orphaned (dev-2).
+    func startA2AInboxIfCurrent(_ inbox: A2AInbox) {
+        guard a2aInbox === inbox else { return }
+        inbox.start()
     }
 
     /// Closes the inbox; with `signOff`, the gateway marks Iris offline at once rather than after its 30 s heartbeat
