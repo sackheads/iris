@@ -151,6 +151,65 @@ struct RoleSandboxTests {
                 "\(author) / \(String(decoding: out.stderr, as: UTF8.self))")
     }
 
+    /// A plain clone of a local "origin" whose main has moved, fetched outside the box as `vcs fetch` does, with branches
+    /// for each case: what a role's rebase, merge and cherry-pick start from.
+    private func rebaseFixture() throws -> (ws: Workspace, run: @Sendable (String) async -> String) {
+        let ws = try Workspace()
+        let origin = ws.root.appendingPathComponent("origin.git").path, seed = ws.root.appendingPathComponent("seed").path
+        let clone = ws.root.appendingPathComponent("clone").path
+        let script = """
+        set -e; g() { git -c user.name=t -c user.email=t@t -c init.defaultBranch=main "$@"; }
+        g init -q --bare \(origin); g clone -q \(origin) \(seed) 2>/dev/null; cd \(seed)
+        for f in a b c; do print base > $f.txt; done; g add .; g commit -qm base; g push -q origin main
+        cd ..; g clone -q \(origin) \(clone); cd \(seed); print main-a > a.txt; print main-c > c.txt; g commit -qam moves; g push -q origin main
+        cd \(clone); g checkout -q -b clean; print t > b.txt; g commit -qam clean
+        g checkout -q -b conflict main; print t-a > a.txt; g commit -qam conflict
+        g checkout -q -b conflict2 main; print t2 > a.txt; g commit -qam conflict2
+        g checkout -q -b pick main; print p > d.txt; g add d.txt; g commit -qm pick
+        g checkout -q -b merging main; print m > e.txt; g add e.txt; g commit -qm merging
+        g fetch -q origin
+        """
+        let setup = Process(); setup.executableURL = URL(fileURLWithPath: "/bin/zsh"); setup.arguments = ["-f", "-c", script]
+        try setup.run(); setup.waitUntilExit()
+        let executor = executor(role: true, workspace: clone)
+        let env = "export GIT_EDITOR=true GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t; "
+        return (ws, { command in await executor.runCommand(env + command, cwd: clone, conversationId: UUID()) })
+    }
+
+    @Test("in the box a role rebases (clean, conflict then continue, conflict then abort), merges and cherry-picks")
+    func rebaseMergeAndPickRunBoxed() async throws {
+        let (ws, run) = try rebaseFixture(); defer { ws.remove() }
+        for (name, command) in [
+            ("rebase clean", "git checkout -q clean && git rebase -q origin/main && print OK"),
+            ("rebase conflict, continue", "git checkout -q conflict && { git rebase -q origin/main; true; } && print r > a.txt && git add a.txt && git rebase --continue && print OK"),
+            ("rebase conflict, abort", "git checkout -q conflict2 && { git rebase -q origin/main; true; } && git rebase --abort && print OK"),
+            ("merge with conflict, commit", "git checkout -q conflict2 && { git merge -q origin/main; true; } && print r > a.txt && git add a.txt && git commit -q --no-edit && print OK"),
+            ("merge clean", "git checkout -q merging && git merge -q --no-edit origin/main && print OK"),
+            ("cherry-pick", "git checkout -q --detach origin/main && git cherry-pick pick && print OK"),
+        ] {
+            let out = await run(command)
+            #expect(out.contains("OK") && !out.contains("not permitted"), "\(name): \(out)")
+        }
+    }
+
+    @Test("a role branches from origin/main without writing .git/config, which stays unwritable")
+    func branchFromRemoteWritesNoConfig() async throws {
+        let (ws, run) = try rebaseFixture(); defer { ws.remove() }
+        let out = await run("git checkout -q -b agent/dev-a/1-x origin/main && print OK; git config --get branch.agent/dev-a/1-x.merge || print NO-UPSTREAM")
+        #expect(out.contains("OK") && out.contains("NO-UPSTREAM"), "\(out)")
+        let config = await run("git config core.editor vim && print WROTE")
+        #expect(!config.contains("WROTE"), "config is still unwritable: \(config)")
+    }
+
+    @Test("a rebase todo's exec runs boxed: its write outside the workspace is refused")
+    func plantedRebaseExecRunsBoxed() async throws {
+        let (ws, run) = try rebaseFixture(); defer { ws.remove() }
+        let probe = sharedProbe(); defer { unlink(probe) }
+        let out = await run("git checkout -q --detach origin/main && git rebase -q --exec 'print planted > \(probe)' HEAD~1")
+        #expect(!FileManager.default.fileExists(atPath: probe), "the exec escaped the box: \(out)")
+        #expect(out.contains("not permitted"), "the exec ran, and was refused: \(out)")
+    }
+
     @Test("a boxed SwiftPM that had to fetch gets a hint naming vcs resolve, and the owner only for a new dependency; nothing else does")
     func fetchHint() {
         let failed = "Fetching https://github.com/acme/widget.git\nerror: Failed to clone repository https://github.com/acme/widget.git"
