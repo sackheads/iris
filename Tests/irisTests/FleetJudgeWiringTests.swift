@@ -108,6 +108,12 @@ struct FleetJudgeWiringTests {
                                                 conversationId: id, inSandbox: true, isOwner: true)
         }
         _ = sandboxed
+        // A call that isn't the owner's (the vcs path asks with `callIsOwner`).
+        let notOwner = await UnattendedLoop.$turn.withValue(true) {
+            await r.state.fleetJudgeOutcome(toolName: "run_command", details: "swift build", args: [:], workspace: r.ws.path,
+                                            inSandbox: false, conversationId: id, isOwner: false)
+        }
+        #expect(notOwner == .notJudged)
         #expect(judge.prompts.isEmpty, "no call reached the judge")
     }
 
