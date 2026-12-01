@@ -87,8 +87,6 @@ extension PermissionManager {
         // outside it, and `cat linkdir/id_rsa` reads one through a link (dev-1's review). A program by name is PATH's.
         let outside = (programs + words.filter { !$0.hasPrefix("-") }).contains { word in
             guard word != "/dev/null" else { return false }
-            // `~user/x` names another user's home, which `resolvePath` doesn't expand: outside, as it can't be placed.
-            if word.hasPrefix("~"), word != "~", !word.hasPrefix("~/") { return true }
             return !inside(word)
         }
         return outside ? .outsideWorkspace : nil
