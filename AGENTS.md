@@ -208,16 +208,21 @@ because they need something the default suite must not depend on:
 IRIS_REAL_VM=1 scripts/test-filter.sh SandboxRealVMTests
 ```
 
-**Tests that skip in a judged run.** A host command the fleet judge approved runs under
-`sandbox-exec` (`JudgedSandbox`, #1534): no network but loopback, no Unix sockets, writes only to
-the workspace and temp, and a fixed (final) deny-list of credential stores. The run sets
+**Tests that skip in a role's sandbox.** Every host command in a role conversation runs under
+`sandbox-exec` (`JudgedSandbox`, `ToolExecutor.roleBox`, #1534), whatever approved it: no network but loopback, no Unix
+sockets, writes only to the workspace and the user temporary folder, and a fixed (final) deny-list of credential
+stores. The run sets
 `IRIS_SANDBOXED=1`, and the few tests that need what it denies skip under it: process listing,
 DNS, and writes to `~/Library/Preferences`. They're listed, with the reason, in
 `JudgedSandboxSkip.reasons` (`Tests/irisTests/JudgedSandboxSkip.swift`), and
 `JudgedSandboxSkipListTests` pins the list to its uses, so adding one is a deliberate change to that
 test. A suite whose oracle needs what is denied skips whole, since its "zero lookups" tests would
 pass without proving anything. CI and attended runs aren't sandboxed, so they run every one. Setting
-the variable by hand skips them locally too, and CI still runs them.
+the variable by hand skips them locally too, and CI still runs them. To check the list against the profile, run the whole suite inside it with the wiring's own setup:
+`IRIS_SANDBOXED=1 TMPDIR=<a fresh mkdtemp under the user one> sandbox-exec -f <profile> -D WS=<this tree> -D
+TMP=<the user one> -D HOME=<home> -D IRISHOME=<the home's .iris-dev> swift test --no-parallel --disable-sandbox`, with
+every path real (`/var` is a link), and the profile written from the code, not copied by hand:
+`IRIS_DUMP_JUDGED_PROFILE=<file> scripts/test-filter.sh JudgedSandboxProfileDump`.
 
 **Never mutate `ConfigManager.shared` in a test.** It is process-global and suites run in
 parallel, so mutating it races — and its setters persist, so a bad value used to outlive the process

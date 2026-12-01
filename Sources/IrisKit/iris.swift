@@ -9415,7 +9415,7 @@ actor IrisEngine {
     }
 
     /// #1534: how a host command the fleet judge approved runs: its judged `PATH` and workspace, or nil for any other
-    /// approval. Its own branch in `ToolExecutor.hostSpawn` (S4 wraps that branch in its sandbox).
+    /// approval. Its own branch in `ToolExecutor.hostSpawn`; like every role conversation's host command, it then runs boxed (`ToolExecutor.roleBox`).
     nonisolated static func judgedRun(for source: AppState.ApprovalSource, tool: String) -> ToolExecutor.JudgedRun? {
         guard tool == "run_command", case .fleetJudge(let path, let workspace, _) = source else { return nil }
         return ToolExecutor.JudgedRun(path: path, workspace: workspace)
