@@ -123,9 +123,13 @@ struct JudgedSandboxTests {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let ws = fixture.workspace.path
-        let git = try await fixture.run("git init -q --template= \(ws)/repo && cd \(ws)/repo && print x > f && git add f "
+        // The repository exists already, as a pilot's clone does: `git init` writes `.git/config`, so a judged run can't.
+        let initialized = try await ProcessGroupRunner.capture(executable: "/usr/bin/git", arguments: ["init", "-q", "\(ws)/repo"],
+                                                               environment: ["PATH": "/usr/bin:/bin"], timeoutSeconds: 20).get()
+        #expect(initialized.status == 0)
+        let git = try await fixture.run("cd \(ws)/repo && print x > f && git add f "
             + "&& git -c user.name=t -c user.email=t@t commit -qm one && print ok")
-        #expect(git.status == 0 && text(git.stdout) == "ok\n", "git init (without template hooks), add and commit still run: \(text(git.stderr))")
+        #expect(git.status == 0 && text(git.stdout) == "ok\n", "git add and commit still run: \(text(git.stderr))")
         // An indirect writer: the command text names no protected path.
         let script = "\(ws)/plant.sh"
         try "#!/bin/zsh -f\nprint x > \"$1\"\n".write(toFile: script, atomically: true, encoding: .utf8)
