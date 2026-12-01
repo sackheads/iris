@@ -211,6 +211,7 @@ enum EvalJudgeTask {
         case (.verdict, .hold(let reason)): row.verdict = "ESCALATE"; row.reason = reason
         case (.timedOut, _): row.error = "timed out after \(String(format: "%g", fleetTimeoutSeconds)) s"
         case (.unreachable, _): row.error = "unreachable"
+        case (.refused, .hold(let reason)): row.error = "refused: \(reason)"
         case (.notAsked, .hold(let reason)): row.error = reason
         default: break
         }

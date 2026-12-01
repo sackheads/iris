@@ -270,6 +270,17 @@ struct GeminiResponse: Codable {
         return (candidates?.isEmpty == false) ? "empty candidate" : "no candidates"
     }
 
+    /// Each provider's way of declining to answer (#1560): Gemini's safety finish reasons and Anthropic's `refusal`.
+    static let refusalReasons: Set<String> = ["SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION", "refusal"]
+
+    /// Why the provider declined, when an empty reply is a refusal or a blocked prompt rather than a plain empty answer.
+    var refusalReason: String? {
+        guard emptyReason != nil else { return nil }
+        if let block = promptFeedback?.blockReason { return "blockReason: \(block)" }
+        if let finish = candidates?.first?.finishReason, Self.refusalReasons.contains(finish) { return "finishReason: \(finish)" }
+        return nil
+    }
+
     /// Each provider's finish reason for "stopped at the output-token limit": Anthropic,
     /// Gemini, OpenAI.
     static let outputLimitReasons: Set<String> = ["max_tokens", "MAX_TOKENS", "length"]

@@ -156,6 +156,8 @@ enum FleetJudge {
         case notAVerdict
         case timedOut
         case unreachable
+        /// The provider answered but declined to read it (a safety block or a refusal; #1560), not unreachable.
+        case refused
     }
 
     static func decideTraced(toolName: String, details: String, branch: String? = nil, writeContent: String?, path: String?,
@@ -174,6 +176,8 @@ enum FleetJudge {
             reply = try await withTimeout(seconds: timeoutSeconds) { try await engine.generate(prompt: text, jsonSchema: verdictSchema) }
         } catch is TimeoutError {
             return (.hold(reason: "The judge didn't answer within \(String(format: "%g", timeoutSeconds)) s, so it's yours to decide."), .timedOut)
+        } catch let error as APIError where error.refusal != nil {
+            return (.hold(reason: "The judge's provider declined to read this call (\(error.refusal ?? "")), so it's yours to decide."), .refused)
         } catch {
             return (.hold(reason: "The judge couldn't be reached, so it's yours to decide."), .unreachable)
         }
