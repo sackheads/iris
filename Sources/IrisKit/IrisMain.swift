@@ -102,6 +102,15 @@ public enum IrisMain {
             ProcessRole.set(.eval)
             switch eval {
             case .success(let command):
+                // #1461 for --eval: a Gemini run on ADC needs no secret, so it stops at a real Keychain call instead of
+                // waiting on a dialog, and never makes one: the bypass and volatile settings are set before anything
+                // loads ConfigManager.shared, as `--guard-probe --fixtures` does.
+                if EvalCLI.declaresNoKeychain(command) {
+                    UnattendedKeychainGate.declareNoKeychain()
+                    KeychainManager.requestHeadlessBypass()
+                    IrisDefaults.useVolatileCopyOfStandard()
+                    ConfigManager.shared.geminiAuthMode = GeminiAuthMode.adc.rawValue
+                }
                 exitAfterPossibleGGMLLoad(await EvalCLI.execute(command))
             case .failure(let err):
                 FileHandle.standardError.write(Data("iris --eval: \(err.localizedDescription)\n\(EvalCLI.usage)\n".utf8))

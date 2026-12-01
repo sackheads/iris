@@ -30,6 +30,64 @@ struct UnattendedKeychainGateTests {
         #expect(UnattendedKeychainGate.message == "this run would read the Keychain; pass --gemini-auth adc or run attended")
     }
 
+    /// #1461 for `--eval` (planner): the paid judge replay on work, `cloud:gemini/…` on ADC, read the real Keychain
+    /// through `ConfigManager.shared` with no gate armed.
+    @Test("an --eval run whose cloud model is Gemini on ADC declares no Keychain; a key, another provider or a local model doesn't")
+    func evalDeclaresForGeminiOnADC() {
+        func declares(_ args: [String]) -> Bool? {
+            guard case .success(let command)? = EvalCLI.parse(["iris", "--eval"] + args) else { return nil }
+            return EvalCLI.declaresNoKeychain(command)
+        }
+        let paid = ["--allow-paid", "--max-dollars", "1"]
+        let hydrogen = "cloud:gemini/gemini-4-hydrogen"
+        #expect(declares(["run", "vibecop.judge", "--model", hydrogen] + paid) == true, "work's judge replay")
+        #expect(declares(["run", "vibecop.judge", "--model", hydrogen, "--estimate-only"]) == true)
+        #expect(declares(["run", "injection.verdict", "--model", hydrogen] + paid) == true)
+        #expect(declares(["run", "injection.verdict", "--model", hydrogen, "--estimate-only"]) == true)
+        #expect(declares(["run", "injection.stack", "--stack", "1+3", "--tier3", hydrogen] + paid) == true)
+        #expect(declares(["run", "vibecop.judge", "--model", hydrogen, "--gemini-auth", "key"] + paid) == false, "a key is a secret")
+        #expect(declares(["run", "injection.verdict", "--model", hydrogen, "--gemini-auth", "key"] + paid) == false)
+        #expect(declares(["run", "vibecop.judge", "--model", "cloud:anthropic/claude-sonnet-5-5"] + paid) == false)
+        #expect(declares(["run", "injection.verdict", "--model", "cloud:openai/gpt-5"] + paid) == false)
+        #expect(declares(["run", "vibecop.judge", "--model", "ollama:gemma4"]) == false, "local: nothing to declare for")
+        #expect(declares(["table"]) == false)
+        // The flag is Gemini's, and takes two words only.
+        #expect(declares(["run", "vibecop.judge", "--model", "cloud:anthropic/claude-sonnet-5-5", "--gemini-auth", "adc"] + paid) == nil)
+        #expect(declares(["run", "injection.verdict", "--model", hydrogen, "--gemini-auth", "token"] + paid) == nil)
+        #expect(declares(["run", "injection.classifier", "--model", "onnx:x", "--gemini-auth", "adc"]) == nil)
+    }
+
+    /// Parsing and deciding run before the bypass in `IrisMain`, so neither may load the settings: that's work's
+    /// 12-hour hang, the Keychain read before anything could stop it.
+    @Test("parsing an --eval cloud run and deciding to declare never resolve ConfigManager.shared")
+    func evalPreBypassTouchesNoSettings() {
+        let access = ConfigManagerAccess()
+        ConfigManagerAccess.$recorder.withValue(access) {
+            for args in [["run", "vibecop.judge", "--model", "cloud:gemini/gemini-4-hydrogen", "--allow-paid", "--max-dollars", "1"],
+                         ["run", "injection.verdict", "--model", "cloud:gemini/gemini-4-hydrogen", "--thinking-level", "medium", "--estimate-only"],
+                         ["run", "injection.stack", "--stack", "1+3", "--tier3", "cloud:gemini/gemini-4-hydrogen", "--allow-paid", "--max-dollars", "1"]] {
+                if case .success(let command)? = EvalCLI.parse(["iris", "--eval"] + args) { _ = EvalCLI.declaresNoKeychain(command) }
+            }
+        }
+        #expect(access.count == 0, "nothing before the bypass may load the settings")
+    }
+
+    @Test("IrisMain arms the gate, the bypass and volatile settings for such an eval before it runs, and only then")
+    func irisMainArmsTheEvalGate() throws {
+        let main = try String(contentsOf: PerfPaths.repoRoot().appendingPathComponent("Sources/IrisKit/IrisMain.swift"), encoding: .utf8)
+        let decide = try #require(main.range(of: "if EvalCLI.declaresNoKeychain(command) {"))
+        let execute = try #require(main.range(of: "await EvalCLI.execute(command)"))
+        let block = String(main[decide.upperBound..<execute.lowerBound])
+        for step in ["UnattendedKeychainGate.declareNoKeychain()", "KeychainManager.requestHeadlessBypass()",
+                     "IrisDefaults.useVolatileCopyOfStandard()", "GeminiAuthMode.adc.rawValue"] {
+            #expect(block.contains(step), "\(step) before the run")
+        }
+        // The bypass before the first use of the settings, which would otherwise build the real Keychain manager.
+        let bypass = try #require(block.range(of: "requestHeadlessBypass"))
+        let settings = try #require(block.range(of: "ConfigManager.shared"))
+        #expect(bypass.lowerBound < settings.lowerBound)
+    }
+
     @Test("only IrisMain declares, after parsing: no other source sets the flag")
     func declaredOnlyByIrisMain() throws {
         let dir = PerfPaths.repoRoot().appendingPathComponent("Sources/IrisKit")

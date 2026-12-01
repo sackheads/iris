@@ -49,6 +49,8 @@ enum EvalJudgeTask {
     struct Run: Equatable, Sendable {
         var model: EvalModelSpec
         var thinkingLevel: String?
+        /// `--gemini-auth adc|key`, as for a guard run's cloud canary (`EvalRunner.GuardRun.geminiAuth`).
+        var geminiAuth = "adc"
         var allowPaid = false
         var maxDollars: Double?
         var estimateOnly = false
