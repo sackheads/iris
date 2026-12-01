@@ -77,12 +77,6 @@ struct JudgedSandboxSkipListTests {
             "ViewerContentRulesTests.documentURLLoadsUnderTheRuleList",
             "ViewerDocumentInitiatedNavigationTests.metaRefreshToAppScheme",
             "ViewerDocumentInitiatedNavigationTests.metaRefreshToHTTP",
-            "GrantedWriteTests.rootUnderTmpIsWalkable",
-            "ContainerExecGroupKillTests.noKillerLeavesNoNote",
-            "ContainerExecGroupKillTests.twoKillsOneNote",
-            "SkillFolderTraversalTests.privateSpelledRootAccepts",
-            "GrantPrivateSpellingTests",
-            "GitReadTests",
         ])
     }
 
