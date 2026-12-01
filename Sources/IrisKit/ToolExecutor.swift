@@ -87,7 +87,7 @@ struct ToolExecutor {
     /// Planner, after dev-2's #1545 finding: whether `conversationId` (or the conversation that delegated to it) holds a
     /// `/role`. Every host command there runs git with `WorkspaceGit`'s overrides and no hooks, whatever approved it, so
     /// a planted hook or fsmonitor doesn't run. Defence in depth: a per-remote or per-driver key (`uploadpack`) can't be
-    /// forced, and S4's sandbox is what contains it (planner). nil, or no conversation: ordinary git, unchanged.
+    /// forced, and S4's sandbox will contain it (planner; in progress). nil, or no conversation: ordinary git, unchanged.
     var isRoleConversation: (@Sendable (UUID) async -> Bool)?
 
     /// Where the no-conversation sandboxed branch of `run_command` finds the `container` CLI, or
