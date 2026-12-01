@@ -56,8 +56,14 @@ struct A2AInboxWiringTests {
         let state = try appState()
         let (config, done) = config(); defer { done() }
         let deletes = A2AInboxTests.Box(0)
+        /// For each inbox (told apart by the token the factory gives it), how many DELETEs had landed at its first GET.
+        let deletesAtFirstGet = A2AInboxTests.Box<[String: Int]>([:])
         let scoped = MockURLProtocol.scopedSession { request in
             if request.httpMethod == "DELETE" { deletes.mutate { $0 += 1 } }
+            if request.httpMethod == "GET", let token = request.value(forHTTPHeaderField: "Authorization") {
+                let seen = deletes.value
+                deletesAtFirstGet.mutate { if $0[token] == nil { $0[token] = seen } }
+            }
             return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!,
                     Data(": connected\n\n".utf8))
         }
@@ -67,7 +73,7 @@ struct A2AInboxWiringTests {
         let made = A2AInboxTests.Box(0)
         state.makeA2AInbox = { _ in
             made.mutate { $0 += 1 }
-            return A2AInbox(transport: A2ATransport(baseURL: URL(string: "https://gateway.test")!, bearerToken: "t", session: scoped.session),
+            return A2AInbox(transport: A2ATransport(baseURL: URL(string: "https://gateway.test")!, bearerToken: "t\(made.value)", session: scoped.session),
                             principal: "iris-dev", signingKey: { IrisSigningKey() }, registry: PeerKeyRegistry(paths: IrisPaths(root: root)),
                             seenSet: CallSeenSet(), pause: { _ in try await Task.sleep(nanoseconds: 20_000_000) }, onHeld: { _ in })
         }
@@ -78,6 +84,8 @@ struct A2AInboxWiringTests {
         config.a2aAcceptInbound = true
         state.syncA2AInbox(config: config)
         state.syncA2AInbox(config: config)
+        let started = TestClock.deadline(10)
+        while state.a2aInbox?.isRunning != true, TestClock.now() < started { try await Task.sleep(nanoseconds: 20_000_000) }
         #expect(state.a2aInbox?.isRunning == true && made.value == 1, "on: one inbox, opened once")
 
         // An unroutable delivery is counted where Settings shows it (#1529's ruling).
@@ -93,6 +101,19 @@ struct A2AInboxWiringTests {
         let deadline = TestClock.deadline(10)
         while deletes.value == 0, TestClock.now() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
         #expect(deletes.value == 1, "turning it off signs off at the gateway")
+
+        // Off and straight back on: the new inbox opens only after the old one's sign-off, so that DELETE can't land
+        // after the new GET and sign it off (dev-1).
+        config.a2aAcceptInbound = true
+        state.syncA2AInbox(config: config)
+        config.a2aAcceptInbound = false
+        state.syncA2AInbox(config: config)
+        config.a2aAcceptInbound = true
+        state.syncA2AInbox(config: config)
+        let reopened = TestClock.deadline(10)
+        while deletesAtFirstGet.value["Bearer t3"] == nil, TestClock.now() < reopened { try await Task.sleep(nanoseconds: 20_000_000) }
+        #expect((deletesAtFirstGet.value["Bearer t3"] ?? 0) >= 2, "the third inbox opened only after the second's sign-off: \(deletesAtFirstGet.value)")
+        state.closeA2AInbox(signOff: false)
 
         state.makeA2AInbox = { _ in throw A2AError.notConfigured("gateway URL") }
         config.a2aAcceptInbound = true

@@ -8351,6 +8351,9 @@ class AppState {
     /// Tests inject an inbox on a fake gateway.
     @ObservationIgnored var makeA2AInbox: @MainActor (AppState) throws -> A2AInbox = { try $0.liveA2AInbox() }
     @ObservationIgnored private var a2aInboxObservers: [NSObjectProtocol] = []
+    /// The last close's stop (and sign-off), still running: a new inbox starts only after it, or the old `DELETE` could
+    /// land after the new inbox's `GET` and sign that one off (dev-1).
+    @ObservationIgnored private var a2aInboxClosing: Task<Void, Never>?
 
     /// The inbox as Settings configured it: the guarded gateway URL and its token, this build's principal and key, the
     /// peers pinned in Settings, and the persisted seen-set.
@@ -8377,7 +8380,8 @@ class AppState {
                 }
                 a2aInboxUnroutable = 0
                 a2aInbox = inbox
-                inbox.start()
+                let closing = a2aInboxClosing
+                Task { await closing?.value; inbox.start() }
             } catch {
                 a2aInboxStatus = .failed((error as? LocalizedError)?.errorDescription ?? A2AError.shown("\(error)"))
             }
@@ -8392,7 +8396,8 @@ class AppState {
         guard let inbox = a2aInbox else { return }
         a2aInbox = nil
         a2aInboxStatus = .stopped
-        Task { await inbox.stop(signOff: signOff) }
+        let earlier = a2aInboxClosing
+        a2aInboxClosing = Task { await earlier?.value; await inbox.stop(signOff: signOff) }
     }
 
     /// Quit: signs off within 1.5 s at most, before `_exit` (romar §4.5). The sign-off is a plain request on its own
@@ -8411,6 +8416,8 @@ class AppState {
         guard a2aInboxObservers.isEmpty else { return }
         let center = NSWorkspace.shared.notificationCenter
         a2aInboxObservers = [
+            // The sign-off here is best effort: the Mac may sleep before its request goes out. Don't add a blocking wait
+            // to make sure (sleep isn't delayed for apps); the gateway's 30 s heartbeat window marks Iris offline anyway.
             center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.closeA2AInbox(signOff: true) }
             },
