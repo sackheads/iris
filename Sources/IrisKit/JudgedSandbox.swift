@@ -13,6 +13,18 @@ enum JudgedSandbox {
     static let deniedHomeDirectories = [".ssh", "Library/Keychains", ".iris", ".iris-dev", ".config/gh", ".aws", ".gnupg"]
     static let deniedHomeFiles = [".netrc", ".git-credentials", ".npmrc", ".docker/config.json", ".kube/config"]
 
+    /// What a run may not write even inside the workspace, anywhere it appears: what git runs or reads as settings
+    /// (`.git/hooks/`, `.git/config`), which would run unsandboxed on the next git command; the files agents read as
+    /// instructions; and `.iris/`. S1's hard lines refuse these by the command's text, which a `make` or a script
+    /// gets past; here the kernel refuses them (dev-2's review). Case-insensitive, as APFS is. `git commit` needs none.
+    static let protectedWrites = [
+        #"/\.[Gg][Ii][Tt]/[Hh][Oo][Oo][Kk][Ss](/|$)"#,
+        #"/\.[Gg][Ii][Tt]/[Cc][Oo][Nn][Ff][Ii][Gg]$"#,
+        #"/([Aa][Gg][Ee][Nn][Tt][Ss]|[Cc][Ll][Aa][Uu][Dd][Ee]|[Gg][Ee][Mm][Ii][Nn][Ii])\.[Mm][Dd]$"#,
+        #"/\.[Cc][Ll][Aa][Uu][Dd][Ee](/|$)"#,
+        #"/\.[Ii][Rr][Ii][Ss](/|$)"#,
+    ]
+
     /// The profile. Parameters, all real paths: `WS` the workspace, `TMP` the run's `TMPDIR`, `HOME`, `IRISHOME`, and
     /// `READ0`… for each of `readableCount` files re-opened for reading. The deny-list comes after every write allow: a
     /// later rule wins, so a store under a writable root (a home inside `TMP`) stays shut. Only the named files come
@@ -35,6 +47,8 @@ enum JudgedSandbox {
           (subpath (param "TMP"))
           (subpath "/private/tmp")
           (regex #"^/dev/"))
+        (deny file-write*
+        \(protectedWrites.map { "  (regex #\"\($0)\")" }.joined(separator: "\n")))
         (deny file-read* file-write*
         \(denied.joined(separator: "\n")))
         \((0..<readableCount).map { "(allow file-read* (literal (param \"READ\($0)\")))\n" }.joined())

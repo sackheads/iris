@@ -118,6 +118,31 @@ struct JudgedSandboxTests {
         }
     }
 
+    @Test("inside the workspace, git's hooks and config, instruction files and .iris/ can't be written, by any writer")
+    func workspaceProtectedWrites() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let ws = fixture.workspace.path
+        let git = try await fixture.run("git init -q --template= \(ws)/repo && cd \(ws)/repo && print x > f && git add f "
+            + "&& git -c user.name=t -c user.email=t@t commit -qm one && print ok")
+        #expect(git.status == 0 && text(git.stdout) == "ok\n", "git init (without template hooks), add and commit still run: \(text(git.stderr))")
+        // An indirect writer: the command text names no protected path.
+        let script = "\(ws)/plant.sh"
+        try "#!/bin/zsh -f\nprint x > \"$1\"\n".write(toFile: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
+        for target in ["repo/.git/hooks/pre-commit", "repo/.git/config", "repo/.GIT/Hooks/post-checkout", "AGENTS.md",
+                       "sub/claude.md", ".claude/settings.json", ".iris/rules.md"] {
+            let path = "\(ws)/\(target)"
+            let existed = FileManager.default.fileExists(atPath: path)
+            let before = try? String(contentsOfFile: path, encoding: .utf8)
+            let output = try await fixture.run("mkdir -p \"$(dirname \(path))\" 2>/dev/null; \(script) \(path)")
+            #expect(output.status != 0, "\(target) was writable")
+            #expect(existed ? (try? String(contentsOfFile: path, encoding: .utf8)) == before : !FileManager.default.fileExists(atPath: path))
+        }
+        let ordinary = try await fixture.run("\(script) \(ws)/repo/README.md")
+        #expect(ordinary.status == 0, "an ordinary file in the workspace is writable")
+    }
+
     @Test("a Unix socket can't be reached, and loopback TCP can")
     func socketsAndLoopback() async throws {
         let fixture = try Fixture()
