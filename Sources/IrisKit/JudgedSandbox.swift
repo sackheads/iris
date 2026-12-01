@@ -101,6 +101,9 @@ enum JudgedSandbox {
     /// `command` as `zsh -f -c` inside the profile. `environment` is the judged run's own (its `PATH` already
     /// filtered); the shim directory goes first on its `PATH`, and `environmentKey` is set.
     /// `readable`: files the deny-list would shut that this run may read, each exactly (#966's identity files).
+    /// Callers MUST pass a per-run `TMPDIR` in `environment` (a fresh `mkdtemp` directory, removed when the run exits): the
+    /// profile lets the run write it, and the caller's own `TMPDIR` is the user-wide `/var/folders/…/T/`, which holds Iris's
+    /// derived data and other apps' state (dev-1; planner's ruling: the wiring PR carries it, and can't merge without it).
     static func spawn(_ command: String, workspace: String, environment: [String: String], shims: URL,
                       home: String = NSHomeDirectory(), irisHome: URL = IrisPaths.standard.root,
                       readable: [String] = []) throws -> Spawn {
