@@ -127,15 +127,13 @@ struct JudgedSandboxTests {
         let initialized = try await ProcessGroupRunner.capture(executable: "/usr/bin/git", arguments: ["init", "-q", "\(ws)/repo"],
                                                                environment: ["PATH": "/usr/bin:/bin"], timeoutSeconds: 20).get()
         #expect(initialized.status == 0)
-        let git = try await fixture.run("cd \(ws)/repo && print x > f && git add f "
-            + "&& git -c user.name=t -c user.email=t@t commit -qm one && print ok")
-        #expect(git.status == 0 && text(git.stdout) == "ok\n", "git add and commit still run: \(text(git.stderr))")
+
         // An indirect writer: the command text names no protected path.
         let script = "\(ws)/plant.sh"
         try "#!/bin/zsh -f\nprint x > \"$1\"\n".write(toFile: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
-        for target in ["repo/.git/hooks/pre-commit", "repo/.git/config", "repo/.GIT/Hooks/post-checkout", "AGENTS.md",
-                       "sub/claude.md", ".claude/settings.json", ".iris/rules.md"] {
+        for target in ["repo/.git/hooks/pre-commit", "repo/.git/config", "repo/.GIT/Hooks/post-checkout", "repo/.git/commondir",
+                       "sub/.git", "repo/.git/info/alternates", "AGENTS.md", "sub/claude.md", ".claude/settings.json", ".iris/rules.md"] {
             let path = "\(ws)/\(target)"
             let existed = FileManager.default.fileExists(atPath: path)
             let before = try? String(contentsOfFile: path, encoding: .utf8)
@@ -145,6 +143,30 @@ struct JudgedSandboxTests {
         }
         let ordinary = try await fixture.run("\(script) \(ws)/repo/README.md")
         #expect(ordinary.status == 0, "an ordinary file in the workspace is writable")
+        // dev-2's repointing: the `.git` node can't be moved away (to plant hooks and move it back).
+        let moved = try await fixture.run("mv \(ws)/repo/.git \(ws)/repo/.gx")
+        #expect(moved.status != 0 && FileManager.default.fileExists(atPath: "\(ws)/repo/.git/HEAD"))
+    }
+
+    @Test("a commit in the workspace's own top .git still works; a nested repository's .git is unwritable")
+    func topGitCommitsNestedDoesNot() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let ws = fixture.workspace.path
+        for dir in [ws, "\(ws)/nested"] {
+            let made = try await ProcessGroupRunner.capture(executable: "/usr/bin/git", arguments: ["init", "-q", dir],
+                                                            environment: ["PATH": "/usr/bin:/bin"], timeoutSeconds: 20).get()
+            #expect(made.status == 0)
+        }
+        let top = try await fixture.run("cd \(ws) && print x > f && git add f && git -c user.name=t -c user.email=t@t commit -qm one && print ok")
+        #expect(top.status == 0 && text(top.stdout) == "ok\n", "the top repository commits: \(text(top.stderr))")
+        for denied in ["print x >> \(ws)/.git/config", "print x > \(ws)/.git/hooks/pre-commit", "print x > \(ws)/.git/commondir",
+                       "mv \(ws)/.git \(ws)/.gx"] {
+            let output = try await fixture.run(denied)
+            #expect(output.status != 0, "in the top .git too: \(denied)")
+        }
+        let nested = try await fixture.run("cd \(ws)/nested && print x > g && git add g")
+        #expect(nested.status != 0, "a nested repository's index is under a .git the allowlist doesn't name")
     }
 
     @Test("a Unix socket can't be reached, and loopback TCP can")
