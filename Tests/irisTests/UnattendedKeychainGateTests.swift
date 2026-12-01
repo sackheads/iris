@@ -57,6 +57,20 @@ struct UnattendedKeychainGateTests {
         #expect(declares(["run", "injection.classifier", "--model", "onnx:x", "--gemini-auth", "adc"]) == nil)
     }
 
+    @Test("--gemini-auth is carried to IrisMain: key for a Gemini key run, adc by default, nothing for another provider (dev-3)")
+    func evalGeminiAuthIsCarried() {
+        func auth(_ args: [String]) -> String?? {
+            guard case .success(let command)? = EvalCLI.parse(["iris", "--eval"] + args) else { return .none }
+            return .some(EvalCLI.geminiAuth(command))
+        }
+        let paid = ["--allow-paid", "--max-dollars", "1"]
+        #expect(auth(["run", "vibecop.judge", "--model", "cloud:gemini/gemini-4-hydrogen", "--gemini-auth", "key"] + paid) == .some("key"))
+        #expect(auth(["run", "injection.verdict", "--model", "cloud:gemini/gemini-4-hydrogen", "--gemini-auth", "key"] + paid) == .some("key"))
+        #expect(auth(["run", "vibecop.judge", "--model", "cloud:gemini/gemini-4-hydrogen"] + paid) == .some("adc"))
+        #expect(auth(["run", "vibecop.judge", "--model", "cloud:anthropic/claude-sonnet-5-5"] + paid) == .some(nil))
+        #expect(auth(["run", "vibecop.judge", "--model", "ollama:gemma4"]) == .some(nil))
+    }
+
     /// Parsing and deciding run before the bypass in `IrisMain`, so neither may load the settings: that's work's
     /// 12-hour hang, the Keychain read before anything could stop it.
     @Test("parsing an --eval cloud run and deciding to declare never resolve ConfigManager.shared")
@@ -82,6 +96,13 @@ struct UnattendedKeychainGateTests {
                      "IrisDefaults.useVolatileCopyOfStandard()", "GeminiAuthMode.adc.rawValue"] {
             #expect(block.contains(step), "\(step) before the run")
         }
+        // A key run sets the key mode, on volatile settings, so `--gemini-auth key` isn't parsed and dropped (dev-3).
+        let keyRun = try #require(main.range(of: "} else if EvalCLI.geminiAuth(command) == \"key\" {"))
+        let keyBlock = String(main[keyRun.upperBound..<execute.lowerBound])
+        #expect(keyBlock.contains("IrisDefaults.useVolatileCopyOfStandard()") && keyBlock.contains("GeminiAuthMode.apiKey.rawValue"))
+        // And never the bypass or the gate: under the bypass the key reads back empty and the run fails, and the gate
+        // would stop the one Keychain read a key run exists to make (dev-3).
+        #expect(!keyBlock.contains("requestHeadlessBypass") && !keyBlock.contains("declareNoKeychain"))
         // The bypass before the first use of the settings, which would otherwise build the real Keychain manager.
         let bypass = try #require(block.range(of: "requestHeadlessBypass"))
         let settings = try #require(block.range(of: "ConfigManager.shared"))
