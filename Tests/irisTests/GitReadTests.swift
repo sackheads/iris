@@ -26,7 +26,10 @@ struct GitReadTests {
 
     private func sh(_ git: String, _ args: [String], in dir: URL, env: [String: String] = [:], input: String? = nil) throws -> String {
         let p = Process(); p.executableURL = URL(fileURLWithPath: git); p.arguments = args; p.currentDirectoryURL = dir
-        p.environment = ["PATH": "/usr/bin:/bin", "HOME": dir.path, "GIT_CONFIG_NOSYSTEM": "1"].merging(env) { $1 }
+        // TMPDIR: git writes an external diff's and a signature check's temp files there, else in /tmp, which a role's
+        // sandbox can't write; the trap would then fail before it ran (#1551).
+        p.environment = ["PATH": "/usr/bin:/bin", "HOME": dir.path, "GIT_CONFIG_NOSYSTEM": "1", "TMPDIR": NSTemporaryDirectory()]
+            .merging(env) { $1 }
         let out = Pipe(); p.standardOutput = out; p.standardError = Pipe()
         let inPipe = Pipe(); if input != nil { p.standardInput = inPipe }
         try p.run()
@@ -102,7 +105,10 @@ struct GitReadTests {
     private func silent(_ argv: [String], _ git: String, cwd: String, writableRoots: [String] = []) async throws {
         let judged = try #require(GitRead.ownRepository(cwd: cwd, writableRoots: writableRoots), "no repository of the person's own at \(cwd)")
         let env = ReadOnlyCommand.restrictedEnvironment(path: ["/usr/bin", "/bin"], base: ["HOME": cwd])
-            .merging(GitRead.environment()) { $1 }.merging(GitRead.pinning(judged)) { $1 }.merging(["GIT_CONFIG_NOSYSTEM": "1"]) { $1 }
+            .merging(GitRead.environment()) { $1 }.merging(GitRead.pinning(judged)) { $1 }
+            // TMPDIR as the oracle's runs have it, so a trap that stays quiet here was stopped by GitRead, not by a
+            // temp write the sandbox refused (#1551).
+            .merging(["GIT_CONFIG_NOSYSTEM": "1", "TMPDIR": NSTemporaryDirectory()]) { $1 }
         _ = await ProcessGroupRunner.capture(executable: git, arguments: Array(argv.dropFirst()), environment: env,
                                              currentDirectory: cwd, timeoutSeconds: 10)
     }
