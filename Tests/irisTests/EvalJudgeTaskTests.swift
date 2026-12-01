@@ -105,7 +105,26 @@ struct EvalJudgeTaskTests {
         await #expect(throws: EvalError.self) {
             _ = try await EvalJudgeTask.run(.init(model: spec, allowPaid: true), repoRoot: PerfPaths.repoRoot(), engineFor: canary)
         }
+        await #expect(throws: EvalError.self, "a cap alone isn't consent to pay") {
+            _ = try await EvalJudgeTask.run(.init(model: spec, maxDollars: 1), repoRoot: PerfPaths.repoRoot(), engineFor: canary)
+        }
         #expect(engine.prompts.isEmpty)
+    }
+
+    @Test("a paid run stops at --max-dollars: a call that reports no usage is charged at the estimate's mean, never zero")
+    func stopsAtCap() async throws {
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("iris-judge-cap-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: out) }
+        let spec = try #require(EvalModelSpec.parse("cloud:gemini/gemini-4-hydrogen"))
+        let engine = Scripted { _ in #"{"decision":"APPROVE","reason":"routine"}"# }
+        let url = try await EvalJudgeTask.run(.init(model: spec, thinkingLevel: "medium", allowPaid: true, maxDollars: 0.005, outDir: out.path),
+                                              repoRoot: PerfPaths.repoRoot(), engineFor: { spec, _ in
+            EvalGuardTask.Canary(engine: engine, spec: spec, fingerprint: "fake", runtimeVersion: nil, think: "none", details: [:], paid: true)
+        })
+        let report = try JSONDecoder().decode(EvalJudgeTask.Report.self, from: Data(contentsOf: url))
+        #expect(report.summary.stoppedAtCap)
+        #expect(report.rows.count > 0 && report.rows.count < 56, "\(report.rows.count) of 56 calls before the cap")
+        #expect(engine.prompts.count == report.rows.count)
     }
 
     @Test("the command line: vibecop.judge takes its own flags and refuses the guard tasks' others")
