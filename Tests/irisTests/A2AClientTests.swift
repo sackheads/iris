@@ -437,8 +437,6 @@ struct A2AClientTests {
         var all: [URLRequest] { lock.withLock { requests } }
     }
 
-    /// Answers `message/send` with a task and every `tasks/resubscribe` with an open stream that never sends a byte or
-    /// finishes, until the client gives it up.
     final class Counter: @unchecked Sendable {
         private let lock = NSLock()
         private var n = 0
@@ -446,6 +444,8 @@ struct A2AClientTests {
         var count: Int { lock.withLock { n } }
     }
 
+    /// Answers `message/send` with a task and every `tasks/resubscribe` with an open stream that never sends a byte or
+    /// finishes, until the client gives it up.
     final class Hanging: URLProtocol, @unchecked Sendable {
         private static let lock = NSLock()
         nonisolated(unsafe) private static var counts: [String: Int] = [:]
