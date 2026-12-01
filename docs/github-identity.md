@@ -74,6 +74,9 @@ happens: a repo not on the list sends nothing.
     `pr_ready` run only on your own attended turn, where you see the call. On an unattended loop's tick they're held
     for your Inbox instead (#1520): one item showing every argument (a PR's title and body, a comment's text), which
     runs that exact call once if you choose to and nothing otherwise. There's no Always allow, since no rule covers it.
+    With Judge fleet loops' calls on (#1534), a loop with a role asks the fleet judge first, showing it every word
+    the call would send; only its exact APPROVE runs the call, under the branch rules above, and anything else is held
+    as here, with its reason.
     In a job run, or on a turn a peer started in a conversation that isn't an unattended loop, they're refused and the
     result says it needs you. `fetch`, `pr_view`, `pr_checks`, `issue_view` and
     `issue_list` are reads and always run. What `pr_view`, `pr_checks` and the issue actions return taints the conversation, and so does a `fetch` of
