@@ -429,6 +429,12 @@ struct SettingsView: View {
                     Text("Off means every command and file operation asks for your approval, unless you have already allowed it.")
                         .font(.caption)
                         .foregroundColor(.secondary)
+
+                    // #1534: one visible switch for the judge (it reverses #600 for this scope).
+                    Toggle("Judge fleet loops' calls", isOn: $config.judgeFleetLoops)
+                    Text("On: a loop with a role, working in its own workspace, has each file write, command and vcs write decided by a capable cloud judge (gemini-4-hydrogen, or claude-sonnet-5-5 on Anthropic) instead of waiting for you. Anything outside the workspace, Iris's own and git's files, instruction files, remote git and credential-shaped paths still come to you, and so does anything the judge doesn't approve. A Deny, yours or the judge's, stops judging in that conversation until you clear it from its menu.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                     
                     if config.enableVibecop {
                         Picker("Engine", selection: $config.vibecopEngine) {
