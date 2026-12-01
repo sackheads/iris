@@ -41,6 +41,25 @@ struct UnattendedLoopApprovalTests {
 
     private func items(_ state: AppState) throws -> [InboxItem] { try state.store.inbox.openItems() }
 
+    @Test("#907: a write that could complete a git dir is held for the person alone, with the git reason, even past an exact rule")
+    func gitDirWriteIsPersonOnly() async throws {
+        let (state, root) = try setUp(); defer { try? FileManager.default.removeItem(at: root) }
+        let id = looping(state)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("evil.git/refs/heads"), withIntermediateDirectories: true)
+        let path = root.appendingPathComponent("evil.git/config").path
+        // An exact Always-allow rule for this very path would otherwise run it unasked.
+        state.permissions.allowGlobally(toolName: "write_file", details: path)
+        await hold(state, id, tool: "write_file", details: path, args: ["path": .string(path), "content": .string("[core]")], cwd: root)
+        let item = try #require(try items(state).first)
+        #expect(item.options.map(\.id) == [UnattendedLoop.runOnceOption, UnattendedLoop.dontRunOption], "person-only: no Always allow")
+        #expect(item.situation.contains(UnattendedLoop.gitDirReason))
+        // A plain file beside it is the ordinary hold, Always allow offered.
+        let plain = root.appendingPathComponent("notes.md").path
+        await hold(state, id, tool: "write_file", details: plain, args: ["path": .string(plain), "content": .string("x")], cwd: root)
+        let other = try #require(try items(state).first { $0.situation.contains("notes.md") })
+        #expect(other.options.map(\.id).contains(UnattendedLoop.alwaysOption))
+    }
+
     @Test("a held call raises one Inbox item with the exact call bound to it, however often it's held")
     func oneItemPerCall() async throws {
         let (state, root) = try setUp(); defer { try? FileManager.default.removeItem(at: root) }
