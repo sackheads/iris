@@ -2,7 +2,7 @@ import Foundation
 
 /// The guard rail a judge-approved host command runs inside (#1534 S4): `sandbox-exec` with no network but loopback (an outbound
 /// connection only to a loopback address: every socket has a local address, so allowing by it allowed every remote; dev-1),
-/// writes only to the workspace and the run's own `TMPDIR` (never the shared `/private/tmp`, where other agents keep
+/// writes only to the workspace and a per-run `TMPDIR` the caller supplies (never the user-wide one, nor `/private/tmp`, where other agents keep
 /// scripts they run unsandboxed; dev-1, planner), and a fixed deny-list of credential stores. Nothing under
 /// `~/Library/Caches` is writable: SwiftPM's shared cache there feeds the person's own unsandboxed builds (dev-1). It is not a boundary. Reads are default-allow, and `appleevent-send` isn't enforced for a
 /// `sandbox-exec` child (measured: `osascript` still reaches Finder), so Automation consent is the backstop there.
@@ -96,18 +96,23 @@ enum JudgedSandbox {
 
     enum SpawnError: Error, Equatable {
         case unresolvable(String)
+        /// No `TMPDIR`, or the user-wide one: a run writes its `TMPDIR`, so it must be a fresh per-run directory.
+        case sharedTemporaryDirectory
     }
 
     /// `command` as `zsh -f -c` inside the profile. `environment` is the judged run's own (its `PATH` already
     /// filtered); the shim directory goes first on its `PATH`, and `environmentKey` is set.
     /// `readable`: files the deny-list would shut that this run may read, each exactly (#966's identity files).
-    /// Callers MUST pass a per-run `TMPDIR` in `environment` (a fresh `mkdtemp` directory, removed when the run exits): the
-    /// profile lets the run write it, and the caller's own `TMPDIR` is the user-wide `/var/folders/…/T/`, which holds Iris's
-    /// derived data and other apps' state (dev-1; planner's ruling: the wiring PR carries it, and can't merge without it).
+    /// The caller must pass a fresh per-run `TMPDIR` in `environment` (an `mkdtemp` directory it removes when the run
+    /// exits), since the run may write it. Without one, or with the user-wide `/var/folders/…/T/` (which holds Iris's
+    /// derived data and other apps' state), this throws `sharedTemporaryDirectory`. dev-1; the planner's ruling makes the
+    /// wiring PR, which owns the run's lifecycle, carry it.
     static func spawn(_ command: String, workspace: String, environment: [String: String], shims: URL,
                       home: String = NSHomeDirectory(), irisHome: URL = IrisPaths.standard.root,
                       readable: [String] = []) throws -> Spawn {
-        let tmp = environment["TMPDIR"] ?? NSTemporaryDirectory()
+        guard let tmp = environment["TMPDIR"], try realPath(tmp) != realPath(NSTemporaryDirectory()) else {
+            throw SpawnError.sharedTemporaryDirectory
+        }
         let named = [("WS", workspace), ("TMP", tmp), ("HOME", home), ("IRISHOME", irisHome.path)]
             + readable.enumerated().map { ("READ\($0.offset)", $0.element) }
         let parameters = try named.flatMap { ["-D", "\($0.0)=\(try realPath($0.1))"] }

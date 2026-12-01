@@ -250,7 +250,11 @@ struct JudgedSandboxTests {
 
     @Test("the spawn resolves every path through /private, puts the shims first on PATH, and marks the run")
     func spawnShape() throws {
-        let tmp = FileManager.default.temporaryDirectory.path   // /var/folders/…, a symlink into /private/var
+        // A per-run directory under /var/folders/…, a symlink into /private/var.
+        let run = FileManager.default.temporaryDirectory.appendingPathComponent("iris-jsb-run-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: run) }
+        let tmp = run.path
         let shims = URL(fileURLWithPath: "/nonexistent/shims")
         let spawn = try JudgedSandbox.spawn("swift build", workspace: tmp, environment: ["PATH": "/usr/bin:/bin", "TMPDIR": tmp],
                                             shims: shims, home: tmp, irisHome: URL(fileURLWithPath: tmp))
@@ -263,7 +267,18 @@ struct JudgedSandboxTests {
         #expect(spawn.environment[JudgedSandbox.environmentKey] == "1")
 
         #expect(throws: JudgedSandbox.SpawnError.self) {
-            try JudgedSandbox.spawn("true", workspace: "/nonexistent/ws", environment: [:], shims: shims)
+            try JudgedSandbox.spawn("true", workspace: "/nonexistent/ws", environment: ["TMPDIR": tmp], shims: shims)
+        }
+    }
+
+    @Test("a run's TMPDIR must be its own: none, or the user-wide one, throws (dev-1, planner)")
+    func temporaryDirectoryMustBePerRun() throws {
+        let shims = URL(fileURLWithPath: "/nonexistent/shims"), ws = FileManager.default.temporaryDirectory.path
+        for environment in [["PATH": "/usr/bin"], ["TMPDIR": NSTemporaryDirectory()],
+                            ["TMPDIR": FileManager.default.temporaryDirectory.path]] {
+            #expect(throws: JudgedSandbox.SpawnError.sharedTemporaryDirectory) {
+                try JudgedSandbox.spawn("true", workspace: ws, environment: environment, shims: shims, irisHome: URL(fileURLWithPath: ws))
+            }
         }
     }
 }
