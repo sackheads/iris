@@ -220,6 +220,13 @@ actor IrisEngine {
             guard let state else { return true }
             return await MainActor.run { state.isGuestOriginTurn(id) || state.isGuestOriginTurn(state.delegationRoot(of: id)) }
         }
+        executor.isRoleConversation = { [weak state] id in
+            guard let state else { return false }
+            return await MainActor.run {
+                state.conversations.first { $0.id == id }?.role != nil
+                    || state.conversations.first { $0.id == state.delegationRoot(of: id) }?.role != nil
+            }
+        }
         return executor
     }
 
