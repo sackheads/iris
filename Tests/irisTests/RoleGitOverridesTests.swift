@@ -6,7 +6,7 @@ import Foundation
 /// fleet judge, an Inbox "Run it", an Always-allow rule), runs git with `WorkspaceGit`'s overrides, no hooks and no
 /// fsmonitor. A hook planted in the role's clone, or in a bare mirror SwiftPM keeps under `.build/repositories`, doesn't
 /// run; a conversation without a role is unchanged.
-@Suite("A role conversation's host git runs no hooks (#1545 follow-up)", .timeLimit(.minutes(1)))
+@Suite("A role conversation's host git runs no hooks (#1545 follow-up)", JudgedSandboxSkip.trait("RoleGitOverridesTests"), .timeLimit(.minutes(1)))
 struct RoleGitOverridesTests {
     private struct Repo {
         let root: URL
@@ -41,9 +41,12 @@ struct RoleGitOverridesTests {
         return Repo(root: root, marker: marker)
     }
 
-    private func executor(role: Bool) -> ToolExecutor {
+    /// A role's commands run in S4's sandbox (#1534), rooted at `workspace`, with the shim in a folder of the test's own.
+    private func executor(role: Bool, workspace: String) -> ToolExecutor {
         var executor = ToolExecutor()
         executor.isRoleConversation = { _ in role }
+        executor.roleWorkspace = { _ in workspace }
+        executor.roleShimDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("iris-rolegit-shims-\(UUID().uuidString)")
         return executor
     }
 
@@ -51,7 +54,7 @@ struct RoleGitOverridesTests {
     func plantedHookDoesNotFire() async throws {
         for role in [true, false] {
             let r = try repo(hook: "pre-commit"); defer { try? FileManager.default.removeItem(at: r.root) }
-            let out = await executor(role: role).runCommand("git -c user.name=a -c user.email=a@b commit -q --allow-empty -m two",
+            let out = await executor(role: role, workspace: r.root.path).runCommand("git -c user.name=a -c user.email=a@b commit -q --allow-empty -m two",
                                                             cwd: r.root.path, conversationId: UUID())
             #expect(FileManager.default.fileExists(atPath: r.marker.path) == !role, "role: \(role), \(out)")
         }
@@ -62,7 +65,7 @@ struct RoleGitOverridesTests {
         for role in [true, false] {
             let r = try repo(bare: true, hook: "reference-transaction"); defer { try? FileManager.default.removeItem(at: r.root) }
             // What SwiftPM does to its mirrors on an update: move a ref.
-            let out = await executor(role: role).runCommand("git -C .build/repositories/dep-1234 update-ref refs/heads/iris-probe HEAD",
+            let out = await executor(role: role, workspace: r.root.path).runCommand("git -C .build/repositories/dep-1234 update-ref refs/heads/iris-probe HEAD",
                                                             cwd: r.root.path, conversationId: UUID())
             #expect(FileManager.default.fileExists(atPath: r.marker.path) == !role, "role: \(role), \(out)")
         }
@@ -96,7 +99,7 @@ struct RoleGitOverridesTests {
         let dir = URL(fileURLWithPath: IrisPaths.realPath(NSTemporaryDirectory())).appendingPathComponent("iris-rolegit-env-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let out = await executor(role: true).runCommand("env | grep '^GIT_CONFIG_KEY_' | sort -t_ -k4 -n", cwd: dir.path, conversationId: UUID())
+        let out = await executor(role: true, workspace: dir.path).runCommand("env | grep '^GIT_CONFIG_KEY_' | sort -t_ -k4 -n", cwd: dir.path, conversationId: UUID())
         let hooks = out.components(separatedBy: "=core.hooksPath").count - 1
         let fsmonitor = out.components(separatedBy: "=core.fsmonitor").count - 1
         #expect(hooks == 2 && fsmonitor == 2, "the overrides' value and the forced one: \(out)")

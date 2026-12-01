@@ -1,0 +1,141 @@
+import Foundation
+import Testing
+@testable import IrisKit
+
+/// #1534 S4 (planner): every host command in a role conversation runs in `JudgedSandbox`, whatever approved it; an
+/// owner's own conversation doesn't. The shared `/private/tmp` is the probe: neither the workspace nor the user-wide
+/// temporary directory, so a boxed write there is refused and an unboxed one lands.
+@Suite("A role conversation's host commands run in the sandbox (#1534 S4)", JudgedSandboxSkip.trait("RoleSandboxTests"),
+       .timeLimit(.minutes(1)))
+struct RoleSandboxTests {
+    private struct Workspace {
+        let root: URL
+        init() throws {
+            let made = FileManager.default.temporaryDirectory.appendingPathComponent("iris-rolebox-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
+            root = URL(fileURLWithPath: IrisPaths.realPath(made.path))
+        }
+        func remove() { try? FileManager.default.removeItem(at: root) }
+    }
+
+    private func executor(role: Bool, workspace: String?) -> ToolExecutor {
+        var executor = ToolExecutor()
+        executor.isRoleConversation = { _ in role }
+        executor.roleWorkspace = { _ in workspace }
+        executor.roleShimDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("iris-rolebox-shims-\(UUID().uuidString)")
+        return executor
+    }
+
+    private func sharedProbe() -> String { "/private/tmp/iris-rolebox-\(UUID().uuidString.prefix(8))" }
+
+    @Test("a role conversation's command is boxed: its workspace is writable, the shared /private/tmp isn't")
+    func roleCommandIsBoxed() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        let probe = sharedProbe(); defer { unlink(probe) }
+        // Whatever approved it: the approval source reaches runCommand only as `judgedRun`, which is unset here, as it
+        // is for an Inbox "Run it" or an allowlist rule.
+        let out = await executor(role: true, workspace: ws.root.path)
+            .runCommand("print in > \(ws.root.path)/in; print out > \(probe)", cwd: ws.root.path, conversationId: UUID())
+        #expect(FileManager.default.fileExists(atPath: ws.root.appendingPathComponent("in").path), "\(out)")
+        #expect(!FileManager.default.fileExists(atPath: probe), "a boxed write reached /private/tmp: \(out)")
+    }
+
+    @Test("an owner's own conversation isn't boxed: the same write to /private/tmp lands")
+    func ownerCommandIsNotBoxed() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        let probe = sharedProbe(); defer { unlink(probe) }
+        let out = await executor(role: false, workspace: nil).runCommand("print out > \(probe)", cwd: ws.root.path, conversationId: UUID())
+        #expect(FileManager.default.fileExists(atPath: probe), "an owner's command was boxed: \(out)")
+    }
+
+    @Test("a boxed run's TMPDIR is one made for it, inside the user-wide one, and gone when the run returns (dev-2)")
+    func runTemporaryDirectoryIsMadeAndRemoved() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        let out = await executor(role: true, workspace: ws.root.path)
+            .runCommand("print x > \"$TMPDIR/f\" && print -r -- \"TMP=$TMPDIR\"", cwd: ws.root.path, conversationId: UUID())
+        let line = try #require(out.components(separatedBy: "\n").first { $0.hasPrefix("TMP=") }, "\(out)")
+        let tmp = String(line.dropFirst(4))
+        let root = IrisPaths.realPath(NSTemporaryDirectory())
+        #expect(IrisPaths.realPath(tmp).hasPrefix(root + "/iris-run-"), "made by makeRunTemporaryDirectory: \(tmp)")
+        #expect(!FileManager.default.fileExists(atPath: tmp), "removed when the run returned")
+    }
+
+    @Test("inside the box the run is marked, and git runs with the role's overrides last")
+    func boxedRunIsMarkedWithOverrides() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        let out = await executor(role: true, workspace: ws.root.path)
+            .runCommand("print -r -- \"S=$IRIS_SANDBOXED\"; git config core.hooksPath; git config core.fsmonitor", cwd: ws.root.path,
+                        conversationId: UUID())
+        #expect(out.contains("S=1") && out.contains("/dev/null") && out.contains("false"), "\(out)")
+    }
+
+    @Test("a role conversation with no workspace runs nothing")
+    func noWorkspaceRunsNothing() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        let marker = ws.root.appendingPathComponent("ran").path
+        let out = await executor(role: true, workspace: nil).runCommand("print x > \(marker)", cwd: ws.root.path, conversationId: UUID())
+        #expect(out.contains(ToolExecutor.roleWithoutWorkspaceRefusal))
+        #expect(!FileManager.default.fileExists(atPath: marker))
+    }
+
+    @Test("roleBox re-applies the role's git overrides only where they aren't last already, and names the identity files")
+    func roleBoxShape() throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        let shims = FileManager.default.temporaryDirectory.appendingPathComponent("iris-rolebox-shims-\(UUID().uuidString)")
+        let routing = ws.root.appendingPathComponent("git-identity-routing-x").path, fragment = ws.root.appendingPathComponent("git-identity").path
+        for path in [routing, fragment] { try "[user]\n".write(toFile: path, atomically: true, encoding: .utf8) }
+        let restricted = ReadOnlyCommand.restrictedEnvironment(path: ["/usr/bin", "/bin"], base: ["HOME": NSHomeDirectory(), "TMPDIR": "/x"])
+        guard case .boxed(let boxed, let run) = ToolExecutor.roleBox((executable: "/bin/zsh", arguments: ["-f", "-c", "true"], environment: restricted),
+                                                                     workspace: ws.root.path, routingPath: routing, shims: shims) else {
+            Issue.record("not boxed"); return
+        }
+        defer { try? FileManager.default.removeItem(at: run) }
+        #expect(boxed.environment["TMPDIR"] == run.path, "the per-run TMPDIR, set after the restricted environment dropped it")
+        #expect(ToolExecutor.endsWithGitConfig(ToolExecutor.roleGitOverrides, boxed.environment))
+        #expect(boxed.arguments.contains("READ0=\(IrisPaths.realPath(fragment))") && boxed.arguments.contains("READ1=\(IrisPaths.realPath(routing))"))
+        // Already last: not appended twice.
+        let forced = ToolExecutor.appendingGitConfig(ToolExecutor.roleGitOverrides, to: [:])
+        guard case .boxed(let again, let run2) = ToolExecutor.roleBox((executable: "/usr/bin/true", arguments: [], environment: forced),
+                                                                      workspace: ws.root.path, routingPath: nil, shims: shims) else {
+            Issue.record("not boxed"); return
+        }
+        defer { try? FileManager.default.removeItem(at: run2) }
+        #expect(again.environment["GIT_CONFIG_COUNT"] == "2")
+    }
+
+    @Test("a judged commit in a role's workspace carries the Iris identity, through the judged branch and the box (planner (a))")
+    func judgedCommitAuthorIsIris() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        let git = { (args: [String]) throws in
+            let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/git"); p.arguments = args; p.currentDirectoryURL = ws.root
+            try p.run(); p.waitUntilExit()
+        }
+        try git(["init", "-q"]); try git(["remote", "add", "origin", "https://github.com/acme/widget.git"])
+        let fragment = ws.root.appendingPathComponent("identity").path, routing = ws.root.appendingPathComponent("routing").path
+        try GitIdentityEnvironment.fragmentContents(login: "iris-bot", accountId: 7).write(toFile: fragment, atomically: true, encoding: .utf8)
+        try GitIdentityEnvironment.routingContents(repos: ["acme/widget"], identityFragmentPath: fragment)
+            .write(toFile: routing, atomically: true, encoding: .utf8)
+        let judged = ToolExecutor.JudgedRun(path: ["/usr/bin", "/bin"], workspace: ws.root.path)
+        let spawned = ToolExecutor.hostSpawn("print x > f && git add f && git commit -qm one && git log -1 --format=%an",
+                                             restrictedPath: nil, base: ProcessInfo.processInfo.environment,
+                                             gitIdentityRepos: ["acme/widget"], gitIdentityRoutingPath: routing, judged: judged)
+        let shims = FileManager.default.temporaryDirectory.appendingPathComponent("iris-rolebox-shims-\(UUID().uuidString)")
+        guard case .boxed(let boxed, let run) = ToolExecutor.roleBox(spawned, workspace: ws.root.path, routingPath: routing, shims: shims) else {
+            Issue.record("not boxed"); return
+        }
+        defer { try? FileManager.default.removeItem(at: run) }
+        let out = try await ProcessGroupRunner.capture(executable: boxed.executable, arguments: boxed.arguments, environment: boxed.environment,
+                                                       currentDirectory: ws.root.path, timeoutSeconds: 30).get()
+        let author = String(decoding: out.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(author == GitHubProxyClient.commitIdentity(login: "iris-bot", accountId: 7).name,
+                "\(author) / \(String(decoding: out.stderr, as: UTF8.self))")
+    }
+
+    @Test("a boxed SwiftPM that had to fetch gets a hint naming the owner's resolve step; nothing else does")
+    func fetchHint() {
+        let failed = "Fetching https://github.com/acme/widget.git\nerror: Failed to clone repository https://github.com/acme/widget.git"
+        #expect(ToolExecutor.roleBoxFetchHint(failed)?.contains("swift package resolve") == true)
+        #expect(ToolExecutor.roleBoxFetchHint("Fetching https://x\nok") == nil)
+        #expect(ToolExecutor.roleBoxFetchHint("error: Failed to clone repository x") == nil)
+    }
+}

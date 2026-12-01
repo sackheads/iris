@@ -90,6 +90,13 @@ struct ToolExecutor {
     /// forced, and S4's sandbox will contain it (planner; in progress). nil, or no conversation: ordinary git, unchanged.
     var isRoleConversation: (@Sendable (UUID) async -> Bool)?
 
+    /// #1534 S4 (planner): a role conversation's workspace (its own, or the conversation that delegated to it), the root
+    /// of the sandbox every host command there runs in. Read from the conversation, never from the command's own `cd`.
+    /// nil: no workspace, so the command doesn't run (fail closed).
+    var roleWorkspace: (@Sendable (UUID) async -> String?)?
+    /// Where the role sandbox's `swift` shim is installed: outside every path a run can write. Tests pass their own.
+    var roleShimDirectory: URL = JudgedSandbox.defaultShimDirectory
+
     /// Where the no-conversation sandboxed branch of `run_command` finds the `container` CLI, or
     /// nil for "not installed". Injectable so a test can drive that branch against a stub binary
     /// instead of booting a real VM, whose failures under load have nothing to do with Iris (#374).
@@ -807,6 +814,9 @@ struct ToolExecutor {
         // when this function returns, by any path, so these never accumulate.
         var gitIdentityRoutingPath: String?
         defer { if let gitIdentityRoutingPath { try? FileManager.default.removeItem(atPath: gitIdentityRoutingPath) } }
+        // #1534 S4: a role-sandboxed run's own TMPDIR, removed when this function returns, by any path.
+        var runTemporaryDirectory: URL?
+        defer { if let runTemporaryDirectory { try? FileManager.default.removeItem(at: runTemporaryDirectory) } }
         // Named, so a timeout or a cancel can delete it: killing the `container run` client does
         // not stop the container, and the command ran on in the VM (#353).
         var ephemeralContainer: (binary: String, name: String)? = nil
@@ -943,11 +953,25 @@ struct ToolExecutor {
                     gitIdentityRepos = repos
                 }
             }
-            (executable, arguments, environment) = Self.hostSpawn(command, restrictedPath: restrictedPath,
-                                                                  gitRepository: gitRepository, base: base,
-                                                                  gitIdentityRepos: gitIdentityRepos,
-                                                                  gitIdentityRoutingPath: gitIdentityRoutingPath,
-                                                                  judged: Self.judgedRun)
+            let spawned = Self.hostSpawn(command, restrictedPath: restrictedPath, gitRepository: gitRepository, base: base,
+                                         gitIdentityRepos: gitIdentityRepos, gitIdentityRoutingPath: gitIdentityRoutingPath,
+                                         judged: Self.judgedRun)
+            // #1534 S4 (planner): every host command in a role conversation runs in the sandbox, whatever approved it
+            // (the judge, an Inbox "Run it", an allowlist rule), so a planted hook, mirror config or filter only runs
+            // boxed. An owner's own conversation is unchanged.
+            if roleConversation {
+                var workspace: String?
+                if let conversationId, let roleWorkspace { workspace = await roleWorkspace(conversationId) }
+                switch Self.roleBox(spawned, workspace: workspace, routingPath: gitIdentityRoutingPath, shims: roleShimDirectory) {
+                case .boxed(let boxed, let run):
+                    (executable, arguments, environment) = (boxed.executable, boxed.arguments, boxed.environment)
+                    runTemporaryDirectory = run
+                case .refused(let why):
+                    return GitConfigGuard.withNotices(why, before: gitBefore, after: nil)
+                }
+            } else {
+                (executable, arguments, environment) = spawned
+            }
         }
 
         // Its own process group, killed whole on timeout and on Stop: SIGTERM, then SIGKILL (#353).
@@ -1027,7 +1051,8 @@ struct ToolExecutor {
             await OffPool.run(cancelled: ()) { _ in vmRepositories.ended(owner: ephemeralName) }
         }
         // #607: what actually ran, Iris's prefix included, in the result the pill and the ledger show.
-        let shown = restrictedPath != nil && !useSandbox ? GitRead.argv(command).map { "Ran: \($0.joined(separator: " "))\n" + result } ?? result : result
+        var shown = restrictedPath != nil && !useSandbox ? GitRead.argv(command).map { "Ran: \($0.joined(separator: " "))\n" + result } ?? result : result
+        if runTemporaryDirectory != nil, let hint = Self.roleBoxFetchHint(shown) { shown += hint }
         return GitConfigGuard.withNotices(shown, before: gitBefore, after: gitAfter)
     }
 
@@ -1051,6 +1076,69 @@ struct ToolExecutor {
     /// Whether a host command's git gets `WorkspaceGit`'s overrides, with which hooks folder, and what is forced last:
     /// a watched repository's (`guardHooks`, from `GitConfigGuard.hostOverrides`), or a role conversation's, which runs
     /// no hooks and no fsmonitor even where the person set them globally. nil: ordinary git, untouched.
+    /// #1534 S4: how a role conversation's host command runs, or why it doesn't.
+    enum RoleBox {
+        case boxed(JudgedSandbox.Spawn, run: URL)
+        case refused(String)
+    }
+
+    static let roleWithoutWorkspaceRefusal = "This role conversation has no workspace, so its command can't run in the sandbox every role command runs in, and it was not run. Set the conversation's workspace first."
+
+    /// `spawned` (what `hostSpawn` chose) wrapped in `JudgedSandbox`, rooted at `workspace`, with a fresh per-run `TMPDIR`
+    /// set last (`restrictedEnvironment` drops it; dev-2), the role's git overrides re-applied (the restricted
+    /// environments drop #1549's), and #966's identity files readable when this run has them.
+    static func roleBox(_ spawned: (executable: String, arguments: [String], environment: [String: String]), workspace: String?,
+                        routingPath: String?, shims: URL) -> RoleBox {
+        guard let workspace, FileManager.default.fileExists(atPath: workspace) else { return .refused(roleWithoutWorkspaceRefusal) }
+        var run: URL?
+        do {
+            let made = try JudgedSandbox.makeRunTemporaryDirectory()
+            run = made
+            var environment = endsWithGitConfig(roleGitOverrides, spawned.environment)
+                ? spawned.environment : appendingGitConfig(roleGitOverrides, to: spawned.environment)
+            environment["TMPDIR"] = made.path
+            let readable = (routingPath.map { [GitIdentityEnvironment.fragmentPath(beside: $0), $0] } ?? [])
+                .filter { FileManager.default.fileExists(atPath: $0) }
+            let boxed = try JudgedSandbox.wrap(executable: spawned.executable, arguments: spawned.arguments,
+                                               workspace: IrisPaths.realPath(workspace), environment: environment,
+                                               shims: try JudgedSandbox.installShims(in: shims), readable: readable)
+            return .boxed(boxed, run: made)
+        } catch {
+            if let run { try? FileManager.default.removeItem(at: run) }
+            return .refused("This role conversation's command couldn't be set up in its sandbox (\(error)), so it was not run.")
+        }
+    }
+
+    /// Whether `environment`'s command-scope git config already ends with `pairs`, in order, so they win as they are.
+    static func endsWithGitConfig(_ pairs: [(key: String, value: String)], _ environment: [String: String]) -> Bool {
+        let count = Int(environment["GIT_CONFIG_COUNT"] ?? "") ?? 0
+        guard count >= pairs.count else { return false }
+        return pairs.enumerated().allSatisfy { offset, pair in
+            let index = count - pairs.count + offset
+            return environment["GIT_CONFIG_KEY_\(index)"] == pair.key && environment["GIT_CONFIG_VALUE_\(index)"] == pair.value
+        }
+    }
+
+    /// `pairs` appended as command-scope git config (`GIT_CONFIG_COUNT`), after whatever `environment` already sets.
+    static func appendingGitConfig(_ pairs: [(key: String, value: String)], to environment: [String: String]) -> [String: String] {
+        var environment = environment
+        let existing = Int(environment["GIT_CONFIG_COUNT"] ?? "") ?? 0
+        for (offset, pair) in pairs.enumerated() {
+            environment["GIT_CONFIG_KEY_\(existing + offset)"] = pair.key
+            environment["GIT_CONFIG_VALUE_\(existing + offset)"] = pair.value
+        }
+        environment["GIT_CONFIG_COUNT"] = String(existing + pairs.count)
+        return environment
+    }
+
+    /// A sandboxed SwiftPM that had to fetch a dependency fails with git's own words, not SwiftPM's (dev-1 measured), so
+    /// say what to do: the owner resolves the dependencies outside the sandbox (#1420's pilot start; #1550 automates it).
+    static func roleBoxFetchHint(_ output: String) -> String? {
+        guard output.contains("Fetching https://"),
+              output.contains("Failed to clone repository") || output.contains("Could not read from remote repository") else { return nil }
+        return "\n\nThis role's commands run in a sandbox with no network, so SwiftPM couldn't fetch a dependency that isn't resolved yet. Ask the owner to resolve new or changed dependencies outside the sandbox (`swift package resolve` in this workspace); then the build runs here."
+    }
+
     static func hostGitOverrides(guardHooks: String??, role: Bool) -> (hooks: String, forced: [(key: String, value: String)])? {
         if role { return ("/dev/null", roleGitOverrides) }
         guard let guardHooks else { return nil }
