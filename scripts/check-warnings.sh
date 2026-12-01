@@ -53,7 +53,13 @@ log=$(mktemp -t iris-check-warnings)
 trap 'rm -f "$log"' EXIT
 if [ -n "${CI:-}" ]; then
     NO_COLOR=1 swift build --build-tests -Xswiftc -no-color-diagnostics 2>&1 | tee "$log"
-    status=${PIPESTATUS[0]}
+    statuses=("${PIPESTATUS[@]}")
+    status=${statuses[0]}
+    # A log tee couldn't write whole would be filtered as if it were the build: treat it as a failure (dev-3).
+    if [ "${statuses[1]}" -ne 0 ] && [ "$status" -eq 0 ]; then
+        echo "check-warnings: couldn't write the build log (tee exit ${statuses[1]}), so its warnings can't be read" >&2
+        exit 2
+    fi
 else
     NO_COLOR=1 swift build --build-tests -Xswiftc -no-color-diagnostics >"$log" 2>&1
     status=$?
