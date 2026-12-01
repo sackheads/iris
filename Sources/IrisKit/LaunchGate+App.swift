@@ -153,6 +153,8 @@ extension LaunchGate.Seams {
                 // the engine; start it here. The window's own call is then a no-op.
                 if AppState.isSetUp() {
                     AppState.shared.startOnce()
+                    // #931 B1: Iris's inbox at the A2A gateway, only when Settings says so (off by default).
+                    AppState.shared.syncA2AInbox()
                 } else {
                     AppState.shared.refuseRunJobURLsUntilSetUp()
                 }

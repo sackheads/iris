@@ -38,6 +38,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // has an `AppState` to flush; a waiting or refused one must not build one now (#463).
         MainActor.assumeIsolated {
             LaunchGate.shared.willTerminate {
+                // #931 B1: sign off at the A2A gateway first, at most 1.5 s, so it doesn't count Iris online for 30 s.
+                AppState.shared.signOffA2AInboxForTermination()
                 AppState.shared.flushURLRefusalLines()
                 AppState.shared.flushSaveForTermination()
                 Tier2Scores.shared.save()   // #238: the debounced write's last few seconds

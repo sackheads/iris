@@ -508,6 +508,12 @@ class ConfigManager: @unchecked Sendable {
         didSet { persistGuarded(.mcpGuestSessionsEnabled) { $0.set(mcpGuestSessionsEnabled, forKey: "MCP_GUEST_SESSIONS_ENABLED") } }
     }
 
+    /// #931 B1: hold Iris's inbox open at the A2A gateway while the app runs, so a peer's task reaches the owner's Inbox
+    /// (held: nothing runs). Off is the protective default, like `mcpProviderEnabled`.
+    var a2aAcceptInbound: Bool {
+        didSet { persistGuarded(.a2aAcceptInbound) { $0.set(a2aAcceptInbound, forKey: "A2A_ACCEPT_INBOUND") } }
+    }
+
     /// The MCP provider's loopback bind port (#1067). A bind port, not a spend or safety
     /// control, so it is plain `ConfigManager` state, not a `GuardedKey`. Dev and release builds
     /// can both have the provider enabled on the same machine at once, so they default to
@@ -963,6 +969,7 @@ class ConfigManager: @unchecked Sendable {
         self.enableSandboxing = guardedBool(.enableSandboxing, "ENABLE_SANDBOXING")
         self.mcpProviderEnabled = guardedBool(.mcpProviderEnabled, "MCP_PROVIDER_ENABLED")
         self.mcpGuestSessionsEnabled = guardedBool(.mcpGuestSessionsEnabled, "MCP_GUEST_SESSIONS_ENABLED")
+        self.a2aAcceptInbound = guardedBool(.a2aAcceptInbound, "A2A_ACCEPT_INBOUND")
         let savedMCPProviderPort = saved.integer(forKey: "MCP_PROVIDER_PORT")
         self.mcpProviderPort = Self.validMCPProviderPortRange.contains(savedMCPProviderPort)
             ? savedMCPProviderPort : Self.defaultMCPProviderPort
