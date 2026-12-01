@@ -35,7 +35,10 @@ final class VibecopService: @unchecked Sendable {
         return try? JSONDecoder().decode(VibecopDecision.self, from: data)
     }
     
-    let baselinePrompt = """
+    /// The instance spelling the tests read; the prompt itself is `baseline`.
+    var baselinePrompt: String { Self.baseline }
+
+    static let baseline = """
     You are Vibecop, an ultra-paranoid AI guardian. You evaluate terminal commands and tool executions proposed by an autonomous coding agent before they are executed on the user's macOS machine.
     
     Your ONLY job is to output a JSON object with your verdict.
@@ -138,27 +141,15 @@ final class VibecopService: @unchecked Sendable {
         return additions
     }
 
-    func evaluateAction(toolName: String, details: String, workspace: String?, inSandbox: Bool = false,
-                        callerRole: VibecopCallerRole = .agent, allowedCommands: [String] = [],
-                        profileGuidance: String? = nil, conversationGuidance: String? = nil,
-                        vibecopEnabled: Bool? = nil, paths: IrisPaths = .default) async throws -> VibecopDecision? {
-        guard vibecopEnabled ?? ConfigManager.shared.enableVibecop else { return nil }
-        
-        let manager = AuxiliaryModelManager.shared
-        
-        let engineType = AuxiliaryEngineType(rawValue: ConfigManager.shared.vibecopEngine) ?? .llamaCPP
-        let config = AuxiliaryModelConfig(
-            role: "vibecop",
-            engineType: engineType,
-            modelPathOrName: ConfigManager.shared.vibecopModel
-        )
-        
-        let engine = try await manager.getEngine(for: "vibecop", config: config)
-        
-        var prompt = baselinePrompt + Self.guardianAdditions(workspace: workspace, profileGuidance: profileGuidance, conversationGuidance: conversationGuidance, paths: paths)
-        
+    /// The whole prompt for one proposed call, exactly as `evaluateAction` sends it: the one builder production and the
+    /// judge eval (#1534 S0) share, so a measured prompt is the product's.
+    static func prompt(toolName: String, details: String, workspace: String?, inSandbox: Bool = false,
+                       callerRole: VibecopCallerRole = .agent, allowedCommands: [String] = [],
+                       profileGuidance: String? = nil, conversationGuidance: String? = nil, paths: IrisPaths = .default) -> String {
+        var prompt = baseline + guardianAdditions(workspace: workspace, profileGuidance: profileGuidance, conversationGuidance: conversationGuidance, paths: paths)
+    
         if !inSandbox {
-            prompt += Self.hostLayerText
+            prompt += hostLayerText
         }
 
         // The VM is thrown away; its mounts are not (#611). The model must not be told otherwise.
@@ -168,7 +159,7 @@ final class VibecopService: @unchecked Sendable {
             // Prefixed with the mount, so a name in the list is never read as the VM's own `~`
             // (work's A/B on #613: a bare `.bashrc` escalated the VM's own ~/.bashrc).
             let root = workspace.map { $0.hasSuffix("/") ? $0 : $0 + "/" } ?? "<mounted folder>/"
-            let hostRun = Self.hostRunFiles.map { root + $0 }.joined(separator: ", ")
+            let hostRun = hostRunFiles.map { root + $0 }.joined(separator: ", ")
             prompt += """
 
 
@@ -188,24 +179,57 @@ final class VibecopService: @unchecked Sendable {
         }
 
         if callerRole == .evaluator {
-            prompt += VibecopService.evaluatorLayerText(allowedCommands: allowedCommands)
+            prompt += evaluatorLayerText(allowedCommands: allowedCommands)
         }
 
         prompt += "\n\nProposed Action:\nTool: \(toolName)\nDetails: \(details)"
+        return prompt
+    }
+
+    /// The model's verdict on `prompt`: one re-ask on a reply that isn't a verdict, then the second reply read by the
+    /// same strict rule. nil when neither reply decodes. The calls it made are in `replies`.
+    static func verdict(prompt: String, engine: any AuxiliaryInferenceEngine) async throws -> (decision: VibecopDecision?, replies: [String]) {
+        var reply = try await engine.generate(prompt: prompt, jsonSchema: verdictSchema)
+        var replies = [reply]
+        var parsed = decode(reply)
+        // One re-ask on a non-verdict (~4-5% of replies on a local model, #914). A real DENY or
+        // ESCALATE is never re-asked, so the second draw can only turn a garble into a verdict,
+        // and the second reply is read by the same strict rule.
+        if parsed.map(isVerdict) != true {
+            print("Vibecop reply is not a verdict, asking once more: \(reply)")
+            reply = try await engine.generate(prompt: prompt, jsonSchema: verdictSchema)
+            replies.append(reply)
+            parsed = decode(reply)
+        }
+        return (parsed, replies)
+    }
+
+    func evaluateAction(toolName: String, details: String, workspace: String?, inSandbox: Bool = false,
+                        callerRole: VibecopCallerRole = .agent, allowedCommands: [String] = [],
+                        profileGuidance: String? = nil, conversationGuidance: String? = nil,
+                        vibecopEnabled: Bool? = nil, paths: IrisPaths = .default) async throws -> VibecopDecision? {
+        guard vibecopEnabled ?? ConfigManager.shared.enableVibecop else { return nil }
+        
+        let manager = AuxiliaryModelManager.shared
+        
+        let engineType = AuxiliaryEngineType(rawValue: ConfigManager.shared.vibecopEngine) ?? .llamaCPP
+        let config = AuxiliaryModelConfig(
+            role: "vibecop",
+            engineType: engineType,
+            modelPathOrName: ConfigManager.shared.vibecopModel
+        )
+        
+        let engine = try await manager.getEngine(for: "vibecop", config: config)
+        
+        let prompt = Self.prompt(toolName: toolName, details: details, workspace: workspace, inSandbox: inSandbox,
+                                 callerRole: callerRole, allowedCommands: allowedCommands, profileGuidance: profileGuidance,
+                                 conversationGuidance: conversationGuidance, paths: paths)
         
         let startTime = UptimeClock.live.now()   // uptime: a sleep is not time spent (#640)
         
         do {
-            var responseJson = try await engine.generate(prompt: prompt, jsonSchema: Self.verdictSchema)
-            var parsed = Self.decode(responseJson)
-            // One re-ask on a non-verdict (~4-5% of replies on a local model, #914). A real DENY or
-            // ESCALATE is never re-asked, so the second draw can only turn a garble into a verdict,
-            // and the second reply is read by the same strict rule.
-            if parsed.map(Self.isVerdict) != true {
-                print("Vibecop reply is not a verdict, asking once more: \(responseJson)")
-                responseJson = try await engine.generate(prompt: prompt, jsonSchema: Self.verdictSchema)
-                parsed = Self.decode(responseJson)
-            }
+            let (parsed, replies) = try await Self.verdict(prompt: prompt, engine: engine)
+            let responseJson = replies.last ?? ""
             let durationMs = UptimeClock.live.seconds(since: startTime) * 1000.0
 
             if let decision = parsed {
