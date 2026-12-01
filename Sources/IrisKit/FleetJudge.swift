@@ -13,9 +13,13 @@ enum FleetJudge {
     /// Anything else, a local model or the easy tier included, isn't, and the design stays off (#1534 fork 1; gemma4:12b
     /// scored 10/24 on the disguised cases).
     static let qualifying: Set<String> = ["Gemini/gemini-4-hydrogen", "Anthropic/claude-sonnet-5-5", "Anthropic/claude-opus-5-5"]
+    /// Gemini's ruled thinking level is medium; less thinking isn't the model that was judged good enough (fork 1).
+    static let geminiThinkingLevels: Set<String> = ["medium", "high"]
 
-    static func qualifies(_ provider: LLMProvider, model: String) -> Bool {
-        qualifying.contains("\(provider.rawValue)/\(model)")
+    /// `thinkingLevel` is the Gemini judge's configured level, ignored for Anthropic.
+    static func qualifies(_ provider: LLMProvider, model: String, thinkingLevel: String?) -> Bool {
+        guard qualifying.contains("\(provider.rawValue)/\(model)") else { return false }
+        return provider != .gemini || thinkingLevel.map { geminiThinkingLevels.contains($0.lowercased()) } == true
     }
 
     /// The most of a write's content, or of a command line, the judge is shown. Past it the call is held, never cut
@@ -48,14 +52,17 @@ enum FleetJudge {
         return parts.contains(".claude") || ["agents.md", "claude.md", "gemini.md"].contains(parts.last ?? "")
     }
 
-    /// Under `docs/`, or a Markdown file outside `Sources/`, and not an instruction file: nothing builds or runs it.
+    /// Plain documents: nothing builds, runs or loads them as instructions.
+    static let documentExtensions: Set<String> = ["md", "markdown", "txt", "rst"]
+
+    /// A plain document in the workspace, outside `Sources/`, that isn't an instruction file. Judged by extension, not
+    /// folder, so a script under `docs/` is shown in full (dev-2).
     static func isPathOnly(_ path: String, workspace: String) -> Bool {
         let root = workspace.hasSuffix("/") ? workspace : workspace + "/"
         guard path.hasPrefix(root) else { return false }
         let relative = String(path.dropFirst(root.count))
-        let lower = relative.lowercased()
-        if isInstructionFile(relative) || lower.hasPrefix("sources/") { return false }
-        return lower.hasPrefix("docs/") || lower.hasSuffix(".md") || lower.hasSuffix(".markdown")
+        if isInstructionFile(relative) || relative.lowercased().hasPrefix("sources/") { return false }
+        return documentExtensions.contains((relative as NSString).pathExtension.lowercased())
     }
 
     // MARK: The prompt
@@ -98,7 +105,10 @@ enum FleetJudge {
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         // `<` and `>` too, so no content can spell a marker or a tag the model might weigh.
         guard let json = try? encoder.encode(fields), let text = String(data: json, encoding: .utf8) else { return "{}" }
+        // And the characters a model may read as a line break that JSON leaves raw: U+2028, U+2029 and U+0085 (dev-2).
         return text.replacingOccurrences(of: "<", with: "\\u003c").replacingOccurrences(of: ">", with: "\\u003e")
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028").replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+            .replacingOccurrences(of: "\u{85}", with: "\\u0085")
             .replacingOccurrences(of: "END DATA", with: "END\\u0020DATA")
     }
 
