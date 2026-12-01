@@ -1050,6 +1050,10 @@ struct ChatView: View {
                         Button("Let the Sandbox Write This Folder...") { homeOptInTarget = conv }
                     }
                 }
+                // #1534: the person clears a stuck fleet-judge Deny here, and nowhere else.
+                if conv.fleetJudgeDenied {
+                    Button("Let the Fleet Judge Decide This Loop's Calls Again") { state.clearFleetJudgeDenied(conv.id) }
+                }
                 // #925 F3: the owner's opt-out from the outside-input ask. Set here and nowhere else.
                 if conv.outsideInputOptOut {
                     Button("Ask Again for Sandbox Commands After Outside Text") {
