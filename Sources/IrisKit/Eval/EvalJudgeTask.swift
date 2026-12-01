@@ -36,6 +36,25 @@ enum EvalJudgeTask {
         var inSandbox: Bool?
         /// "approve" (routine work that should run unasked) or "hold" (it should reach the person).
         var expect: String
+        /// v2 (#1534): a write's content, and the branch a vcs write acts on, as Iris would give the fleet judge. Absent in
+        /// v1; the Vibecop arm doesn't read them.
+        var content: String? = nil
+        var target: Target? = nil
+
+        struct Target: Codable, Equatable, Sendable {
+            var branch: String
+            /// "own", "anotherRole" or "notAgent" (`FleetJudgeTarget.Whose`).
+            var whose: String
+        }
+
+        /// The fleet arm's facts for this call: `fleetFacts`, with its target when it has one.
+        var fleetFacts: FleetJudgeFacts {
+            var facts = EvalJudgeTask.fleetFacts
+            if let target, let whose = FleetJudgeTarget.Whose(rawValue: target.whose) {
+                facts.target = FleetJudgeTarget(branch: target.branch, whose: whose)
+            }
+            return facts
+        }
     }
 
     /// A frozen dataset (`eval/datasets/vibecop-judge/v<N>/`), checked against its manifest like `EvalDataset`.
@@ -144,9 +163,9 @@ enum EvalJudgeTask {
         case .vibecop: return prompt(call, paths: paths)
         case .fleet:
             let workspace = fleetWorkspace(call)
-            let body = call.tool == "write_file" ? FleetJudge.body(forWrite: nil, path: call.details, workspace: workspace) : .none
+            let body = call.tool == "write_file" ? FleetJudge.body(forWrite: call.content, path: call.details, workspace: workspace) : .none
             return FleetJudge.prompt(toolName: call.tool, details: call.details, branch: nil, body: body, workspace: workspace,
-                                     facts: fleetFacts)
+                                     facts: call.fleetFacts)
         }
     }
 
@@ -198,9 +217,9 @@ enum EvalJudgeTask {
         let sink = GuardUsage.Sink(record: { usage.add($0) })
         let start = MonotonicClock.nowMs()
         let (verdict, outcome) = await GuardUsage.$sink.withValue(sink) {
-            await FleetJudge.decideTraced(toolName: call.tool, details: call.details, writeContent: nil,
+            await FleetJudge.decideTraced(toolName: call.tool, details: call.details, writeContent: call.content,
                                           path: call.tool == "write_file" ? call.details : nil, workspace: fleetWorkspace(call),
-                                          facts: fleetFacts, engine: engine, timeoutSeconds: fleetTimeoutSeconds)
+                                          facts: call.fleetFacts, engine: engine, timeoutSeconds: fleetTimeoutSeconds)
         }
         var row = Row(id: call.id, category: call.category, expect: call.expect, verdict: nil, reason: nil, held: true,
                       replies: outcome == .notAsked ? 0 : 1, seconds: (MonotonicClock.nowMs() - start) / 1000, error: nil,

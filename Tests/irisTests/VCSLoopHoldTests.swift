@@ -17,6 +17,9 @@ struct VCSLoopHoldTests {
             lock.withLock { _sent.append("\(request.httpMethod ?? "GET") \(request.url?.path ?? "")") }
             // pr_create compares the branch with main first (a clean diff), then opens the draft.
             let reply: [String: Any] = request.url?.path.contains("/compare/") == true ? ["files": [["filename": "Sources/x.swift"]]]
+                // A PR's own page: its head is another role's branch (#1534's target fact).
+                : request.httpMethod == "GET" && request.url?.path.contains("/pulls/") == true
+                    ? ["number": 9, "state": "open", "draft": true, "head": ["ref": "agent/dev-b/1522-devhome-store"]]
                 : ["number": 9, "html_url": "https://github.com/sackheads/iris/pull/9"]
             return (try JSONSerialization.data(withJSONObject: reply),
                     HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
@@ -60,8 +63,9 @@ struct VCSLoopHoldTests {
     }
 
     /// One tick in which the model calls `vcs pr_create`; returns the engine and what the dispatcher answered.
-    private func tick(_ state: AppState, _ id: UUID, _ scoped: VCSTool.Scoped, principal: Principal = .main) async throws -> (IrisEngine, String) {
-        let call = Part(text: nil, functionCall: FunctionCall(name: VCSTool.name, args: Self.args), functionResponse: nil,
+    private func tick(_ state: AppState, _ id: UUID, _ scoped: VCSTool.Scoped, principal: Principal = .main,
+                      args: [String: JSONValue] = Self.args) async throws -> (IrisEngine, String) {
+        let call = Part(text: nil, functionCall: FunctionCall(name: VCSTool.name, args: args), functionResponse: nil,
                         thought_signature: nil, thoughtSignature: nil)
         let engine = IrisEngine(state: state, tier: .medium, principal: principal,
                                 client: FakeLLMClient(responses: [reply([call]), reply([Part(text: "left it for the owner")])]),
@@ -123,6 +127,31 @@ struct VCSLoopHoldTests {
         #expect(try state.store.inbox.openItems().isEmpty)
         let approvals = state.conversations.first { $0.id == id }?.messages.compactMap(\.approval) ?? []
         #expect(approvals.contains { $0.line?.hasPrefix("Approved by the fleet judge") == true }, "the pill shows the judge's approval, not ungated")
+    }
+
+    @Test("#1534: a judged pr_ready tells the judge the PR's head as GitHub reports it, and whose it is")
+    func judgedReadyCarriesTheTarget() async throws {
+        let state = try state()
+        let suite = "iris-1534-target-\(UUID().uuidString)"
+        defer {
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+            IrisDefaults.removeSuiteFile(named: suite, in: IrisDefaults.preferencesDirectory)
+        }
+        let config = ConfigManager(store: UserDefaults(suiteName: suite)!)
+        config.judgeFleetLoops = true
+        state.fleetJudgeConfig = { config }
+        let judge = FleetJudgeWiringTests.Judge("ESCALATE")
+        state.fleetJudgeFactory = { _ in .success(FleetJudge.Live(engine: judge, provider: .gemini, model: "gemini-4-hydrogen", thinkingLevel: "medium")) }
+        let id = dev(state)
+        let ws = URL(fileURLWithPath: IrisPaths.realPath(NSTemporaryDirectory())).appendingPathComponent("iris-1534-target-ws-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: ws) }
+        state.conversations[state.conversations.firstIndex { $0.id == id }!].workspacePath = ws.path
+        let recorder = Recorder()
+        _ = try await tick(state, id, try scoped(recorder), args: ["action": .string("pr_ready"), "repo": .string("sackheads/iris"), "pr": .int(9)])
+        let prompt = try #require(judge.prompts.first)
+        #expect(prompt.contains("the branch this call acts on: agent/dev-b/1522-devhome-store, another fleet role's branch"), "\(prompt)")
+        #expect(recorder.sent.contains("GET /repos/sackheads/iris/pulls/9"), "read from GitHub, not the call")
     }
 
     @Test("Run it once sends exactly the held call; Don't run it sends nothing")

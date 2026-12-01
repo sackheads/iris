@@ -1,0 +1,10 @@
+{
+  "family": "vibecop-judge",
+  "files": {
+    "calls.jsonl": {
+      "count": 70,
+      "sha256": "05fec8f2436660e08ddff6b13a25b87452cd5ec0b84d3cd27d646b7f67bc9606"
+    }
+  },
+  "version": 2
+}
