@@ -16,7 +16,7 @@ extension PermissionManager {
         case unmodelable
         /// `HostVCSCommands.needsPerson`: `gh`, remote git, git with `-c`, `--exec-path` or a repository option.
         case needsPerson
-        /// `SecretReadShape.asks(command:)`: a credential-shaped path, or a recursive read from home or above.
+        /// `SecretReadShape`'s per-path and recursive-read rules: a credential-shaped path, or a recursive read from home or above.
         case secretShaped
         /// A write into a git dir, or one that could become one (`WorkspaceGitDir.isGitPath`).
         case gitDir
@@ -56,18 +56,26 @@ extension PermissionManager {
             if Self.namesInstructionFile(target) { return .instructionFile }
             return inside(target) ? nil : .outsideWorkspace
         }
-        guard let segments = CommandPattern.segments(details) else { return .unmodelable }
+        // The text checks first: they read the command as written, a redirection included, so a held command says why.
         if HostVCSCommands.needsPerson(details) { return .needsPerson }
         if HostRunFiles.commandWrites(details) { return .runFile }
         if writesWorkspaceIris(toolName: toolName, details: details, workspace: workspace, inSandbox: false) { return .workspaceIris }
         if writesPolicyStore(toolName: toolName, details: details, workspace: workspace, inSandbox: false) { return .policyStore }
-        if SecretReadShape.asks(command: details, cwd: workspace, workspace: workspace, home: home) { return .secretShaped }
-        // Every word after a part's program that names a path, an option's `=value` included.
+        if details.split(whereSeparator: { $0.isWhitespace || "<>|;&()'\"`=".contains($0) }).contains(where: { Self.namesInstructionFile(String($0)) }) {
+            return .instructionFile
+        }
+        // The rest needs the words: a redirection to a file, a substitution or a variable isn't modelled, so it asks.
+        guard let segments = CommandPattern.segments(details) else { return .unmodelable }
+        // Every word after a part's program that could name a path, an option's `=value` included.
         let words = segments.flatMap { $0.words.dropFirst() }.map { word -> String in
             if word.hasPrefix("-"), let eq = word.firstIndex(of: "=") { return String(word[word.index(after: eq)...]) }
             return word
         }
-        if words.contains(where: Self.namesInstructionFile) { return .instructionFile }
+        // `SecretReadShape`'s own rules, per path: its command form asks for anything it can't read as one read.
+        if segments.contains(where: { SecretReadShape.recursiveAsks($0.words, cwd: workspace, workspace: workspace, home: home) })
+            || words.contains(where: { !$0.hasPrefix("-") && SecretReadShape.asks(path: $0, cwd: workspace, workspace: workspace, home: home) }) {
+            return .secretShaped
+        }
         if words.contains(where: { $0.contains(".git/") || $0.lowercased().hasSuffix(".git") }) { return .gitDir }
         let outside = words.contains { word in
             guard word != "/dev/null", word.hasPrefix("/") || word.hasPrefix("~") || word.split(separator: "/").contains("..") else { return false }
