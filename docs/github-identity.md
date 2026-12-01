@@ -138,10 +138,13 @@ the one place Iris's credential helper runs.
   of one, runs git with `core.hooksPath=/dev/null`, `core.fsmonitor=false` and the rest of the sandbox's git overrides
   (no pager, editor, diff or signing program from the repository; its credential helpers emptied). That holds whatever
   approved the command: the fleet judge, your Inbox "Run it", or an Always-allow rule. The environment is inherited, so
-  the git SwiftPM runs during a build (its mirrors under `.build/repositories`) gets it too. A hook or fsmonitor planted
-  in the role's clone therefore doesn't run, and neither do the clone's own hooks: a repository whose pre-commit
-  checks matter has to run them as a build or test step. A conversation without a role is unchanged. Needs git 2.31
-  or later, for `GIT_CONFIG_COUNT`; macOS's own git is 2.54 (Apple Git-157).
+  the git SwiftPM runs during a build gets it too. So a planted hook or fsmonitor doesn't run, and neither do the
+  clone's own hooks: a repository whose pre-commit checks matter has to run them as a build or test step. A
+  conversation without a role is unchanged. This is defence in depth, not a boundary: a setting git names per remote
+  or per driver (`remote.<name>.uploadpack`, a `filter.<name>` command) can't be forced this way, so a config planted
+  in a bare mirror under `.build/repositories` can still run a command on fetch. Running a role's host commands in
+  the judged sandbox closes that (#1534 S4). Needs git 2.31 or later, for `GIT_CONFIG_COUNT`; macOS's own git is
+  2.54 (Apple Git-157).
 
   **Until then, on your side:** in **Keychain Access**, open the `github.com` internet password, go to **Access Control**, choose **Confirm before allowing access**, and remove `git-credential-osxkeychain` from the always-allow list. Any helper read then raises a macOS prompt you can refuse, whoever asks. The same goes for any other token you keep there that an agent shouldn't read silently.
 - **In the sandbox VM** git is Iris's wrapper: every local command, no hook, no transport and no credential, and
