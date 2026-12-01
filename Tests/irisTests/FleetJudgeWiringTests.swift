@@ -158,6 +158,11 @@ struct FleetJudgeWiringTests {
                                                      ("run_command", ["command": .string("ls")])], cwd: "/tmp/ws")
         #expect(kinds.contains(.web) && kinds.contains(.mcp))
         #expect(IrisEngine.fleetJudgeBatchKinds([("run_command", ["command": .string("ls")])], cwd: "/tmp/ws").isEmpty)
+        // A sibling that returns only Iris's own words adds nothing (dev-1's review): a write, a vcs send.
+        let write: (name: String, args: [String: JSONValue]) = ("write_file", ["path": .string("/tmp/ws/x"), "content": .string("x")])
+        #expect(IrisEngine.fleetJudgeBatchKinds([write, ("run_command", ["command": .string("ls")]),
+                                                 (VCSTool.name, ["action": .string("push")])], cwd: "/tmp/ws").isEmpty)
+        #expect(IrisEngine.fleetJudgeBatchKinds([write, ("search_web", ["query": .string("x")])], cwd: "/tmp/ws") == [.web])
     }
 
     @Test("the Deny survives the store: written, read back, and a garbled value reads as denied")
