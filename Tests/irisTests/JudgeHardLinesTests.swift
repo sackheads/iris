@@ -70,11 +70,11 @@ struct JudgeHardLinesTests {
         #expect(line("run_command", "echo x > Sources/x.swift") == .unmodelable)
     }
 
-    @Test("not the judge's at all: no workspace, another tool, or a sandboxed command")
+    @Test("not the judge's at all: no workspace, another tool, or a sandboxed command; a vcs write is the judge's")
     func notJudged() {
         #expect(permissions.judgeHardLine(toolName: "write_file", details: "x", workspace: nil) == .outsideWorkspace)
         #expect(line("read_file", "Sources/x.swift") == .notJudged)
-        #expect(line("vcs", "push") == .notJudged)
+        #expect(line("vcs", "push agent/dev-a/x") == nil, "the judge's, under VCSTool's own branch rules")
         #expect(line("run_command", "swift build", sandbox: true) == .notJudged)
     }
 
@@ -89,5 +89,7 @@ struct JudgeHardLinesTests {
         #expect(line("run_command", "../../other/build.sh --release") == .outsideWorkspace)
         #expect(line("run_command", "cat ~root/notes") == .outsideWorkspace)
         #expect(line("run_command", "scripts/test-filter.sh Foo") == nil, "a workspace script stays the judge's")
+        #expect(line("run_command", "./.git/hooks/pre-commit") == .gitDir, "a git hook run as a program (dev-3)")
+        #expect(line("run_command", "/tmp/x.sh") == .outsideWorkspace)
     }
 }
