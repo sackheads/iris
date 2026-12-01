@@ -60,6 +60,9 @@ enum GuardedKey: String, CaseIterable, Sendable {
     /// protective, as for `mcpProviderEnabled`: an unreadable item, or a `"true"` written outside the app, must not
     /// start taking peers' tasks.
     case a2aAcceptInbound = "A2A_ACCEPT_INBOUND"
+    /// #1534: a capable judge decides a fleet loop's calls in its own workspace, in place of a click. It reverses #600
+    /// for that scope, so off is protective: an unreadable item, or a `"true"` written outside the app, keeps today's holds.
+    case judgeFleetLoops = "JUDGE_FLEET_LOOPS"
 
     enum Kind { case url, cap(Int), flag(protectiveOn: Bool), sandboxPref, blob }
 
@@ -80,7 +83,7 @@ enum GuardedKey: String, CaseIterable, Sendable {
         case .loopTickCap: .cap(ConfigManager.defaultLoopTickCap)
         case .vibecopTimeoutSeconds: .cap(5)
         case .enableSandboxing, .enableVibecop, .enablePromptInjectionProtection: .flag(protectiveOn: true)
-        case .mcpProviderEnabled, .mcpGuestSessionsEnabled, .a2aAcceptInbound: .flag(protectiveOn: false)
+        case .mcpProviderEnabled, .mcpGuestSessionsEnabled, .a2aAcceptInbound, .judgeFleetLoops: .flag(protectiveOn: false)
         case .mainAgentSandboxDefault: .sandboxPref
         case .subagentProviders, .subagentBuiltIns, .subagentRates, .githubAllowedRepos, .githubLogin: .blob
         }
@@ -362,6 +365,7 @@ extension ConfigManager {
         case .mcpProviderEnabled: mcpProviderEnabled ? "true" : "false"
         case .mcpGuestSessionsEnabled: mcpGuestSessionsEnabled ? "true" : "false"
         case .a2aAcceptInbound: a2aAcceptInbound ? "true" : "false"
+        case .judgeFleetLoops: judgeFleetLoops ? "true" : "false"
         case .subagentProviders, .subagentBuiltIns, .subagentRates, .githubAllowedRepos, .githubLogin: guardedBlob(key)
         }
     }

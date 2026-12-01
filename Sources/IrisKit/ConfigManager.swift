@@ -514,6 +514,11 @@ class ConfigManager: @unchecked Sendable {
         didSet { persistGuarded(.a2aAcceptInbound) { $0.set(a2aAcceptInbound, forKey: "A2A_ACCEPT_INBOUND") } }
     }
 
+    /// #1534: Settings' "Judge fleet loops' calls". Off is the protective default, like `a2aAcceptInbound`.
+    var judgeFleetLoops: Bool {
+        didSet { persistGuarded(.judgeFleetLoops) { $0.set(judgeFleetLoops, forKey: "JUDGE_FLEET_LOOPS") } }
+    }
+
     /// The MCP provider's loopback bind port (#1067). A bind port, not a spend or safety
     /// control, so it is plain `ConfigManager` state, not a `GuardedKey`. Dev and release builds
     /// can both have the provider enabled on the same machine at once, so they default to
@@ -970,6 +975,7 @@ class ConfigManager: @unchecked Sendable {
         self.mcpProviderEnabled = guardedBool(.mcpProviderEnabled, "MCP_PROVIDER_ENABLED")
         self.mcpGuestSessionsEnabled = guardedBool(.mcpGuestSessionsEnabled, "MCP_GUEST_SESSIONS_ENABLED")
         self.a2aAcceptInbound = guardedBool(.a2aAcceptInbound, "A2A_ACCEPT_INBOUND")
+        self.judgeFleetLoops = guardedBool(.judgeFleetLoops, "JUDGE_FLEET_LOOPS")
         let savedMCPProviderPort = saved.integer(forKey: "MCP_PROVIDER_PORT")
         self.mcpProviderPort = Self.validMCPProviderPortRange.contains(savedMCPProviderPort)
             ? savedMCPProviderPort : Self.defaultMCPProviderPort

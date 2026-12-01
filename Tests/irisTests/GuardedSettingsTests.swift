@@ -32,7 +32,7 @@ struct GuardedSettingsTests {
         #expect(GuardedKey.mcpProviderEnabled.protective == "false")
         #expect(GuardedKey.mcpProviderEnabled.builtIn == "false")
         // Every other flag still defaults protective "true" — this key is the one exception.
-        for key in GuardedKey.allCases where key != .mcpProviderEnabled && key != .mcpGuestSessionsEnabled && key != .a2aAcceptInbound {
+        for key in GuardedKey.allCases where key != .mcpProviderEnabled && key != .mcpGuestSessionsEnabled && key != .a2aAcceptInbound && key != .judgeFleetLoops {
             if case .flag = key.kind { #expect(key.protective == "true") }
         }
     }

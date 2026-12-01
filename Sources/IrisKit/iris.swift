@@ -2348,6 +2348,12 @@ actor IrisEngine {
         } else {
             // Any other answer spends the bound call too, so nothing can run it later (dev-3's #1462 review).
             _ = try? store.inbox.claimLoopCallRun(itemId: item.id, at: Date())
+            // #1534: the person's Don't run, while the fleet judge is on, sticks like the judge's own DENY.
+            if choice == UnattendedLoop.dontRunOption, ConfigManager.shared.judgeFleetLoops,
+               let bound = try? store.inbox.loopCall(itemId: item.id) {
+                let localState = state
+                await MainActor.run { localState?.markFleetJudgeDenied(bound.conversationId) }
+            }
         }
         // #1425 B: an answer to a loop's spend-cap warning changes that loop's cap, and only such an answer does.
         let localState = state
@@ -5469,7 +5475,10 @@ actor IrisEngine {
                 if !toolCalls.isEmpty {
                     hasFunctionCall = true
                     
+                    // #1534: what this round's other calls may bring back while one of them is being judged.
+                    let batchKinds = Self.fleetJudgeBatchKinds(toolCalls.map { ($0.name, $0.args) }, cwd: workspacePath)
                     let results = await measure(.toolExecution) {
+                        await FleetJudge.$batchKinds.withValue(batchKinds) {
                         await withTaskGroup(of: (Int, String).self) { group in
                             for (index, call) in toolCalls.enumerated() {
                                 group.addTask {
@@ -5546,6 +5555,7 @@ actor IrisEngine {
                                 collection[index] = result
                             }
                             return collection
+                        }
                         }
                     }
 
@@ -8927,8 +8937,11 @@ actor IrisEngine {
                     var approval = ToolApproval(source)
                     approval.hookRewrite = rewrittenByHook
                     await recordApproval(approval, pillId: pillId, conversationId: conversationId)
-                    result = await executeToolWithHooks(name: functionCall.name, args: callArgs, cwd: workspacePath, conversationId: conversationId, useSandbox: useSandbox, isUnattended: isUnattended, grant: sandboxGrant, grantedMount: grantedMount, approvedWorkspaceRoot: approvedWorkspaceRoot, decidedPath: decidedPath, decidedJobProfile: decidedJobProfile, restrictedPath: Self.restrictedPath(for: source, tool: functionCall.name),
-                                                        beforeToolFired: Self.isGatedFileOrCommand(functionCall))
+                    // #1534: a judge-approved host command runs as judged (`ToolExecutor.judgedRun`, read by `hostSpawn`).
+                    result = await ToolExecutor.$judgedRun.withValue(Self.judgedRun(for: source, tool: functionCall.name)) {
+                        await executeToolWithHooks(name: functionCall.name, args: callArgs, cwd: workspacePath, conversationId: conversationId, useSandbox: useSandbox, isUnattended: isUnattended, grant: sandboxGrant, grantedMount: grantedMount, approvedWorkspaceRoot: approvedWorkspaceRoot, decidedPath: decidedPath, decidedJobProfile: decidedJobProfile, restrictedPath: Self.restrictedPath(for: source, tool: functionCall.name),
+                                             beforeToolFired: Self.isGatedFileOrCommand(functionCall))
+                    }
                     // A rule file the agent wrote is not in effect until the person reads and trusts it
                     // (#625 review): approving the write showed its path, not its rules.
                     if functionCall.name == "write_file", result.hasPrefix("Successfully wrote to "),
@@ -9355,6 +9368,25 @@ actor IrisEngine {
     nonisolated static func restrictedPath(for source: AppState.ApprovalSource, tool: String) -> [String]? {
         guard tool == "run_command", case .vibecopRestricted(let path, _) = source else { return nil }
         return path
+    }
+
+    /// #1534: the outside text a round's calls may bring, by what each would taint with: a web read, an MCP tool, any
+    /// other outside source. Read from the calls' names and arguments, never their results.
+    nonisolated static func fleetJudgeBatchKinds(_ calls: [(name: String, args: [String: JSONValue])], cwd: String?) -> Set<OutsideKind> {
+        var kinds: Set<OutsideKind> = []
+        for call in calls where taintSource(call.name, args: call.args, fleetCode: false, cwd: cwd) == .outside {
+            if ["search_web", "fetch_url", "web_fetch"].contains(call.name) { kinds.insert(.web) }
+            else if call.name.contains(JobProfile.mcpNameSeparator) { kinds.insert(.mcp) }
+            else { kinds.insert(.unspecifiedOutside) }
+        }
+        return kinds
+    }
+
+    /// #1534: how a host command the fleet judge approved runs: its judged `PATH` and workspace, or nil for any other
+    /// approval. Its own branch in `ToolExecutor.hostSpawn` (S4 wraps that branch in its sandbox).
+    nonisolated static func judgedRun(for source: AppState.ApprovalSource, tool: String) -> ToolExecutor.JudgedRun? {
+        guard tool == "run_command", case .fleetJudge(let path, let workspace, _) = source else { return nil }
+        return ToolExecutor.JudgedRun(path: path, workspace: workspace)
     }
 
     /// The #611 opt-in a call's sandbox may use: its delegation root's, so a subagent or grader
