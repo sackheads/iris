@@ -49,6 +49,19 @@ enum EvalCLI {
         }
     }
 
+    /// The `--gemini-auth` a run's Gemini cloud model takes, or nil when it has none: `IrisMain` applies "key" as
+    /// `--guard-probe --fixtures` does, so a key run on a home set to ADC really uses the key (dev-3).
+    static func geminiAuth(_ command: Command) -> String? {
+        func gemini(_ model: EvalModelSpec, _ auth: String) -> String? {
+            model.runtime == .cloud && model.cloudProvider == .gemini ? auth : nil
+        }
+        switch command {
+        case .runGuard(let run), .estimate(let run): return gemini(run.canary, run.geminiAuth)
+        case .runJudge(let run): return gemini(run.model, run.geminiAuth)
+        case .run, .compare, .table: return nil
+        }
+    }
+
     static func parse(_ args: [String]) -> Result<Command, EvalError>? {
         guard let start = args.firstIndex(of: "--eval") else { return nil }
         var rest = Array(args[(start + 1)...])

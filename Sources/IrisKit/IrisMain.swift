@@ -110,6 +110,11 @@ public enum IrisMain {
                     KeychainManager.requestHeadlessBypass()
                     IrisDefaults.useVolatileCopyOfStandard()
                     ConfigManager.shared.geminiAuthMode = GeminiAuthMode.adc.rawValue
+                } else if EvalCLI.geminiAuth(command) == "key" {
+                    // A key run reads the home's API key (so it's attended), on a volatile copy of the settings so the
+                    // mode it sets isn't saved, as the probe's key arm does (dev-3).
+                    IrisDefaults.useVolatileCopyOfStandard()
+                    ConfigManager.shared.geminiAuthMode = GeminiAuthMode.apiKey.rawValue
                 }
                 exitAfterPossibleGGMLLoad(await EvalCLI.execute(command))
             case .failure(let err):
