@@ -79,7 +79,8 @@ jobs:
     # not built here: it needs the Metal toolchain for MLX's shaders and Developer ID signing,
     # neither of which the runner has. GUI checks (the app, hotkeys, real windows) are not covered.
     runs-on: macos-26
-    timeout-minutes: 60
+    # 75, not 60 (#1538): a build that compiles its dependencies on a slow runner took 44 min and left the tests 14.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
 
@@ -95,17 +96,23 @@ jobs:
           echo "key=$( { xcodebuild -version; swift --version 2>&1; } | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       - name: Cache .build
+        # v2 (#1538): the build step rebuilt every dependency on top of the v1 cache (2,456 steps, every
+        # run), though the cache hit. A key is never saved twice, so v1 is the first-ever run's `.build`;
+        # the new prefix saves one from this toolchain, and the next run's streamed log shows whether
+        # the dependencies still compile. (Not the Swift flag: measured locally, a flag switch rebuilds
+        # our own targets only.)
         uses: actions/cache@v4
         with:
           path: .build
-          key: spm-${{ runner.os }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('Package.resolved') }}
+          key: spm-v2-${{ runner.os }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            spm-${{ runner.os }}-${{ steps.toolchain.outputs.key }}-
+            spm-v2-${{ runner.os }}-${{ steps.toolchain.outputs.key }}-
 
       - name: Build package and tests, no warnings in Sources/ or Tests/
         # check-warnings.sh runs `swift build --build-tests` itself, after touching our own Swift
         # files so every warning prints; a separate build step first would compile our modules
-        # twice. Dependencies come from the cache and are not rebuilt.
+        # twice. Dependencies should come from the cache and not be rebuilt; #1538 found they were, and
+        # the cache's v2 key is the first test of why.
         run: scripts/check-warnings.sh
 
       - name: Tests
@@ -119,7 +126,9 @@ jobs:
         env:
           NSUnbufferedIO: "YES"
         run: |
-          swift test --no-parallel 2>&1 | tee test.log
+          # The build step's own Swift flag, so the tests reuse its build: a different flag recompiles our
+          # own targets (169 steps, about 2 min on the runner; #1538).
+          swift test --no-parallel -Xswiftc -no-color-diagnostics 2>&1 | tee test.log
           grep -E "^✔ Test run with [0-9]+ tests? in [0-9]+ suites? passed" test.log
           # XCTest prints a summary per class and per bundle; the last one is the whole run's.
           grep -E "Executed [0-9]+ tests?, with" test.log | tail -1 | grep -E "Executed [1-9][0-9]* tests?, with 0 failures"
