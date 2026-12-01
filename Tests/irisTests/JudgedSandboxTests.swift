@@ -169,7 +169,7 @@ struct JudgedSandboxTests {
         #expect(nested.status != 0, "a nested repository's index is under a .git the allowlist doesn't name")
     }
 
-    @Test("a Unix socket can't be reached, and loopback TCP can")
+    @Test("a Unix socket can't be reached, loopback TCP can, and an address outside the Mac can't")
     func socketsAndLoopback() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -190,6 +190,12 @@ struct JudgedSandboxTests {
 
         let loopback = try await fixture.run("zmodload zsh/net/tcp && ztcp 127.0.0.1 \(tcp.port)")
         #expect(loopback.status == 0, "loopback is allowed: \(text(loopback.stderr))")
+
+        // An address outside the Mac, as a literal, so no lookup hides it (dev-1). TEST-NET-1 is never routed: refused at
+        // once by the sandbox, where a profile that let it through would only time out or find no route.
+        let outside = try await fixture.run("zmodload zsh/net/tcp && ztcp 192.0.2.1 9")
+        #expect(outside.status != 0)
+        #expect(text(outside.stderr).contains("not permitted"), "refused by the sandbox: \(text(outside.stderr))")
     }
 
     @Test("swift on the run's PATH is the shim, which adds --disable-sandbox to the subcommands that build, once")
