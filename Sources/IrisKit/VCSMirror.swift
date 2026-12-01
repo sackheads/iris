@@ -29,19 +29,23 @@ actor VCSMirror {
     private let limits: Limits
     private let gitOverride: String?
     private let packageURL: @Sendable (String) -> String
+    /// A test's hook, run in `resolve` after `.build/repositories` is checked and before anything is written there, to
+    /// swap a link in at the worst moment.
+    private let beforeResolveWrite: (@Sendable () -> Void)?
 
     /// `remoteURL` and `credentialConfig` are injectable so a test's "GitHub" is a local bare repository with no
     /// credential; production is `https://github.com/<repo>.git` through Iris's own credential helper.
     init(root: URL = IrisPaths.default.vcsDir,
          remoteURL: @escaping @Sendable (String) -> String = { "https://github.com/\($0).git" },
          credentialConfig: [(key: String, value: String)]? = nil, limits: Limits = Limits(), git: String? = nil,
-         packageURL: @escaping @Sendable (String) -> String = { $0 }) {
+         packageURL: @escaping @Sendable (String) -> String = { $0 }, beforeResolveWrite: (@Sendable () -> Void)? = nil) {
         self.root = root
         self.remoteURL = remoteURL
         self.credentialConfig = credentialConfig ?? Self.helperConfig()
         self.limits = limits
         self.gitOverride = git
         self.packageURL = packageURL
+        self.beforeResolveWrite = beforeResolveWrite
     }
 
     /// The credential for the mirror's own network steps: Iris's helper, which answers only for an allowed repo.
@@ -230,13 +234,17 @@ actor VCSMirror {
         guard let repositories = Self.repositoriesDirectory(workspace) else {
             return ("Refused: the workspace's .build/repositories is a symbolic link or outside the workspace, so vcs resolve won't write there.", false)
         }
+        defer { close(repositories.fd) }
+        beforeResolveWrite?()
 
         var done: [String] = []
         var outside = false
         for pin in wanted {
             let reviewedPin = known[SwiftPMPins.canonicalLocation(pin.url)]!
-            let folder = SwiftPMPins.mirrorFolderName(reviewedPin.url)
-            let store = packagesDir.appendingPathComponent(folder + ".git").path
+            // Iris's copy is keyed by main's spelling; the workspace's folder by the workspace's, which is the spelling
+            // SwiftPM reads there (the hash is the same, the name's case may not be; dev-2's review).
+            let store = packagesDir.appendingPathComponent(SwiftPMPins.mirrorFolderName(reviewedPin.url) + ".git").path
+            let folder = SwiftPMPins.mirrorFolderName(pin.url)
             if !FileManager.default.fileExists(atPath: store + "/HEAD") {
                 let made = await git(["init", "--bare", "-q", store])
                 guard made.ok else { return ("Refused: Iris's copy of \(folder) couldn't be made (\(Self.firstLine(made.err))).", outside) }
@@ -250,16 +258,21 @@ actor VCSMirror {
             }
             // Fresh, so a config planted in the old mirror never reaches a later git. The agent can still change this one
             // once it's in place; only its sandboxed swift (#1534 S4) reads it, so that change runs nothing outside the box.
-            let destination = (repositories as NSString).appendingPathComponent(folder)
-            let incoming = (repositories as NSString).appendingPathComponent(".\(folder).iris-incoming")
-            try? FileManager.default.removeItem(atPath: incoming)
+            // Only fresh, unique names are ever written or deleted by path, so a link swapped into the path meanwhile can
+            // at worst redirect them to a folder nobody else could have; every rename is relative to the folder checked
+            // above, held open, so none can be redirected (dev-2's review).
+            let incomingName = ".\(folder).iris-incoming-\(UUID().uuidString)"
+            let incoming = (repositories.path as NSString).appendingPathComponent(incomingName)
             let cloned = await git(["clone", "--mirror", "--no-local", "-q", store, incoming])
             guard cloned.ok else { return ("Refused: \(folder) couldn't be copied into the workspace (\(Self.firstLine(cloned.err))).", outside) }
-            _ = await git(["--git-dir=\(incoming)", "config", "remote.origin.url", reviewedPin.url])
-            try? FileManager.default.removeItem(atPath: destination)
-            do { try FileManager.default.moveItem(atPath: incoming, toPath: destination) } catch {
+            _ = await git(["--git-dir=\(incoming)", "config", "remote.origin.url", pin.url])
+            let oldName = ".\(folder).iris-old-\(UUID().uuidString)"
+            let setAside = renameat(repositories.fd, folder, repositories.fd, oldName) == 0
+            guard setAside || errno == ENOENT, renameat(repositories.fd, incomingName, repositories.fd, folder) == 0 else {
+                try? FileManager.default.removeItem(atPath: incoming)
                 return ("Refused: \(folder) couldn't be put in place in .build/repositories.", outside)
             }
+            if setAside { try? FileManager.default.removeItem(atPath: (repositories.path as NSString).appendingPathComponent(oldName)) }
             if pin.revision != reviewedPin.revision { outside = true }
             done.append("\(folder) at \(pin.revision.prefix(7))")
         }
@@ -286,24 +299,22 @@ actor VCSMirror {
         return SwiftPMPins.parse(data)
     }
 
-    /// `.build/repositories` in the workspace, made if missing, or nil when `.build` or `repositories` is a symbolic
-    /// link or the folder resolves outside the workspace: Iris writes there unsandboxed, so it never follows a link the
-    /// agent made. A link swapped in between this check and the clone isn't caught, and a parallel tool batch in one turn
-    /// can do it (dev-3). The bound: through it Iris only creates or replaces one folder named `<package>-<8 hex>`,
-    /// holding a mirror of a package main pins, and runs nothing in it.
-    static func repositoriesDirectory(_ workspace: String) -> String? {
-        var path = workspace
+    /// `.build/repositories` in the workspace, made if missing, opened and held: nil when `.build` or `repositories` is a
+    /// symbolic link or not a folder. Iris writes there unsandboxed, so it follows no link the agent made, and its
+    /// renames go through this descriptor, which a link swapped into the path later (a parallel tool batch, or a
+    /// background job; dev-3, dev-2) can't redirect. `path` is for git, which takes a path: only fresh names go through
+    /// it. The caller closes `fd`.
+    static func repositoriesDirectory(_ workspace: String) -> (fd: Int32, path: String)? {
+        var fd = open(workspace, O_RDONLY | O_DIRECTORY)
+        guard fd >= 0 else { return nil }
         for component in [".build", "repositories"] {
-            path = (path as NSString).appendingPathComponent(component)
-            var info = stat()
-            if lstat(path, &info) == 0 {
-                guard info.st_mode & S_IFMT == S_IFDIR else { return nil }
-            } else {
-                guard (try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false)) != nil else { return nil }
-            }
+            if mkdirat(fd, component, 0o755) != 0 && errno != EEXIST { close(fd); return nil }
+            let next = openat(fd, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+            close(fd)
+            guard next >= 0 else { return nil }
+            fd = next
         }
-        let real = IrisPaths.realPath(path), root = IrisPaths.realPath(workspace)
-        return real.hasPrefix(root.hasSuffix("/") ? root : root + "/") ? real : nil
+        return (fd, (workspace as NSString).appendingPathComponent(".build/repositories"))
     }
 
     // MARK: push

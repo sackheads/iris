@@ -36,7 +36,9 @@ struct VCSResolveTests {
         return String(decoding: data, as: UTF8.self)
     }
 
-    func world() async throws -> World {
+    static let unreachableURL = "https://github.com/acme/gone.git"
+
+    func world(mainAlsoPins extra: [(url: String, revision: String)] = []) async throws -> World {
         var w = World(root: FileManager.default.temporaryDirectory.appendingPathComponent("iris-resolve-\(UUID().uuidString)"))
         try FileManager.default.createDirectory(at: w.root, withIntermediateDirectories: true)
         try await Self.sh(["init", "-q", "-b", "main", w.dep])
@@ -52,7 +54,7 @@ struct VCSResolveTests {
 
         try await Self.sh(["init", "-q", "--bare", "-b", "main", w.github])
         try await Self.sh(["init", "-q", "-b", "main", w.workspace])
-        try Self.resolved([(Self.depURL, w.pinned)]).write(toFile: w.workspace + "/Package.resolved", atomically: true, encoding: .utf8)
+        try Self.resolved([(Self.depURL, w.pinned)] + extra).write(toFile: w.workspace + "/Package.resolved", atomically: true, encoding: .utf8)
         try await Self.sh(["add", "."], in: w.workspace)
         try await Self.sh(["commit", "-q", "-m", "app"], in: w.workspace)
         try await Self.sh(["push", "-q", w.github, "main:main"], in: w.workspace)
@@ -92,14 +94,18 @@ struct VCSResolveTests {
         #expect(!FileManager.default.fileExists(atPath: w.workspace + "/.build"))
     }
 
-    @Test("a URL main pins under another spelling is fetched by main's spelling")
+    @Test("a URL main pins under another spelling is fetched by main's spelling, into the folder SwiftPM names from the workspace's")
     func fetchesMainsSpelling() async throws {
         let w = try await world()
-        try workspacePins(w, [("https://GITHUB.com/Acme/dep", w.pinned)])
+        let spelled = "https://GITHUB.com/Acme/Dep"
+        try workspacePins(w, [(spelled, w.pinned)])
         let contacted = Contacted()
         let result = await mirror(w, contacted: contacted).resolve(repo: "acme/app", workspace: w.workspace)
         #expect(result.result.hasPrefix("Resolved"), "\(result.result)")
         #expect(contacted.urls == [Self.depURL])
+        let folder = w.repositories + "/" + SwiftPMPins.mirrorFolderName(spelled)
+        #expect(SwiftPMPins.mirrorFolderName(spelled).hasPrefix("Dep-"), "the name keeps the workspace's case")
+        #expect(try await Self.sh(["--git-dir=\(folder)", "config", "remote.origin.url"]) == spelled)
     }
 
     @Test("a known package at a commit main doesn't pin resolves, and says it brought outside code")
@@ -175,6 +181,27 @@ struct VCSResolveTests {
         #expect(contacted.urls.isEmpty && !FileManager.default.fileExists(atPath: w.mirrorRoot.path))
     }
 
+    @Test("a link swapped into .build after the check can't redirect a delete: the same-named folder it points at survives")
+    func swappedLinkCantRedirect() async throws {
+        let w = try await world()
+        let outside = w.root.appendingPathComponent("outside").path
+        let victim = outside + "/repositories/" + SwiftPMPins.mirrorFolderName(Self.depURL)
+        try FileManager.default.createDirectory(atPath: victim, withIntermediateDirectories: true)
+        try "keep\n".write(toFile: victim + "/MARKER", atomically: true, encoding: .utf8)
+        let workspace = w.workspace
+        let github = w.github, dep = w.dep
+        let mirror = VCSMirror(root: w.mirrorRoot, remoteURL: { _ in github }, credentialConfig: [], git: VCSMirrorTests.git,
+                               packageURL: { $0 == VCSResolveTests.depURL ? dep : "/nonexistent" }, beforeResolveWrite: {
+            try? FileManager.default.moveItem(atPath: workspace + "/.build", toPath: workspace + "/.build-real")
+            try? FileManager.default.createSymbolicLink(atPath: workspace + "/.build", withDestinationPath: outside)
+        })
+        let result = await mirror.resolve(repo: "acme/app", workspace: w.workspace)
+        #expect(result.result.hasPrefix("Refused:"), "\(result.result)")
+        #expect(FileManager.default.fileExists(atPath: victim + "/MARKER"), "the folder outside the workspace is untouched")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: outside + "/repositories") == [SwiftPMPins.mirrorFolderName(Self.depURL)],
+                "nothing is left behind outside")
+    }
+
     @Test("no Package.resolved, or one that is a link, is refused")
     func needsARealPackageResolved() async throws {
         let w = try await world()
@@ -182,5 +209,51 @@ struct VCSResolveTests {
         #expect(await mirror(w).resolve(repo: "acme/app", workspace: w.workspace).result.contains("no Package.resolved"))
         try FileManager.default.createSymbolicLink(atPath: w.workspace + "/Package.resolved", withDestinationPath: "/etc/hosts")
         #expect(await mirror(w).resolve(repo: "acme/app", workspace: w.workspace).result.contains("isn't a regular file"))
+    }
+}
+
+/// #1550, dev-2's review: the engine taints on what `resolve` put in the workspace, not on how its result reads, so a
+/// moved pin installed before a later pin refused still taints.
+@MainActor
+@Suite("vcs resolve's taint, through the engine (#1550)", .serialized, .timeLimit(.minutes(1)))
+struct VCSResolveEngineTests {
+    @Test("a moved pin installed before another pin refuses the call still taints the conversation; a clean resolve doesn't")
+    func partialResolveTaints() async throws {
+        let rows: [(moved: Bool, failing: Bool, taints: Bool)] = [(true, true, true), (false, false, false)]
+        for row in rows {
+            let fixture = VCSResolveTests()
+            let w = try await fixture.world(mainAlsoPins: [(VCSResolveTests.unreachableURL, String(repeating: "b", count: 40))])
+            var pins = [(url: VCSResolveTests.depURL, revision: row.moved ? w.onBranch : w.pinned)]
+            if row.failing { pins.append((VCSResolveTests.unreachableURL, String(repeating: "b", count: 40))) }
+            try fixture.workspacePins(w, pins)
+
+            let state = AppState(store: try ConversationStore.inMemory(), tier2Provisioning: .provisioned, tier3Provisioning: .provisioned,
+                                 createIfEmpty: false, emitLaunchNotices: false)
+            state.autoApproveTools = false
+            state.vibecopEnabledOverride = false
+            let id = state.createNewConversation(isBackground: false, select: false)
+            let idx = state.conversations.firstIndex { $0.id == id }!
+            state.conversations[idx].role = "dev-a"
+            state.conversations[idx].workspacePath = w.workspace
+
+            let client = GitHubProxyClient(keychain: KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)"), isRepoAllowed: { $0 == "acme/app" })
+            let call = Part(text: nil, functionCall: FunctionCall(name: VCSTool.name, args: ["action": .string("resolve"), "repo": .string("acme/app")]),
+                            functionResponse: nil, thought_signature: nil, thoughtSignature: nil)
+            func reply(_ parts: [Part]) -> GeminiResponse {
+                GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: parts))], usageMetadata: nil)
+            }
+            let engine = IrisEngine(state: state, tier: .medium, principal: .main,
+                                    client: FakeLLMClient(responses: [reply([call]), reply([Part(text: "done")])]),
+                                    retryDelays: [], protectionEnabled: false, sessionPeerCount: 0, githubToolsEnabled: true)
+            try await VCSTool.$scoped.withValue(VCSTool.Scoped(client: client, mirror: fixture.mirror(w))) {
+                let turn = Task { await engine.processInput("resolve the packages", source: "UI", conversationId: id) }
+                try await value(of: turn)
+            }
+            let conversation = state.conversations.first { $0.id == id }!
+            let result = conversation.history.flatMap(\.parts).compactMap(\.functionResponse)
+                .compactMap { $0.response["result"]?.stringValue }.joined(separator: "\n")
+            #expect(result.contains(row.failing ? "Refused:" : "Resolved "), "\(row): \(result)")
+            #expect(conversation.hasUntrustedToolOutput == row.taints, "\(row): \(result)")
+        }
     }
 }
