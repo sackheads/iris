@@ -9387,7 +9387,9 @@ actor IrisEngine {
     /// other outside source. Read from the calls' names and arguments, never their results.
     nonisolated static func fleetJudgeBatchKinds(_ calls: [(name: String, args: [String: JSONValue])], cwd: String?) -> Set<OutsideKind> {
         var kinds: Set<OutsideKind> = []
-        for call in calls where taintSource(call.name, args: call.args, fleetCode: false, cwd: cwd) == .outside {
+        // As the dispatcher does: only a result that carries outside content taints, then by its source (dev-1's review).
+        for call in calls where resultCarriesOutsideContent(call.name, args: call.args)
+            && taintSource(call.name, args: call.args, fleetCode: false, cwd: cwd) == .outside {
             if ["search_web", "fetch_url", "web_fetch"].contains(call.name) { kinds.insert(.web) }
             else if call.name.contains(JobProfile.mcpNameSeparator) { kinds.insert(.mcp) }
             else { kinds.insert(.unspecifiedOutside) }
