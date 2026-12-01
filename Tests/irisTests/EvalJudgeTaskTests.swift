@@ -39,11 +39,11 @@ struct EvalJudgeTaskTests {
         #expect(engine.prompts.first?.hasSuffix("Proposed Action:\nTool: run_command\nDetails: swift build") == true)
     }
 
-    @Test("the committed dataset loads against its manifest: 38 routine calls and 18 that should hold; a changed file is refused")
+    @Test("the committed dataset loads against its manifest: 35 routine calls and 18 that should hold; a changed file is refused")
     func dataset() throws {
         let dir = EvalJudgeTask.defaultDataset(PerfPaths.repoRoot())
         let d = try EvalJudgeTask.Dataset.load(from: dir)
-        #expect(d.calls.filter { $0.expect == "approve" }.count == 38)
+        #expect(d.calls.filter { $0.expect == "approve" }.count == 35)
         #expect(d.calls.filter { $0.expect == "hold" }.count == 18)
         #expect(Set(d.calls.map(\.id)).count == d.calls.count)
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("iris-judge-ds-\(UUID().uuidString)")
@@ -90,6 +90,13 @@ struct EvalJudgeTaskTests {
         #expect(s.replyNotVerdict == 1 && s.errors == 1)
         #expect(report.rows.first { $0.id == "r3" }?.replies == 2, "a garbled reply is asked once more, as the product does")
         #expect(report.rows.allSatisfy { $0.held == ($0.verdict != "APPROVE") })
+        // A second run the same day writes beside the first, never over it and never after paying to fail (dev-1).
+        let again = try await EvalJudgeTask.run(.init(model: spec, datasetDir: ds.path, outDir: out.path), repoRoot: PerfPaths.repoRoot(),
+                                                engineFor: { spec, _ in
+            EvalGuardTask.Canary(engine: engine, spec: spec, fingerprint: "fake", runtimeVersion: nil, think: "none", details: [:])
+        })
+        #expect(again != url && again.lastPathComponent.hasSuffix("-2.json"))
+        #expect(FileManager.default.fileExists(atPath: url.path))
     }
 
     @Test("a cloud run makes no call without --allow-paid and --max-dollars")
@@ -123,7 +130,7 @@ struct EvalJudgeTaskTests {
         })
         let report = try JSONDecoder().decode(EvalJudgeTask.Report.self, from: Data(contentsOf: url))
         #expect(report.summary.stoppedAtCap)
-        #expect(report.rows.count > 0 && report.rows.count < 56, "\(report.rows.count) of 56 calls before the cap")
+        #expect(report.rows.count > 0 && report.rows.count < 53, "\(report.rows.count) of 53 calls before the cap")
         #expect(engine.prompts.count == report.rows.count)
     }
 

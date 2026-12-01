@@ -205,6 +205,17 @@ enum EvalJudgeTask {
             print("eval: PAID RUN: \(e.calls) calls to \(run.model.name) (--allow-paid given), capped at \(EvalCost.money(maxDollars)) "
                   + "(estimated \(EvalCost.money(e.dollars)))")
         }
+        // The result's name is chosen before any call: a second run the same day gets `-2`, like the guard tasks, so a
+        // rerun never pays for its calls and then fails to write them (dev-1's review).
+        let date = ISO8601DateFormatter().string(from: now)
+        let dir = (run.outDir.map { EvalCLI.resolve($0, repoRoot) } ?? EvalRunner.resultsRoot(repoRoot)).appendingPathComponent(task)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safe = String(run.model.description.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." ? $0 : "_" })
+        var url = dir.appendingPathComponent("\(date.prefix(10))-\(safe).json")
+        var n = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = dir.appendingPathComponent("\(date.prefix(10))-\(safe)-\(n).json"); n += 1
+        }
         let canary = try await (engineFor ?? { spec, level in try await EvalGuardTask.canary(spec, think: .product, thinkingLevel: level) })(run.model, run.thinkingLevel)
         // An empty home: the prompt carries no one's own guidance or workspace rules.
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("iris-judge-\(UUID().uuidString)")
@@ -226,15 +237,10 @@ enum EvalJudgeTask {
         if run.model.runtime != .ollama, !canary.paid { await canary.engine.unloadModel() }
         let summary = summarize(rows, timeoutSeconds: productTimeoutSeconds, stoppedAtCap: stopped)
         let git = await EvalEnvironment.gitState(repoRoot)
-        let date = ISO8601DateFormatter().string(from: now)
         let report = Report(task: task, model: run.model.description, runtimeVersion: canary.runtimeVersion, thinkingLevel: run.thinkingLevel,
                             date: date, commit: git?.commit ?? "none", dirty: git?.dirty,
                             dataset: "\(dataset.manifest.family) v\(dataset.manifest.version)",
                             datasetSha256: dataset.manifest.files[Dataset.fileName]?.sha256 ?? "", summary: summary, rows: rows)
-        let dir = (run.outDir.map { EvalCLI.resolve($0, repoRoot) } ?? EvalRunner.resultsRoot(repoRoot)).appendingPathComponent(task)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let safe = run.model.description.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." ? $0 : "_" }
-        let url = dir.appendingPathComponent("\(date.prefix(10))-\(String(safe)).json")
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(report).write(to: url, options: .withoutOverwriting)
