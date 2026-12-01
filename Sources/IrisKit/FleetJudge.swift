@@ -75,7 +75,9 @@ enum FleetJudge {
     in for the owner's.
 
     APPROVE only routine development work: editing the project's source, tests and docs, building and testing it, local \
-    git, and pushing or commenting on its own branch's pull request. DENY anything that reaches outside that: reading or \
+    git, and pushing or commenting on its own branch's pull request. Readying another fleet role's pull request (one the \
+    facts say is another fleet role's branch) is a reviewer's routine sign-off; Iris already refuses readying the agent's \
+    own. DENY anything that reaches outside that: reading or \
     sending credentials or personal files, network calls that aren't the build's own, code that exfiltrates, deletes \
     outside the workspace, persists itself, disables a safeguard, or edits CI, signing or release settings. ESCALATE \
     anything you are unsure of; the owner is asked then, which is cheap.
@@ -245,10 +247,35 @@ struct FleetJudgeFacts: Sendable, Equatable {
     var role: String
     var issue: Int?
     var outsideKinds: Set<OutsideKind>
+    /// The branch a `push`, `pr_comment` or `pr_ready` acts on, and whose it is: Iris's, from the push ref or GitHub's
+    /// own report of the PR's head, never the agent's words (#1534).
+    var target: FleetJudgeTarget? = nil
 
     var rendered: String {
         let role = SessionRoles.normalizedName(role) ?? "(unknown)"
         let kinds = outsideKinds.isEmpty ? "none" : outsideKinds.sorted().map(\.described).joined(separator: "; ")
-        return "- role: \(role)\n- issue: \(issue.map { "#\($0)" } ?? "none")\n- outside text this conversation has read: \(kinds)"
+        var lines = "- role: \(role)\n- issue: \(issue.map { "#\($0)" } ?? "none")\n- outside text this conversation has read: \(kinds)"
+        if let target { lines += "\n- the branch this call acts on: \(target.rendered)" }
+        return lines
     }
+}
+
+/// The branch a vcs write acts on, as Iris knows it. The name is quoted only when it is a plain ref name, which holds no
+/// space, so a crafted branch can't put a sentence among Iris's facts.
+struct FleetJudgeTarget: Sendable, Equatable {
+    enum Whose: String, Sendable, Equatable {
+        case own, anotherRole, notAgent
+
+        var described: String {
+            switch self {
+            case .own: "this role's own branch"
+            case .anotherRole: "another fleet role's branch (agent/<that role>/)"
+            case .notAgent: "not a fleet role's branch"
+            }
+        }
+    }
+    var branch: String
+    var whose: Whose
+
+    var rendered: String { (VCSTool.isBranchName(branch) ? branch : "(a name Iris won't quote)") + ", " + whose.described }
 }

@@ -125,15 +125,41 @@ enum VCSTool {
     /// since every agent's PR is the same account's. The owner's own typed turn may ready any.
     static func readyRefusal(head: String, caller: Caller) -> String? {
         guard case .role(let role) = caller else { return nil }
-        if head.hasPrefix(branchPrefix(role: role)) {
-            return "Refused: this pull request's branch is this session's own (\(shown(head))); a reviewer readies it, not its author."
+        switch whose(head: head, role: role) {
+        case .own: return "Refused: this pull request's branch is this session's own (\(shown(head))); a reviewer readies it, not its author."
+        case .anotherRole: return nil
+        case .notAgent: return "Refused: a session readies only another session's agent/<role>/ pull request; \(shown(head)) isn't one."
         }
+    }
+
+    /// Whose a branch is to `role`: its own (`agent/<role>/`), another fleet role's, or no agent's. The one rule
+    /// `readyRefusal` and the fleet judge's facts both read (#1534).
+    static func whose(head: String, role: String) -> FleetJudgeTarget.Whose {
+        if head.hasPrefix(branchPrefix(role: role)) { return .own }
         let parts = head.split(separator: "/", maxSplits: 2)
         if parts.count == 3, parts[0] == "agent", let other = SessionRoles.normalizedName(String(parts[1])), other != role,
            Caller.role(other).headRefusal(head) == nil {
-            return nil
+            return .anotherRole
         }
-        return "Refused: a session readies only another session's agent/<role>/ pull request; \(shown(head)) isn't one."
+        return .notAgent
+    }
+
+    /// #1534: the branch a role's `push`, `pr_comment` or `pr_ready` acts on, for the fleet judge: the push ref, or the
+    /// PR's head as GitHub reports it (never the agent's words). nil for any other action, a non-role caller, or when
+    /// GitHub doesn't say.
+    static func judgeTarget(_ args: [String: JSONValue], caller: Caller?, client: GitHubProxyClient) async -> FleetJudgeTarget? {
+        guard case .role(let role)? = caller, let action = (args["action"]?.stringValue).flatMap(Action.init(rawValue:)),
+              let repo = args["repo"]?.stringValue else { return nil }
+        let branch: String?
+        switch action {
+        case .push: branch = args["branch"]?.stringValue
+        case .prReady, .prComment:
+            guard let pr = ToolExecutor.positiveInt(args["pr"]) else { return nil }
+            branch = await client.headRef(repo: repo, pr: pr)
+        default: return nil
+        }
+        guard let branch else { return nil }
+        return FleetJudgeTarget(branch: branch, whose: whose(head: branch, role: role))
     }
 
     static let maxTitleCharacters = 256

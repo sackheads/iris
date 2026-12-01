@@ -7488,10 +7488,14 @@ actor IrisEngine {
                 let details = VCSTool.heldDetails(functionCall.args)
                 // #1534: the fleet judge decides it first, with every word it would send (a title, a body, a comment),
                 // under VCSTool's own branch rules, which still refuse the rest when it runs. Only a non-approve is held.
+                // The branch it acts on, from GitHub's own report of the PR or the push ref: an Iris-written fact (#1534).
+                let target = await VCSTool.judgeTarget(functionCall.args, caller: (await vcsTurn(conversationId)).caller,
+                                                       client: VCSTool.scoped?.client ?? executor.githubClient ?? GitHubProxyClient())
                 let judged = await localState.fleetJudgeOutcome(toolName: VCSTool.name, details: VCSTool.judgedDetails(functionCall.args),
                                                                 args: functionCall.args, workspace: workspacePath, inSandbox: false,
                                                                 conversationId: conversationId, heldDetails: details,
-                                                                personOnly: true, isOwner: await callIsOwner(conversationId))
+                                                                personOnly: true, isOwner: await callIsOwner(conversationId),
+                                                                target: target)
                 switch judged {
                 case .approved(let source): judgedVCSApproval = ToolApproval(source)
                 case .held: return UnattendedLoop.deniedToolResult(tool: VCSTool.name)

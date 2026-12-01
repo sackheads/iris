@@ -5879,7 +5879,7 @@ class AppState {
     /// and a DENY stops judging in that conversation until the person clears it.
     func fleetJudgeOutcome(toolName: String, details: String, args: [String: JSONValue], workspace: String?, inSandbox: Bool,
                            conversationId: UUID?, heldDetails: String? = nil, personOnly: Bool = false,
-                           isOwner: Bool) async -> FleetJudgeOutcome {
+                           isOwner: Bool, target: FleetJudgeTarget? = nil) async -> FleetJudgeOutcome {
         let config = fleetJudgeConfig()
         guard config.judgeFleetLoops, isOwner, let id = conversationId, delegationRoot(of: id) == id,
               let c = conversations.first(where: { $0.id == id }), let role = c.role, !c.isBackground, !c.fleetJudgeDenied,
@@ -5899,7 +5899,8 @@ class AppState {
             guard let judged = ReadOnlyCommand.restrictedPath(program: "true", cwd: workspace, lookup: hostLookup()) else { return .notJudged }
             path = judged
         }
-        let facts = FleetJudgeFacts(role: role, issue: nil, outsideKinds: Self.fleetJudgeKinds(c).union(FleetJudge.batchKinds))
+        let facts = FleetJudgeFacts(role: role, issue: nil, outsideKinds: Self.fleetJudgeKinds(c).union(FleetJudge.batchKinds),
+                                    target: target)
         let content = toolName == "write_file" ? args["content"]?.stringValue : nil
         let verdict = await FleetJudge.decide(toolName: toolName, details: details, writeContent: content,
                                               path: toolName == "write_file" ? details : nil, workspace: root, facts: facts,
