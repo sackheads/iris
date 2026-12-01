@@ -130,6 +130,11 @@ struct A2AInboxWiringTests {
         #expect(all.value.count == 3)
         #expect(all.value.dropLast().allSatisfy { !$0.isRunning }, "no earlier inbox is left running")
         #expect(all.value.last?.isRunning == true && state.a2aInbox === all.value.last)
+        // That row can't force the bad interleaving (the main actor runs those tasks in order in practice), so the guard
+        // is pinned directly: a start for an inbox that's no longer current does nothing (dev-1, dev-2).
+        let stale = try factory(state)
+        state.startA2AInboxIfCurrent(stale)
+        #expect(!stale.isRunning, "a stale inbox isn't started")
         state.closeA2AInbox(signOff: false)
         state.makeA2AInbox = factory
 
