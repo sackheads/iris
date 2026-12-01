@@ -89,7 +89,8 @@ struct JudgeHardLinesTests {
         #expect(line("run_command", "../../other/build.sh --release") == .outsideWorkspace)
         #expect(line("run_command", "cat ~root/notes") == .outsideWorkspace)
         #expect(line("run_command", "scripts/test-filter.sh Foo") == nil, "a workspace script stays the judge's")
-        #expect(line("run_command", "./.git/hooks/pre-commit") == .gitDir, "a git hook run as a program (dev-3)")
+        #expect(line("run_command", "./.git/hooks/pre-commit") == .runFile, "a git hook run as a program: HostRunFiles reads it first (dev-3)")
+        #expect(line("run_command", "./vendor/x.git/hook") == .gitDir, "a program in a git dir by structure name")
         #expect(line("run_command", "/tmp/x.sh") == .outsideWorkspace)
     }
 }
