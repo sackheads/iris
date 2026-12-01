@@ -149,6 +149,14 @@ struct FleetJudgeWiringTests {
                                            judged: judged)
         #expect(spawn.executable == "/bin/zsh" && spawn.arguments == ["-f", "-c", "git commit -m x"])
         #expect(spawn.environment["PATH"] == "/usr/bin:/bin" && spawn.environment["GH_TOKEN"] == nil)
+        // Planner: a judged commit routes through Iris's git identity, as a person-approved one does.
+        let routed = ToolExecutor.hostSpawn("git commit -m x", restrictedPath: nil, base: ["HOME": "/Users/x", "PATH": "/x"],
+                                            gitIdentityRepos: ["o/r"], gitIdentityRoutingPath: "/h/.iris/config/routing-1", judged: judged)
+        let person = ToolExecutor.hostSpawn("git commit -m x", restrictedPath: nil, base: ["HOME": "/Users/x", "PATH": "/x"],
+                                            gitIdentityRepos: ["o/r"], gitIdentityRoutingPath: "/h/.iris/config/routing-1")
+        let keys = { (e: [String: String]) in e.filter { $0.key.hasPrefix("GIT_CONFIG_") } }
+        #expect(!keys(routed.environment).isEmpty && keys(routed.environment) == keys(person.environment))
+        #expect(GitIdentityEnvironment.fragmentPath(beside: "/h/.iris/config/routing-1") == "/h/.iris/config/git-identity")
     }
 
     @Test("the batch's kinds: a sibling web read or MCP tool is told to the judge; a workspace read isn't")

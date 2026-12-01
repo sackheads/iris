@@ -81,6 +81,12 @@ enum GitIdentityEnvironment {
     /// The identity's name and email come from the login (`GitHubProxyClient.commitIdentity`): GitHub's
     /// noreply convention, so no separate email setting exists to configure or leak.
     static let fragmentFileName = "git-identity"
+
+    static func fragmentPath(in configDir: URL) -> String { configDir.appendingPathComponent(fragmentFileName).path }
+    /// #1534 S4: the fragment a per-call routing file names, which is written beside it in the same config folder.
+    static func fragmentPath(beside routingPath: String) -> String {
+        fragmentPath(in: URL(fileURLWithPath: routingPath).deletingLastPathComponent())
+    }
     static let routingFileName = "git-identity-routing"
 
     /// The static fragment's contents: identity plus the credential helper, no secret. The

@@ -98,6 +98,33 @@ struct VCSLoopHoldTests {
         #expect(bound.conversationId == id && bound.call.toolName == VCSTool.name && bound.call.args == Self.args)
     }
 
+    @Test("#1534: with the fleet judge on, its APPROVE sends the write, with no Inbox item, and the pill shows the judge's approval")
+    func judgeApprovedVCSWriteIsRecorded() async throws {
+        let state = try state()
+        let suite = "iris-1534-vcs-\(UUID().uuidString)"
+        defer {
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+            IrisDefaults.removeSuiteFile(named: suite, in: IrisDefaults.preferencesDirectory)
+        }
+        let config = ConfigManager(store: UserDefaults(suiteName: suite)!)
+        config.judgeFleetLoops = true
+        state.fleetJudgeConfig = { config }
+        let judge = FleetJudgeWiringTests.Judge("APPROVE")
+        state.fleetJudgeFactory = { _ in .success(FleetJudge.Live(engine: judge, provider: .gemini, model: "gemini-4-hydrogen", thinkingLevel: "medium")) }
+        let id = dev(state)
+        let ws = URL(fileURLWithPath: IrisPaths.realPath(NSTemporaryDirectory())).appendingPathComponent("iris-1534-vcs-ws-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: ws) }
+        state.conversations[state.conversations.firstIndex { $0.id == id }!].workspacePath = ws.path
+        let recorder = Recorder()
+        _ = try await tick(state, id, try scoped(recorder))
+        #expect(recorder.sent.contains("POST /repos/sackheads/iris/pulls"), "the judged write reached GitHub")
+        #expect(judge.prompts.first?.contains("Closes #1.") == true, "the judge read every word it sends")
+        #expect(try state.store.inbox.openItems().isEmpty)
+        let approvals = state.conversations.first { $0.id == id }?.messages.compactMap(\.approval) ?? []
+        #expect(approvals.contains { $0.line?.hasPrefix("Approved by the fleet judge") == true }, "the pill shows the judge's approval, not ungated")
+    }
+
     @Test("Run it once sends exactly the held call; Don't run it sends nothing")
     func answers() async throws {
         for (choice, runs) in [(UnattendedLoop.runOnceOption, true), (UnattendedLoop.dontRunOption, false)] {
