@@ -4,7 +4,7 @@ import Testing
 
 /// #607: a silent host git read runs nothing a repository's config or attributes name. Each trap is
 /// first sprung by a plain run (so the fixture is real), then not by the same read as Iris runs it.
-@Suite("Silent host git reads (#607)", JudgedSandboxSkip.trait("GitReadTests"), .serialized, .timeLimit(.minutes(1)))
+@Suite("Silent host git reads (#607)", .serialized, .timeLimit(.minutes(1)))
 struct GitReadTests {
     /// A git new enough for `--attr-source`, or nil (the real-git tests then have nothing to run).
     static let git: String? = ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"].first { path in
