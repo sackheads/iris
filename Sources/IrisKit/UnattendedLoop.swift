@@ -40,6 +40,8 @@ enum UnattendedLoop {
 
     static let personOnlyReason = "Only you can approve this kind of call (it writes Iris's own settings, a workspace's .iris, or a policy store), so no rule covers it."
     static let noRuleReason = "None of your rules covers it."
+    /// #907: a write into a git dir, or into a folder that could become one, held for the person alone.
+    static let gitDirReason = "This writes into a git folder, or one that could become one (its config, HEAD, hooks or info), and the next git command run there would run what it says. Only you can approve it, so no rule covers it."
     static let ruleSuspendedReason = "One of your Always-allow rules covers it, but this loop has read outside text, so only exact rules count until it's cleared."
     static let ruleWontApplyWhileTainted = "The rule is saved, but it won't apply to this loop while it has read outside text: the same call would come back here."
 

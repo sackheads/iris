@@ -16,7 +16,31 @@ enum WorkspaceGitDir {
         let real = IrisPaths.realPath(spelled)
         return [spelled, real].contains { candidate in
             candidate.split(separator: "/").contains { $0.lowercased() == name }
-        } || insideGitDirByStructure(real)
+        } || insideGitDirByStructure(real) || completesGitDir(real)
+    }
+
+    /// The files git reads from a git dir's root that make it run something, or that make the folder one: a write to
+    /// one of them in a folder that already has `objects/` or `refs/` (either) is a git-dir write, whatever it lacks
+    /// yet. Judging only the finished shape let a config be written first and the git dir completed around it (#907).
+    static let rootFiles: Set<String> = ["config", "head", "packed-refs"]
+    static let rootFolders = ["hooks/", "info/"]
+
+    /// Whether `realPath` is one of `rootFiles`, or under `rootFolders`, of an ancestor that has `objects/` or `refs/`.
+    private static func completesGitDir(_ realPath: String) -> Bool {
+        let fm = FileManager.default
+        var dir = (realPath as NSString).deletingLastPathComponent
+        while dir != "/" && !dir.isEmpty {
+            var isDir: ObjCBool = false
+            let hasObjects = fm.fileExists(atPath: dir + "/objects", isDirectory: &isDir) && isDir.boolValue
+            let hasRefs = fm.fileExists(atPath: dir + "/refs", isDirectory: &isDir) && isDir.boolValue
+            if hasObjects || hasRefs {
+                // Case-insensitive, as APFS is: `CONFIG` is the file git reads as `config`.
+                let rel = String(realPath.dropFirst(dir.count + 1)).lowercased()
+                if rootFiles.contains(rel) || rootFolders.contains(where: { rel.hasPrefix($0) }) { return true }
+            }
+            dir = (dir as NSString).deletingLastPathComponent
+        }
+        return false
     }
 
     /// A git dir is not always named `.git`: a bare repository (`x.git/`, or any name) and the

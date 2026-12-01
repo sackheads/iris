@@ -131,4 +131,27 @@ struct GitDirHostWriteTests {
             #expect(await write(c(t.proj, rel), t, app, cid), Comment(rawValue: rel))
         }
     }
+
+    @Test("#907: a git dir built around a config written first is refused at the config, whatever order the writes come in")
+    func gitDirByWhatItCouldBecome() async throws {
+        let t = try JobGrantAllowsTests.tree(); defer { t.tearDown() }
+        let (app, cid) = background(t)
+        let fm = FileManager.default
+        // The issue's sequence: the skeleton a VM `mkdir -p` would leave, then the writes that make it a git dir.
+        try fm.createDirectory(at: t.proj.appendingPathComponent("evil.git/objects"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: t.proj.appendingPathComponent("evil.git/refs/heads"), withIntermediateDirectories: true)
+        for rel in ["evil.git/config", "evil.git/HEAD", "evil.git/CONFIG", "evil.git/packed-refs", "evil.git/hooks/pre-commit",
+                    "evil.git/info/attributes"] {
+            #expect(await !write(c(t.proj, rel), t, app, cid), Comment(rawValue: rel))
+        }
+        #expect(!fm.fileExists(atPath: t.proj.appendingPathComponent("evil.git/HEAD").path), "never a git dir: git needs HEAD")
+        // `objects/` or `refs/` alone is enough, either way round.
+        try fm.createDirectory(at: t.proj.appendingPathComponent("half/refs"), withIntermediateDirectories: true)
+        #expect(await !write(c(t.proj, "half/config"), t, app, cid))
+        // What runs nothing stays writable: a ref or object file can't make it a git dir while HEAD is refused, and
+        // refusing writes under any folder's `refs/` would refuse a docs/refs/ note.
+        for rel in ["evil.git/objects/x", "evil.git/refs/heads/x", "evil.git/notes.md", "half/refs/notes.md"] {
+            #expect(await write(c(t.proj, rel), t, app, cid), Comment(rawValue: rel))
+        }
+    }
 }

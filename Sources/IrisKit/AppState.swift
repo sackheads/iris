@@ -5718,6 +5718,13 @@ class AppState {
         if !loopUnattended, isYoloMode(conversationId), isOwner, !grantsPermission {
             return .yolo
         }
+        // #907 (planner): on an unattended loop's tick, a write into a git dir, or one that could become one, is the
+        // person's alone, before any rule: an exact rule for `x.git/config` would otherwise run it unasked.
+        if gitWrite, loopUnattended {
+            recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace,
+                                       conversationId: conversationId, personOnly: true, reason: UnattendedLoop.gitDirReason)
+            return nil
+        }
         // `humanOnly`: straight to the prompt, bypassing the allowlist below (a standing "yes"
         // from some earlier, different call). Vibecop needs no bypass of its own any more --
         // `#336` made its disabled state "no verdict" rather than an outright APPROVE, so it
