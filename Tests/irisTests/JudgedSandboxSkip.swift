@@ -46,6 +46,8 @@ struct JudgedSandboxSkipListTests {
         let use = try Regex(#"JudgedSandboxSkip\.trait\("([^"]+)"\)"#)
         let type = try Regex(#"^\s*(?:final\s+)?(?:struct|class|enum)\s+(\w+)"#)
         let function = try Regex(#"^\s*(?:@\w+\s+)*(?:private\s+|nonisolated\s+)*func\s+(\w+)"#)
+        // A suite is declared at the top level; a helper type nested inside it isn't the owner.
+        let topLevelType = try Regex(#"^(?:final\s+)?(?:struct|class|enum)\s+(\w+)"#)
         var found: [(String, String)] = []
         for file in files {
             let lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
@@ -58,7 +60,7 @@ struct JudgedSandboxSkipListTests {
                         found.append((String(key), String(name))); break
                     }
                     if let f = next.firstMatch(of: function), let name = f.output[1].substring {
-                        let owner = lines[..<index].reversed().lazy.compactMap { $0.firstMatch(of: type)?.output[1].substring }.first
+                        let owner = lines[..<index].reversed().lazy.compactMap { $0.firstMatch(of: topLevelType)?.output[1].substring }.first
                         found.append((String(key), "\(owner.map(String.init) ?? "?").\(name)")); break
                     }
                 }
