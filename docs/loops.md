@@ -15,7 +15,7 @@
 - **In the workspace:** no path with a `.git` component is writable except what `git add` and `git commit` write in its own top `.git`. `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/` and `.iris/` aren't writable either.
 
 Each run gets its own temporary folder, removed after it, and git runs with no hooks. The limits:
-- **git:** `git init`, `git config`, merges and rebases fail, and so does a commit in a linked worktree, so a role's workspace is a plain clone.
+- **git:** commits, rebases, merges and cherry-picks work, but `git init` and `git config` fail, and so does a commit in a linked worktree, so a role's workspace is a plain clone.
 - **Dependencies:** a build can't fetch one. The agent runs `vcs resolve`, which fetches the packages main's `Package.resolved` already has (a version bump included) into the workspace; only a new dependency needs you to run `swift package resolve` ([details](github-identity.md)).
 - **Other apps:** their files in the temporary folder can be written.
 - **Apple Events:** the sandbox can't stop a command sending them. **Never grant Iris Automation** (System Settings → Privacy & Security → Automation), and if an Automation prompt naming Iris appears while an agent is running, choose Don't Allow.

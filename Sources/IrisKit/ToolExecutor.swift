@@ -1071,7 +1071,10 @@ struct ToolExecutor {
     }
 
     /// What a role conversation's host git is forced to on top of `WorkspaceGit.overrides`, as `VCSMirror.forcedConfig` is.
-    static let roleGitOverrides: [(key: String, value: String)] = [("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false")]
+    /// `branch.autoSetupMerge=false`: branching from a remote branch (`git checkout -b x origin/main`) would record its
+    /// upstream in `.git/config`, which the role sandbox keeps unwritable; roles push through `vcs`, which needs none.
+    static let roleGitOverrides: [(key: String, value: String)] = [("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false"),
+                                                                  ("branch.autoSetupMerge", "false")]
 
     /// #1534 S4: how a role conversation's host command runs, or why it doesn't.
     enum RoleBox {

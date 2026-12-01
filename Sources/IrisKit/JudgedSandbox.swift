@@ -32,13 +32,17 @@ enum JudgedSandbox {
     /// `.git` node itself (so it can't be renamed away and back), in any repository at any depth under it. Both rules are
     /// scoped to the workspace, whose repository and instruction files Iris and the agents read later; a test's fixture
     /// repository under `TMPDIR` is left writable, or a role's `swift test` would fail in hundreds of places (measured). One rule, not a list of names
-    /// (planner's ruling (c), after dev-2 repointed git around the named paths). The only exception is what
-    /// `git add` and `git commit` write in the workspace's own top `.git`; a rebase, a merge, `git init` or
-    /// `git config` there fails in a judged run.
+    /// (planner's ruling (c), after dev-2 repointed git around the named paths). The only exception is what git's own
+    /// work writes in the workspace's own top `.git`: `git add` and `git commit`, and a rebase, merge or cherry-pick's
+    /// state files and their locks (measured, the planner's rebase brief). `hooks/` and `config` stay unwritable, so
+    /// `git init` and `git config` fail. A rebase todo's `exec` line is run by `git rebase --continue`, itself a role
+    /// command, so it runs boxed too.
     static let gitComponent = #"/\.[Gg][Ii][Tt](/|$)"#
-    static let commitWritableDirectories = ["objects", "refs", "logs"]
-    static let commitWritableFiles = ["index", "index.lock", "HEAD", "HEAD.lock", "ORIG_HEAD", "COMMIT_EDITMSG",
-                                      "packed-refs", "packed-refs.lock"]
+    static let commitWritableDirectories = ["objects", "refs", "logs", "rebase-merge", "rebase-apply", "sequencer", "rr-cache"]
+    /// Each is writable with its `.lock` (git writes the lock, then renames it into place).
+    static let commitWritableFiles = ["index", "HEAD", "ORIG_HEAD", "COMMIT_EDITMSG", "packed-refs", "AUTO_MERGE",
+                                      "REBASE_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_AUTOSTASH",
+                                      "CHERRY_PICK_HEAD", "REVERT_HEAD"]
 
     /// The profile. Parameters, all real paths: `WS` the workspace, `TMP` the user-wide temporary directory, `HOME`, `IRISHOME`, and
     /// `READ0`… for each of `readableCount` files re-opened for reading. The deny-list comes after every write allow: a
@@ -68,7 +72,8 @@ enum JudgedSandbox {
         \(protectedWrites.map { "  (regex #\"\($0)\")" }.joined(separator: "\n")))))
         (allow file-write*
         \((commitWritableDirectories.map { "  (subpath \(workspaceGit($0)))" }
-            + commitWritableFiles.map { "  (literal \(workspaceGit($0)))" }).joined(separator: "\n")))
+            + commitWritableFiles.flatMap { ["  (literal \(workspaceGit($0)))", "  (literal \(workspaceGit($0 + ".lock")))"] })
+            .joined(separator: "\n")))
         (deny file-read* file-write*
         \(denied.joined(separator: "\n")))
         \((0..<readableCount).map { "(allow file-read* (literal (param \"READ\($0)\")))\n" }.joined())
