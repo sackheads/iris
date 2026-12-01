@@ -148,6 +148,15 @@ struct JudgedSandboxTests {
         #expect(moved.status != 0 && FileManager.default.fileExists(atPath: "\(ws)/repo/.git/HEAD"))
     }
 
+    @Test("outside the workspace a test's fixtures stay writable: a repository, an instruction file and .iris/ under TMPDIR")
+    func protectedRulesAreScopedToTheWorkspace() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let tmp = fixture.tmp.path
+        let output = try await fixture.run("git init -q \(tmp)/fixture && print x > \(tmp)/fixture/AGENTS.md && mkdir -p \(tmp)/fixture/.iris && print ok")
+        #expect(output.status == 0 && text(output.stdout) == "ok\n", "fixtures under TMPDIR: \(text(output.stderr))")
+    }
+
     @Test("a commit in the workspace's own top .git still works; a nested repository's .git is unwritable")
     func topGitCommitsNestedDoesNot() async throws {
         let fixture = try Fixture()

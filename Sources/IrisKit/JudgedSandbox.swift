@@ -14,7 +14,7 @@ enum JudgedSandbox {
     static let deniedHomeDirectories = [".ssh", "Library/Keychains", ".iris", ".iris-dev", ".config/gh", ".aws", ".gnupg"]
     static let deniedHomeFiles = [".netrc", ".git-credentials", ".npmrc", ".docker/config.json", ".kube/config"]
 
-    /// What a run may not write even inside the workspace, anywhere it appears: the files agents read as instructions,
+    /// What a run may not write anywhere in the workspace: the files agents read as instructions,
     /// and `.iris/`. S1's hard lines refuse these by the command's text, which a `make` or a script gets past; here the
     /// kernel refuses them (dev-2's review). Case-insensitive, as APFS is.
     static let protectedWrites = [
@@ -23,8 +23,10 @@ enum JudgedSandbox {
         #"/\.[Ii][Rr][Ii][Ss](/|$)"#,
     ]
 
-    /// Every path with a `.git` component is unwritable: hooks, config, `commondir`, a gitfile, the `.git` node itself
-    /// (so it can't be renamed away and back), in any repository at any depth. One rule, not a list of names
+    /// Every path with a `.git` component in the workspace is unwritable: hooks, config, `commondir`, a gitfile, the
+    /// `.git` node itself (so it can't be renamed away and back), in any repository at any depth under it. Both rules are
+    /// scoped to the workspace, whose repository and instruction files Iris and the agents read later; a test's fixture
+    /// repository under `TMPDIR` is left writable, or a role's `swift test` would fail in hundreds of places (measured). One rule, not a list of names
     /// (planner's ruling (c), after dev-2 repointed git around the named paths). The only exception is what
     /// `git add` and `git commit` write in the workspace's own top `.git`; a rebase, a merge, `git init` or
     /// `git config` there fails in a judged run.
@@ -57,9 +59,9 @@ enum JudgedSandbox {
           (subpath (param "TMP"))
           (subpath "/private/tmp")
           (regex #"^/dev/"))
-        (deny file-write*
+        (deny file-write* (require-all (subpath (param "WS")) (require-any
           (regex #"\(gitComponent)")
-        \(protectedWrites.map { "  (regex #\"\($0)\")" }.joined(separator: "\n")))
+        \(protectedWrites.map { "  (regex #\"\($0)\")" }.joined(separator: "\n")))))
         (allow file-write*
         \((commitWritableDirectories.map { "  (subpath \(workspaceGit($0)))" }
             + commitWritableFiles.map { "  (literal \(workspaceGit($0)))" }).joined(separator: "\n")))
