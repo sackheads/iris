@@ -1,3 +1,4 @@
+import CryptoKit
 import Testing
 import Foundation
 @testable import IrisKit
