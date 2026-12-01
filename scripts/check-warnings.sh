@@ -13,6 +13,10 @@
 # build is asked not to colour, and the filter strips escapes anyway, since it must not depend on
 # that being honoured.
 #
+# In CI (the CI environment variable set, as GitHub Actions sets it), the build also streams to the job log, so Actions
+# timestamps each line and a slow build shows where its time went (#1538). The verdict still comes only from the file,
+# filtered exactly as before.
+#
 #   scripts/check-warnings.sh
 #   scripts/check-warnings.sh --filter-log FILE   # only filter an existing build log (the test uses it)
 set -uo pipefail
@@ -47,10 +51,16 @@ find Sources Tests -name '*.swift' -exec touch {} +
 
 log=$(mktemp -t iris-check-warnings)
 trap 'rm -f "$log"' EXIT
-NO_COLOR=1 swift build --build-tests -Xswiftc -no-color-diagnostics >"$log" 2>&1
-status=$?
+if [ -n "${CI:-}" ]; then
+    NO_COLOR=1 swift build --build-tests -Xswiftc -no-color-diagnostics 2>&1 | tee "$log"
+    status=${PIPESTATUS[0]}
+else
+    NO_COLOR=1 swift build --build-tests -Xswiftc -no-color-diagnostics >"$log" 2>&1
+    status=$?
+fi
 if [ $status -ne 0 ]; then
-    cat "$log"
+    # In CI the build is already in the job log.
+    [ -n "${CI:-}" ] || cat "$log"
     echo "check-warnings: build failed (exit $status)" >&2
     exit $status
 fi
