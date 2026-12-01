@@ -1109,13 +1109,13 @@ struct ToolExecutor {
         }
     }
 
-    /// Whether `environment`'s command-scope git config already ends with `pairs`, in order, so they win as they are.
+    /// Whether each of `pairs` already wins in `environment`'s command-scope git config: the last occurrence of its key
+    /// carries its value (git takes the last), so re-applying them would only repeat them.
     static func endsWithGitConfig(_ pairs: [(key: String, value: String)], _ environment: [String: String]) -> Bool {
         let count = Int(environment["GIT_CONFIG_COUNT"] ?? "") ?? 0
-        guard count >= pairs.count else { return false }
-        return pairs.enumerated().allSatisfy { offset, pair in
-            let index = count - pairs.count + offset
-            return environment["GIT_CONFIG_KEY_\(index)"] == pair.key && environment["GIT_CONFIG_VALUE_\(index)"] == pair.value
+        return pairs.allSatisfy { pair in
+            let last = (0..<count).last { environment["GIT_CONFIG_KEY_\($0)"] == pair.key }
+            return last.map { environment["GIT_CONFIG_VALUE_\($0)"] == pair.value } ?? false
         }
     }
 
