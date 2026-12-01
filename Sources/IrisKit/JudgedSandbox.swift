@@ -11,9 +11,11 @@ enum JudgedSandbox {
     static let environmentKey = "IRIS_SANDBOXED"
 
     /// Credential stores a judged run may neither read nor write, under the home. FINAL (planner, rule 37): a new
-    /// candidate is an issue for Brian, never a change here. Iris's own home is denied as well, through `IRISHOME`.
-    static let deniedHomeDirectories = [".ssh", "Library/Keychains", ".iris", ".iris-dev", ".config/gh", ".aws", ".gnupg"]
-    static let deniedHomeFiles = [".netrc", ".git-credentials", ".npmrc", ".docker/config.json", ".kube/config"]
+    /// candidate is an issue for Brian, never a change here; `.config/gcloud` and `.pypirc` are his approved addition
+    /// (#1546). Iris's own home is denied as well, through `IRISHOME`.
+    static let deniedHomeDirectories = [".ssh", "Library/Keychains", ".iris", ".iris-dev", ".config/gh", ".aws", ".gnupg",
+                                        ".config/gcloud"]
+    static let deniedHomeFiles = [".netrc", ".git-credentials", ".npmrc", ".docker/config.json", ".kube/config", ".pypirc"]
 
     /// What a run may not write anywhere in the workspace: the files agents read as instructions,
     /// and `.iris/`. S1's hard lines refuse these by the command's text, which a `make` or a script gets past; here the
@@ -112,6 +114,15 @@ enum JudgedSandbox {
     static func spawn(_ command: String, workspace: String, environment: [String: String], shims: URL,
                       home: String = NSHomeDirectory(), irisHome: URL = IrisPaths.standard.root,
                       readable: [String] = []) throws -> Spawn {
+        try wrap(executable: "/bin/zsh", arguments: ["-f", "-c", command], workspace: workspace, environment: environment,
+                 shims: shims, home: home, irisHome: irisHome, readable: readable)
+    }
+
+    /// `executable` with `arguments` inside the profile, as `spawn` runs a command: what `ToolExecutor.hostSpawn` chose
+    /// for a role conversation's host command (a shell, or git's own argv for a read), boxed whatever approved it.
+    static func wrap(executable: String, arguments: [String], workspace: String, environment: [String: String], shims: URL,
+                     home: String = NSHomeDirectory(), irisHome: URL = IrisPaths.standard.root,
+                     readable: [String] = []) throws -> Spawn {
         // Strictly inside the user-wide one: not it, and not a parent of it (`/var/folders/…`, the home, `/`; dev-1).
         guard let tmp = environment["TMPDIR"], try realPath(tmp).hasPrefix(realPath(NSTemporaryDirectory()) + "/") else {
             throw SpawnError.sharedTemporaryDirectory
@@ -123,8 +134,18 @@ enum JudgedSandbox {
         environment["PATH"] = [shims.path, environment["PATH"]].compactMap { $0 }.joined(separator: ":")
         environment[environmentKey] = "1"
         return Spawn(executable: "/usr/bin/sandbox-exec",
-                     arguments: ["-p", profile(readableCount: readable.count)] + parameters + ["/bin/zsh", "-f", "-c", command],
+                     arguments: ["-p", profile(readableCount: readable.count)] + parameters + [executable] + arguments,
                      environment: environment)
+    }
+
+    /// A fresh per-run `TMPDIR` (`mkdtemp`) under the user-wide one, for `spawn`'s guard. The caller removes it when the
+    /// run exits, whatever ended it.
+    static func makeRunTemporaryDirectory() throws -> URL {
+        var template = Array((NSTemporaryDirectory() as NSString).appendingPathComponent("iris-run-XXXXXXXX").utf8CString)
+        guard let made = template.withUnsafeMutableBufferPointer({ mkdtemp($0.baseAddress) }) else {
+            throw SpawnError.unresolvable(NSTemporaryDirectory())
+        }
+        return URL(fileURLWithPath: String(cString: made), isDirectory: true)
     }
 
     /// Writes the shim into `directory`, read-only, unless it is already there as written. The directory must sit

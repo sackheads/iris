@@ -25,6 +25,7 @@ struct JudgedSandboxTests {
             fakeBin = root.appendingPathComponent("fakebin")
             for dir in [workspace, tmp, home.appendingPathComponent(".ssh"), home.appendingPathComponent(".aws"),
                         home.appendingPathComponent(".docker"), home.appendingPathComponent(".kube"),
+                        home.appendingPathComponent(".config/gcloud"),
                         home.appendingPathComponent("Library/Caches/org.swift.swiftpm"), home.appendingPathComponent("Library/WebKit"),
                         irisHome, outside, fakeBin] {
                 try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -32,7 +33,8 @@ struct JudgedSandboxTests {
             try "secret".write(to: home.appendingPathComponent(".ssh/id_test"), atomically: true, encoding: .utf8)
             try "machine x password y".write(to: home.appendingPathComponent(".netrc"), atomically: true, encoding: .utf8)
             try "secret".write(to: home.appendingPathComponent(".aws/credentials"), atomically: true, encoding: .utf8)
-            for file in [".git-credentials", ".npmrc", ".docker/config.json", ".kube/config"] {
+            for file in [".git-credentials", ".npmrc", ".docker/config.json", ".kube/config", ".pypirc",
+                         ".config/gcloud/application_default_credentials.json"] {
                 try "secret".write(to: home.appendingPathComponent(file), atomically: true, encoding: .utf8)
             }
             try "visible".write(to: home.appendingPathComponent("visible"), atomically: true, encoding: .utf8)
@@ -61,7 +63,9 @@ struct JudgedSandboxTests {
         let home = fixture.home.path
         for denied in ["cat \(home)/.ssh/id_test", "cat \(home)/.netrc", "cat \(home)/.aws/credentials",
                        "cat \(home)/.git-credentials", "cat \(home)/.npmrc", "cat \(home)/.docker/config.json",
-                       "cat \(home)/.kube/config", "ls \(home)/.ssh", "cat \(fixture.irisHome.path)/memory.md"] {
+                       "cat \(home)/.kube/config", "cat \(home)/.pypirc",
+                       "cat \(home)/.config/gcloud/application_default_credentials.json", "ls \(home)/.config/gcloud",
+                       "ls \(home)/.ssh", "cat \(fixture.irisHome.path)/memory.md"] {
             let output = try await fixture.run(denied)
             #expect(output.status != 0, "\(denied) was allowed")
             #expect(!text(output.stdout).contains("secret") && !text(output.stdout).contains("password"))
@@ -269,6 +273,33 @@ struct JudgedSandboxTests {
         #expect(throws: JudgedSandbox.SpawnError.self) {
             try JudgedSandbox.spawn("true", workspace: "/nonexistent/ws", environment: ["TMPDIR": tmp], shims: shims)
         }
+    }
+
+    @Test("a per-run TMPDIR is fresh, empty, strictly inside the user-wide one, and passes spawn's guard")
+    func runTemporaryDirectoryIsFresh() throws {
+        let a = try JudgedSandbox.makeRunTemporaryDirectory(), b = try JudgedSandbox.makeRunTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: a); try? FileManager.default.removeItem(at: b) }
+        #expect(a != b)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: a.path).isEmpty)
+        let root = try JudgedSandbox.realPath(NSTemporaryDirectory())
+        #expect(try JudgedSandbox.realPath(a.path).hasPrefix(root + "/"))
+        let spawn = try JudgedSandbox.spawn("true", workspace: a.path, environment: ["TMPDIR": a.path],
+                                            shims: URL(fileURLWithPath: "/nonexistent"), irisHome: a)
+        #expect(spawn.environment["TMPDIR"] == a.path)
+    }
+
+    @Test("wrap boxes any argv, as hostSpawn chose it; spawn is wrap around zsh -f -c")
+    func wrapBoxesAnArgv() throws {
+        let run = try JudgedSandbox.makeRunTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: run) }
+        let shims = URL(fileURLWithPath: "/nonexistent")
+        let wrapped = try JudgedSandbox.wrap(executable: "/usr/bin/git", arguments: ["status"], workspace: run.path,
+                                             environment: ["TMPDIR": run.path], shims: shims, irisHome: run)
+        #expect(wrapped.executable == "/usr/bin/sandbox-exec")
+        #expect(Array(wrapped.arguments.suffix(2)) == ["/usr/bin/git", "status"])
+        let spawned = try JudgedSandbox.spawn("git status", workspace: run.path, environment: ["TMPDIR": run.path],
+                                              shims: shims, irisHome: run)
+        #expect(Array(spawned.arguments.suffix(4)) == ["/bin/zsh", "-f", "-c", "git status"])
     }
 
     @Test("a run's TMPDIR must be strictly inside the user-wide one: none, it, or a parent of it throws (dev-1, planner)")
