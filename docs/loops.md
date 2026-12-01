@@ -16,7 +16,7 @@
 
 Each run gets its own temporary folder, removed after it, and git runs with no hooks. The limits:
 - **git:** `git init`, `git config`, merges and rebases fail, and so does a commit in a linked worktree, so a role's workspace is a plain clone.
-- **Dependencies:** a build can't fetch one, so new or changed ones are resolved outside it first.
+- **Dependencies:** a build can't fetch one. The agent runs `vcs resolve`, which fetches the packages main's `Package.resolved` already has (a version bump included) into the workspace; only a new dependency needs you to run `swift package resolve` ([details](github-identity.md)).
 - **Other apps:** their files in the temporary folder can be written.
 - **Apple Events:** the sandbox can't stop a command sending them. **Never grant Iris Automation** (System Settings → Privacy & Security → Automation), and if an Automation prompt naming Iris appears while an agent is running, choose Don't Allow.
 

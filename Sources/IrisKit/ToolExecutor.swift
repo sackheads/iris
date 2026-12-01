@@ -1135,11 +1135,11 @@ struct ToolExecutor {
     }
 
     /// A sandboxed SwiftPM that had to fetch a dependency fails with git's own words, not SwiftPM's (dev-1 measured), so
-    /// say what to do: the owner resolves the dependencies outside the sandbox (#1420's pilot start; #1550 automates it).
+    /// say what to do: `vcs resolve` fetches what main already pins (#1550); only a new dependency needs the owner.
     static func roleBoxFetchHint(_ output: String) -> String? {
         guard output.contains("Fetching https://"),
               output.contains("Failed to clone repository") || output.contains("Could not read from remote repository") else { return nil }
-        return "\n\nThis role's commands run in a sandbox with no network, so SwiftPM couldn't fetch a dependency that isn't resolved yet. Ask the owner to resolve new or changed dependencies outside the sandbox (`swift package resolve` in this workspace); then the build runs here."
+        return "\n\nThis role's commands run in a sandbox with no network, so SwiftPM couldn't fetch a dependency that isn't resolved yet. Run `vcs resolve` for this repository: it fetches the packages Package.resolved pins, if main's Package.resolved has them, and then the build runs here. A NEW dependency (one main doesn't have yet) needs the owner: ask them to run `swift package resolve` in this workspace."
     }
 
     /// Whether a host command's git gets `WorkspaceGit`'s overrides, with which hooks folder, and what is forced last:

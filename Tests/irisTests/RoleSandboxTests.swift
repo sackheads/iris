@@ -151,10 +151,11 @@ struct RoleSandboxTests {
                 "\(author) / \(String(decoding: out.stderr, as: UTF8.self))")
     }
 
-    @Test("a boxed SwiftPM that had to fetch gets a hint naming the owner's resolve step; nothing else does")
+    @Test("a boxed SwiftPM that had to fetch gets a hint naming vcs resolve, and the owner only for a new dependency; nothing else does")
     func fetchHint() {
         let failed = "Fetching https://github.com/acme/widget.git\nerror: Failed to clone repository https://github.com/acme/widget.git"
-        #expect(ToolExecutor.roleBoxFetchHint(failed)?.contains("swift package resolve") == true)
+        let hint = ToolExecutor.roleBoxFetchHint(failed) ?? ""
+        #expect(hint.contains("`vcs resolve`") && hint.contains("NEW dependency") && hint.contains("swift package resolve"), "\(hint)")
         #expect(ToolExecutor.roleBoxFetchHint("Fetching https://x\nok") == nil)
         #expect(ToolExecutor.roleBoxFetchHint("error: Failed to clone repository x") == nil)
     }
