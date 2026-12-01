@@ -13,17 +13,24 @@ enum JudgedSandbox {
     static let deniedHomeDirectories = [".ssh", "Library/Keychains", ".iris", ".iris-dev", ".config/gh", ".aws", ".gnupg"]
     static let deniedHomeFiles = [".netrc", ".git-credentials", ".npmrc", ".docker/config.json", ".kube/config"]
 
-    /// What a run may not write even inside the workspace, anywhere it appears: what git runs or reads as settings
-    /// (`.git/hooks/`, `.git/config`), which would run unsandboxed on the next git command; the files agents read as
-    /// instructions; and `.iris/`. S1's hard lines refuse these by the command's text, which a `make` or a script
-    /// gets past; here the kernel refuses them (dev-2's review). Case-insensitive, as APFS is. `git commit` needs none.
+    /// What a run may not write even inside the workspace, anywhere it appears: the files agents read as instructions,
+    /// and `.iris/`. S1's hard lines refuse these by the command's text, which a `make` or a script gets past; here the
+    /// kernel refuses them (dev-2's review). Case-insensitive, as APFS is.
     static let protectedWrites = [
-        #"/\.[Gg][Ii][Tt]/[Hh][Oo][Oo][Kk][Ss](/|$)"#,
-        #"/\.[Gg][Ii][Tt]/[Cc][Oo][Nn][Ff][Ii][Gg]$"#,
         #"/([Aa][Gg][Ee][Nn][Tt][Ss]|[Cc][Ll][Aa][Uu][Dd][Ee]|[Gg][Ee][Mm][Ii][Nn][Ii])\.[Mm][Dd]$"#,
         #"/\.[Cc][Ll][Aa][Uu][Dd][Ee](/|$)"#,
         #"/\.[Ii][Rr][Ii][Ss](/|$)"#,
     ]
+
+    /// Every path with a `.git` component is unwritable: hooks, config, `commondir`, a gitfile, the `.git` node itself
+    /// (so it can't be renamed away and back), in any repository at any depth. One rule, not a list of names
+    /// (planner's ruling (c), after dev-2 repointed git around the named paths). The only exception is what
+    /// `git add` and `git commit` write in the workspace's own top `.git`; a rebase, a merge, `git init` or
+    /// `git config` there fails in a judged run.
+    static let gitComponent = #"/\.[Gg][Ii][Tt](/|$)"#
+    static let commitWritableDirectories = ["objects", "refs", "logs"]
+    static let commitWritableFiles = ["index", "index.lock", "HEAD", "HEAD.lock", "ORIG_HEAD", "COMMIT_EDITMSG",
+                                      "packed-refs", "packed-refs.lock"]
 
     /// The profile. Parameters, all real paths: `WS` the workspace, `TMP` the run's `TMPDIR`, `HOME`, `IRISHOME`, and
     /// `READ0`… for each of `readableCount` files re-opened for reading. The deny-list comes after every write allow: a
@@ -32,6 +39,7 @@ enum JudgedSandbox {
     /// URL rewrites, never a secret (planner's ruling (a), #1534 S4).
     static func profile(readableCount: Int = 0) -> String {
         let home = { (path: String) in "(string-append (param \"HOME\") \"/\(path)\")" }
+        let workspaceGit = { (path: String) in "(string-append (param \"WS\") \"/.git/\(path)\")" }
         let denied = deniedHomeDirectories.map { "  (subpath \(home($0)))" }
             + deniedHomeFiles.map { "  (literal \(home($0)))" }
             + ["  (subpath (param \"IRISHOME\"))"]
@@ -48,7 +56,11 @@ enum JudgedSandbox {
           (subpath "/private/tmp")
           (regex #"^/dev/"))
         (deny file-write*
+          (regex #"\(gitComponent)")
         \(protectedWrites.map { "  (regex #\"\($0)\")" }.joined(separator: "\n")))
+        (allow file-write*
+        \((commitWritableDirectories.map { "  (subpath \(workspaceGit($0)))" }
+            + commitWritableFiles.map { "  (literal \(workspaceGit($0)))" }).joined(separator: "\n")))
         (deny file-read* file-write*
         \(denied.joined(separator: "\n")))
         \((0..<readableCount).map { "(allow file-read* (literal (param \"READ\($0)\")))\n" }.joined())
