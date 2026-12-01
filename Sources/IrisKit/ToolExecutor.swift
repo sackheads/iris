@@ -1088,9 +1088,10 @@ struct ToolExecutor {
                         routingPath: String?, shims: URL) -> RoleBox {
         guard let workspace, FileManager.default.fileExists(atPath: workspace) else { return .refused(roleWithoutWorkspaceRefusal) }
         // The box writes the whole workspace, so a workspace at home or above, or holding a startup folder or a credential
-        // store, would leave nothing contained (dev-2): refused as a sandbox mount of it is (#611).
+        // store, would leave nothing contained (dev-2): refused as a sandbox mount of it is (#611). The person's per-path
+        // opt-in doesn't lift it here, since a role runs unattended (planner).
         if let why = HomeMount.reason(for: workspace) {
-            return .refused("This role conversation's workspace can't be the sandbox's writable root: \(why). Its command was not run.")
+            return .refused("This role conversation's workspace can't be the sandbox's writable root: \(why). Its command was not run. Give the role a dedicated clone as its workspace instead.")
         }
         var run: URL?
         do {

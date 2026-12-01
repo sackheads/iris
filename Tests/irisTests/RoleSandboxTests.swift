@@ -90,6 +90,14 @@ struct RoleSandboxTests {
         }
     }
 
+    @Test("the person's home-write opt-in doesn't lift the refusal for a role conversation (planner)")
+    func homeOptInDoesNotLiftTheRoleRefusal() async {
+        let home = NSHomeDirectory()
+        let out = await executor(role: true, workspace: home)
+            .runCommand("true", cwd: home, conversationId: UUID(), homeWritableOptIn: home)
+        #expect(out.contains("can't be the sandbox's writable root") && out.contains("dedicated clone"), "\(out)")
+    }
+
     @Test("roleBox re-applies the role's git overrides only where they aren't last already, and names the identity files")
     func roleBoxShape() throws {
         let ws = try Workspace(); defer { ws.remove() }
