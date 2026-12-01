@@ -2,7 +2,8 @@ import Foundation
 
 /// The guard rail a judge-approved host command runs inside (#1534 S4): `sandbox-exec` with no network but loopback (an outbound
 /// connection only to a loopback address: every socket has a local address, so allowing by it allowed every remote; dev-1),
-/// writes only to the workspace and the temp directories, and a fixed deny-list of credential stores. Nothing under
+/// writes only to the workspace and the run's own `TMPDIR` (never the shared `/private/tmp`, where other agents keep
+/// scripts they run unsandboxed; dev-1, planner), and a fixed deny-list of credential stores. Nothing under
 /// `~/Library/Caches` is writable: SwiftPM's shared cache there feeds the person's own unsandboxed builds (dev-1). It is not a boundary. Reads are default-allow, and `appleevent-send` isn't enforced for a
 /// `sandbox-exec` child (measured: `osascript` still reaches Finder), so Automation consent is the backstop there.
 enum JudgedSandbox {
@@ -57,7 +58,6 @@ enum JudgedSandbox {
         (allow file-write*
           (subpath (param "WS"))
           (subpath (param "TMP"))
-          (subpath "/private/tmp")
           (regex #"^/dev/"))
         (deny file-write* (require-all (subpath (param "WS")) (require-any
           (regex #"\(gitComponent)")

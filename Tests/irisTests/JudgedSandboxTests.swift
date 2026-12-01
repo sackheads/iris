@@ -93,7 +93,7 @@ struct JudgedSandboxTests {
         #expect(unnamed.status != 0, "without the name it stays shut")
     }
 
-    @Test("writes land in the workspace and TMPDIR, and nowhere else")
+    @Test("writes land in the workspace and TMPDIR, and nowhere else, /private/tmp included")
     func writesAreConfined() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -101,6 +101,11 @@ struct JudgedSandboxTests {
         #expect(inWorkspace.status == 0 && text(inWorkspace.stdout) == "x\n")
         let inTmp = try await fixture.run("print x > \(fixture.tmp.path)/out")
         #expect(inTmp.status == 0)
+        // The shared /private/tmp holds other agents' scratch, which they run unsandboxed (dev-1): never a judged write.
+        let shared = "/private/tmp/iris-jsb-\(UUID().uuidString.prefix(8))"
+        let sharedWrite = try await fixture.run("print x > \(shared)")
+        #expect(sharedWrite.status != 0 && !FileManager.default.fileExists(atPath: shared))
+        unlink(shared)
         let outside = try await fixture.run("print x > \(fixture.outside.path)/out")
         #expect(outside.status != 0)
         #expect(!FileManager.default.fileExists(atPath: fixture.outside.appendingPathComponent("out").path))

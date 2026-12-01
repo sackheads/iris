@@ -10,7 +10,7 @@ import WebKit
 @MainActor
 @Suite("Viewer content rule list (#896)", .timeLimit(.minutes(1)))
 struct ViewerContentRulesTests {
-    @Test("the rule list compiles")
+    @Test("the rule list compiles", JudgedSandboxSkip.trait("ViewerContentRulesTests.compiles"))
     func compiles() async throws {
         // WKContentRuleList exposes no public accessor to assert against; compiling without
         // throwing, which `try await` already requires, is the assertion.
@@ -49,7 +49,7 @@ struct ViewerContentRulesTests {
     // *subresource* fetch from a page that legitimately loaded — is covered by the zero-connections
     // test below, which only ever navigates the main frame to the one trusted URL.
 
-    @Test("iris-view://doc loads under the deny-all rule list, since it is the one exception")
+    @Test("iris-view://doc loads under the deny-all rule list, since it is the one exception", JudgedSandboxSkip.trait("ViewerContentRulesTests.documentURLLoadsUnderTheRuleList"))
     func documentURLLoadsUnderTheRuleList() async throws {
         let id = "iris-view-test-\(UUID().uuidString)"
         let list = try await ViewerContentRules.compile(identifier: id)
