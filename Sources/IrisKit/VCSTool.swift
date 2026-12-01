@@ -12,7 +12,7 @@ enum VCSTool {
     static let name = "vcs"
 
     enum Action: String, CaseIterable, Sendable {
-        case fetch, push
+        case fetch, push, resolve
         case prCreate = "pr_create", prComment = "pr_comment", prView = "pr_view", prChecks = "pr_checks", prReady = "pr_ready"
         case issueView = "issue_view", issueList = "issue_list"
 
@@ -23,7 +23,8 @@ enum VCSTool {
 
         /// What brings others' words back: `pr_view`, `pr_checks`, `issue_view` and `issue_list`. Every other action
         /// returns Iris's own sentence, a ref name, a commit id or GitHub's short error, so its result doesn't taint (a
-        /// fetched commit's contents taint when a tool reads them).
+        /// fetched commit's contents taint when a tool reads them). `resolve` sends nothing the agent wrote: only URLs
+        /// main already pins, with no credential (#1550).
         var returnsOthersWords: Bool { self == .prView || self == .prChecks || self == .issueView || self == .issueList }
     }
 
@@ -159,10 +160,13 @@ enum VCSTool {
     /// collaborators-only whose limit date has passed, for a notice.
     final class FleetProbe: @unchecked Sendable {
         private let lock = NSLock()
-        private var _fleetCode = false, _lapsedRepo: String?
+        private var _fleetCode = false, _lapsedRepo: String?, _outsideCode = false
         var fleetCode: Bool { lock.withLock { _fleetCode } }
         var lapsedRepo: String? { lock.withLock { _lapsedRepo } }
+        /// #1550: `resolve` brought a package at a commit main doesn't pin, which no one here reviewed.
+        var outsideCode: Bool { lock.withLock { _outsideCode } }
         func mark(fleetCode: Bool, lapsedRepo: String?) { lock.withLock { _fleetCode = fleetCode; _lapsedRepo = lapsedRepo } }
+        func markOutsideCode() { lock.withLock { _outsideCode = true } }
     }
     @TaskLocal static var fleetProbe: FleetProbe?
 
@@ -206,6 +210,13 @@ enum VCSTool {
         }
         guard let repo = args["repo"]?.stringValue else { return "Error: vcs \(action.rawValue) needs repo" }
         switch action {
+        case .resolve:
+            guard client.allows(repo) else {
+                return "Refused: repository \"\(shown(repo))\" is not allowed for the GitHub tools. The user adds repositories to the allowed list."
+            }
+            let resolved = await mirror.resolve(repo: repo, workspace: workspace)
+            if resolved.outsideCode { fleetProbe?.markOutsideCode() }
+            return resolved.result
         case .fetch, .push:
             // The mirror's git reaches GitHub only for a repository the client itself would.
             guard client.allows(repo) else {
@@ -288,6 +299,8 @@ enum VCSTool {
             + "fetch (GitHub's main, and a branch or a pr's head if given, into this workspace as origin/<name> or "
             + "origin/pr/<n>; nothing is checked out; another session's branch or a PR head is someone else's code), "
             + "push (this workspace's branch to GitHub's branch of the same name; force only with force true, and never main), "
+            + "resolve (the Swift packages this workspace's Package.resolved pins, into .build/repositories so swift build "
+            + "works offline; only packages already in main's Package.resolved: a new dependency needs the owner), "
             + "pr_create (open a draft PR into main from a branch already on GitHub), pr_comment, pr_ready (mark someone "
             + "else's draft PR ready for review, a reviewer's lgtm; never one from this session's own branch), "
             + "pr_view (a PR's state, branches and description), pr_checks (its CI checks), issue_view (an issue's "
@@ -299,7 +312,7 @@ enum VCSTool {
         parameters: Schema(
             type: "OBJECT",
             properties: [
-                "action": Schema(type: "STRING", description: "fetch, push, pr_create, pr_comment, pr_ready, pr_view, pr_checks, issue_view or issue_list."),
+                "action": Schema(type: "STRING", description: "fetch, push, resolve, pr_create, pr_comment, pr_ready, pr_view, pr_checks, issue_view or issue_list."),
                 "branch": Schema(type: "STRING", description: "push: the branch to publish; fetch: a branch to fetch as well as main."),
                 "force": Schema(type: "BOOLEAN", description: "push: replace GitHub's branch (with a lease on what it was). Default false."),
                 "repo": Schema(type: "STRING", description: "owner/name, e.g. sackheads/iris."),

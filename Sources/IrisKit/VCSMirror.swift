@@ -28,17 +28,20 @@ actor VCSMirror {
     private let credentialConfig: [(key: String, value: String)]
     private let limits: Limits
     private let gitOverride: String?
+    private let packageURL: @Sendable (String) -> String
 
     /// `remoteURL` and `credentialConfig` are injectable so a test's "GitHub" is a local bare repository with no
     /// credential; production is `https://github.com/<repo>.git` through Iris's own credential helper.
     init(root: URL = IrisPaths.default.vcsDir,
          remoteURL: @escaping @Sendable (String) -> String = { "https://github.com/\($0).git" },
-         credentialConfig: [(key: String, value: String)]? = nil, limits: Limits = Limits(), git: String? = nil) {
+         credentialConfig: [(key: String, value: String)]? = nil, limits: Limits = Limits(), git: String? = nil,
+         packageURL: @escaping @Sendable (String) -> String = { $0 }) {
         self.root = root
         self.remoteURL = remoteURL
         self.credentialConfig = credentialConfig ?? Self.helperConfig()
         self.limits = limits
         self.gitOverride = git
+        self.packageURL = packageURL
     }
 
     /// The credential for the mirror's own network steps: Iris's helper, which answers only for an allowed repo.
@@ -79,11 +82,12 @@ actor VCSMirror {
 
     /// Every git the broker runs: no shell, no system or global config, no hooks, no prompts, no transport but
     /// the local one unless `network` (then https only), and `WorkspaceGit.overrides` at command scope, which beats
-    /// any repository's own config.
-    private func git(_ args: [String], network: Bool = false, stdin: Data? = nil, timeout: Double = 120) async -> Run {
+    /// any repository's own config. `credentials` false: no helper at all, for a public package's fetch (#1550).
+    private func git(_ args: [String], network: Bool = false, credentials: Bool = true, stdin: Data? = nil,
+                     timeout: Double = 120) async -> Run {
         guard let exe = await executable() else { return Run(status: 127, out: "", err: "no git 2.40 or later was found") }
         var pairs = Self.forcedConfig(network: network)
-        if network { pairs += credentialConfig }
+        if network && credentials { pairs += credentialConfig }
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         var env: [String: String] = [
             "PATH": "/usr/bin:/bin", "HOME": root.path, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -186,6 +190,116 @@ actor VCSMirror {
             shown.append("origin/\(name) at \(sha.prefix(7))")
         }
         return "Fetched " + shown.joined(separator: ", ") + "."
+    }
+
+    // MARK: resolve (#1550)
+
+    /// Where Iris keeps its own copy of each Swift package it fetched, beside the repository mirrors.
+    private var packagesDir: URL { root.appendingPathComponent("packages") }
+
+    static let newDependencyPrefix = "Refused: a NEW dependency needs the owner"
+
+    /// The pins in the workspace's `Package.resolved` into `.build/repositories`, where the judged sandbox's offline
+    /// `swift build --force-resolved-versions` finds them. Only a package whose URL is in GitHub's main's
+    /// `Package.resolved` is fetched, from main's spelling of the URL, with no credential and nothing the agent wrote
+    /// in the request: every branch and tag comes down, and the pinned commit is checked here. Each mirror in the
+    /// workspace is a fresh clone of Iris's own copy, so a config planted in the old one never runs.
+    func resolve(repo: String, workspace: String?) async -> (result: String, outsideCode: Bool) {
+        if let refusal = Self.workspaceRefusal(workspace) { return (refusal, false) }
+        let workspace = workspace!
+        let wanted: [SwiftPMPins.Pin]
+        switch Self.workspacePins(workspace) {
+        case .refused(let reason): return ("Refused: " + reason, false)
+        case .pins(let pins): wanted = pins
+        }
+        guard !wanted.isEmpty else { return ("Nothing to resolve: Package.resolved has no pins.", false) }
+        if let failure = await ensureMirror(repo) { return (failure, false) }
+        let mirror = mirrorPath(repo)
+        let main = await git(["--git-dir=\(mirror)", "fetch", "--no-tags", "--no-write-fetch-head", remoteURL(repo),
+                              "+refs/heads/\(VCSTool.base):refs/remotes/github/\(VCSTool.base)"], network: true)
+        guard main.ok else { return ("Refused: GitHub's \(VCSTool.base) couldn't be fetched to read its Package.resolved (\(Self.firstLine(main.err))).", false) }
+        let shown = await git(["--git-dir=\(mirror)", "show", "refs/remotes/github/\(VCSTool.base):Package.resolved"])
+        guard shown.ok else { return (Self.newDependencyRefusal(wanted.map(\.url)), false) }
+        guard case .pins(let reviewed) = SwiftPMPins.parse(Data(shown.out.utf8)) else {
+            return ("Refused: \(VCSTool.base)'s Package.resolved can't be read, so no dependency can be checked against it.", false)
+        }
+        var known: [String: SwiftPMPins.Pin] = [:]
+        for pin in reviewed { known[SwiftPMPins.canonicalLocation(pin.url)] = pin }
+        let new = wanted.filter { known[SwiftPMPins.canonicalLocation($0.url)] == nil }
+        guard new.isEmpty else { return (Self.newDependencyRefusal(new.map(\.url)), false) }
+        guard let repositories = Self.repositoriesDirectory(workspace) else {
+            return ("Refused: the workspace's .build/repositories is a symbolic link or outside the workspace, so vcs resolve won't write there.", false)
+        }
+
+        var done: [String] = []
+        var outside = false
+        for pin in wanted {
+            let reviewedPin = known[SwiftPMPins.canonicalLocation(pin.url)]!
+            let folder = SwiftPMPins.mirrorFolderName(reviewedPin.url)
+            let store = packagesDir.appendingPathComponent(folder + ".git").path
+            if !FileManager.default.fileExists(atPath: store + "/HEAD") {
+                let made = await git(["init", "--bare", "-q", store])
+                guard made.ok else { return ("Refused: Iris's copy of \(folder) couldn't be made (\(Self.firstLine(made.err))).", outside) }
+            }
+            let fetched = await git(["--git-dir=\(store)", "fetch", "--no-write-fetch-head", packageURL(reviewedPin.url),
+                                     "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"],
+                                    network: true, credentials: false, timeout: 600)
+            guard fetched.ok else { return ("Refused: \(VCSTool.shown(reviewedPin.url)) couldn't be fetched (\(Self.firstLine(fetched.err))).", outside) }
+            guard await git(["--git-dir=\(store)", "cat-file", "-e", "\(pin.revision)^{commit}"]).ok else {
+                return ("Refused: \(VCSTool.shown(reviewedPin.url)) has no commit \(pin.revision.prefix(12)) on any branch or tag.", outside)
+            }
+            let destination = (repositories as NSString).appendingPathComponent(folder)
+            let incoming = (repositories as NSString).appendingPathComponent(".\(folder).iris-incoming")
+            try? FileManager.default.removeItem(atPath: incoming)
+            let cloned = await git(["clone", "--mirror", "--no-local", "-q", store, incoming])
+            guard cloned.ok else { return ("Refused: \(folder) couldn't be copied into the workspace (\(Self.firstLine(cloned.err))).", outside) }
+            _ = await git(["--git-dir=\(incoming)", "config", "remote.origin.url", reviewedPin.url])
+            try? FileManager.default.removeItem(atPath: destination)
+            do { try FileManager.default.moveItem(atPath: incoming, toPath: destination) } catch {
+                return ("Refused: \(folder) couldn't be put in place in .build/repositories.", outside)
+            }
+            if pin.revision != reviewedPin.revision { outside = true }
+            done.append("\(folder) at \(pin.revision.prefix(7))")
+        }
+        let moved = outside ? " At least one is at a commit main doesn't pin, so its code is outside code." : ""
+        return ("Resolved " + done.joined(separator: ", ") + " into .build/repositories. swift build uses them offline, "
+                + "only at Package.resolved's pins." + moved, outside)
+    }
+
+    static func newDependencyRefusal(_ urls: [String]) -> String {
+        newDependencyPrefix + ": " + urls.map(VCSTool.shown).joined(separator: ", ")
+            + " isn't in \(VCSTool.base)'s Package.resolved. Ask the owner to run `swift package resolve` from their own terminal, "
+            + "or to merge the dependency to \(VCSTool.base) first."
+    }
+
+    /// The workspace's own `Package.resolved`: a regular file, never followed through a link.
+    static func workspacePins(_ workspace: String) -> SwiftPMPins.Parsed {
+        let path = (workspace as NSString).appendingPathComponent("Package.resolved")
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return .refused("the workspace has no Package.resolved to resolve.") }
+        guard info.st_mode & S_IFMT == S_IFREG else { return .refused("the workspace's Package.resolved isn't a regular file.") }
+        guard info.st_size <= SwiftPMPins.maxFileBytes, let data = FileManager.default.contents(atPath: path) else {
+            return .refused("the workspace's Package.resolved is larger than \(SwiftPMPins.maxFileBytes / 1024) KB or unreadable.")
+        }
+        return SwiftPMPins.parse(data)
+    }
+
+    /// `.build/repositories` in the workspace, made if missing, or nil when `.build` or `repositories` is a symbolic
+    /// link or the folder resolves outside the workspace: Iris writes there unsandboxed, so it never follows a link the
+    /// agent made. A link swapped in between this check and the clone isn't caught; that needs a call racing this one.
+    static func repositoriesDirectory(_ workspace: String) -> String? {
+        var path = workspace
+        for component in [".build", "repositories"] {
+            path = (path as NSString).appendingPathComponent(component)
+            var info = stat()
+            if lstat(path, &info) == 0 {
+                guard info.st_mode & S_IFMT == S_IFDIR else { return nil }
+            } else {
+                guard (try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false)) != nil else { return nil }
+            }
+        }
+        let real = IrisPaths.realPath(path), root = IrisPaths.realPath(workspace)
+        return real.hasPrefix(root.hasSuffix("/") ? root : root + "/") ? real : nil
     }
 
     // MARK: push

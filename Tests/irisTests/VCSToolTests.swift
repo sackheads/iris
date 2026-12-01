@@ -55,7 +55,9 @@ struct VCSToolTests {
     /// known reads, so it can't ship outside the taint gate.
     @Test("every action but the known reads is a write")
     func everythingButReadsWrites() {
-        let reads: Set<String> = ["pr_view", "pr_checks", "fetch", "issue_view", "issue_list"]
+        // resolve (#1550) contacts only URLs main's Package.resolved already pins, with no credential and nothing the
+        // agent wrote in the request, so it sends no words out.
+        let reads: Set<String> = ["pr_view", "pr_checks", "fetch", "resolve", "issue_view", "issue_list"]
         for action in VCSTool.Action.allCases {
             #expect(action.writes == !reads.contains(action.rawValue), "\(action.rawValue)")
         }
