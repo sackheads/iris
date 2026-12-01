@@ -8374,7 +8374,13 @@ class AppState {
                 a2aInboxUnroutable = 0
                 a2aInbox = inbox
                 let closing = a2aInboxClosing
-                Task { await closing?.value; inbox.start() }
+                // Only if it's still the inbox by then: a close in between would otherwise leave it started and orphaned,
+                // taking tasks with the toggle off and never signed off (dev-2).
+                Task { @MainActor [weak self] in
+                    await closing?.value
+                    guard let self, self.a2aInbox === inbox else { return }
+                    inbox.start()
+                }
             } catch {
                 a2aInboxStatus = .failed((error as? LocalizedError)?.errorDescription ?? A2AError.shown("\(error)"))
             }

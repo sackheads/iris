@@ -72,6 +72,8 @@ final class A2AInbox: @unchecked Sendable {
 
     private let lock = NSLock()
     private var loop: Task<Void, Never>?
+    /// Set by `stop`: a stopped inbox never starts again (dev-2: a deferred start racing a close).
+    private var stopped = false
     private var heartbeat: DispatchSourceTimer?
 
     init(transport: A2ATransport, principal: String, signingKey: @escaping @Sendable () throws -> IrisSigningKey,
@@ -92,7 +94,7 @@ final class A2AInbox: @unchecked Sendable {
     /// Opens the inbox and keeps it open, reconnecting after a drop, until `stop`. A second start does nothing.
     func start() {
         lock.withLock {
-            guard loop == nil else { return }
+            guard loop == nil, !stopped else { return }
             loop = Task { [self] in await run() }
         }
     }
@@ -100,7 +102,7 @@ final class A2AInbox: @unchecked Sendable {
     /// Closes the inbox. With `signOff`, tells the gateway first (`DELETE /v1/agents/iris/inbox`), so it marks Iris
     /// offline at once instead of after its 30 s heartbeat window (sleep and quit, romar §4.5).
     func stop(signOff: Bool) async {
-        let running = lock.withLock { () -> Task<Void, Never>? in defer { loop = nil }; return loop }
+        let running = lock.withLock { () -> Task<Void, Never>? in defer { loop = nil; stopped = true }; return loop }
         stopHeartbeat()
         running?.cancel()
         if signOff { try? await transport.deleteInbox() }
