@@ -141,17 +141,50 @@ struct GitDirHostWriteTests {
         try fm.createDirectory(at: t.proj.appendingPathComponent("evil.git/objects"), withIntermediateDirectories: true)
         try fm.createDirectory(at: t.proj.appendingPathComponent("evil.git/refs/heads"), withIntermediateDirectories: true)
         for rel in ["evil.git/config", "evil.git/HEAD", "evil.git/CONFIG", "evil.git/packed-refs", "evil.git/hooks/pre-commit",
-                    "evil.git/info/attributes"] {
+                    "evil.git/info/attributes", "evil.git/objects/x", "evil.git/refs/heads/x"] {
             #expect(await !write(c(t.proj, rel), t, app, cid), Comment(rawValue: rel))
         }
         #expect(!fm.fileExists(atPath: t.proj.appendingPathComponent("evil.git/HEAD").path), "never a git dir: git needs HEAD")
         // `objects/` or `refs/` alone is enough, either way round.
         try fm.createDirectory(at: t.proj.appendingPathComponent("half/refs"), withIntermediateDirectories: true)
         #expect(await !write(c(t.proj, "half/config"), t, app, cid))
-        // What runs nothing stays writable: a ref or object file can't make it a git dir while HEAD is refused, and
-        // refusing writes under any folder's `refs/` would refuse a docs/refs/ note.
-        for rel in ["evil.git/objects/x", "evil.git/refs/heads/x", "evil.git/notes.md", "half/refs/notes.md"] {
+        // What isn't a git dir's stays writable: a note beside the markers, and a write into a marker folder that is the
+        // folder's only marker.
+        for rel in ["evil.git/notes.md", "half/refs/notes.md"] {
             #expect(await write(c(t.proj, rel), t, app, cid), Comment(rawValue: rel))
+        }
+    }
+
+    @Test("#907, reverse order: write_file makes missing folders, so HEAD first and the rest after is refused after the first")
+    func gitDirFromAnEmptyFolderInEitherOrder() async throws {
+        let t = try JobGrantAllowsTests.tree(); defer { t.tearDown() }
+        let (app, cid) = background(t)
+        let fm = FileManager.default
+        func exists(_ rel: String) -> Bool { fm.fileExists(atPath: t.proj.appendingPathComponent(rel).path) }
+        // The gate's answer, and the write itself when it says yes, folders made as `StagedFileWrite` makes them, so
+        // each later call sees what the earlier ones left.
+        func writeIfAllowed(_ rel: String) async throws -> Bool {
+            guard await write(c(t.proj, rel), t, app, cid) else { return false }
+            let url = t.proj.appendingPathComponent(rel)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: url)
+            return true
+        }
+        // dev-2's order: HEAD makes the folder and is its first marker; everything that would complete it is refused.
+        #expect(try await writeIfAllowed("rev.git/HEAD"), "a lone HEAD is nobody's git dir yet")
+        for rel in ["rev.git/config", "rev.git/hooks/pre-commit", "rev.git/objects/x", "rev.git/refs/heads/x", "rev.git/packed-refs"] {
+            #expect(try await !writeIfAllowed(rel), Comment(rawValue: rel))
+        }
+        #expect(!exists("rev.git/objects") && !exists("rev.git/refs"), "never a git dir: it lacks objects/ and refs/")
+        // The planner's order: config first, then the three git needs.
+        #expect(try await writeIfAllowed("fwd.git/config"))
+        for rel in ["fwd.git/HEAD", "fwd.git/objects/x", "fwd.git/refs/heads/x"] {
+            #expect(try await !writeIfAllowed(rel), Comment(rawValue: rel))
+        }
+        // Not markers: a `src/hooks/` folder doesn't make its `config` a git write, and a lone config can be rewritten.
+        try fm.createDirectory(at: t.proj.appendingPathComponent("src/hooks"), withIntermediateDirectories: true)
+        for rel in ["src/config", "src/hooks/useThing.ts", "fwd.git/config"] {
+            #expect(try await writeIfAllowed(rel), Comment(rawValue: rel))
         }
     }
 }
