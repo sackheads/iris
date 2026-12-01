@@ -17,13 +17,13 @@ case "$config" in
   Debug|Release) ;;
   *) echo "usage: scripts/build-app.sh [Debug|Release] [derived-data-dir]" >&2; exit 64 ;;
 esac
-tmp="${TMPDIR:-/tmp}"
 # One derived-data dir per checkout, not one per config: its module and plugin caches hold absolute
 # paths, so a dir shared by every worktree was reused with another tree's paths in it (the same
 # trap as moving a worktree, see docs/building.md). The hash is of this tree's root; an explicit
-# argument still wins.
+# argument still wins. Not under TMPDIR: a fleet role's judged commands can write there (#1534 S4),
+# and what this builds runs unsandboxed; ~/Library/Developer is outside anything they can write.
 tree_id="$(print -rn -- "$PWD" | shasum | cut -c1-8)"
-derived="${2:-${tmp%/}/iris-app-$config-$tree_id}"
+derived="${2:-$HOME/Library/Developer/Iris/DerivedData/iris-app-$config-$tree_id}"
 echo "derived data: $derived" >&2
 
 # Runs the compiler rather than just locating it, so this fails when the build would.
