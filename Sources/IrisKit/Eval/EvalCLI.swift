@@ -12,6 +12,8 @@ enum EvalCLI {
         case estimate(EvalRunner.GuardRun)
         case compare(a: String, b: String, vary: Set<String>)
         case table(resultsDir: String?, out: String?)
+        /// `vibecop.judge` (#1534 S0): a dataset of proposed calls through Vibecop's prompt on one model.
+        case runJudge(EvalJudgeTask.Run)
     }
 
     static let usage = """
@@ -24,7 +26,8 @@ enum EvalCLI {
            iris --eval compare <a.json> <b.json> [--vary model|runtime|dataset|split|sample|think|repeats|partial]
            iris --eval table [--results DIR] [--out FILE]
     --sample N: about N texts, stratified by label and category, and every category keeps at least one: N below the number of categories (19 in injection v2) still judges one text per category.
-    tasks: injection.classifier (onnx:, coreml:), injection.verdict (ollama:, llamacpp:, mlx:, cloud:), injection.stack
+           iris --eval run vibecop.judge --model ollama:<name>|cloud:<provider>/<model> [--thinking-level low|medium] [--dataset DIR] [--out DIR] [--allow-paid --max-dollars N | --estimate-only]
+    tasks: injection.classifier (onnx:, coreml:), injection.verdict (ollama:, llamacpp:, mlx:, cloud:), injection.stack, vibecop.judge
     """
 
     static let defaultSample = 60
@@ -53,6 +56,7 @@ enum EvalCLI {
         case "run":
             guard positional.count == 1 else { return .failure(.usage("run takes one task")) }
             if [EvalGuardTask.verdict, EvalGuardTask.stack].contains(positional[0]) { return parseGuard(positional[0], flags: flags, full: full, booleans: booleans) }
+            if positional[0] == EvalJudgeTask.task { return parseJudge(flags: flags, full: full, booleans: booleans) }
             guard booleans.isEmpty, flags["--thinking-level"] == nil, flags["--max-dollars"] == nil, flags["--hedge-after"] == nil else {
                 return .failure(.usage("--allow-paid, --max-dollars, --estimate-only, --resume, --thinking-level and --hedge-after are for injection.verdict and injection.stack"))
             }
@@ -84,6 +88,22 @@ enum EvalCLI {
 
     /// A verdict or stack run's flags. Every model is explicit: verdict's `--model`, a stack's
     /// `--tier3` and, for 1+2+3, `--tier2`.
+    static func parseJudge(flags: [String: String], full: Bool, booleans: Set<String>) -> Result<Command, EvalError> {
+        let known: Set<String> = ["--model", "--thinking-level", "--max-dollars", "--dataset", "--out"]
+        if let extra = flags.keys.sorted().first(where: { !known.contains($0) }) { return .failure(.usage("\(EvalJudgeTask.task) doesn't take \(extra)")) }
+        guard !full, !booleans.contains("--resume") else { return .failure(.usage("\(EvalJudgeTask.task) judges the whole dataset once; it takes no --full or --resume")) }
+        guard let m = flags["--model"], let model = EvalModelSpec.parse(m), [.ollama, .cloud].contains(model.runtime) else {
+            return .failure(.usage("\(EvalJudgeTask.task) needs --model ollama:<name> or cloud:<provider>/<model>"))
+        }
+        var run = EvalJudgeTask.Run(model: model, thinkingLevel: flags["--thinking-level"], allowPaid: booleans.contains("--allow-paid"),
+                                    estimateOnly: booleans.contains("--estimate-only"), datasetDir: flags["--dataset"], outDir: flags["--out"])
+        if let d = flags["--max-dollars"] {
+            guard let dollars = Double(d), dollars > 0 else { return .failure(.usage("--max-dollars takes a positive amount")) }
+            run.maxDollars = dollars
+        }
+        return .success(.runJudge(run))
+    }
+
     static func parseGuard(_ task: String, flags: [String: String], full: Bool, booleans: Set<String> = []) -> Result<Command, EvalError> {
         var run: EvalRunner.GuardRun
         if task == EvalGuardTask.verdict {
@@ -190,6 +210,13 @@ enum EvalCLI {
                 let ra = try EvalResult.decode(Data(contentsOf: resolve(a, repoRoot)))
                 let rb = try EvalResult.decode(Data(contentsOf: resolve(b, repoRoot)))
                 print(try EvalCompare.render(ra, rb, vary: vary))
+            case .runJudge(let run):
+                if run.estimateOnly {
+                    print(try EvalJudgeTask.estimate(run, repoRoot: repoRoot))
+                } else {
+                    let url = try await EvalJudgeTask.run(run, repoRoot: repoRoot)
+                    print("eval: wrote \(url.path)")
+                }
             case .table(let resultsDir, let out):
                 let dir = resultsDir.map { resolve($0, repoRoot) } ?? EvalRunner.resultsRoot(repoRoot)
                 let target = out.map { resolve($0, repoRoot) } ?? repoRoot.appendingPathComponent("docs/evals.md")
