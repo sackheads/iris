@@ -432,6 +432,15 @@ struct A2AInboxTests {
         #expect(statuses2.value.contains(.retrying("the gateway closed the inbox; 3 drops in a row")), "the run of drops is shown")
     }
 
+    @Test("a stopped inbox never starts again, so a start that lost a race with a stop is a no-op (dev-2)")
+    func stoppedStaysStopped() async throws {
+        let w = try World(); defer { w.done() }
+        let inbox = w.inbox()
+        await inbox.stop(signOff: false)
+        inbox.start()
+        #expect(!inbox.isRunning)
+    }
+
     @Test("the heartbeat posts with no active task, and stops with the inbox")
     func heartbeats() async throws {
         let w = try World(); defer { w.done() }

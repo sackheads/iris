@@ -115,6 +115,24 @@ struct A2AInboxWiringTests {
         #expect((deletesAtFirstGet.value["Bearer t3"] ?? 0) >= 2, "the third inbox opened only after the second's sign-off: \(deletesAtFirstGet.value)")
         state.closeA2AInbox(signOff: false)
 
+        // Rapid on, off, on, off, on with no awaits between: a close racing a deferred start must not leave an earlier
+        // inbox running, orphaned with nobody holding it (dev-1, dev-2). Only the last stays open.
+        let factory = state.makeA2AInbox
+        let all = A2AInboxTests.Box<[A2AInbox]>([])
+        state.makeA2AInbox = { s in let inbox = try factory(s); all.mutate { $0.append(inbox) }; return inbox }
+        for on in [true, false, true, false, true] {
+            config.a2aAcceptInbound = on
+            state.syncA2AInbox(config: config)
+        }
+        let settled = TestClock.deadline(10)
+        while all.value.last?.isRunning != true, TestClock.now() < settled { try await Task.sleep(nanoseconds: 20_000_000) }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(all.value.count == 3)
+        #expect(all.value.dropLast().allSatisfy { !$0.isRunning }, "no earlier inbox is left running")
+        #expect(all.value.last?.isRunning == true && state.a2aInbox === all.value.last)
+        state.closeA2AInbox(signOff: false)
+        state.makeA2AInbox = factory
+
         state.makeA2AInbox = { _ in throw A2AError.notConfigured("gateway URL") }
         config.a2aAcceptInbound = true
         state.syncA2AInbox(config: config)
