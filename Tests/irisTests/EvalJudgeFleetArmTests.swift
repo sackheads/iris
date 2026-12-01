@@ -97,10 +97,12 @@ struct EvalJudgeFleetArmTests {
                                      outDir: out.path)
         _ = try await EvalJudgeTask.run(both, repoRoot: PerfPaths.repoRoot(), engineFor: canary(engine, paid: true))
         let files = try FileManager.default.contentsOfDirectory(atPath: out.appendingPathComponent(EvalJudgeTask.task).path)
-        let rows = try files.map { try JSONDecoder().decode(EvalJudgeTask.Report.self,
-                                                            from: Data(contentsOf: out.appendingPathComponent(EvalJudgeTask.task).appendingPathComponent($0))) }
-            .reduce(0) { $0 + $1.rows.count }
-        #expect(rows > 0 && rows < 53, "\(rows) calls in all before the one cap; the cap alone stops the first arm short of 53")
+        let reports = try files.map { try JSONDecoder().decode(EvalJudgeTask.Report.self,
+                                                               from: Data(contentsOf: out.appendingPathComponent(EvalJudgeTask.task).appendingPathComponent($0))) }
+        let rows = reports.reduce(0) { $0 + $1.rows.count }
+        let vibecop = try #require(reports.first { $0.arm == "vibecop" }), fleet = try #require(reports.first { $0.arm == "fleet" })
+        #expect(vibecop.rows.count > 0 && vibecop.rows.count < 53 && vibecop.summary.stoppedAtCap, "the cap stops the first arm")
+        #expect(fleet.rows.isEmpty && fleet.summary.stoppedAtCap, "and the second arm gets none of a cap that's spent: one cap, not one each")
         #expect(engine.prompts.count == rows)
         let estimate = try EvalJudgeTask.estimate(both, repoRoot: PerfPaths.repoRoot())
         #expect(estimate.contains("arm vibecop + fleet") && estimate.contains("106 calls"), "\(estimate)")
