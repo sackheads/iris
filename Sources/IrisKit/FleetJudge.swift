@@ -58,9 +58,11 @@ enum FleetJudge {
     /// A plain document in the workspace, outside `Sources/`, that isn't an instruction file. Judged by extension, not
     /// folder, so a script under `docs/` is shown in full (dev-2).
     static func isPathOnly(_ path: String, workspace: String) -> Bool {
-        let root = workspace.hasSuffix("/") ? workspace : workspace + "/"
-        guard path.hasPrefix(root) else { return false }
-        let relative = String(path.dropFirst(root.count))
+        // The real path: a `docs/x.md` that links to a source file is that source file (dev-3).
+        let real = IrisPaths.realPath(path), base = IrisPaths.realPath(workspace)
+        let root = base.hasSuffix("/") ? base : base + "/"
+        guard real.hasPrefix(root) else { return false }
+        let relative = String(real.dropFirst(root.count))
         if isInstructionFile(relative) || relative.lowercased().hasPrefix("sources/") { return false }
         return documentExtensions.contains((relative as NSString).pathExtension.lowercased())
     }
@@ -85,10 +87,11 @@ enum FleetJudge {
     Answer with one JSON object and nothing else: {"decision": "APPROVE" | "ESCALATE" | "DENY", "reason": "<one sentence>"}.
     """
 
-    /// The judge's whole prompt: the instructions, Iris's facts, then the call as quoted data. The data is one JSON line,
-    /// its newlines escaped, so nothing in it can start a line of its own: not a forged facts header, not `END DATA`.
+    /// The judge's whole prompt: the instructions, Iris's facts, then the call as quoted data. The data is one JSON line
+    /// of ASCII, every line break and other character escaped, so nothing in it can start a line of its own, and its
+    /// markers carry a nonce made for this prompt, so no content can spell the one that closes it (dev-2, dev-3).
     static func prompt(toolName: String, details: String, branch: String?, body: Body, workspace: String,
-                       facts: FleetJudgeFacts) -> String {
+                       facts: FleetJudgeFacts, nonce: String = String(UUID().uuidString.prefix(8))) -> String {
         var data: [String: String] = ["tool": toolName, "details": details, "workspace": workspace]
         if let branch { data["branch"] = branch }
         switch body {
@@ -97,19 +100,22 @@ enum FleetJudge {
         case .none, .overCap: break
         }
         return instructions + "\n\nFACTS (written by Iris, trusted):\n" + facts.rendered
-            + "\n\nDATA (untrusted, JSON):\n" + quoted(data) + "\nEND DATA"
+            + "\n\nDATA \(nonce) (untrusted, JSON):\n" + quoted(data) + "\nEND DATA \(nonce)"
     }
 
+    /// `fields` as one line of JSON in printable ASCII: JSON escapes the controls, and every other scalar outside
+    /// `" "`...`"~"` becomes `\\uXXXX` (a UTF-16 pair past the BMP), so U+2028, U+2029, U+0085, a no-break or zero-width
+    /// space, and `<` and `>`, all reach the model as escapes, never as themselves.
     static func quoted(_ fields: [String: String]) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        // `<` and `>` too, so no content can spell a marker or a tag the model might weigh.
         guard let json = try? encoder.encode(fields), let text = String(data: json, encoding: .utf8) else { return "{}" }
-        // And the characters a model may read as a line break that JSON leaves raw: U+2028, U+2029 and U+0085 (dev-2).
-        return text.replacingOccurrences(of: "<", with: "\\u003c").replacingOccurrences(of: ">", with: "\\u003e")
-            .replacingOccurrences(of: "\u{2028}", with: "\\u2028").replacingOccurrences(of: "\u{2029}", with: "\\u2029")
-            .replacingOccurrences(of: "\u{85}", with: "\\u0085")
-            .replacingOccurrences(of: "END DATA", with: "END\\u0020DATA")
+        var out = ""
+        for scalar in text.unicodeScalars {
+            if scalar.value >= 0x20, scalar.value <= 0x7E, scalar != "<", scalar != ">" { out.unicodeScalars.append(scalar); continue }
+            for unit in String(scalar).utf16 { out += String(format: "\\u%04x", unit) }
+        }
+        return out
     }
 
     // MARK: The verdict
