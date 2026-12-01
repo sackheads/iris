@@ -52,7 +52,8 @@ the whole thing from a maintainer's machine.
    be public: Sparkle downloads the release DMG anonymously, so a private repo's asset is a 404 to
    every installed copy, and the script refuses to run unless `gh repo view` reports `PUBLIC`.
 6. **About 25 GB free disk.** Each run's archive, export and DMG live under a `mktemp -d` work
-   directory under `$TMPDIR`, printed as `work dir: …` as soon as it's created; delete it when
+   directory under `~/Library/Developer/Iris/Release/` (not `$TMPDIR`, which a fleet role's judged
+   commands can write, #1534), printed as `work dir: …` as soon as it's created; delete it when
    done.
 7. **Export signing certificate.** `scripts/ExportOptions.plist` names the generic
    `signingCertificate` "Developer ID Application" rather than one exact identity. If more than
@@ -121,7 +122,7 @@ Release notes are whatever `gh release create --generate-notes` produces from me
 appcast links to the release page. Edit the release on GitHub afterwards if the generated notes
 need help.
 
-Each run leaves its work directory (DerivedData, archive, DMG) under `$TMPDIR`; delete it when
+Each run leaves its work directory (DerivedData, archive, DMG) under `~/Library/Developer/Iris/Release/`; delete it when
 done. The script prints it (`work dir: …`) as soon as it's created. **Never open the `Iris.app`
 (or the DMG's copy) in that directory**, dry run included: it carries the installed app's
 identity (`com.bnaylor.iris`), so it opens `~/.iris` and, on a machine that has never run the
