@@ -122,9 +122,13 @@ enum VCSTool {
     /// #1435 F4 (Brian, rule 25 in code): readying a PR is a reviewer's lgtm on a peer's work and arms its
     /// auto-merge, so a role may ready only a PR from ANOTHER role's branch (`agent/<other>/…`, planner): never its
     /// own, and never anything that isn't an agent's (the owner's, a guest's, an outside one). Told by the head branch,
-    /// since every agent's PR is the same account's. The owner's own typed turn may ready any.
-    static func readyRefusal(head: String, caller: Caller) -> String? {
+    /// since every agent's PR is the same account's, and only in this repository: a fork may name its branch
+    /// `agent/<role>/…` too, so its PR is never a fleet role's (#1559). The owner's own typed turn may ready any.
+    static func readyRefusal(head: String, sameRepo: Bool, caller: Caller) -> String? {
         guard case .role(let role) = caller else { return nil }
+        guard sameRepo else {
+            return "Refused: this pull request comes from a fork, so it isn't another session's, whatever its branch is called; a session readies only another session's agent/<role>/ pull request in this repository."
+        }
         switch whose(head: head, role: role) {
         case .own: return "Refused: this pull request's branch is this session's own (\(shown(head))); a reviewer readies it, not its author."
         case .anotherRole: return nil
@@ -295,7 +299,7 @@ enum VCSTool {
             return await client.comment(repo: repo, pr: pr, body: body)
         case .prReady:
             guard let pr = ToolExecutor.positiveInt(args["pr"]) else { return "Error: vcs pr_ready needs a positive pr number" }
-            return await client.ready(repo: repo, pr: pr) { readyRefusal(head: $0, caller: caller) }
+            return await client.ready(repo: repo, pr: pr) { readyRefusal(head: $0, sameRepo: $1, caller: caller) }
         case .prView:
             guard let pr = ToolExecutor.positiveInt(args["pr"]) else { return "Error: vcs pr_view needs a positive pr number" }
             // #1420 (planner): on a collaborators-only repository a fleet PR's description is a fleet role's own words.
@@ -328,7 +332,7 @@ enum VCSTool {
             + "resolve (the Swift packages this workspace's Package.resolved pins, into .build/repositories so swift build "
             + "works offline; only packages already in main's Package.resolved: a new dependency needs the owner), "
             + "pr_create (open a draft PR into main from a branch already on GitHub), pr_comment, pr_ready (mark someone "
-            + "else's draft PR ready for review, a reviewer's lgtm; never one from this session's own branch), "
+            + "else's draft PR ready for review, a reviewer's lgtm; never one from this session's own branch or from a fork), "
             + "pr_view (a PR's state, branches and description), pr_checks (its CI checks), issue_view (an issue's "
             + "title, state, labels, description and latest comments), issue_list (issues by state, open by default, and "
             + "an optional label). A session with a role "

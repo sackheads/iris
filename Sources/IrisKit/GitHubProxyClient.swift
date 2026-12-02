@@ -192,9 +192,10 @@ extension GitHubProxyClient {
     }
 
     /// #1435 F4 (Brian): marks a draft PR ready for review, which arms its auto-merge, so only one `mayReady` accepts:
-    /// the head branch decides (every agent's PR is the same account's, so its author can't). REST has no endpoint
-    /// for this; it is the GraphQL `markPullRequestReadyForReview` on the PR's node id from `GET /pulls/{pr}`.
-    func ready(repo: String, pr: Int, mayReady: (_ head: String) -> String?) async -> String {
+    /// the head branch decides (every agent's PR is the same account's, so its author can't), and whether it's in this
+    /// repository or a fork (#1559). REST has no endpoint for this; it is the GraphQL `markPullRequestReadyForReview` on
+    /// the PR's node id from `GET /pulls/{pr}`.
+    func ready(repo: String, pr: Int, mayReady: (_ head: String, _ sameRepo: Bool) -> String?) async -> String {
         guard pr > 0 else { return "Refused: a pull request number must be positive." }
         let nodeId: String
         switch await perform(method: "GET", repo: repo, path: "pulls/\(pr)") {
@@ -203,7 +204,7 @@ extension GitHubProxyClient {
             guard (json["state"] as? String) == "open" else { return "Refused: pull request #\(pr) is not open." }
             guard json["draft"] as? Bool == true else { return "Pull request #\(pr) is already ready for review." }
             let head = ((json["head"] as? [String: Any])?["ref"] as? String) ?? ""
-            if let refusal = mayReady(head) { return refusal }
+            if let refusal = mayReady(head, Self.headIsSameRepo(json, repo: repo)) { return refusal }
             guard let id = json["node_id"] as? String, !id.isEmpty, id.utf8.count <= 100,
                   id.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || $0 == "_" || $0 == "-" }) else {
                 return "Refused: GitHub did not report the pull request's id in a form I can use."
@@ -403,10 +404,18 @@ extension GitHubProxyClient {
     func prHead(repo: String, pr: Int) async -> (ref: String, sameRepo: Bool)? {
         guard pr > 0, case .done(let json, _) = await perform(method: "GET", repo: repo, path: "pulls/\(pr)") else { return nil }
         let head = json["head"] as? [String: Any], base = json["base"] as? [String: Any]
-        guard let ref = head?["ref"] as? String,
-              let headRepo = (head?["repo"] as? [String: Any])?["full_name"] as? String,
-              let baseRepo = (base?["repo"] as? [String: Any])?["full_name"] as? String else { return nil }
-        return (ref, headRepo.lowercased() == baseRepo.lowercased() && baseRepo.lowercased() == repo.lowercased())
+        guard let ref = head?["ref"] as? String, (head?["repo"] as? [String: Any])?["full_name"] is String,
+              (base?["repo"] as? [String: Any])?["full_name"] is String else { return nil }
+        return (ref, Self.headIsSameRepo(json, repo: repo))
+    }
+
+    /// Whether a pull request's head branch lives in `repo` itself, not a fork: GitHub's `head.repo` and `base.repo`
+    /// both name it. A fork may call its branch anything, `agent/<role>/…` included, so a branch name alone says nothing
+    /// about whose it is. A head repository GitHub doesn't name (a deleted fork) counts as a fork.
+    static func headIsSameRepo(_ json: [String: Any], repo: String) -> Bool {
+        guard let headRepo = ((json["head"] as? [String: Any])?["repo"] as? [String: Any])?["full_name"] as? String,
+              let baseRepo = ((json["base"] as? [String: Any])?["repo"] as? [String: Any])?["full_name"] as? String else { return false }
+        return headRepo.lowercased() == baseRepo.lowercased() && baseRepo.lowercased() == repo.lowercased()
     }
 
     enum IdentityCheck: Equatable, Sendable {
