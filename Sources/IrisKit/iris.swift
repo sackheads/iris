@@ -7488,25 +7488,34 @@ actor IrisEngine {
                 let details = VCSTool.heldDetails(functionCall.args)
                 // #1534: the fleet judge decides it first, with every word it would send (a title, a body, a comment),
                 // under VCSTool's own branch rules, which still refuse the rest when it runs. Only a non-approve is held.
+                // #1534: one line in logs/loop-approvals.jsonl, as the ladder's calls get, with the judge's class when it judged.
                 // The branch it acts on, from GitHub's own report of the PR or the push ref: an Iris-written fact (#1534).
                 let target = await VCSTool.judgeTarget(functionCall.args, caller: (await vcsTurn(conversationId)).caller,
                                                        client: VCSTool.scoped?.client ?? executor.githubClient ?? GitHubProxyClient())
-                let judged = await localState.fleetJudgeOutcome(toolName: VCSTool.name, details: VCSTool.judgedDetails(functionCall.args),
-                                                                args: functionCall.args, workspace: workspacePath, inSandbox: false,
-                                                                conversationId: conversationId, heldDetails: details,
-                                                                personOnly: true, isOwner: await callIsOwner(conversationId),
-                                                                target: target)
-                switch judged {
-                case .approved(let source): judgedVCSApproval = ToolApproval(source)
-                case .held: return UnattendedLoop.deniedToolResult(tool: VCSTool.name)
-                case .notJudged:
-                    await MainActor.run {
-                        localState.recordUnattendedLoopDenial(toolName: VCSTool.name, details: details, args: functionCall.args,
-                                                              workspace: workspacePath, conversationId: conversationId,
-                                                              personOnly: true, reason: VCSTool.loopHeldReason)
+                let isOwner = await callIsOwner(conversationId)
+                let probe = LoopApprovalProbe()
+                let judged = await LoopApprovalProbe.$current.withValue(probe) { () async -> AppState.FleetJudgeOutcome in
+                    let judged = await localState.fleetJudgeOutcome(toolName: VCSTool.name, details: VCSTool.judgedDetails(functionCall.args),
+                                                                    args: functionCall.args, workspace: workspacePath, inSandbox: false,
+                                                                    conversationId: conversationId, heldDetails: details,
+                                                                    personOnly: true, isOwner: isOwner, target: target)
+                    if case .notJudged = judged {
+                        await MainActor.run {
+                            localState.recordUnattendedLoopDenial(toolName: VCSTool.name, details: details, args: functionCall.args,
+                                                                  workspace: workspacePath, conversationId: conversationId,
+                                                                  personOnly: true, reason: VCSTool.loopHeldReason)
+                        }
                     }
-                    return UnattendedLoop.deniedToolResult(tool: VCSTool.name)
+                    return judged
                 }
+                var approvedBy: AppState.ApprovalSource?
+                if case .approved(let source) = judged { approvedBy = source }
+                await MainActor.run {
+                    localState.recordLoopVCSCall(conversationId: conversationId, details: details, args: functionCall.args,
+                                                 isOwner: isOwner, source: approvedBy, probe: probe)
+                }
+                guard let approvedBy else { return UnattendedLoop.deniedToolResult(tool: VCSTool.name) }
+                judgedVCSApproval = ToolApproval(approvedBy)
             } else {
                 return refusal
             }

@@ -5494,12 +5494,30 @@ class AppState {
         let tainted = c.hasUntrustedToolOutput
         let probe = LoopApprovalProbe()
         let source = await LoopApprovalProbe.$current.withValue(probe) { await decide() }
-        loopApprovalSink(LoopApprovalRecord(
-            at: Date(), conversationId: id, loopId: loop.id, tick: LoopApprovalProbe.inLoopTick, ownerTurn: isOwner,
-            tool: toolName, shape: LoopApprovalRecord.shape(tool: toolName, details: details), tainted: tainted,
-            layer: LoopApprovalRecord.layer(source, asked: probe.asked, held: probe.held), asked: probe.asked,
-            waitSeconds: probe.waitSeconds, approved: source != nil))
+        recordLoopApproval(c, loop: loop, toolName: toolName, details: details, args: args, isOwner: isOwner, tainted: tainted,
+                           source: source, probe: probe)
         return source
+    }
+
+    /// One line of `logs/loop-approvals.jsonl` for a gated call in a looping conversation: the ladder's, and (#1534) the
+    /// vcs path's, which decides outside the ladder.
+    func recordLoopApproval(_ c: Conversation, loop: ConversationLoop, toolName: String, details: String,
+                            args: [String: JSONValue], isOwner: Bool, tainted: Bool, source: ApprovalSource?,
+                            probe: LoopApprovalProbe) {
+        loopApprovalSink(LoopApprovalRecord(
+            at: Date(), conversationId: c.id, loopId: loop.id, tick: LoopApprovalProbe.inLoopTick, ownerTurn: isOwner,
+            tool: toolName, shape: LoopApprovalRecord.shape(tool: toolName, details: details, action: args["action"]?.stringValue),
+            tainted: tainted, layer: LoopApprovalRecord.layer(source, asked: probe.asked, held: probe.held), asked: probe.asked,
+            waitSeconds: probe.waitSeconds, approved: source != nil, judge: probe.judge, role: c.role))
+    }
+
+    /// #1534: the vcs path's record (it decides outside `requestApprovalSource`), for a looping, user-facing conversation.
+    func recordLoopVCSCall(conversationId: UUID?, details: String, args: [String: JSONValue], isOwner: Bool,
+                           source: ApprovalSource?, probe: LoopApprovalProbe) {
+        guard let id = conversationId, let c = conversations.first(where: { $0.id == id }), !c.isBackground,
+              let loop = c.loop else { return }
+        recordLoopApproval(c, loop: loop, toolName: VCSTool.name, details: details, args: args, isOwner: isOwner,
+                           tainted: c.hasUntrustedToolOutput, source: source, probe: probe)
     }
 
     /// #1425 step 0: where each `loopApprovalRecord` goes; a test hands its own.
@@ -5902,9 +5920,11 @@ class AppState {
         let facts = FleetJudgeFacts(role: role, issue: nil, outsideKinds: Self.fleetJudgeKinds(c).union(FleetJudge.batchKinds),
                                     target: target)
         let content = toolName == "write_file" ? args["content"]?.stringValue : nil
-        let verdict = await FleetJudge.decide(toolName: toolName, details: details, writeContent: content,
-                                              path: toolName == "write_file" ? details : nil, workspace: root, facts: facts,
-                                              engine: judge.engine, timeoutSeconds: FleetJudge.timeoutSeconds)
+        let (verdict, outcome) = await FleetJudge.decideTraced(toolName: toolName, details: details, writeContent: content,
+                                                               path: toolName == "write_file" ? details : nil, workspace: root,
+                                                               facts: facts, engine: judge.engine,
+                                                               timeoutSeconds: FleetJudge.timeoutSeconds)
+        LoopApprovalProbe.current?.noteJudge(FleetJudge.judgeClass(verdict, outcome))
         switch verdict {
         case .approve(let reason):
             return .approved(.fleetJudge(path: path, workspace: root, reason: reason))

@@ -24,11 +24,19 @@ struct LoopApprovalRecord: Codable, Equatable, Sendable {
     /// Seconds the call waited on the dialog, sleep included: the loop was stuck that long either way.
     var waitSeconds: Double?
     var approved: Bool
+    /// #1534: the fleet judge's class for a call it judged: `approve`, `escalate` or `deny`, or why it failed closed
+    /// (`timedOut`, `unreachable`, `notAVerdict`, `refused`, `notAsked`). Absent for a call the judge didn't see, and in
+    /// every line from before the judge (Codable reads a missing optional as nil).
+    var judge: String? = nil
+    /// #1534: the conversation's `/role`, for per-role counts. Absent without one.
+    var role: String? = nil
 
     /// Never a path, an argument or a credential (planner, #1425): a file or MCP tool is its name alone, and a command
     /// its Always-allow prefixes, which a program spelled as a token, or a path other than a workspace script's, can't
     /// have. A prefix that still looks like a secret is logged as `exact`.
-    static func shape(tool: String, details: String) -> String {
+    static func shape(tool: String, details: String, action: String? = nil) -> String {
+        // A vcs action is a fixed word (`push`, `pr_ready`), never a repository or a branch.
+        if tool == VCSTool.name { return action.flatMap(VCSTool.Action.init(rawValue:)).map { "vcs \($0.rawValue)" } ?? tool }
         guard tool == "run_command" else { return tool }
         guard let prefixes = CommandPattern.alwaysAllowPrefixes(details), !prefixes.isEmpty else { return "exact" }
         let shape = prefixes.map { $0.joined(separator: " ") }.joined(separator: " && ")
@@ -119,6 +127,10 @@ final class LoopApprovalProbe: @unchecked Sendable {
     private var heldFlag = false
     var held: Bool { lock.withLock { heldFlag } }
     func noteHeld() { lock.withLock { heldFlag = true } }
+    /// #1534: the fleet judge's class for this call (`LoopApprovalRecord.judge`).
+    private var judgeClass: String?
+    var judge: String? { lock.withLock { judgeClass } }
+    func noteJudge(_ judge: String) { lock.withLock { judgeClass = judge } }
     var waitSeconds: Double? { lock.withLock { askedWait } }
     func noteAsked(waited: Duration) {
         let seconds = Double(waited.components.seconds) + Double(waited.components.attoseconds) / 1e18
