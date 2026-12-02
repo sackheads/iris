@@ -5,7 +5,7 @@ import Foundation
 /// needs the model's row, its listed price (`ModelPriceSnapshot`), and a price that is still current: either
 /// missing, or past `priceValidUntil`, or a snapshot older than `maxSnapshotAgeDays`, refuses the run before any
 /// call, because `--max-dollars` can only cap what the ledger is told a call costs. A stale price under-caps: the
-/// list price of gemini-4-argon doubles on 2026-12-01, and the snapshot would still charge the old one (#1350).
+/// list price of gemini-3.8-flash doubles on 2027-01-01, and the snapshot would still charge the old one (#1350).
 ///
 /// IDs and dates from the providers' own pages, fetched 2026-11-23: https://aistudio.google.com/docs/pricing and
 /// https://aistudio.google.com/docs/models (Gemini), https://platform.claude.com/docs/en/about-claude/models/overview
@@ -57,8 +57,8 @@ enum CloudModels {
         Row(provider: .gemini, id: "gemini-4-hydrogen", bench: .primary, thinkingLevel: "medium", guardThinkingLevel: "low"),
         Row(provider: .gemini, id: "gemini-4-neon"),
         // "$2.00 through November 30, 2026." / "$4.00 starting December 1, 2026." (input; output $10 to $20)
-        Row(provider: .gemini, id: "gemini-4-argon", priceValidUntil: "2026-11-30"),
-        Row(provider: .gemini, id: "gemini-4-carbon", priceValidUntil: "2026-11-30"),
+        Row(provider: .gemini, id: "gemini-4-argon"),
+        Row(provider: .gemini, id: "gemini-4-carbon"),
         // "$0.75 through December 31, 2026." / "$1.50 starting January 1, 2027." (input; output $3.75 to $7.50).
         // Still a bench arm: #1351's baseline.
         Row(provider: .gemini, id: "gemini-3.8-flash", priceValidUntil: "2026-12-31", bench: .allowed),

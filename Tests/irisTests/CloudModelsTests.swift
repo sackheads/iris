@@ -60,6 +60,32 @@ struct CloudModelsTests {
         #expect(r.input == 1.5e-06 && r.output == 7.5e-06 && r.cacheRead == 7.5e-08, "\(r)")
     }
 
+    /// #1350: Google's list price for gemini-4-carbon and -argon doubled on 2026-12-01, "$4.00" input and "$20.00" output
+    /// per 1M tokens (https://aistudio.google.com/docs/pricing, Standard paid tier, as quoted in #1350), and the snapshot
+    /// pinned at LiteLLM 5dc614df5a14 carries it, cache reads included. Neither row is dated any more, so a paid run on
+    /// either goes ahead with the shipped list.
+    @Test("gemini-4-carbon and -argon are at Google's doubled price and run again (#1350)")
+    func carbonArgonRepinned() throws {
+        for id in ["gemini-4-carbon", "gemini-4-argon"] {
+            let r = try #require(EvalCost.rates(provider: .gemini, model: id))
+            #expect(r.input == 4e-06 && r.output == 2e-05 && r.cacheRead == 2e-07, "\(id): \(r)")
+            #expect(CloudModels.row(provider: .gemini, id: id)?.priceValidUntil == nil, "\(id)")
+            #expect(CloudModels.paidRefusal(provider: .gemini, id: id, now: Self.day("2026-12-02"), catalog: CloudModels.shipped) == nil, "\(id)")
+        }
+        #expect(CloudModels.row(provider: .gemini, id: "gemini-3.8-flash")?.priceValidUntil == "2026-12-31",
+                "the Flashes' rise is 2027-01-01, still ahead")
+    }
+
+    /// #1350: the OpenAI rows the 2026-12-01 pin moved, as LiteLLM 5dc614df5a14 lists them (not checked against OpenAI's
+    /// own page): $5 input, $30 output, $0.50 cache read, $6.25 cache write per 1M tokens, up from $4/$20/$0.40/$5.
+    @Test("the OpenAI rows the 2026-12-01 pin raised carry LiteLLM's new price (#1350)")
+    func openAIRowsRepinned() throws {
+        for id in ["gpt-5.6", "gpt-5.6-sol", "daybreak-blue-latest", "gpt-daybreak-blue-latest"] {
+            let r = try #require(EvalCost.rates(provider: .openai, model: id, openAIBaseURL: "https://api.openai.com/v1"))
+            #expect(r.input == 5e-06 && r.output == 3e-05 && r.cacheRead == 5e-07 && r.cacheWrite == 6.25e-06, "\(id): \(r)")
+        }
+    }
+
     // MARK: the rules, on a table of their own
 
     @Test("a listed model with a current price and a fresh list runs, through the last valid day")
