@@ -189,6 +189,17 @@ enum FleetJudge {
         return (decided(verdict), .verdict)
     }
 
+    /// The class `logs/loop-approvals.jsonl` records for one judged call (#1534): the verdict when the model gave one,
+    /// else why it failed closed.
+    static func judgeClass(_ verdict: FleetJudgeVerdict, _ outcome: Outcome) -> String {
+        guard outcome == .verdict else { return outcome.rawValue }
+        switch verdict {
+        case .approve: return "approve"
+        case .deny: return "deny"
+        case .hold: return "escalate"
+        }
+    }
+
     private static func decided(_ verdict: (decision: String, reason: String)) -> FleetJudgeVerdict {
         let reason = shown(verdict.reason)
         switch verdict.decision {
