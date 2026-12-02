@@ -109,7 +109,13 @@ struct VCSToolTests {
         var sent: [Sent] { lock.withLock { _sent } }
         let files: [[String: Any]]
         let draft: Bool
-        init(files: [[String: Any]] = [["filename": "Sources/x.swift"]], draft: Bool = true) { self.files = files; self.draft = draft }
+        /// The PR head's repository: this one unless a test says it's a fork (#1559).
+        let headRepo: String
+        let headRef: String
+        init(files: [[String: Any]] = [["filename": "Sources/x.swift"]], draft: Bool = true,
+             headRepo: String = "sackheads/iris", headRef: String = "agent/pilot/x") {
+            self.files = files; self.draft = draft; self.headRepo = headRepo; self.headRef = headRef
+        }
         func send(_ request: URLRequest, bearer: String) async throws -> (Data, HTTPURLResponse) {
             let body = (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data())) as? [String: Any] ?? [:]
             let path = request.url?.path ?? ""
@@ -124,7 +130,8 @@ struct VCSToolTests {
                 reply = ["number": 9, "title": "A title", "state": "open", "draft": draft, "body": "line one\nline two",
                          "node_id": "PR_kwDOTest9",
                          "html_url": "https://github.com/sackheads/iris/pull/9",
-                         "head": ["ref": "agent/pilot/x", "sha": sha], "base": ["ref": "main", "sha": sha]]
+                         "head": ["ref": headRef, "sha": sha, "repo": ["full_name": headRepo]],
+                         "base": ["ref": "main", "sha": sha, "repo": ["full_name": "sackheads/iris"]]]
             } else {
                 reply = ["number": 9, "html_url": "https://github.com/sackheads/iris/pull/9"]
             }
@@ -206,12 +213,36 @@ struct VCSToolTests {
 
     @Test("pr_ready: a role readies only another role's agent/ PR, never its own or a non-agent one; the owner any (Brian, #1435 F4; planner)")
     func readyRule() {
-        #expect(VCSTool.readyRefusal(head: "agent/pilot/x", caller: .role("pilot")) != nil)
-        #expect(VCSTool.readyRefusal(head: "agent/author/x", caller: .role("pilot")) == nil)
+        #expect(VCSTool.readyRefusal(head: "agent/pilot/x", sameRepo: true, caller: .role("pilot")) != nil)
+        #expect(VCSTool.readyRefusal(head: "agent/author/x", sameRepo: true, caller: .role("pilot")) == nil)
         for head in ["feature", "main", "agent/", "agent/pilot", "agent/Bad Role/x", "dependabot/npm/x", "agent/other"] {
-            #expect(VCSTool.readyRefusal(head: head, caller: .role("pilot")) != nil, "a role doesn't ready a non-agent head: \(head)")
+            #expect(VCSTool.readyRefusal(head: head, sameRepo: true, caller: .role("pilot")) != nil, "a role doesn't ready a non-agent head: \(head)")
         }
-        #expect(VCSTool.readyRefusal(head: "agent/pilot/x", caller: .owner) == nil)
+        #expect(VCSTool.readyRefusal(head: "agent/pilot/x", sameRepo: true, caller: .owner) == nil)
+    }
+
+    @Test("pr_ready: a fork's PR is never another role's, whatever its branch is called; the owner may still ready it (#1559)")
+    func readyRuleFork() {
+        #expect(VCSTool.readyRefusal(head: "agent/author/x", sameRepo: true, caller: .role("pilot")) == nil, "a same-repo peer: unchanged")
+        let fork = VCSTool.readyRefusal(head: "agent/author/x", sameRepo: false, caller: .role("pilot"))
+        #expect(fork?.contains("comes from a fork") == true, "\(fork ?? "nil")")
+        #expect(VCSTool.readyRefusal(head: "feature", sameRepo: false, caller: .role("pilot")) != nil)
+        #expect(VCSTool.readyRefusal(head: "agent/author/x", sameRepo: false, caller: .owner) == nil)
+        let base: [String: Any] = ["repo": ["full_name": "sackheads/iris"]]
+        #expect(!GitHubProxyClient.headIsSameRepo(["head": ["ref": "agent/author/x", "repo": NSNull()], "base": base], repo: "sackheads/iris"),
+                "a head GitHub doesn't name (a deleted fork) is a fork")
+    }
+
+    @Test("pr_ready through the client: a fork named agent/<other>/x or anything else is refused with no write; same-repo is unchanged (#1559)")
+    func readyForkThroughTheClient() async {
+        for (repo, ref) in [("stranger/iris", "agent/author/x"), ("stranger/iris", "feature"), ("SACKHEADS/iris-fork", "agent/author/x")] {
+            let fork = Recorder(headRepo: repo, headRef: ref)
+            let refused = await ready(.role("reviewer"), recorder: fork)
+            #expect(refused.contains("comes from a fork"), "\(repo) \(ref): \(refused)")
+            #expect(fork.sent.allSatisfy { $0.method == "GET" }, "no write for \(repo) \(ref)")
+        }
+        let caseOnly = Recorder(headRepo: "SackHeads/Iris", headRef: "agent/author/x")
+        #expect(await ready(.role("reviewer"), recorder: caseOnly).contains("ready for review"), "a repo name's case isn't a fork")
     }
 
     private func ready(_ caller: VCSTool.Caller, recorder: Recorder) async -> String {

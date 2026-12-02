@@ -47,8 +47,8 @@ happens: a repo not on the list sends nothing.
     - `pr_create`: a draft into `main`, from a branch already pushed. `draft` defaults to `true`.
     - `pr_comment`
     - `pr_ready`: marks a draft PR ready for review, which is a reviewer's lgtm and arms its auto-merge. A role
-      may ready only another session's PR, one whose branch is under a different `agent/<other>/…`: never its own,
-      and never a branch that isn't an agent's. That's rule 25, told by the head branch, since every agent's PR is
+      may ready only another session's PR, one whose branch is under a different `agent/<other>/…` in this repository:
+      never its own, never a branch that isn't an agent's, and never a fork's, whatever its branch is called (#1559). That's rule 25, told by the head branch, since every agent's PR is
       the same account's. Your own typed turn may ready any.
     - `pr_view`: state, branches and description.
     - `pr_checks`: the CI checks on the head.

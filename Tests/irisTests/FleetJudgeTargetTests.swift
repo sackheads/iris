@@ -37,9 +37,9 @@ struct FleetJudgeTargetTests {
         #expect(VCSTool.whose(head: "agent/dev-b/x", role: "dev-a") == .anotherRole)
         #expect(VCSTool.whose(head: "fix/x", role: "dev-a") == .notAgent)
         #expect(VCSTool.whose(head: "agent/x", role: "dev-a") == .notAgent, "no role segment")
-        #expect(VCSTool.readyRefusal(head: "agent/dev-b/x", caller: .role("dev-a")) == nil)
-        #expect(VCSTool.readyRefusal(head: "agent/dev-a/x", caller: .role("dev-a")) != nil)
-        #expect(VCSTool.readyRefusal(head: "fix/x", caller: .role("dev-a")) != nil)
+        #expect(VCSTool.readyRefusal(head: "agent/dev-b/x", sameRepo: true, caller: .role("dev-a")) == nil)
+        #expect(VCSTool.readyRefusal(head: "agent/dev-a/x", sameRepo: true, caller: .role("dev-a")) != nil)
+        #expect(VCSTool.readyRefusal(head: "fix/x", sameRepo: true, caller: .role("dev-a")) != nil)
     }
 
     @Test("a pr_ready's or pr_comment's branch is GitHub's report of the PR's head, never the call's words; a push's is its ref")
