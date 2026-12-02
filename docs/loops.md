@@ -12,7 +12,7 @@
 - **Network:** only connections to this Mac's loopback, so no DNS and no outside address. A local service that forwards traffic would still reach out.
 - **Writes:** only the workspace and your user temporary folder (`/var/folders/…/T/`, which Swift tools use whatever `TMPDIR` says). Never the shared `/private/tmp` or your Library caches.
 - **Credentials:** a fixed list of stores can't be read or written: `~/.ssh`, Keychains, Iris's homes, `~/.config/gh`, `~/.config/gcloud`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.docker/config.json` and `~/.kube/config`.
-- **In the workspace:** no path with a `.git` component is writable except what `git add` and `git commit` write in its own top `.git`. `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/` and `.iris/` aren't writable either.
+- **In the workspace:** no path with a `.git` component is writable except what git's own commits, rebases, merges and cherry-picks write in its own top `.git` (never `hooks/` or `config`). `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/` and `.iris/` aren't writable either.
 
 Each run gets its own temporary folder, removed after it, and git runs with no hooks. The limits:
 - **git:** commits, rebases, merges and cherry-picks work, but `git init` and `git config` fail, and so does a commit in a linked worktree, so a role's workspace is a plain clone.
