@@ -7492,13 +7492,15 @@ actor IrisEngine {
                 // The branch it acts on, from GitHub's own report of the PR or the push ref: an Iris-written fact (#1534).
                 let target = await VCSTool.judgeTarget(functionCall.args, caller: (await vcsTurn(conversationId)).caller,
                                                        client: VCSTool.scoped?.client ?? executor.githubClient ?? GitHubProxyClient())
-                let isOwner = await callIsOwner(conversationId)
+                // The log's ownerTurn (telemetry); the judge reads the turn's ownership itself, below (#1270's scan).
+                let ownerTurn = await callIsOwner(conversationId)
                 let probe = LoopApprovalProbe()
                 let judged = await LoopApprovalProbe.$current.withValue(probe) { () async -> AppState.FleetJudgeOutcome in
                     let judged = await localState.fleetJudgeOutcome(toolName: VCSTool.name, details: VCSTool.judgedDetails(functionCall.args),
                                                                     args: functionCall.args, workspace: workspacePath, inSandbox: false,
                                                                     conversationId: conversationId, heldDetails: details,
-                                                                    personOnly: true, isOwner: isOwner, target: target)
+                                                                    personOnly: true, isOwner: await callIsOwner(conversationId),
+                                                                    target: target)
                     if case .notJudged = judged {
                         await MainActor.run {
                             localState.recordUnattendedLoopDenial(toolName: VCSTool.name, details: details, args: functionCall.args,
@@ -7512,7 +7514,7 @@ actor IrisEngine {
                 if case .approved(let source) = judged { approvedBy = source }
                 await MainActor.run {
                     localState.recordLoopVCSCall(conversationId: conversationId, details: details, args: functionCall.args,
-                                                 isOwner: isOwner, source: approvedBy, probe: probe)
+                                                 isOwner: ownerTurn, source: approvedBy, probe: probe)
                 }
                 guard let approvedBy else { return UnattendedLoop.deniedToolResult(tool: VCSTool.name) }
                 judgedVCSApproval = ToolApproval(approvedBy)
