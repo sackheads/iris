@@ -149,11 +149,51 @@ struct VCSLoopHoldTests {
         try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: ws) }
         state.conversations[state.conversations.firstIndex { $0.id == id }!].workspacePath = ws.path
+        var records: [LoopApprovalRecord] = []
+        state.loopApprovalSink = { records.append($0) }
         let recorder = Recorder()
         _ = try await tick(state, id, try scoped(recorder), args: ["action": .string("pr_ready"), "repo": .string("sackheads/iris"), "pr": .int(9)])
         let prompt = try #require(judge.prompts.first)
         #expect(prompt.contains("the branch this call acts on: agent/dev-b/1522-devhome-store, another fleet role's branch"), "\(prompt)")
         #expect(recorder.sent.contains("GET /repos/sackheads/iris/pulls/9"), "read from GitHub, not the call")
+        // The target-fact call logs the judge's class too (#1565 after #1558, the planner's check).
+        let line = try #require(records.first { $0.tool == VCSTool.name })
+        #expect(line.judge == "escalate" && line.shape == "vcs pr_ready" && line.role == "dev-a" && !line.approved)
+    }
+
+    @Test("#1534: a vcs write's log line: judged (class, role, action shape, approved) and, with the judge off, the plain hold")
+    func vcsLogLine() async throws {
+        for on in [true, false] {
+            let state = try state()
+            let suite = "iris-1534-log-\(UUID().uuidString)"
+            defer {
+                UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+                IrisDefaults.removeSuiteFile(named: suite, in: IrisDefaults.preferencesDirectory)
+            }
+            let config = ConfigManager(store: UserDefaults(suiteName: suite)!)
+            config.judgeFleetLoops = on
+            state.fleetJudgeConfig = { config }
+            state.fleetJudgeFactory = { _ in
+                .success(FleetJudge.Live(engine: FleetJudgeWiringTests.Judge("APPROVE"), provider: .gemini, model: "gemini-4-hydrogen", thinkingLevel: "medium"))
+            }
+            var records: [LoopApprovalRecord] = []
+            state.loopApprovalSink = { records.append($0) }
+            let id = dev(state)
+            let ws = URL(fileURLWithPath: IrisPaths.realPath(NSTemporaryDirectory())).appendingPathComponent("iris-1534-log-ws-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: ws) }
+            state.conversations[state.conversations.firstIndex { $0.id == id }!].workspacePath = ws.path
+            _ = try await tick(state, id, try scoped(Recorder()))
+            let vcs = records.filter { $0.tool == VCSTool.name }
+            #expect(vcs.count == 1, "one line per vcs write: \(records.map(\.tool))")
+            let line = try #require(vcs.first)
+            #expect(line.shape == "vcs pr_create" && line.role == "dev-a", "the action, never the repo or branch")
+            if on {
+                #expect(line.judge == "approve" && line.layer == "fleet-judge" && line.approved)
+            } else {
+                #expect(line.judge == nil && line.layer == "unattended-held" && !line.approved)
+            }
+        }
     }
 
     @Test("Run it once sends exactly the held call; Don't run it sends nothing")

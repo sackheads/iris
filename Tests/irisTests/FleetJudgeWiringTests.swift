@@ -92,6 +92,43 @@ struct FleetJudgeWiringTests {
         #expect(ToolApproval(try #require(build)).line?.hasPrefix("Approved by the fleet judge") == true)
     }
 
+    @Test("each judged call's log line has the judge's class and the role; a call it didn't see has none (pilot counting)")
+    func logLines() async throws {
+        var lines: [(String, LoopApprovalRecord)] = []
+        for verdict in ["APPROVE", "ESCALATE", "DENY", "GARBLE"] {
+            let r = try rig(judge: Judge(verdict)); defer { done(r) }
+            var records: [LoopApprovalRecord] = []
+            r.state.loopApprovalSink = { records.append($0) }
+            _ = await call(r, loop(r.state), tool: "run_command", details: "swift build", args: ["command": .string("swift build")])
+            lines += records.map { (verdict, $0) }
+        }
+        let byVerdict = Dictionary(lines.map { ($0.0, $0.1) }, uniquingKeysWith: { a, _ in a })
+        #expect(byVerdict["APPROVE"]?.judge == "approve" && byVerdict["APPROVE"]?.layer == "fleet-judge" && byVerdict["APPROVE"]?.approved == true)
+        #expect(byVerdict["ESCALATE"]?.judge == "escalate" && byVerdict["ESCALATE"]?.layer == "unattended-held")
+        #expect(byVerdict["DENY"]?.judge == "deny")
+        #expect(byVerdict["GARBLE"]?.judge == "notAVerdict", "a reply that isn't a verdict fails closed, by name")
+        #expect(lines.allSatisfy { $0.1.role == "dev-a" && $0.1.shape == "swift build" })
+        // The toggle off: no judge class, the plain hold.
+        let off = try rig(on: false, judge: Judge("APPROVE")); defer { done(off) }
+        var records: [LoopApprovalRecord] = []
+        off.state.loopApprovalSink = { records.append($0) }
+        _ = await call(off, loop(off.state), tool: "run_command", details: "swift build", args: ["command": .string("swift build")])
+        #expect(records.count == 1 && records[0].judge == nil && records[0].layer == "unattended-held")
+    }
+
+    @Test("the class names each way the judge fails closed; an old log line without judge or role still reads")
+    func classesAndOldLines() throws {
+        #expect(FleetJudge.judgeClass(.approve(reason: ""), .verdict) == "approve")
+        #expect(FleetJudge.judgeClass(.hold(reason: ""), .verdict) == "escalate")
+        #expect(FleetJudge.judgeClass(.deny(reason: ""), .verdict) == "deny")
+        for outcome in [FleetJudge.Outcome.timedOut, .unreachable, .notAVerdict, .refused, .notAsked] {
+            #expect(FleetJudge.judgeClass(.hold(reason: ""), outcome) == outcome.rawValue)
+        }
+        let old = #"{"kind":"approval","at":0,"conversationId":"\#(UUID())","loopId":"\#(UUID())","tick":true,"ownerTurn":false,"tool":"write_file","shape":"write_file","tainted":false,"layer":"denied","asked":false,"approved":false}"#
+        let record = try JSONDecoder().decode(LoopApprovalRecord.self, from: Data(old.utf8))
+        #expect(record.judge == nil && record.role == nil)
+    }
+
     @Test("not judged: the toggle off, no role, a hard line, or a sandboxed command; today's hold instead, and no judge call")
     func notJudged() async throws {
         let judge = Judge("APPROVE")
