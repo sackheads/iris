@@ -35,8 +35,10 @@ enum JudgedSandbox {
     /// (planner's ruling (c), after dev-2 repointed git around the named paths). The only exception is what git's own
     /// work writes in the workspace's own top `.git`: `git add` and `git commit`, and a rebase, merge or cherry-pick's
     /// state files and their locks (measured, the planner's rebase brief). `hooks/` and `config` stay unwritable, so
-    /// `git init` and `git config` fail. A rebase todo's `exec` line is run by `git rebase --continue`, itself a role
-    /// command, so it runs boxed too.
+    /// `git init` and `git config` fail. A rebase or sequencer todo (`rebase-merge/git-rebase-todo`, `sequencer/todo`) can
+    /// hold an `exec` line a run planted: it runs boxed when the role continues, but unboxed if the person continues that
+    /// rebase themselves, so they `--abort` a role's, never `--continue` it (dev-1; `docs/loops.md`). `rr-cache/` holds
+    /// recorded resolutions git applies as content, never runs.
     static let gitComponent = #"/\.[Gg][Ii][Tt](/|$)"#
     static let commitWritableDirectories = ["objects", "refs", "logs", "rebase-merge", "rebase-apply", "sequencer", "rr-cache"]
     /// Each is writable with its `.lock` (git writes the lock, then renames it into place).
