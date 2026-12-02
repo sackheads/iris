@@ -120,7 +120,7 @@ struct RoleSandboxTests {
             Issue.record("not boxed"); return
         }
         defer { try? FileManager.default.removeItem(at: run2) }
-        #expect(again.environment["GIT_CONFIG_COUNT"] == "2")
+        #expect(again.environment["GIT_CONFIG_COUNT"] == String(ToolExecutor.roleGitOverrides.count))
     }
 
     @Test("a judged commit in a role's workspace carries the Iris identity, through the judged branch and the box (planner (a))")

@@ -74,7 +74,7 @@ struct RoleGitOverridesTests {
     @Test("which overrides a host git gets: a role's no-hooks set, a watched repository's hooks, or none")
     func decision() throws {
         let role = try #require(ToolExecutor.hostGitOverrides(guardHooks: nil, role: true))
-        #expect(role.hooks == "/dev/null" && role.forced.map(\.key) == ["core.hooksPath", "core.fsmonitor"])
+        #expect(role.hooks == "/dev/null" && role.forced.map(\.key) == ["core.hooksPath", "core.fsmonitor", "branch.autoSetupMerge"])
         // A role wins over a watched repository's trusted hooks folder: a role's git runs none.
         let both = try #require(ToolExecutor.hostGitOverrides(guardHooks: .some("/trusted/hooks"), role: true))
         #expect(both.hooks == "/dev/null" && !both.forced.isEmpty)
