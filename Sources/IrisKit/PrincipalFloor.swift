@@ -58,6 +58,13 @@ public extension PrincipalFloor {
             return PrincipalFloor(tools: .fixed(brokerTools), credentials: .fixed([]),
                                   memoryRead: .fixed(.full), memoryWrite: .fixed(.none), transports: .fixed([]),
                                   sandboxOnly: true, foreground: false)
+        case .a2aPeer:
+            // #931 B2b: a peer on another machine. Its tools are its profile's, never beyond the fixed list a
+            // peer can be granted at all, so a hand-edited profile can't widen it. No credential, transport or
+            // memory either way: a peer's task reads nothing of the owner's.
+            return PrincipalFloor(tools: .fixed(A2APeerGrants.eligibleTools), credentials: .fixed([]),
+                                  memoryRead: .fixed(.none), memoryWrite: .fixed(.none), transports: .fixed([]),
+                                  sandboxOnly: true, foreground: false)
         case .subagent, .evaluator:
             // Arbitrary bounded work: every axis's positive allowlist is the inherited Binding's
             // own grant (Task 2's `AccessProfile`), not a fixed Principal value. `SubagentManager`

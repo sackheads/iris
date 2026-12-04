@@ -597,7 +597,7 @@ actor IrisEngine {
         // owner's local zone is a location fingerprint, the same class of owner-personal data as
         // USER.md, even though the date itself is still useful to a non-owner turn (unlike a
         // guest's, which carries no date line at all).
-        if principal != .mcpGuest, let text = composed.parts.first?.text {
+        if principal != .mcpGuest, principal != .a2aPeer, let text = composed.parts.first?.text {
             let hasCurrentTime = principal != .evaluator && principal != .mcpGuest
                 && (Self.agentToolScope?.allows(Self.currentTimeTool) ?? true)
             let zone = binding.isOwner ? TimeZone.current : TimeZone(identifier: "UTC")!
@@ -616,6 +616,10 @@ actor IrisEngine {
         // SOUL.md, USER.md, AGENTS.md, the skills catalogue and the profile below.
         if principal == .mcpGuest {
             return Content(role: "system", parts: [Part(text: GuestPrompt.text(clientId: guestClientId ?? "unknown"), functionCall: nil, functionResponse: nil)])
+        }
+        // #931 B2b: a peer's task gets its own text likewise, and nothing of the owner's.
+        if principal == .a2aPeer {
+            return Content(role: "system", parts: [Part(text: A2APeerPrompt.text(peer: a2aPeer ?? "unknown"), functionCall: nil, functionResponse: nil)])
         }
         // #974 Task 13 (W1): USER.md is owner context; a non-owner binding below the full memory
         // tier (the same tier its own write requires, `MemoryBindingGate.writerTiers["update_user_profile"]`)
@@ -845,6 +849,8 @@ actor IrisEngine {
     let roleLabel: String?
     /// The external MCP client a `.mcpGuest` engine serves; nil for every other principal (#1066).
     nonisolated let guestClientId: String?
+    /// #931 B2b: the verified A2A peer a `.a2aPeer` engine runs tasks for; nil for every other principal.
+    nonisolated let a2aPeer: String?
     /// #1417: whether a guest turn is offered `inbox_item` (guest sessions on). Injectable so a test reads no
     /// process-global setting.
     let guestSessionsEnabled: @MainActor @Sendable () -> Bool
@@ -949,6 +955,9 @@ actor IrisEngine {
     /// The command-hook runner. `.shared` reads the real settings file; a test injects one over a
     /// config of its own (invariant 7).
     private let hooks: HookManager
+    /// Whether this engine's hook manager is the inert one, for a test: a peer's turn without a container runtime
+    /// routes its hooks to a sandbox that isn't there, which would hide live hooks from a behavioural test.
+    var hooksRunNothing: Bool { hooks.runsNothing }
     /// Where the subagents this engine delegates to read their iteration cap (#399); injected so a
     /// test can set the cap without touching `ConfigManager.shared`.
     private let subagentConfig: ConfigManager
@@ -978,6 +987,7 @@ actor IrisEngine {
          mutatingJobsAvailable: @escaping @Sendable () -> Bool = { SandboxPolicy.mutatingJobCanRun() },
          skillCheckWillClaim: (@Sendable (UUID) async -> Void)? = nil,
          guestClientId: String? = nil,
+         a2aPeer: String? = nil,
          guestSessionsEnabled: @escaping @MainActor @Sendable () -> Bool = { ConfigManager.shared.mcpGuestSessionsEnabled },
          githubToolsEnabled: Bool? = nil,
          binding: AccessBinding? = nil,
@@ -986,6 +996,7 @@ actor IrisEngine {
         self.githubToolsOverride = githubToolsEnabled
         self.state = state
         self.guestClientId = guestClientId
+        self.a2aPeer = principal == .a2aPeer ? a2aPeer : nil
         self.guestSessionsEnabled = guestSessionsEnabled
         self.accessProfileStore = accessProfileStore ?? AccessProfileStore(paths: .default)
         self.knownSecrets = knownSecrets ?? { await MainActor.run { ConfigManager.shared.knownSecretValues } }
@@ -1023,7 +1034,8 @@ actor IrisEngine {
         self.cacheTTLOverride = cacheTTLOverride
         // #1066: a guest's engine is handed the inert manager whatever was passed: it fires none of
         // the owner's hook commands (all events), so guest text never reaches a hook's stdin.
-        self.hooks = principal == .mcpGuest ? .inert : hooks
+        // #931 B2b: and a peer's, for the same reason.
+        self.hooks = principal == .mcpGuest || principal == .a2aPeer ? .inert : hooks
         self.providerOverride = provider
         self.compactionOverride = historyCompaction
         self.replayThinkingOverride = replayThinking
@@ -2367,7 +2379,11 @@ actor IrisEngine {
             if choice == UnattendedLoop.dontRunOption, let bound = try? store.inbox.loopCall(itemId: item.id) {
                 let localState = state
                 await MainActor.run {
-                    if localState?.fleetJudgeConfig().judgeFleetLoops == true { localState?.markFleetJudgeDenied(bound.conversationId) }
+                    // #931 B2b: in a peer's task it always sticks: the judge there is never off.
+                    let isPeerTask = localState?.conversations.first(where: { $0.id == bound.conversationId })?.a2aPeer != nil
+                    if isPeerTask || localState?.fleetJudgeConfig().judgeFleetLoops == true {
+                        localState?.markFleetJudgeDenied(bound.conversationId)
+                    }
                 }
             }
         }
@@ -2385,15 +2401,35 @@ actor IrisEngine {
     /// here (`submitInboxAnswer`), and the row's one-run claim means a second answer can't run it again. With
     /// `saveRule`, the rule Always allow would save is saved first, in the project when the call has a workspace.
     func runLoopApproval(itemId: String, saveRule: Bool, store: ConversationStore) async {
-        guard let bound = (try? store.inbox.loopCall(itemId: itemId)) ?? nil, !bound.ran,
-              (try? store.inbox.claimLoopCallRun(itemId: itemId, at: Date())) == true else { return }
+        guard let bound = (try? store.inbox.loopCall(itemId: itemId)) ?? nil, !bound.ran else { return }
+        let localState = state
+        // #931 B2b: a peer task's call runs on that task's own engine, under the peer's binding and never on the host,
+        // and its result starts that engine's next turn. With no engine live (the task ended, or Iris relaunched),
+        // the call is spent unrun.
+        let peerTask: (isPeer: Bool, engine: IrisEngine?) = await MainActor.run {
+            let isPeer = localState?.conversations.first(where: { $0.id == bound.conversationId })?.a2aPeer != nil
+            return (isPeer, isPeer ? localState?.a2aEngines[bound.conversationId] : nil)
+        }
+        if peerTask.isPeer {
+            guard let peerEngine = peerTask.engine else {
+                _ = try? store.inbox.claimLoopCallRun(itemId: itemId, at: Date())
+                return
+            }
+            if peerEngine !== self {
+                await peerEngine.runLoopApproval(itemId: itemId, saveRule: false, store: store)
+                return
+            }
+        }
+        guard (try? store.inbox.claimLoopCallRun(itemId: itemId, at: Date())) == true else { return }
         let call = bound.call
         let details = Self.approvalDetails(for: call)
-        let localState = state
+        let saveRule = saveRule && !peerTask.isPeer
         if saveRule {
             await MainActor.run { localState?.saveLoopApprovalRule(toolName: call.toolName, details: details, workspace: call.cwd) }
         }
-        let result = await executeApprovedCall(call, conversationId: bound.conversationId, allowHost: true)
+        await MainActor.run { localState?.noteA2AApprovedCall(bound.conversationId, running: true) }
+        let result = await executeApprovedCall(call, conversationId: bound.conversationId, allowHost: !peerTask.isPeer)
+        await MainActor.run { localState?.noteA2AApprovedCall(bound.conversationId, running: false) }
         // Tool output, not Brian's words: guarded and tainting on the post-back path a background subagent uses.
         await handleSystemEvent(UnattendedLoop.resultEvent(tool: call.toolName, details: details, result: result),
                                 source: Self.loopApprovalResultSource, conversationId: bound.conversationId,
@@ -3742,6 +3778,7 @@ actor IrisEngine {
         case .evaluator: return "Evaluator"
         case .mcpGuest: return "MCP guest"
         case .broker: return "Disclosure broker"
+        case .a2aPeer: return "A2A peer"
         }
     }
 
@@ -4179,10 +4216,20 @@ actor IrisEngine {
     private func principalMismatch(conversationId: UUID) async -> Bool {
         let localState = state
         let isGuestEngine = principal == .mcpGuest
-        let conversation: (isGuest: Bool, clientId: String?)? = await MainActor.run {
-            localState?.conversations.first(where: { $0.id == conversationId }).map { ($0.isGuest, $0.guestClientId) }
+        let conversation: (isGuest: Bool, clientId: String?, a2aPeer: String?, peerEngine: IrisEngine?)? = await MainActor.run {
+            localState?.conversations.first(where: { $0.id == conversationId })
+                .map { ($0.isGuest, $0.guestClientId, $0.a2aPeer, localState?.a2aEngines[conversationId]) }
         }
-        guard let conversation else { return isGuestEngine }
+        // #931 B2b: a peer's task conversation only under `.a2aPeer` for that same, non-empty peer, and `.a2aPeer` only
+        // there, and only while it is the task's registered engine: a cancelled task's engine runs nothing more.
+        let isPeerEngine = principal == .a2aPeer
+        guard let conversation else { return isGuestEngine || isPeerEngine }
+        if (conversation.a2aPeer != nil) != isPeerEngine { return true }
+        if isPeerEngine {
+            guard let mine = a2aPeer, !mine.isEmpty, conversation.a2aPeer == mine, !conversation.isGuest,
+                  conversation.peerEngine === self else { return true }
+            return false
+        }
         if conversation.isGuest != isGuestEngine { return true }
         guard isGuestEngine else { return false }
         guard let mine = guestClientId, let theirs = conversation.clientId else { return true }
@@ -4255,7 +4302,7 @@ actor IrisEngine {
                 let set = localState?.conversations.first(where: { $0.id == conversationId })?.modelTier
                 return (own, own, set)
             case .subagent: return (nil, localState?.delegatedAgentProfile(for: conversationId), nil)
-            case .evaluator, .mcpGuest, .broker: return (nil, nil, nil)
+            case .evaluator, .mcpGuest, .broker, .a2aPeer: return (nil, nil, nil)
             }
         }
         // A subagent's and the evaluator's tier is their engine's own (its `effort`).
@@ -5126,6 +5173,10 @@ actor IrisEngine {
             toolsList = GuestToolset.restrict(toolsList, inbox: guestInbox, resolve: guestInbox && ownsUnfinishedInboxItem)
         } else if principal == .broker {
             toolsList = toolsList.filter { PrincipalFloor.brokerTools.contains($0.name) }
+        } else if principal == .a2aPeer {
+            // #931 B2b: what the peer's profile grants, already capped by its floor (`A2APeerGrants.eligibleTools`).
+            let granted = Self.boundToolNames(binding)
+            toolsList = toolsList.filter { granted.contains($0.name) }
         }
         
         // AppState's own list, before the hook may rewrite the copy round one sends (see the anchor).
@@ -6788,6 +6839,41 @@ actor IrisEngine {
                           guestClientId: guestClientId, binding: binding)
     }
 
+    /// #931 B2b: the engine a verified A2A peer's task runs on, bound to that peer's access profile through
+    /// `IdentityKey.a2aPeer` and capped by the `.a2aPeer` floor. nil when the peer isn't linked to a readable profile:
+    /// an unlinked peer runs nothing. `scratch` is the task's own folder, added as the one read-write root beside the
+    /// profile's folders.
+    static func makeA2APeerEngine(state: AppState, peer: String, scratch: String,
+                                  store: AccessProfileStore = AccessProfileStore(paths: .default),
+                                  client: any LLMClientProtocol = LLMClient()) -> IrisEngine? {
+        guard let binding = a2aPeerBinding(peer: peer, scratch: scratch, store: store) else { return nil }
+        return makeA2APeerEngine(state: state, peer: peer, binding: binding, store: store, client: client)
+    }
+
+    /// The engine for a binding `a2aPeerBinding` resolved.
+    static func makeA2APeerEngine(state: AppState, peer: String, binding: AccessBinding, store: AccessProfileStore,
+                                  client: any LLMClientProtocol) -> IrisEngine {
+        IrisEngine(state: state, tier: .easy, principal: .a2aPeer, roleLabel: "a2a:\(peer)", client: client,
+                   a2aPeer: peer, binding: binding, accessProfileStore: store)
+    }
+
+    /// The binding a peer's task runs under: its mapped profile plus `scratch` read-write, capped by the `.a2aPeer` floor.
+    /// nil for an invalid name or a peer with no readable, non-owner profile.
+    nonisolated static func a2aPeerBinding(peer: String, scratch: String, store: AccessProfileStore) -> AccessBinding? {
+        guard let identity = IdentityKey.a2aPeer(principal: peer),
+              case .bound(let bound) = BindingResolver.resolveBinding(principal: .a2aPeer, identity: identity, requestedDrop: nil, store: store),
+              !bound.isOwner else { return nil }
+        var profile = bound.profile
+        profile.fsRoots.insert(scratch)
+        return AccessBinding(profile: profile, principal: .a2aPeer, isOwner: false).capped(by: PrincipalFloor.floor(for: .a2aPeer))
+    }
+
+    /// The tool names a binding grants; `.allTools` (the owner's) names none here, since only non-owner callers ask.
+    nonisolated static func boundToolNames(_ binding: AccessBinding) -> Set<String> {
+        if case .set(let names) = binding.profile.tools { return names }
+        return []
+    }
+
     /// #1066: the guest's declared tools: exactly its floor.
     /// #1417: plus `inbox_item` on a guest turn while guest sessions are on, and `resolve_inbox_item` while the
     /// guest has an item of its own to close.
@@ -7442,6 +7528,12 @@ actor IrisEngine {
            !PrincipalFloor.isAllowed(functionCall.name, floor: PrincipalFloor.floor(for: principal), boundTools: []) {
             return principal == .mcpGuest ? GuestToolset.refusal(for: functionCall.name)
                                            : PrincipalFloor.brokerRefusal(for: functionCall.name)
+        }
+        // #931 B2b: a peer's call is refused unless its floor and its own profile both allow the tool.
+        if principal == .a2aPeer,
+           !PrincipalFloor.isAllowed(functionCall.name, floor: PrincipalFloor.floor(for: .a2aPeer), boundTools: [])
+            || !Self.boundToolNames(binding).contains(functionCall.name) {
+            return A2APeerPrompt.refusal(for: functionCall.name)
         }
         // A guest's `send_to_session` has no `attachments` (or any argument the guest schema lacks):
         // refused before the handler can read a host file the guest's model named.

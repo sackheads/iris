@@ -18,6 +18,8 @@ public enum Principal: Sendable {
     case evaluator
     case mcpGuest
     case broker
+    /// #931 B2b: a verified A2A peer's task, bound to that peer's access profile (`IdentityKey.a2aPeer`).
+    case a2aPeer
 }
 
 /// The routing outcome for one command.
@@ -75,7 +77,7 @@ public enum SandboxPolicy {
 
         let intended: SandboxPref
         switch principal {
-        case .subagent, .evaluator, .mcpGuest, .broker:
+        case .subagent, .evaluator, .mcpGuest, .broker, .a2aPeer:
             intended = .sandboxed
         case .main:
             intended = perConversation ?? perWorkspace ?? globalDefault

@@ -942,6 +942,10 @@ final class ConversationStore: Sendable {
         m.registerMigration("v52_fleet_judge_denied") { db in
             try db.alter(table: "conversations") { t in t.add(column: "fleetJudgeDenied", .boolean) }
         }
+        // #931 B2b: the A2A peer whose task a conversation runs. NULL for every existing row: none is a peer's.
+        m.registerMigration("v53_a2a_peer") { db in
+            try db.alter(table: "conversations") { t in t.add(column: "a2aPeer", .text) }
+        }
         return m
     }
 
@@ -1180,14 +1184,14 @@ final class ConversationStore: Sendable {
                     isBackground = ?, isPinned = ?, sessionCard = ?, jobProfile = ?, sandboxGrant = ?,
                     hasUnattendedInput = ?, hasUntrustedToolOutput = ?, outboundAllowedTools = ?, jobOutboundExemptions = ?, prefixMismatchBehavior = ?, role = ?, homeWritableOptIn = ?,
                     agentProfile = ?, agentProfileSnapshot = ?,
-                    loop = ?, modelTier = ?, lastTouchedAt = ?, archivedAutomaticallyAt = ?, inSessions = ?, additionalRoots = ?, vibecopGuidance = ?, accessProfileId = ?, hasGuestInput = ?, hasPeerInput = ?, sidebarGroupId = ?, taintIsFleetCodeOnly = ?, taintHasOutsideInput = ?, outsideInputOptOut = ?, fleetJudgeDenied = ?
+                    loop = ?, modelTier = ?, lastTouchedAt = ?, archivedAutomaticallyAt = ?, inSessions = ?, additionalRoots = ?, vibecopGuidance = ?, accessProfileId = ?, hasGuestInput = ?, hasPeerInput = ?, sidebarGroupId = ?, taintIsFleetCodeOnly = ?, taintHasOutsideInput = ?, outsideInputOptOut = ?, fleetJudgeDenied = ?, a2aPeer = ?
                 WHERE id = ?
                 """, arguments: [c.title, touched, c.workspacePath, c.activeGoal, c.messageCountSinceReflection,
                                  c.goalIterationCount, c.mainAgentSandbox?.rawValue, tokenUsage, contract, result,
                                  evaluation, report, c.isArchived, c.isBackground, c.isPinned, card,
                                  c.jobProfile?.rawValue, grant, c.hasUnattendedInput, c.hasUntrustedToolOutput, outboundAllowed, jobExemptions, c.prefixMismatchBehavior?.rawValue,
                                  c.role, c.homeWritableOptIn, c.agentProfile, profileSnapshot, loop, c.modelTier?.rawValue,
-                                 c.lastTouchedAt, c.archivedAutomaticallyAt, c.inSessions, additionalRoots, c.vibecopGuidance, c.accessProfileId, c.hasGuestInput, c.hasPeerInput, c.sidebarGroupId?.uuidString, c.taintIsFleetCodeOnly, c.taintHasOutsideInput, c.outsideInputOptOut, c.fleetJudgeDenied, c.id.uuidString])
+                                 c.lastTouchedAt, c.archivedAutomaticallyAt, c.inSessions, additionalRoots, c.vibecopGuidance, c.accessProfileId, c.hasGuestInput, c.hasPeerInput, c.sidebarGroupId?.uuidString, c.taintIsFleetCodeOnly, c.taintHasOutsideInput, c.outsideInputOptOut, c.fleetJudgeDenied, c.a2aPeer, c.id.uuidString])
         } else {
             let position = (try Int.fetchOne(db, sql: "SELECT COALESCE(MAX(position), 0) FROM conversations") ?? 0) + 1
             try db.execute(sql: """
@@ -1196,14 +1200,14 @@ final class ConversationStore: Sendable {
                     subagentResult, checkpointHistory, lastGoalEvaluation, lastGoalCompletionReport, isArchived,
                     isBackground, isPinned, sessionCard, jobProfile, sandboxGrant, hasUnattendedInput,
                     hasUntrustedToolOutput, outboundAllowedTools, jobOutboundExemptions, prefixMismatchBehavior, role, homeWritableOptIn, agentProfile, agentProfileSnapshot, loop, modelTier,
-                    lastTouchedAt, archivedAutomaticallyAt, inSessions, additionalRoots, vibecopGuidance, accessProfileId, hasGuestInput, hasPeerInput, sidebarGroupId, taintIsFleetCodeOnly, taintHasOutsideInput, outsideInputOptOut, fleetJudgeDenied)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    lastTouchedAt, archivedAutomaticallyAt, inSessions, additionalRoots, vibecopGuidance, accessProfileId, hasGuestInput, hasPeerInput, sidebarGroupId, taintIsFleetCodeOnly, taintHasOutsideInput, outsideInputOptOut, fleetJudgeDenied, a2aPeer)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, arguments: [c.id.uuidString, position, c.title, now, touched, c.workspacePath, c.activeGoal,
                                  c.messageCountSinceReflection, c.goalIterationCount, c.mainAgentSandbox?.rawValue,
                                  tokenUsage, contract, result, history, evaluation, report, c.isArchived,
                                  c.isBackground, c.isPinned, card, c.jobProfile?.rawValue, grant, c.hasUnattendedInput,
                                  c.hasUntrustedToolOutput, outboundAllowed, jobExemptions, c.prefixMismatchBehavior?.rawValue, c.role, c.homeWritableOptIn, c.agentProfile, profileSnapshot, loop, c.modelTier?.rawValue,
-                                 c.lastTouchedAt, c.archivedAutomaticallyAt, c.inSessions, additionalRoots, c.vibecopGuidance, c.accessProfileId, c.hasGuestInput, c.hasPeerInput, c.sidebarGroupId?.uuidString, c.taintIsFleetCodeOnly, c.taintHasOutsideInput, c.outsideInputOptOut, c.fleetJudgeDenied])
+                                 c.lastTouchedAt, c.archivedAutomaticallyAt, c.inSessions, additionalRoots, c.vibecopGuidance, c.accessProfileId, c.hasGuestInput, c.hasPeerInput, c.sidebarGroupId?.uuidString, c.taintIsFleetCodeOnly, c.taintHasOutsideInput, c.outsideInputOptOut, c.fleetJudgeDenied, c.a2aPeer])
         }
     }
 
@@ -1394,6 +1398,13 @@ final class ConversationStore: Sendable {
                 // reason to decide anything about owner here; `BindingResolver` is what turns a
                 // nil or a dangling id into an actual refusal or bind.
                 let accessProfileId = supplementary("accessProfileId")
+                // #931 B2b: unlike the soft losses above, an unreadable peer stays a peer's task (an empty name no
+                // engine can match), so a damaged value never turns a peer's conversation into an ordinary one.
+                let a2aPeer: String? = switch Self.readTextValue(row, "a2aPeer") {
+                case .null: nil
+                case .invalid: ""
+                case .text(let s): s
+                }
                 // #960: an unreadable id is ungrouped, the safe-soft-loss shape above — not a
                 // reason to decide anything about the group's own existence here.
                 let sidebarGroupId = supplementary("sidebarGroupId")
@@ -1583,6 +1594,7 @@ final class ConversationStore: Sendable {
                 }
                 c.vibecopGuidance = vibecopGuidance
                 c.accessProfileId = accessProfileId
+                c.a2aPeer = a2aPeer
                 // #960: an id that no longer parses as a UUID (damaged text) is ungrouped, same
                 // fail-safe direction as an unreadable column — never promoted to an error state.
                 if let sidebarGroupId, let parsed = UUID(uuidString: sidebarGroupId) {
