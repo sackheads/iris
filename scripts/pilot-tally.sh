@@ -129,12 +129,17 @@ else
     fi
 fi
 
-# The two sources should agree: every call the judge didn't approve became an Inbox item.
+# Every call the judge didn't approve became an Inbox item, except a repeat: a loop asking again for a call identical to
+# one already held in the same loop entry adds no second item (recordUnattendedLoopDenial). So the Inbox may hold fewer.
 if [[ ${#logs[@]} -gt 0 && -f "$store" ]]; then
     echo
     if [[ "$judged_unapproved" -eq "$held" ]]; then
         echo "Tally check: the judge didn't approve $judged_unapproved, and the Inbox held $held. They agree."
+    elif [[ "$held" -lt "$judged_unapproved" ]]; then
+        echo "Tally check: the judge didn't approve $judged_unapproved, and the Inbox held $held. Fewer is normal when a loop"
+        echo "asked again for a call identical to one it was already waiting on; a big gap is worth a look."
     else
-        echo "Tally check: the judge didn't approve $judged_unapproved, but the Inbox held $held. Check this day by eye."
+        echo "Tally check: the judge didn't approve $judged_unapproved, but the Inbox held $held, more than it could. Check"
+        echo "this day by eye."
     fi
 fi
