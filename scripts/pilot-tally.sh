@@ -74,6 +74,8 @@ else
     # A URI, so `mode=ro` holds; its own reserved characters in the path are escaped. The store is in WAL mode, and a
     # read-only open can't create the -wal and -shm files it then needs, so with Iris quit (they're removed on a clean
     # close) it fails. With no -wal file nothing is writing the store, so it's opened immutable, which needs neither.
+    # Immutable promises SQLite the file won't change, so it's only for a store Iris has quit: if a -wal appears by the
+    # end (Iris started meanwhile), the counts may be torn, and they're thrown away below.
     uri_path=${store//%/%25}; uri_path=${uri_path//\?/%3F}; uri_path=${uri_path//#/%23}
     if [[ -f "$store-wal" ]]; then uri_mode="mode=ro"; else uri_mode="immutable=1"; fi
     # q <sqlite3 options>... <sql>: the day is bound as :day, never spliced into the SQL. `.param set` evaluates its value
@@ -119,6 +121,11 @@ else
             echo "You denied, with your note:"
             column -t -s $'\t' <<<"$denials" | sed 's/^/  /'
         fi
+    fi
+    if [[ "$uri_mode" == "immutable=1" && -f "$store-wal" ]]; then
+        echo >&2
+        echo "Iris started while this was reading its store, so the Inbox counts above may be wrong. Run it again." >&2
+        exit 1
     fi
 fi
 
