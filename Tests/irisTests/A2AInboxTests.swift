@@ -328,12 +328,16 @@ struct A2AInboxTests {
                                                 now: Date()),
             decode: A2AEnvelope.decode)
         guard case .statusUpdate(let update) = envelope.payload else { Issue.record("not a status"); return }
-        #expect(update.status.state == "rejected" && update.isFinal && envelope.to?.profile == "clomp")
+        #expect(update.status.state == "rejected" && update.isFinal)
+        // peer-signature-spec §5.1: an `.events` frame carries no `to`; its addressee is the subject.
+        let signed = try JSONSerialization.jsonObject(with: try A2AWireFrame.parts(from: answer).envelopeBytes) as? [String: Any]
+        #expect(Set((signed ?? [:]).keys) == ["protocol", "envelopeId", "correlationId", "taskId", "contextId", "ts", "from", "kind", "payload"],
+                "a signed events frame has exactly the spec's fields, and no `to`")
         #expect(update.status.message?.parts == [.text(A2AInbox.heldText)])
         let refused = try A2AEnvelope.decode(try A2AWireFrame.parts(from: try #require(gateway.bodies("/v1/agents/iris/tasks/clomp--bbbbbbbbbbbb/events").first)).envelopeBytes)
         guard case .statusUpdate(let refusal) = refused.payload else { Issue.record("not a status"); return }
         #expect(refusal.status.message?.parts == [.text("Iris refused this task (invalid_signature); nothing ran.")])
-        #expect(refused.to == nil, "a refused frame's sender is unverified, so Iris's signed answer doesn't name it (dev-1)")
+        #expect(refused.to == nil, "no events frame names a `to`, a refused one included (spec §5.1)")
     }
 
     @Test("a slow hold doesn't hold up the next delivery's ack: acks are inline, the hold and the answer run after (dev-1)")
