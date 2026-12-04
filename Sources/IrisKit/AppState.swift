@@ -492,6 +492,10 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
     /// here is judged: every call takes today's ladder until the person clears it. Persisted, so a relaunch doesn't
     /// reopen a retry-until-approved loop.
     var fleetJudgeDenied: Bool = false
+    /// #931 B2b: the verified A2A peer whose task this conversation runs, by the principal its key is pinned under.
+    /// Only `.a2aPeer` engines for that same peer run a turn here (`principalMismatch`). Persisted, unlike a guest's
+    /// session, so the owner can read a finished task; an unreadable value loads as "", which no engine matches.
+    var a2aPeer: String? = nil
 
     /// #812: the outbound tools the person allowed in this conversation from the approval card
     /// ("Allow in This Conversation"), part of their exemption list. It covers this conversation
@@ -558,7 +562,7 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, messages, workspacePath, history, tokenUsage, activeGoal, messageCountSinceReflection, mainAgentSandbox, isSubagent, isArchived, isBackground, isPinned, jobProfile, sandboxGrant, goalContract, lastGoalCompletionReport, lastGoalEvaluation, subagentResult, checkpointHistory, sessionCard, updatedAt, hasUnattendedInput, hasUntrustedToolOutput, outboundAllowedTools, jobOutboundExemptions, prefixMismatchBehavior, role, homeWritableOptIn, agentProfile, agentProfileSnapshot, loop, modelTier, lastTouchedAt, archivedAutomaticallyAt, inSessions, additionalRoots, vibecopGuidance, accessProfileId, hasGuestInput, hasPeerInput, sidebarGroupId, taintIsFleetCodeOnly, taintHasOutsideInput, outsideInputOptOut, fleetJudgeDenied
+        case id, title, messages, workspacePath, history, tokenUsage, activeGoal, messageCountSinceReflection, mainAgentSandbox, isSubagent, isArchived, isBackground, isPinned, jobProfile, sandboxGrant, goalContract, lastGoalCompletionReport, lastGoalEvaluation, subagentResult, checkpointHistory, sessionCard, updatedAt, hasUnattendedInput, hasUntrustedToolOutput, outboundAllowedTools, jobOutboundExemptions, prefixMismatchBehavior, role, homeWritableOptIn, agentProfile, agentProfileSnapshot, loop, modelTier, lastTouchedAt, archivedAutomaticallyAt, inSessions, additionalRoots, vibecopGuidance, accessProfileId, hasGuestInput, hasPeerInput, sidebarGroupId, taintIsFleetCodeOnly, taintHasOutsideInput, outsideInputOptOut, fleetJudgeDenied, a2aPeer
     }
 
     init(from decoder: Decoder) throws {
@@ -637,6 +641,7 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
         // Invariant 1: absent means the owner never opted out, the cautious side.
         outsideInputOptOut = try container.decodeIfPresent(Bool.self, forKey: .outsideInputOptOut) ?? false
         fleetJudgeDenied = try container.decodeIfPresent(Bool.self, forKey: .fleetJudgeDenied) ?? false
+        a2aPeer = try container.decodeIfPresent(String.self, forKey: .a2aPeer)
         // Invariant 1: absent means nothing was ever allowed here, so every tainted send asks.
         outboundAllowedTools = try container.decodeIfPresent([String].self, forKey: .outboundAllowedTools) ?? []
         jobOutboundExemptions = try container.decodeIfPresent([String].self, forKey: .jobOutboundExemptions) ?? []
@@ -2056,6 +2061,131 @@ class AppState {
         guestEngines[conversationId] = nil
     }
 
+    /// #931 B2b: the `.a2aPeer` engine of each live peer task, keyed by its conversation.
+    @ObservationIgnored private(set) var a2aEngines: [UUID: IrisEngine] = [:]
+
+    /// Registers `peerEngine` for `conversationId` only when the conversation is that same peer's task.
+    @discardableResult
+    func register(a2aEngine peerEngine: IrisEngine, for conversationId: UUID) -> Bool {
+        guard peerEngine.principal == .a2aPeer, let peer = peerEngine.a2aPeer, !peer.isEmpty,
+              conversations.first(where: { $0.id == conversationId })?.a2aPeer == peer else { return false }
+        a2aEngines[conversationId] = peerEngine
+        return true
+    }
+
+    func unregisterA2AEngine(for conversationId: UUID) {
+        a2aEngines[conversationId] = nil
+    }
+
+    enum A2ATaskStart: Equatable {
+        case started(UUID)
+        /// The peer has no readable access profile, so its task can run nothing.
+        case unlinked
+        /// No qualified judge: every call would be refused, so the task isn't started.
+        case noJudge
+        case failed(String)
+    }
+
+    /// Where peer tasks' working folders live: outside Iris's home (a non-owner reads nothing there) and outside the
+    /// user-wide temporary folder (a fleet role's judged command may write that; it may not write here).
+    nonisolated static func a2aScratchRoot(home: String = NSHomeDirectory(), bundleId: String = IrisDefaults.appDomain) -> URL {
+        URL(fileURLWithPath: home).appendingPathComponent("Library/Caches").appendingPathComponent(bundleId)
+            .appendingPathComponent("a2a")
+    }
+
+    /// Starts a verified peer's task: its own 0700 working folder, a conversation that only an `.a2aPeer` engine for
+    /// that peer may run, and its first turn on `text`. Nothing is created when the peer is unlinked or no judge
+    /// qualifies. `peer` must be the principal `PeerSignatureVerifier` admitted, never a name from the task's body.
+    func startA2ATask(peer: String, text: String, scratchRoot: URL = AppState.a2aScratchRoot(),
+                      store: AccessProfileStore = AccessProfileStore(paths: .default),
+                      client: any LLMClientProtocol = LLMClient()) -> A2ATaskStart {
+        guard IdentityKey.a2aPeer(principal: peer) != nil else { return .unlinked }
+        guard case .success = fleetJudgeFactory(fleetJudgeConfig()) else { return .noJudge }
+        let scratch = scratchRoot.appendingPathComponent(UUID().uuidString)
+        do {
+            let fm = FileManager.default
+            try fm.createDirectory(at: scratchRoot, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scratchRoot.path)
+            try fm.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        } catch {
+            return .failed("its working folder couldn't be made: \(error.localizedDescription)")
+        }
+        let path = IrisPaths.canonicalPath(scratch.path)
+        guard let binding = IrisEngine.a2aPeerBinding(peer: peer, scratch: path, store: store) else {
+            try? FileManager.default.removeItem(at: scratch)
+            return .unlinked
+        }
+        let peerEngine = IrisEngine.makeA2APeerEngine(state: self, peer: peer, binding: binding, store: store, client: client)
+        let id = createNewConversation(a2aPeer: peer, title: "A2A task from \(peer)", select: false)
+        if let idx = conversations.firstIndex(where: { $0.id == id }) {
+            conversations[idx].workspacePath = path
+            markChanged(id, .metadata)
+        }
+        a2aScratch[id] = scratch
+        a2aRoots[id] = Array(binding.profile.fsRoots)
+        guard register(a2aEngine: peerEngine, for: id) else {
+            endA2ATask(id)
+            return .failed("its session couldn't be started")
+        }
+        runThinkingTask(conversationId: id) {
+            await peerEngine.processInput(text, source: Self.a2aTaskSource, conversationId: id)
+        }
+        return .started(id)
+    }
+
+    nonisolated static let a2aTaskSource = "a2a"
+
+    /// True once nothing more can happen in the task on its own: no turn running, no approved call running, and no
+    /// held call waiting for the person. A task whose engine is gone (ended or cancelled) is settled.
+    func a2aTaskSettled(_ id: UUID) -> Bool {
+        guard a2aEngines[id] != nil else { return true }
+        if hasTurnInFlight(for: id) || a2aApprovedCallsRunning.contains(id) { return false }
+        return !a2aTaskHasOpenHold(id)
+    }
+
+    /// Whether a call of the task waits in the Inbox (A2A's input-required).
+    func a2aTaskHasOpenHold(_ id: UUID) -> Bool {
+        (a2aHeldItems[id] ?? []).contains { itemId in
+            guard let bound = (try? store.inbox.loopCall(itemId: itemId)) ?? nil else { return false }
+            return !bound.ran
+        }
+    }
+
+    /// The task's last reply, the text B2b-2 sends back as its result.
+    func a2aTaskFinalReply(_ id: UUID) -> String? {
+        conversations.first(where: { $0.id == id })?.messages.last(where: { $0.role == .agent })?.content
+    }
+
+    /// Stops the task: its turns are cancelled, every call still waiting in the Inbox is spent so no later answer runs
+    /// it, and its engine is dropped, so nothing more runs in it. The conversation stays for the owner to read.
+    func cancelA2ATask(_ id: UUID) {
+        guard let peerEngine = a2aEngines[id] else { return }
+        cancelTasks(for: id)
+        Task { await peerEngine.cancelReprompt(for: id) }
+        for itemId in a2aHeldItems[id] ?? [] { _ = try? store.inbox.claimLoopCallRun(itemId: itemId, at: Date()) }
+        unregisterA2AEngine(for: id)
+    }
+
+    /// Ends the task: cancelled if it isn't already, and its working folder removed.
+    func endA2ATask(_ id: UUID) {
+        cancelA2ATask(id)
+        if let scratch = a2aScratch.removeValue(forKey: id) { try? FileManager.default.removeItem(at: scratch) }
+        a2aHeldCalls[id] = nil
+        a2aHeldItems[id] = nil
+        a2aRoots[id] = nil
+    }
+
+    func noteA2AApprovedCall(_ id: UUID, running: Bool) {
+        guard a2aEngines[id] != nil || !running else { return }
+        if running { a2aApprovedCallsRunning.insert(id) } else { a2aApprovedCallsRunning.remove(id) }
+    }
+
+    @ObservationIgnored private var a2aScratch: [UUID: URL] = [:]
+    /// The folders each live task's binding grants, its working folder included: what the judge's hard line checks.
+    @ObservationIgnored private var a2aRoots: [UUID: [String]] = [:]
+    @ObservationIgnored private var a2aHeldItems: [UUID: [String]] = [:]
+    @ObservationIgnored private var a2aApprovedCallsRunning: Set<UUID> = []
+
     /// #1066: the engine that runs a turn on `conversationId`, chosen by the TARGET and not by
     /// whoever started the delivery. A peer message used to run on the sender's engine; with a
     /// second engine kind that would run a role's reply to a guest under `.main` (a floor escape)
@@ -2066,7 +2196,11 @@ class AppState {
         if conversations.first(where: { $0.id == conversationId })?.isGuest == true {
             return guestEngines[conversationId]
         }
-        if let caller, caller.principal == .mcpGuest { return engine }
+        // #931 B2b: a peer's task runs only on its own engine; with none registered (after a relaunch), no turn.
+        if conversations.first(where: { $0.id == conversationId })?.a2aPeer != nil {
+            return a2aEngines[conversationId]
+        }
+        if let caller, caller.principal == .mcpGuest || caller.principal == .a2aPeer { return engine }
         return caller ?? engine
     }
     /// #813: standing-context writes held from a conversation that has read untrusted output,
@@ -2409,24 +2543,30 @@ class AppState {
     /// Pass `false` explicitly to create a conversation without disturbing the selection.
     @discardableResult
     func createNewConversation(id: UUID = UUID(), isSubagent: Bool = false, isBackground: Bool = false,
-                               isGuest: Bool = false, guestClientId: String? = nil,
+                               isGuest: Bool = false, guestClientId: String? = nil, a2aPeer: String? = nil,
                                title: String? = nil, select: Bool? = nil, agentProfile: String? = nil) -> UUID {
         var newConv = Conversation(id: id, title: title ?? Conversation.defaultTitle)
         newConv.isSubagent = isSubagent
         newConv.isBackground = isBackground
         newConv.isGuest = isGuest
         newConv.guestClientId = isGuest ? guestClientId : nil
+        // #931 B2b: a peer's task is outside text from its first word.
+        if let a2aPeer, !isGuest {
+            newConv.a2aPeer = a2aPeer
+            newConv.hasUntrustedToolOutput = true
+            newConv.taintHasOutsideInput = true
+        }
         conversations.append(newConv)
-        if select ?? (!isSubagent && !isBackground && !isGuest) {
+        if select ?? (!isSubagent && !isBackground && !isGuest && a2aPeer == nil) {
             selectedConversationId = newConv.id
         }
         markChanged(newConv.id, .created)
         // #465: only the person's New Conversation menu passes a profile, and only for a session
         // of their own: never a subagent's thread or a job run.
-        if let agentProfile, !isSubagent, !isBackground, !isGuest { applyAgentProfile(agentProfile, to: newConv.id) }
+        if let agentProfile, !isSubagent, !isBackground, !isGuest, a2aPeer == nil { applyAgentProfile(agentProfile, to: newConv.id) }
 
-        // #1066: not for a guest, whose session is not the owner's to hook.
-        if !isGuest {
+        // #1066: not for a guest, whose session is not the owner's to hook; nor a peer's task (#931 B2b).
+        if !isGuest, a2aPeer == nil {
             let hooks = sessionStartHooks
             Task {
                 _ = await hooks.fireSessionStart(conversationId: newConv.id)
@@ -3122,6 +3262,8 @@ class AppState {
         let c = conversations.first(where: { $0.id == conversationId })
         // #1417: a guest's chain is its client, not its conversation, which is reaped with its session.
         if let c, c.isGuest, let clientId = c.guestClientId { return Self.guestInboxChain(clientId) }
+        // #931 B2b: a peer task's items share its peer's chain, which no session has, so no model reads them.
+        if let peer = c?.a2aPeer { return Self.a2aInboxChain(peer) }
         return c?.role ?? conversationId.uuidString
     }
 
@@ -5653,6 +5795,13 @@ class AppState {
             // #1435 slice 3 (F5): a host command that reaches a code host or a credential is a person's alone. (Other git
             // config that runs programs, `core.hooksPath` and the like, keeps `HostRunFiles`' YOLO-off ladder.)
             || (toolName == "run_command" && !inSandbox && HostVCSCommands.needsPerson(details))
+        // #931 B2b: a peer's task asks nobody and takes no rule, YOLO, Vibecop or allowlist: the judge decides first,
+        // and whatever it doesn't approve waits in the Inbox for the person.
+        if let id = conversationId, conversations.first(where: { $0.id == id })?.a2aPeer != nil {
+            return await a2aApprovalSource(toolName: toolName, details: details, args: args, workspace: workspace,
+                                           inSandbox: inSandbox, conversationId: id,
+                                           personOnly: irisWrite || gitWrite || policyWrite || humanOnly)
+        }
         if let id = conversationId, let conversation = conversations.first(where: { $0.id == id }), conversation.isBackground {
             // A call that only a person may approve has nobody to ask here, and the allowlist
             // below must not stand in for them (#599). Its one caller refuses unattended
@@ -5941,10 +6090,136 @@ class AppState {
         }
     }
 
+    // MARK: #931 B2b a peer's task
+
+    enum A2AJudgeOutcome: Equatable {
+        case approved(ApprovalSource)
+        /// Waiting in the Inbox for the person; recorded already.
+        case held
+        /// No qualified judge: the call doesn't run, and nothing waits.
+        case refused
+    }
+
+    /// The decision on one call of a peer's task. A call only a person may approve (Iris's settings, a workspace's
+    /// `.iris`, a git dir, a policy store, a protected or run-later file) goes straight to the Inbox.
+    func a2aApprovalSource(toolName: String, details: String, args: [String: JSONValue], workspace: String?,
+                           inSandbox: Bool, conversationId id: UUID, personOnly: Bool) async -> ApprovalSource? {
+        let resolved = ToolExecutor.resolvePath(details, cwd: workspace)
+        let plantsRunFile = toolName == "write_file"
+            && (HostRunFiles.isRunFile(resolved) || HostRunFiles.isRunFile(IrisPaths.realPath(resolved)))
+        if personOnly || plantsRunFile || permissions.isProtectedWrite(toolName: toolName, path: resolved) {
+            holdA2ACall(toolName: toolName, details: details, args: args, workspace: workspace, in: id,
+                        reason: UnattendedLoop.personOnlyReason)
+            return nil
+        }
+        switch await a2aJudgeOutcome(toolName: toolName, details: details, args: args, workspace: workspace,
+                                     inSandbox: inSandbox, conversationId: id) {
+        case .approved(let source): return source
+        case .held, .refused: return nil
+        }
+    }
+
+    /// The fleet judge on a peer task's call, whatever `judgeFleetLoops` says (Brian's F3): mandatory here, not opt-in. Its
+    /// APPROVE runs the call; its DENY or HOLD waits for the person, and a DENY sends every later call there too. With no
+    /// qualified judge, the call is refused: a peer's call never runs unjudged.
+    func a2aJudgeOutcome(toolName: String, details: String, args: [String: JSONValue], workspace: String?, inSandbox: Bool,
+                         conversationId id: UUID) async -> A2AJudgeOutcome {
+        guard let c = conversations.first(where: { $0.id == id }), let peer = c.a2aPeer else { return .refused }
+        let roots = a2aRoots[id] ?? []
+        let judgedRoot = workspace.flatMap { Self.a2aJudgedRoot(toolName: toolName, details: details, cwd: $0, roots: roots,
+                                                                 permissions: permissions) }
+        guard !c.fleetJudgeDenied, let judgedRoot else {
+            holdA2ACall(toolName: toolName, details: details, args: args, workspace: workspace, in: id,
+                        reason: c.fleetJudgeDenied ? Self.a2aDeniedReason : Self.a2aHardLineReason)
+            return .held
+        }
+        let judge: FleetJudge.Live
+        switch fleetJudgeFactory(fleetJudgeConfig()) {
+        case .success(let live): judge = live
+        case .failure(let why):
+            if fleetJudgeOffNoticed.insert(id).inserted { appendMessage(role: .system, content: why.notice, to: id) }
+            return .refused
+        }
+        let facts = FleetJudgeFacts(role: Self.a2aInboxChain(peer), issue: nil,
+                                    outsideKinds: Self.fleetJudgeKinds(c).union([.a2a]).union(FleetJudge.batchKinds))
+        let content = toolName == "write_file" ? args["content"]?.stringValue : nil
+        let (verdict, outcome) = await FleetJudge.decideTraced(toolName: toolName, details: details, writeContent: content,
+                                                               path: toolName == "write_file" ? details : nil,
+                                                               workspace: judgedRoot, facts: facts,
+                                                               engine: judge.engine, timeoutSeconds: FleetJudge.timeoutSeconds,
+                                                               instructions: FleetJudge.peerInstructions)
+        LoopApprovalProbe.current?.noteJudge(FleetJudge.judgeClass(verdict, outcome))
+        switch verdict {
+        case .approve(let reason):
+            return .approved(.fleetJudge(path: [], workspace: judgedRoot, reason: reason))
+        case .deny(let reason):
+            markFleetJudgeDenied(id)
+            holdA2ACall(toolName: toolName, details: details, args: args, workspace: workspace, in: id,
+                        reason: "The fleet judge refused it: \(reason) Every later call in this task waits for you too.")
+            return .held
+        case .hold(let reason):
+            holdA2ACall(toolName: toolName, details: details, args: args, workspace: workspace, in: id,
+                        reason: "The fleet judge left it to you: \(reason)")
+            return .held
+        }
+    }
+
+    static let a2aDeniedReason = "The judge, or you, refused an earlier call in this task, so every call waits for you."
+    static let a2aHardLineReason = "It isn't a read or write inside the folders this peer was given, or it writes a file Iris keeps for you to decide, so the judge doesn't decide it."
+
+    /// The peer's granted folder a call works in (its real path), which the judge is shown as the workspace, or nil when
+    /// the judge mustn't decide it: a tool other than the two file tools, a path in no granted folder, a host read
+    /// a non-owner never gets, or a write into a git dir, a run-later file, a protected store, a workspace's `.iris`
+    /// or an instruction file. `cwd` is the task's working folder, against which a relative path resolves.
+    nonisolated static func a2aJudgedRoot(toolName: String, details: String, cwd: String, roots: [String],
+                                          permissions: PermissionManager, home: String = NSHomeDirectory()) -> String? {
+        guard toolName == "read_file" || toolName == "write_file" else { return nil }
+        let target = ToolExecutor.resolvePath(details, cwd: cwd)
+        let real = IrisPaths.realPath(target).lowercased()
+        let root = roots.compactMap { entry -> String? in
+            guard let mount = try? ContainerMount(parsing: entry) else { return nil }
+            let base = IrisPaths.realPath(mount.source)
+            let lowered = base.lowercased()
+            guard real == lowered || real.hasPrefix(lowered + "/") else { return nil }
+            return toolName == "write_file" && mount.readOnly ? nil : base
+        }.max { $0.count < $1.count }
+        guard let root else { return nil }
+        if toolName == "read_file" {
+            return FilesystemPolicy.deniesNonOwnerHostRead(target, home: home) ? nil : root
+        }
+        if permissions.writesGitDir(toolName: toolName, details: target, workspace: root)
+            || HostRunFiles.isRunFile(target) || HostRunFiles.isRunFile(IrisPaths.realPath(target))
+            || permissions.isProtectedWrite(toolName: toolName, path: target)
+            || permissions.writesWorkspaceIris(toolName: toolName, details: target, workspace: root, inSandbox: false)
+            || PermissionManager.namesInstructionFile(target) {
+            return nil
+        }
+        return root
+    }
+
+    /// Puts one call of a peer's task in the Inbox, bound to its exact arguments (`bindLoopCall`), for the person alone:
+    /// no Always allow, since no rule decides a peer's calls. The same call held twice in one task is one item.
+    func holdA2ACall(toolName: String, details: String, args: [String: JSONValue], workspace: String?, in id: UUID, reason: String) {
+        LoopApprovalProbe.current?.noteHeld()
+        let call = BlockedCall(toolName: toolName, args: args, cwd: workspace, reason: .approval)
+        var held = a2aHeldCalls[id] ?? []
+        guard !held.contains(where: { $0.toolName == call.toolName && $0.args == call.args && $0.cwd == call.cwd }) else { return }
+        held.append(call)
+        a2aHeldCalls[id] = held
+        appendMessage(role: .system, content: UnattendedLoop.notice(tool: toolName, details: details), to: id)
+        if let itemId = raiseLoopApprovalItem(call: call, details: details, in: id, personOnly: true, reason: reason) {
+            a2aHeldItems[id, default: []].append(itemId)
+        }
+    }
+
+    /// The calls each live peer task has put in the Inbox this launch, to keep one item per call.
+    @ObservationIgnored private var a2aHeldCalls: [UUID: [BlockedCall]] = [:]
+
     /// The kinds of outside text a conversation has read, from what Iris records about it: never its words.
     static func fleetJudgeKinds(_ c: Conversation) -> Set<OutsideKind> {
         var kinds: Set<OutsideKind> = []
         if c.hasGuestInput { kinds.insert(.guest) }
+        if c.a2aPeer != nil { kinds.insert(.a2a) }
         if c.hasPeerInput { kinds.insert(c.taintHasOutsideInput ? .fleetPeerTainted : .fleetPeer) }
         if c.taintHasOutsideInput { kinds.insert(.unspecifiedOutside) }
         return kinds
@@ -5975,8 +6250,9 @@ class AppState {
 
     /// #1425 A2: one Inbox item asking Brian about a call an unattended loop held, with the exact call bound to it
     /// (`InboxStore.bindLoopCall`). Options: run it once, run it and save the rule Always allow would, or don't.
-    private func raiseLoopApprovalItem(call: BlockedCall, details: String, in id: UUID, personOnly: Bool, reason: String? = nil) {
-        guard let c = conversations.first(where: { $0.id == id }) else { return }
+    @discardableResult
+    private func raiseLoopApprovalItem(call: BlockedCall, details: String, in id: UUID, personOnly: Bool, reason: String? = nil) -> String? {
+        guard let c = conversations.first(where: { $0.id == id }) else { return nil }
         let offer = PermissionRule.alwaysAllowOffer(toolName: call.toolName, details: details, workspace: call.cwd)
         // A prefix rule that would allow this, were the conversation clean: Always allow then won't help (planner).
         let suspendedByTaint = !personOnly && c.hasUntrustedToolOutput
@@ -6005,11 +6281,13 @@ class AppState {
                                  options: options, responseMode: .optionsAndFreeform, routeBack: [], notify: [],
                                  deadline: nil, vetoDefaultOptionId: nil, emitterTainted: c.hasUntrustedToolOutput,
                                  state: .open, createdAt: now, lastActivityAt: now, answer: nil)
-            guard case .success(let created) = try store.inbox.createItem(item, question: item.situation) else { return }
+            guard case .success(let created) = try store.inbox.createItem(item, question: item.situation) else { return nil }
             try store.inbox.bindLoopCall(itemId: created.id, conversationId: id, call: call)
             bumpInboxRevision()
+            return created.id
         } catch {
             print("[Inbox] couldn't raise the approval item for an unattended loop's call: \(error)")
+            return nil
         }
     }
 

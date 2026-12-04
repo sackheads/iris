@@ -98,6 +98,17 @@ struct JudgedSandboxTests {
         #expect(unnamed.status != 0, "without the name it stays shut")
     }
 
+    @Test("a peer task's working folder, under ~/Library/Caches, isn't writable from a judged run (#931 B2b-1)")
+    func peerScratchIsShut() async throws {
+        let fixture = try Fixture(homeInsideTmp: false)
+        defer { fixture.remove() }
+        let scratch = AppState.a2aScratchRoot(home: fixture.home.path).appendingPathComponent("task")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let planted = try await fixture.run("print x > \(scratch.path)/planted")
+        #expect(planted.status != 0)
+        #expect(!FileManager.default.fileExists(atPath: scratch.appendingPathComponent("planted").path))
+    }
+
     @Test("writes land in the workspace and TMPDIR, and nowhere else, /private/tmp included")
     func writesAreConfined() async throws {
         let fixture = try Fixture()
