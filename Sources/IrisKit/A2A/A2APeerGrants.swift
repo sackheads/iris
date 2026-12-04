@@ -7,9 +7,11 @@ import Foundation
 /// Only the peer-key owner actions call the writers here, and only Settings calls those (`PeerKeyOwnerOnlyTests`).
 enum A2APeerGrants {
     /// The tools a peer's profile may grant, named here and nowhere else (the planner's condition 2). A new tool is
-    /// never eligible until it's added to this list on purpose; `A2APeerGrantsTests` pins it. Everything a peer runs
-    /// is judged first and sandboxed (B2b), and its file tools are confined to the roots below.
-    static let eligibleTools: Set<String> = ["read_file", "write_file", "run_command"]
+    /// never eligible until it's added to this list on purpose; `A2APeerGrantsTests` pins it. Both are confined to the
+    /// roots below (`FilesystemPolicy`). `run_command` is left out: the judged sandbox limits a command's writes, not
+    /// its reads, so a peer's command could read the whole disk outside the credential stores (dev-2's #1569 review).
+    /// A peer box that limits reads is #1570.
+    static let eligibleTools: Set<String> = ["read_file", "write_file"]
 
     /// `a2a-<principal>`. A principal is lowercase letters, digits and dashes, so this is always a valid profile id.
     static func generatedProfileId(principal: String) -> String? {
@@ -57,6 +59,8 @@ enum A2APeerGrants {
         case refusedRoot(path: String, reason: String)
         case ownerMapped(profileId: String)
         case unreadable
+        /// A profile file named `a2a-<principal>` is there with no mapping to it: not one this registry can claim.
+        case nameTaken(profileId: String)
         case store(String)
 
         var message: String {
@@ -66,6 +70,7 @@ enum A2APeerGrants {
             case .refusedRoot(let path, let reason): return "\(path) can't be given to a peer: \(reason)."
             case .ownerMapped(let id): return "This peer is linked to the profile \(id), which is changed there, not here."
             case .unreadable: return "The peer's access can't be read, so it wasn't changed."
+            case .nameTaken(let id): return "A profile named \(id) already exists and isn't this peer's, so it wasn't changed."
             case .store(let why): return "The peer's access couldn't be changed: \(why)"
             }
         }
@@ -127,18 +132,33 @@ enum A2APeerGrants {
         case .found(let mapped) where mapped != ownId: return .failure(.ownerMapped(profileId: mapped))
         case .found, .absent: break
         }
+        // An empty grant clears the peer's own mapping and profile even when that profile is damaged: the way back.
         if grant.isEmpty { return unlink(principal: principal, store: store, writer: writer) }
+        switch (mapping, store.lookupProfile(id: ownId)) {
+        case (.found, .unreadable): return .failure(.unreadable)
+        case (.absent, .found), (.absent, .unreadable): return .failure(.nameTaken(profileId: ownId))
+        default: break
+        }
         let profile = AccessProfile(fsRoots: Set(grant.roots.map(\.entry)), tools: .set(grant.tools))
         do {
             try writer.writeProfile(id: ownId, profile, replacing: true)
-            if case .absent = mapping { try writer.setMapping(identity, profileId: ownId, replacing: false) }
         } catch {
             return .failure(.store(String(describing: error)))
+        }
+        if case .absent = mapping {
+            do {
+                try writer.setMapping(identity, profileId: ownId, replacing: false)
+            } catch {
+                // Not left behind, or the next grant would find the name taken.
+                try? writer.removeProfile(id: ownId)
+                return .failure(.store(String(describing: error)))
+            }
         }
         return .success(())
     }
 
-    /// Removes the registry's own mapping and profile for the peer; a mapping the owner pointed elsewhere stays.
+    /// Removes the registry's own mapping and profile for the peer. A mapping the owner pointed elsewhere stays, and so
+    /// does an `a2a-<principal>` file nothing maps the peer to, which isn't this registry's to delete.
     static func unlink(principal: String, store: AccessProfileStore, writer: AccessProfileWriter) -> Result<Void, Failure> {
         guard let identity = IdentityKey.a2aPeer(principal: principal), let ownId = generatedProfileId(principal: principal) else {
             return .failure(.badPrincipal)
@@ -148,9 +168,10 @@ enum A2APeerGrants {
             case .found(let mapped) where mapped == ownId:
                 try writer.removeMapping(identity)
                 try writer.removeProfile(id: ownId)
-            case .absent:
-                try writer.removeProfile(id: ownId)
-            case .found, .unreadable:
+            case .unreadable:
+                // Can't tell whether the peer still has a grant here, so it isn't reported cleared (dev-3's #1569 review).
+                return .failure(.unreadable)
+            case .absent, .found:
                 break
             }
         } catch {

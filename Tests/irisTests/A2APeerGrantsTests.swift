@@ -33,7 +33,9 @@ struct A2APeerGrantsTests {
     @Test("the tools a peer can be given are exactly these, and none is main-only or owner-only")
     func eligibleToolsPinned() {
         // A new tool joins only by an edit to `A2APeerGrants.eligibleTools` and to this line (the planner's condition 2).
-        #expect(A2APeerGrants.eligibleTools == ["read_file", "write_file", "run_command"])
+        #expect(A2APeerGrants.eligibleTools == ["read_file", "write_file"])
+        // run_command stays out until a peer's box limits reads too: the judged sandbox only limits writes (#1570).
+        #expect(!A2APeerGrants.eligibleTools.contains("run_command"))
         #expect(A2APeerGrants.eligibleTools.isDisjoint(with: IrisEngine.mainOnlyDeclared))
         #expect(!A2APeerGrants.eligibleTools.contains(where: ToolClassTable.isOwnerOnly))
     }
@@ -80,7 +82,7 @@ struct A2APeerGrantsTests {
     @Test("an ineligible tool is refused and nothing is written")
     func ineligibleToolRefused() {
         let r = rig(); defer { r.done() }
-        for tool in ["search_web", "schedule_job", "create_skill", "send_to_session"] {
+        for tool in ["run_command", "search_web", "schedule_job", "create_skill", "send_to_session"] {
             let result = A2APeerGrants.set(.init(tools: ["read_file", tool]), principal: "rune", store: r.store, writer: r.writer, rootRefusal: r.refusal)
             #expect(result.failed == .ineligibleTool(tool))
         }
@@ -132,6 +134,34 @@ struct A2APeerGrantsTests {
         guard case .found("builders") = r.store.lookupMapping(for: identity) else { Issue.record("the owner's mapping was removed"); return }
     }
 
+    @Test("a profile named a2a-<principal> that nothing maps the peer to is the owner's, never written over or deleted")
+    func unmappedNameTaken() throws {
+        let r = rig(); defer { r.done() }
+        let mine = AccessProfile(tools: .set(["read_file"]))
+        try r.writer.writeProfile(id: "a2a-rune", mine, replacing: false)
+        #expect(A2APeerGrants.set(.init(tools: ["write_file"]), principal: "rune", store: r.store, writer: r.writer, rootRefusal: r.refusal).failed
+                == .nameTaken(profileId: "a2a-rune"))
+        try A2APeerGrants.unlink(principal: "rune", store: r.store, writer: r.writer).get()
+        try A2APeerGrants.set(.init(), principal: "rune", store: r.store, writer: r.writer, rootRefusal: r.refusal).get()
+        guard case .found(let kept) = r.store.lookupProfile(id: "a2a-rune") else { Issue.record("the owner's profile was deleted"); return }
+        #expect(kept == mine)
+    }
+
+    @Test("a damaged profile of the peer's own is never written over, and clearing the peer's access removes it")
+    func damagedOwnProfile() throws {
+        let r = rig(); defer { r.done() }
+        try A2APeerGrants.set(.init(tools: ["read_file"]), principal: "rune", store: r.store, writer: r.writer, rootRefusal: r.refusal).get()
+        let file = r.paths.profilesDir.appendingPathComponent("a2a-rune.json")
+        try Data("{broken".utf8).write(to: file)
+        #expect(A2APeerGrants.state(principal: "rune", store: r.store) == .unreadable)
+        #expect(A2APeerGrants.set(.init(tools: ["write_file"]), principal: "rune", store: r.store, writer: r.writer, rootRefusal: r.refusal).failed
+                == .unreadable)
+        #expect(try Data(contentsOf: file) == Data("{broken".utf8))
+        try A2APeerGrants.set(.init(), principal: "rune", store: r.store, writer: r.writer, rootRefusal: r.refusal).get()
+        #expect(A2APeerGrants.state(principal: "rune", store: r.store) == .unlinked)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
     @Test("an unreadable mappings file is never written over")
     func unreadableLeftAlone() throws {
         let r = rig(); defer { r.done() }
@@ -142,6 +172,12 @@ struct A2APeerGrantsTests {
         #expect(A2APeerGrants.set(.init(tools: ["read_file"]), principal: "rune", store: r.store, writer: r.writer, rootRefusal: r.refusal).failed
                 == .unreadable)
         #expect(try Data(contentsOf: mappings) == Data("not json".utf8))
+        #expect(A2APeerGrants.unlink(principal: "rune", store: r.store, writer: r.writer).failed == .unreadable,
+                "an unlink that can't read the mappings doesn't say the peer's access is gone")
+        let actions = PeerKeyOwnerActions(paths: r.paths)
+        try actions.add(principal: "rune", keyId: nil, publicKey: IrisSigningKey().publicKeyWireString).get()
+        guard case .failure = actions.remove(principal: "rune") else { Issue.record("remove reported its access cleared"); return }
+        #expect(!actions.registry.principals().contains("rune"), "the keys still go first")
     }
 
     @Test("the owner's actions log an access change once, and removing the peer removes its access")
@@ -150,13 +186,13 @@ struct A2APeerGrantsTests {
         let actions = PeerKeyOwnerActions(paths: r.paths)
         try actions.add(principal: "rune", keyId: nil, publicKey: IrisSigningKey().publicKeyWireString).get()
         #expect(actions.access(principal: "rune") == .unlinked)
-        let grant = A2APeerGrants.Grant(tools: ["run_command", "read_file"])
+        let grant = A2APeerGrants.Grant(tools: ["write_file", "read_file"])
         try actions.setAccess(principal: "rune", grant, rootRefusal: r.refusal).get()
         try actions.setAccess(principal: "rune", grant, rootRefusal: r.refusal).get()
         let logged = actions.recentChanges().filter { $0.action == .access }
         #expect(logged.count == 1, "the same grant again changes nothing and logs nothing")
-        #expect(logged.first?.detail == "read_file, run_command; no folders")
-        #expect(A2APeersSection.describe(logged[0]).hasSuffix("rune may use read_file, run_command; no folders"))
+        #expect(logged.first?.detail == "read_file, write_file; no folders")
+        #expect(A2APeersSection.describe(logged[0]).hasSuffix("rune may use read_file, write_file; no folders"))
 
         try actions.remove(principal: "rune").get()
         #expect(actions.access(principal: "rune") == .unlinked)
