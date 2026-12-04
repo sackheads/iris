@@ -57,6 +57,7 @@ jobs:
             IFS=$'\t' read -r STATE SAME_REPO DRAFT HOLD PR_ID <<< "$fields"
             [ "$STATE" = open ] || { echo "#$PR is not open (${STATE:-unreadable})" >&2; exit 1; }
             [ "$SAME_REPO" = true ] || { echo "#$PR is from a fork; arm it by hand" >&2; exit 1; }
+            [ "$DRAFT" = false ] || { echo "#$PR is a draft; ready it first, which arms it" >&2; exit 1; }
           fi
           if [ "$HOLD" = true ]; then
             # Either may fail when there is nothing to undo.
