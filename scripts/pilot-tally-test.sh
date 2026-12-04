@@ -78,6 +78,17 @@ out=$(PATH="$work/shim:$PATH" "$here/pilot-tally.sh" 2026-12-02 --home "$started
     && ok "a -wal appearing mid-read (Iris started) discards the immutable read" \
     || bad "Iris starting mid-read: exit $got, output: $out"
 
+# A repeat of an identical held call adds a log line but no second Inbox item: fewer held is normal.
+repeat="$work/repeat"; home "$repeat"
+echo '{"kind":"approval","at":"2026-12-02T10:05:00Z","role":"dev-b","tool":"run_command","shape":"swift test","judge":"escalate","approved":false}' >>"$repeat/logs/loop-approvals.jsonl"
+has "a repeated call: fewer held is called normal" "$("$here/pilot-tally.sh" 2026-12-02 --home "$repeat" 2>&1)" \
+    "the judge didn't approve 4, and the Inbox held 3. Fewer is normal"
+# More held than the judge failed to approve can't happen from repeats, so it's flagged.
+extra="$work/extra"; home "$extra"
+sed -i '' '/"judge":"deny"/d' "$extra/logs/loop-approvals.jsonl"
+has "more held than unapproved is flagged" "$("$here/pilot-tally.sh" 2026-12-02 --home "$extra" 2>&1)" \
+    "but the Inbox held 3, more than it could. Check"
+
 odd="$work/a home?with #odd %chars"; home "$odd"
 has "a home path with URI characters" "$("$here/pilot-tally.sh" 2026-12-02 --home "$odd" 2>&1)" "The Inbox held 3"
 
