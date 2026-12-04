@@ -253,7 +253,7 @@ final class A2AInbox: @unchecked Sendable {
             guard await ack(route) else { return nil }
             return Task { [self] in
                 await onHeld(held)
-                await answer(route, to: held.peer, text: Self.heldText)
+                await answer(route, text: Self.heldText)
             }
         case .cancel(let route), .duplicate(let route):
             // A duplicate is never answered: its first copy was, or its first ack failed, and then the gateway had
@@ -262,12 +262,11 @@ final class A2AInbox: @unchecked Sendable {
             return nil
         case .refused(let route, let reason):
             guard await ack(route) else { return nil }
-            // No `to`: the sender's name in a refused frame is unverified, so Iris's signature doesn't vouch for it (dev-1).
-            return Task { [self] in await answer(route, to: nil, text: "Iris refused this task (\(reason)); nothing ran.") }
+            return Task { [self] in await answer(route, text: "Iris refused this task (\(reason)); nothing ran.") }
         case .undecided(let route, let reason):
             guard await ack(route) else { return nil }
             return Task { [self] in
-                await answer(route, to: nil, text: "Iris couldn't check this task's signature (\(reason)), so it didn't take it; nothing ran.")
+                await answer(route, text: "Iris couldn't check this task's signature (\(reason)), so it didn't take it; nothing ran.")
             }
         case .defect(let message):
             onDefect(message)
@@ -350,7 +349,8 @@ final class A2AInbox: @unchecked Sendable {
     }
 
     /// A signed, final `rejected` status for the task, posted to its events (romar §4.4), Iris's frame forwarded as is.
-    private func answer(_ route: Route, to peer: String?, text: String) async {
+    /// No `to`: an `.events` frame carries none, its addressee is the subject (peer-signature-spec §5.1).
+    private func answer(_ route: Route, text: String) async {
         do {
             let key = try signingKey()
             let at = now()
@@ -360,7 +360,7 @@ final class A2AInbox: @unchecked Sendable {
             let envelope = A2AEnvelope(
                 envelopeId: "iris-\(UUID().uuidString.lowercased())", correlationId: route.correlationId, taskId: route.taskId,
                 contextId: route.contextId, ts: Self.rfc3339(at), from: .init(session: principal, profile: principal),
-                to: peer.map { .init(profile: $0) },
+                to: nil,
                 payload: .statusUpdate(A2AStatusUpdate(taskId: route.taskId, contextId: route.contextId, status: status, isFinal: true)))
             let frame = try A2AWireFrame.bytes(for: PeerSigner(key: key).sign(envelopeBytes: try envelope.signedBytes(),
                                                                               principal: principal, keyId: nil))
