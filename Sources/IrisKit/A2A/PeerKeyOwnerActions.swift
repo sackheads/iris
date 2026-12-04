@@ -72,7 +72,7 @@ struct PeerKeyOwnerActions {
         do { try registry.removePrincipal(principal) } catch { return .failure(.store(String(describing: error))) }
         if had { log(.init(date: now(), action: .remove, principal: principal, keyId: nil, fingerprint: nil)) }
         if case .failure(let why) = A2APeerGrants.unlink(principal: principal, store: accessStore, writer: accessWriter) {
-            return .failure(.store(why.message))
+            return .failure(.store("its keys are removed, but its access wasn't, so adding it back may bring that back. \(why.message)"))
         }
         return .success(())
     }

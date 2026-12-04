@@ -93,12 +93,15 @@ struct A2APeersSection: View {
             Text("Access: none. Its tasks can't run anything until you grant a tool or a folder.").font(.caption).foregroundColor(.secondary)
             accessEditor(principal, grant: A2APeerGrants.Grant())
         case .linked(let grant):
-            Text("Access: what its tasks may use. Every call is still checked first.").font(.caption).foregroundColor(.secondary)
+            Text("Access: what its tasks may use.").font(.caption).foregroundColor(.secondary)
             accessEditor(principal, grant: grant)
         case .ownerMapped(let id):
             Text(verbatim: "Access: the profile \(id), changed there.").font(.caption).foregroundColor(.secondary)
         case .unreadable:
-            Text("Access: can't be read, so it can't be changed here.").font(.caption).foregroundColor(.red)
+            HStack {
+                Text("Access: can't be read, so its tasks can't run anything.").font(.caption).foregroundColor(.red)
+                Button("Clear Access") { setAccess(principal, A2APeerGrants.Grant()) }
+            }
         }
     }
 
