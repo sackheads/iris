@@ -63,6 +63,21 @@ for mode in plain wal; do
     has "a read-only home ($mode store, as after Iris quits)" "$out" "The Inbox held 3 of the judge's calls for you." "They agree."
 done
 
+# Iris starting while it reads a quit store: a -wal appears mid-run, so the immutable read is thrown away.
+started="$work/started"; home "$started" wal
+mkdir -p "$work/shim"
+cat >"$work/shim/sqlite3" <<EOF
+#!/usr/bin/env bash
+"$(command -v sqlite3)" "\$@"; rc=\$?
+touch "$started/conversations.sqlite-wal"
+exit \$rc
+EOF
+chmod +x "$work/shim/sqlite3"
+out=$(PATH="$work/shim:$PATH" "$here/pilot-tally.sh" 2026-12-02 --home "$started" 2>&1); got=$?
+[[ $got -eq 1 ]] && grep -qF "Iris started while this was reading its store" <<<"$out" \
+    && ok "a -wal appearing mid-read (Iris started) discards the immutable read" \
+    || bad "Iris starting mid-read: exit $got, output: $out"
+
 odd="$work/a home?with #odd %chars"; home "$odd"
 has "a home path with URI characters" "$("$here/pilot-tally.sh" 2026-12-02 --home "$odd" 2>&1)" "The Inbox held 3"
 
