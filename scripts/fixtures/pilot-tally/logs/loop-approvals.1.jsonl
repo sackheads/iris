@@ -1,0 +1,3 @@
+{"kind":"approval","at":"2026-12-02T08:59:00Z","role":"dev-a","tool":"run_command","shape":"swift build","judge":"approve","approved":true,"layer":"fleet-judge"}
+{"kind":"approval","at":"2026-12-02T08:59:30Z","role":"dev-a","tool":"run_command","shape":"swift build","judge":"approve","approved":true,"layer":"fleet-judge"}
+{"kind":"approval","at":"2026-12-02T07:00:00Z","role":"dev-a","tool":"run_command","shape":"make","approved":false,"layer":"unattended-held"}

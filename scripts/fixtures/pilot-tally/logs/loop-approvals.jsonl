@@ -1,0 +1,5 @@
+{"kind":"approval","at":"2026-12-02T09:00:00Z","role":"dev-a","tool":"run_command","shape":"swift build","judge":"deny","approved":false,"layer":"unattended-held"}
+{"kind":"approval","at":"2026-12-02T10:00:00Z","role":"dev-b","tool":"run_command","shape":"swift test","judge":"escalate","approved":false,"layer":"unattended-held"}
+{"kind":"approval","at":"2026-12-02T11:00:00Z","role":"dev-b","tool":"vcs","shape":"vcs pr_ready","judge":"timedOut","approved":false,"layer":"unattended-held"}
+{"kind":"tick","at":"2026-12-02T11:30:00Z","role":"dev-b"}
+{"kind":"approval","at":"2026-12-03T09:00:00Z","role":"dev-a","tool":"run_command","shape":"swift build","judge":"escalate","approved":false,"layer":"unattended-held"}
