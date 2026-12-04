@@ -48,7 +48,8 @@ Settings → Integrations → **A2A peers** (#1013) is the only place a peer's k
 - **Add Peer Key…** takes the peer's principal, a key id (defaults to the principal) and the `ed25519:` line the peer gave you. A key id that already holds a different key is refused: revoke it first.
 - **Revoke…** drops one key, and **Remove Peer…** drops a peer with every key it had. Either asks first, and the next message signed with that key is refused.
 - **Recent changes** shows the last ten adds, revokes and removals, with each key's fingerprint. They're appended to `config/a2a-peers/changes.log`, which, like the keys beside it, no agent can write or truncate.
-- **No tool, command or agent reaches any of this.** A peer's profile isn't linked to an agent or access profile yet; that arrives with inbound authorization.
+- **Access** (#931 B2a) is what that peer's tasks may use, set on the peer's row. A peer starts with none, which means its tasks can't run anything. Tick any of `read_file`, `write_file` and `run_command`, the only tools a peer can be given, and **Add Folder…** for each folder it may reach. A folder is read-only until you untick that. A folder the sandbox would refuse to mount read-write is refused here in either mode: your home folder or above it, LaunchAgents, `~/.config`, `~/bin`, a credential store, a login-PATH folder, and Iris's own settings and memory. Iris keeps the grant as the access profile `a2a-<principal>`, under the peer's identity; removing the peer removes it too, and each change is in **Recent changes**. Even with access, every call a peer's task makes is checked by the fleet judge first (B2b).
+- **No tool, command or agent reaches any of this.**
 
 ## The gateway in Settings
 
@@ -92,7 +93,7 @@ Delivery is at most once: a crash after the replay record is written, and before
 and its peer sees its deadline pass.
 
 The item's chain is `a2a:<peer>`, which no session has, so no model reads a peer's words through the Inbox. Running a
-peer's task is #931's next step (B2), and waits on the owner's rulings.
+peer's task is #931's next step (B2b); the access it would run under is set in Settings (above).
 
 ## Where the pieces live
 

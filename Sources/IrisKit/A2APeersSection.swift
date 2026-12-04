@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 /// Settings → Integrations → A2A peers (#1013 part 2): the peers this Iris will verify, each key added, revoked or
 /// removed by the owner here and nowhere else (R1), with the last ten changes (R3).
@@ -80,7 +81,72 @@ struct A2APeersSection: View {
                     Button("Revoke…") { confirming = .revoke(principal: principal, keyId: key.keyId) }
                 }
             }
+            accessRows(principal)
         }
+    }
+
+    /// #931 B2a: what this peer's tasks may use. Unlinked (nothing) until a tool or folder is granted.
+    @ViewBuilder
+    private func accessRows(_ principal: String) -> some View {
+        switch actions.access(principal: principal) {
+        case .unlinked:
+            Text("Access: none. Its tasks can't run anything until you grant a tool or a folder.").font(.caption).foregroundColor(.secondary)
+            accessEditor(principal, grant: A2APeerGrants.Grant())
+        case .linked(let grant):
+            Text("Access: what its tasks may use. Every call is still checked first.").font(.caption).foregroundColor(.secondary)
+            accessEditor(principal, grant: grant)
+        case .ownerMapped(let id):
+            Text(verbatim: "Access: the profile \(id), changed there.").font(.caption).foregroundColor(.secondary)
+        case .unreadable:
+            Text("Access: can't be read, so it can't be changed here.").font(.caption).foregroundColor(.red)
+        }
+    }
+
+    private func accessEditor(_ principal: String, grant: A2APeerGrants.Grant) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(A2APeerGrants.eligibleTools.sorted(), id: \.self) { tool in
+                Toggle(tool, isOn: Binding(get: { grant.tools.contains(tool) }, set: { on in
+                    var next = grant
+                    if on { next.tools.insert(tool) } else { next.tools.remove(tool) }
+                    setAccess(principal, next)
+                })).font(.caption)
+            }
+            ForEach(grant.roots, id: \.self) { root in
+                HStack {
+                    Text(verbatim: root.path).font(.system(.caption, design: .monospaced))
+                    Spacer()
+                    Toggle("Read-only", isOn: Binding(get: { root.readOnly }, set: { readOnly in
+                        var next = grant
+                        next.roots = grant.roots.map { $0 == root ? A2APeerGrants.Root(path: root.path, readOnly: readOnly) : $0 }
+                        setAccess(principal, next)
+                    })).font(.caption)
+                    Button("Remove") {
+                        var next = grant
+                        next.roots.removeAll { $0 == root }
+                        setAccess(principal, next)
+                    }
+                }
+            }
+            Button("Add Folder…") { addFolder(principal, grant: grant) }
+        }
+    }
+
+    private func addFolder(_ principal: String, grant: A2APeerGrants.Grant) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Give Access"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        var next = grant
+        // Read-only until the owner says otherwise.
+        next.roots.append(A2APeerGrants.Root(path: IrisPaths.canonicalPath(url.path), readOnly: true))
+        setAccess(principal, next)
+    }
+
+    private func setAccess(_ principal: String, _ grant: A2APeerGrants.Grant) {
+        if case .failure(let why) = actions.setAccess(principal: principal, grant) { error = why.message } else { error = nil }
+        revision += 1
     }
 
     private func add() {
@@ -107,7 +173,7 @@ struct A2APeersSection: View {
     nonisolated static func title(_ which: Confirm) -> String {
         switch which {
         case .revoke(let p, let k): "Revoke \(p)'s key \(k)?"
-        case .remove(let p): "Remove \(p) and all its keys?"
+        case .remove(let p): "Remove \(p), all its keys and its access?"
         }
     }
 
@@ -117,6 +183,7 @@ struct A2APeersSection: View {
         case .add: return "\(when): added \(change.principal)'s key \(change.keyId ?? "") (\(grouped(change.fingerprint)))"
         case .revoke: return "\(when): revoked \(change.principal)'s key \(change.keyId ?? "") (\(grouped(change.fingerprint)))"
         case .remove: return "\(when): removed \(change.principal)"
+        case .access: return "\(when): \(change.principal) may use \(change.detail ?? "unreadable")"
         }
     }
 

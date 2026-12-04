@@ -141,6 +141,12 @@ struct PeerKeyOwnerOnlyTests {
         #expect(found == ["PeerKeyOwnerActions.swift"])
     }
 
+    @Test("a peer's access is written only by PeerKeyOwnerActions (#931 B2a)")
+    func peerAccessOnlyFromOwnerActions() throws {
+        let found = try callers(ofFunctions: ["A2APeerGrants.set(", "A2APeerGrants.unlink("])
+        #expect(found == ["PeerKeyOwnerActions.swift"])
+    }
+
     @Test("the owner actions are called only by A2APeersSection, and no tool is named for them")
     func ownerActionsOnlyFromSettings() async throws {
         // Any mention of the type, so `let a: PeerKeyOwnerActions = .init(…)` counts too (dev-2's #1495 review).

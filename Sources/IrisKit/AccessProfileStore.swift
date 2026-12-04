@@ -23,6 +23,16 @@ struct IdentityKey: Hashable, Sendable {
         guard ProviderTokenRegistry.isValidClientIdShape(clientId), !ProviderTokenRegistry.isReservedSpelling(clientId) else { return nil }
         return IdentityKey(transport: providerGuestTransport, issuer: providerGuestIssuer, id: clientId)
     }
+
+    /// #931 B2a: an A2A peer, by the principal its key is pinned under in `PeerKeyRegistry`. The issuer is Iris's own
+    /// registry, never the gateway: a task's sender is the principal whose pinned key verified it (#1013). nil for a
+    /// name the registry would never hold a key for, so it can never name a mapping.
+    static let a2aPeerTransport = "a2a"
+    static let a2aPeerIssuer = "iris-peer-keys"
+    static func a2aPeer(principal: String) -> IdentityKey? {
+        guard PeerKeyRegistry.isValidPrincipal(principal) else { return nil }
+        return IdentityKey(transport: a2aPeerTransport, issuer: a2aPeerIssuer, id: principal)
+    }
 }
 
 /// The protected, read-only store over `IrisPaths.profilesDir` (spec H3): `profiles/<id>.json` per

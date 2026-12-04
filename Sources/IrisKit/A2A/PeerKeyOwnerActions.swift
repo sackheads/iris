@@ -64,24 +64,64 @@ struct PeerKeyOwnerActions {
         return .success(())
     }
 
-    /// Removes a peer and every key it had.
+    /// Removes a peer, every key it had and the access it was given (#931 B2a), so a peer added back later starts
+    /// unlinked. The keys go first: a peer whose access couldn't be removed is still unable to send anything.
     func remove(principal: String) -> Result<Void, Failure> {
         guard PeerKeyRegistry.isValidPrincipal(principal) else { return .failure(.badPrincipal) }
         let had = registry.principals().contains(principal)
         do { try registry.removePrincipal(principal) } catch { return .failure(.store(String(describing: error))) }
         if had { log(.init(date: now(), action: .remove, principal: principal, keyId: nil, fingerprint: nil)) }
+        if case .failure(let why) = A2APeerGrants.unlink(principal: principal, store: accessStore, writer: accessWriter) {
+            return .failure(.store(why.message))
+        }
         return .success(())
+    }
+
+    // MARK: Access (#931 B2a)
+
+    private var accessStore: AccessProfileStore { AccessProfileStore(paths: registry.paths) }
+    private var accessWriter: AccessProfileWriter { AccessProfileWriter(paths: registry.paths) }
+
+    /// What the peer's tasks may use. Unlinked until the owner grants something.
+    func access(principal: String) -> A2APeerGrants.State {
+        A2APeerGrants.state(principal: principal, store: accessStore)
+    }
+
+    /// Sets the peer's tools and folders; an empty grant unlinks it. Logged when it changes what the peer has.
+    func setAccess(principal: String, _ grant: A2APeerGrants.Grant,
+                   rootRefusal: (String, Bool) -> String? = { A2APeerGrants.rootRefusal($0, readOnly: $1) }) -> Result<Void, A2APeerGrants.Failure> {
+        let before = access(principal: principal)
+        let result = A2APeerGrants.set(grant, principal: principal, store: accessStore, writer: accessWriter, rootRefusal: rootRefusal)
+        let after = access(principal: principal)
+        if case .success = result, after != before {
+            log(.init(date: now(), action: .access, principal: principal, keyId: nil, fingerprint: nil, detail: Self.summary(after)))
+        }
+        return result
+    }
+
+    static func summary(_ state: A2APeerGrants.State) -> String {
+        switch state {
+        case .unlinked: return "no access"
+        case .ownerMapped(let id): return "the profile \(id)"
+        case .unreadable: return "unreadable"
+        case .linked(let grant):
+            let tools = grant.tools.isEmpty ? "no tools" : grant.tools.sorted().joined(separator: ", ")
+            let roots = grant.roots.isEmpty ? "no folders" : grant.roots.map { $0.readOnly ? "\($0.path) (read-only)" : $0.path }.joined(separator: ", ")
+            return "\(tools); \(roots)"
+        }
     }
 
     // MARK: The change log
 
     struct Change: Codable, Equatable {
-        enum Action: String, Codable { case add, revoke, remove }
+        enum Action: String, Codable { case add, revoke, remove, access }
         var date: Date
         var action: Action
         var principal: String
         var keyId: String?
         var fingerprint: String?
+        /// For `.access`: what the peer may use after the change.
+        var detail: String? = nil
     }
 
     /// The last `limit` changes, newest first. A line that doesn't decode is skipped, not fatal.
