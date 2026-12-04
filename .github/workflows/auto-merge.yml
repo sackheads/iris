@@ -8,14 +8,23 @@ name: Auto-merge
 # re-arms it the same way any other push-triggered re-check does (#1048) — `gh pr merge --auto`
 # only sets intent, so re-running it on an already-armed or not-yet-approved PR is a no-op either
 # way, same as `labeled`/`unlabeled` already firing on every unrelated label change today.
+# `workflow_dispatch` re-arms one PR by hand when GitHub dropped its event (#1567): Actions →
+# Auto-merge → Run workflow → the PR number. There is deliberately no `pull_request_review`
+# trigger: it runs the workflow file from the PR's own branch, with secrets on a same-repo PR.
 on:
   pull_request_target:
     types: [opened, reopened, ready_for_review, synchronize, labeled, unlabeled]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to re-arm
+        required: true
+        type: number
 
 permissions: {}
 
 concurrency:
-  group: auto-merge-${{ github.event.pull_request.number }}
+  group: auto-merge-${{ github.event.pull_request.number || inputs.pr }}
 
 jobs:
   arm:
@@ -27,11 +36,28 @@ jobs:
       - env:
           # Not GITHUB_TOKEN: a merge armed by it would not start the push run on main (#729).
           GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
-          PR: ${{ github.event.pull_request.number }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
           PR_ID: ${{ github.event.pull_request.node_id }}
           DRAFT: ${{ github.event.pull_request.draft }}
           HOLD: ${{ contains(github.event.pull_request.labels.*.name, 'hold') }}
         run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            # The input reaches the shell only through env, and only as a positive integer.
+            case "$PR" in ''|0*|*[!0-9]*) echo "pr must be a positive integer, got: $PR" >&2; exit 1 ;; esac
+            [ "${#PR}" -le 9 ] || { echo "pr is too long" >&2; exit 1; }
+            # This repo's own open PRs only: a fork's head branch could be named anything.
+            fields=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" | jq -r --arg repo "$GITHUB_REPOSITORY" '[
+              .state,
+              ((.head.repo.full_name // "" | ascii_downcase) == ($repo | ascii_downcase)
+                and (.base.repo.full_name // "" | ascii_downcase) == ($repo | ascii_downcase)),
+              .draft,
+              ([.labels[].name] | index("hold") != null),
+              .node_id] | @tsv')
+            IFS=$'\t' read -r STATE SAME_REPO DRAFT HOLD PR_ID <<< "$fields"
+            [ "$STATE" = open ] || { echo "#$PR is not open (${STATE:-unreadable})" >&2; exit 1; }
+            [ "$SAME_REPO" = true ] || { echo "#$PR is from a fork; arm it by hand" >&2; exit 1; }
+          fi
           if [ "$HOLD" = true ]; then
             # Either may fail when there is nothing to undo.
             gh pr merge "$PR" -R "$GITHUB_REPOSITORY" --disable-auto || true
