@@ -9,8 +9,12 @@ name: Auto-merge
 # only sets intent, so re-running it on an already-armed or not-yet-approved PR is a no-op either
 # way, same as `labeled`/`unlabeled` already firing on every unrelated label change today.
 # `workflow_dispatch` re-arms one PR by hand when GitHub dropped its event (#1567): Actions →
-# Auto-merge → Run workflow → the PR number. There is deliberately no `pull_request_review`
-# trigger: it runs the workflow file from the PR's own branch, with secrets on a same-repo PR.
+# Auto-merge → Run workflow, from `main`, → the PR number. A dispatch runs this file as it is on
+# the ref it is run from, with secrets, so only a run from main is this file. A pushed branch can
+# already run its own YAML with this repository's secrets (`test.yml`'s `pull_request` and
+# `workflow_dispatch`); keeping AUTOMERGE_TOKEN to main needs an environment, which is a settings
+# change. No `pull_request_review` trigger: it would run a PR branch's own copy of this file on
+# every approval, with secrets on a same-repo PR.
 on:
   pull_request_target:
     types: [opened, reopened, ready_for_review, synchronize, labeled, unlabeled]
@@ -30,8 +34,9 @@ jobs:
   arm:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # pull_request_target runs this file as it is on main, with secrets. Nothing here checks out
-    # or runs the pull request's code, and it must stay that way.
+    # pull_request_target runs this file as it is on main, with secrets (a dispatch, as it is on the
+    # ref it is run from). Nothing here checks out or runs the pull request's code, and it must stay
+    # that way.
     steps:
       - env:
           # Not GITHUB_TOKEN: a merge armed by it would not start the push run on main (#729).
@@ -47,17 +52,19 @@ jobs:
             case "$PR" in ''|0*|*[!0-9]*) echo "pr must be a positive integer, got: $PR" >&2; exit 1 ;; esac
             [ "${#PR}" -le 9 ] || { echo "pr is too long" >&2; exit 1; }
             # This repo's own open PRs only: a fork's head branch could be named anything.
+            # `|` joins the fields: a tab is IFS whitespace, so an empty field would shift the rest.
             fields=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" | jq -r --arg repo "$GITHUB_REPOSITORY" '[
               .state,
               ((.head.repo.full_name // "" | ascii_downcase) == ($repo | ascii_downcase)
                 and (.base.repo.full_name // "" | ascii_downcase) == ($repo | ascii_downcase)),
               .draft,
               ([.labels[].name] | index("hold") != null),
-              .node_id] | @tsv')
-            IFS=$'\t' read -r STATE SAME_REPO DRAFT HOLD PR_ID <<< "$fields"
+              .node_id] | map(tostring) | join("|")')
+            IFS='|' read -r STATE SAME_REPO DRAFT HOLD PR_ID <<< "$fields"
             [ "$STATE" = open ] || { echo "#$PR is not open (${STATE:-unreadable})" >&2; exit 1; }
             [ "$SAME_REPO" = true ] || { echo "#$PR is from a fork; arm it by hand" >&2; exit 1; }
-            [ "$DRAFT" = false ] || { echo "#$PR is a draft; ready it first, which arms it" >&2; exit 1; }
+            # A held draft still disarms below, as the event path does; an unheld one has nothing to arm.
+            [ "$DRAFT" = false ] || [ "$HOLD" = true ] || { echo "#$PR is a draft; ready it first, which arms it" >&2; exit 1; }
           fi
           if [ "$HOLD" = true ]; then
             # Either may fail when there is nothing to undo.
