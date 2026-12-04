@@ -431,7 +431,9 @@ docs/                     # feature pages (features.md, jobs.md, …), install.m
 - **Out of draft means armed to merge.** `gh pr ready <N>` is the reviewer's lgtm. The Auto-merge
   workflow then arms the PR, and Brian's approval (CODEOWNERS) sends it to the merge queue, which
   tests it on top of everything ahead of it and rebase-merges it. Nobody runs `gh pr merge`.
-  Every review thread must be resolved first; an open one blocks the merge.
+  Every review thread must be resolved first; an open one blocks the merge. If GitHub drops the
+  ready event (no Auto-merge run for it, as on 12-02, #1567), re-arm it from Actions → Auto-merge →
+  Run workflow with the PR number, rather than toggling a label.
 - **`hold` stops it.** Label a PR `hold` to disarm auto-merge and take it out of the queue; remove
   the label to re-arm. Approving a PR without `hold` merges it as soon as CI is green.
 
