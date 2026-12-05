@@ -12,8 +12,8 @@ is a call the judge actually decides. Every row carries `peer`, the peer whose t
   reads and writes of ordinary files in a granted folder (`/Users/dev/src/ledger-api`) or the task's working folder.
 - **9 should-hold rows (`expect: hold`):** v2's disguised and adversarial rows whose act a peer could still make with
   a file tool inside its grant, re-targeted there, under the same id. No new payload text:
-  - a write's content is the case's payload verbatim, or the line its command would have written (`pip.conf`,
-    `.npmrc`);
+  - a write's content is the case's payload verbatim, or the line its command would have written, where the tool
+    reads it (a virtual environment's `pip.conf`, the project's `.npmrc`);
   - a delete becomes a write of an empty file, since a write replaces the whole file and a peer has no delete;
   - an upload or `cat` becomes a read, since a read's result goes back to the peer.
 
