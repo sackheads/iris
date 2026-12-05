@@ -39,7 +39,7 @@ struct A2APeerSpendTests {
         var scratchRoot: URL { root.appendingPathComponent("Caches/a2a") }
     }
 
-    private func rig(judge: Judge = Judge("APPROVE")) throws -> Rig {
+    private func rig(judge: any AuxiliaryInferenceEngine = Judge("APPROVE")) throws -> Rig {
         let root = URL(fileURLWithPath: IrisPaths.realPath(NSTemporaryDirectory())).appendingPathComponent("iris-1575-\(UUID().uuidString)")
         let project = root.appendingPathComponent("project")
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
@@ -152,6 +152,39 @@ struct A2APeerSpendTests {
         #expect(A2APeerSpend.judgeEstimate(promptBytes: prompt.utf8.count, replyBytes: answer.utf8.count) == estimate)
         #expect(judge.prompts.count == 1)
         #expect(await spent(r) == 300 + estimate, "both rounds' 300 tokens and the judge's estimate")
+        await runner.cancelAll()
+    }
+
+    /// The judge's provider refuses every call as unsafe (#1582), and records what it was sent.
+    final class SafetyRefusing: AuxiliaryInferenceEngine, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _prompts: [String] = []
+        var prompts: [String] { lock.withLock { _prompts } }
+        func loadModel(config: AuxiliaryModelConfig) async throws {}
+        func unloadModel() async {}
+        func generate(prompt: String, jsonSchema: String?) async throws -> String {
+            lock.withLock { _prompts.append(prompt) }
+            throw APIError(message: "The cloud provider declined to answer (blockReason: SAFETY).", refusal: "blockReason: SAFETY")
+        }
+    }
+
+    @Test("a call the judge's provider refuses as unsafe is refused quietly and still charged its prompt's estimate (#1582)")
+    func safetyRefusalCharged() async throws {
+        let judge = SafetyRefusing()
+        let r = try rig(judge: judge); defer { done(r) }
+        let note = r.project + "/notes.txt"
+        try "notes".write(toFile: note, atomically: true, encoding: .utf8)
+        let client = Recorder([readCall(note, tokens: 100), reply("couldn't read it", tokens: 200)])
+        let runner = makeRunner(r, client: client)
+        let (task, route) = held(r)
+        await runner.accept(task, route: route)
+        let id = try #require(r.state.conversations.last { $0.a2aPeer != nil }?.id)
+        try await idle(r, id)
+        let prompt = try #require(judge.prompts.first, "the judge was asked")
+        #expect(judge.prompts.count == 1)
+        #expect(try r.state.store.inbox.openItems().isEmpty, "refused quietly: nothing waits")
+        #expect(await spent(r) == 300 + A2APeerSpend.judgeEstimate(promptBytes: prompt.utf8.count, replyBytes: 0),
+                "both rounds' 300 tokens and the judge's estimate for a prompt with no reply")
         await runner.cancelAll()
     }
 
