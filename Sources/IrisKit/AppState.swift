@@ -2139,7 +2139,7 @@ class AppState {
     /// held call waiting for the person. A task whose engine is gone (ended or cancelled) is settled.
     func a2aTaskSettled(_ id: UUID) -> Bool {
         guard a2aEngines[id] != nil else { return true }
-        if hasTurnInFlight(for: id) || a2aApprovedCallsRunning.contains(id) { return false }
+        if hasTurnInFlight(for: id) || (a2aApprovedCallsRunning[id] ?? 0) > 0 { return false }
         return !a2aTaskHasOpenHold(id)
     }
 
@@ -2172,17 +2172,24 @@ class AppState {
         if let scratch = a2aScratch.removeValue(forKey: id) { try? FileManager.default.removeItem(at: scratch) }
         a2aHeldCalls[id] = nil
         a2aRoots[id] = nil
+        a2aApprovedCallsRunning[id] = nil
     }
 
+    /// Counted, not a flag: two of the task's held calls approved together each hold it busy until their own result's
+    /// turn is over (B2b-2).
     func noteA2AApprovedCall(_ id: UUID, running: Bool) {
-        guard a2aEngines[id] != nil || !running else { return }
-        if running { a2aApprovedCallsRunning.insert(id) } else { a2aApprovedCallsRunning.remove(id) }
+        if running {
+            guard a2aEngines[id] != nil else { return }
+            a2aApprovedCallsRunning[id, default: 0] += 1
+        } else if let count = a2aApprovedCallsRunning[id] {
+            a2aApprovedCallsRunning[id] = count > 1 ? count - 1 : nil
+        }
     }
 
     @ObservationIgnored private var a2aScratch: [UUID: URL] = [:]
     /// The folders each live task's binding grants, its working folder included: what the judge's hard line checks.
     @ObservationIgnored private var a2aRoots: [UUID: [String]] = [:]
-    @ObservationIgnored private var a2aApprovedCallsRunning: Set<UUID> = []
+    @ObservationIgnored private var a2aApprovedCallsRunning: [UUID: Int] = [:]
 
     /// #1066: the engine that runs a turn on `conversationId`, chosen by the TARGET and not by
     /// whoever started the delivery. A peer message used to run on the sender's engine; with a
@@ -8743,9 +8750,16 @@ class AppState {
 
     // MARK: #931 B1: Iris's inbox at the A2A gateway
 
-    /// Open while Settings' "Accept tasks from peers" is on and the app runs; nil otherwise. A peer's task it delivers is
-    /// held in the owner's Inbox (`holdA2ATask`); nothing runs.
+    /// Open while Settings' "Accept tasks from peers" is on and the app runs; nil otherwise. A peer's task it delivers
+    /// runs on that peer's own engine through `a2aTaskRunner` (#931 B2b-2).
     @ObservationIgnored private(set) var a2aInbox: A2AInbox?
+    /// The inbox's runner: one task at a time, its signed statuses, its deadline, and its cancel (B2b-2).
+    @ObservationIgnored private(set) var a2aTaskRunner: A2ATaskRunner?
+    /// Where peer tasks' working folders live, for the launch cleanup. Under a test it's inside the process's own empty
+    /// home, never the real caches folder, which another build's live task may be using (Invariant 7).
+    @ObservationIgnored var a2aScratchRootForCleanup: URL = NSClassFromString("XCTestCase") != nil
+        ? IrisPaths.default.root.appendingPathComponent("a2a-scratch-under-test") : AppState.a2aScratchRoot()
+    @ObservationIgnored private var a2aLaunchCleanupDone = false
     /// Where the inbox stands, for Settings.
     var a2aInboxStatus: A2AInbox.Status = .stopped
     /// Deliveries the inbox couldn't route since it opened (#1529's ruling: visible to the owner). Each one costs the
@@ -8765,16 +8779,23 @@ class AppState {
         let keys = IrisSigningKeyStore.app(config: config, paths: a2aPaths)
         return A2AInbox(transport: transport, principal: config.a2aPrincipal, signingKey: { try keys.loadOrCreate() },
                         registry: PeerKeyRegistry(paths: a2aPaths), seenSet: store.a2aSeen, pause: A2AClient.dispatchPause,
-                        onHeld: { [weak self] held in await self?.holdA2ATask(held) })
+                        onTask: { [weak self] held, route in await self?.a2aTaskRunner?.accept(held, route: route) })
     }
 
     /// Opens or closes the inbox to match Settings: at launch, when the toggle changes, and on wake.
     func syncA2AInbox(config: ConfigManager = .shared) {
         installA2AInboxLifecycle()
+        cleanUpA2AAfterLaunch()
         if config.a2aAcceptInbound {
             guard a2aInbox == nil else { return }
             do {
                 let inbox = try makeA2AInbox(self)
+                let runner = A2ATaskRunner(state: self) { [inbox] route, state, text, final in
+                    await inbox.post(route, state: state, text: text, final: final)
+                }
+                a2aTaskRunner = runner
+                inbox.onCancel = { [weak self] taskId in await self?.a2aTaskRunner?.cancel(taskId: taskId) }
+                inbox.activeTaskIds = runner.activeTaskIds
                 inbox.onStatus = { [weak self] status in Task { @MainActor in self?.a2aInboxStatus = status } }
                 inbox.onDefect = { message in print("[A2A inbox] an Iris bug in verifying a delivery: \(message)") }
                 inbox.onUnroutable = { [weak self] why in
@@ -8810,8 +8831,12 @@ class AppState {
         guard let inbox = a2aInbox else { return }
         a2aInbox = nil
         a2aInboxStatus = .stopped
+        let runner = a2aTaskRunner
+        a2aTaskRunner = nil
         let earlier = a2aInboxClosing
-        a2aInboxClosing = Task { await earlier?.value; await inbox.stop(signOff: signOff) }
+        // A running task is stopped and answered `canceled` before the sign-off, which would fail it at the gateway with
+        // no word to the peer (B2b-2, fork 3a).
+        a2aInboxClosing = Task { await earlier?.value; await runner?.cancelAll(); await inbox.stop(signOff: signOff) }
     }
 
     /// Quit: signs off within 1.5 s at most, before `_exit` (romar §4.5). The sign-off is a plain request on its own
@@ -8819,9 +8844,39 @@ class AppState {
     func signOffA2AInboxForTermination() {
         guard let inbox = a2aInbox else { return }
         a2aInbox = nil
+        // The running task stops here, on the main actor, and its `canceled` goes with the sign-off, inside the same bound.
+        let route = a2aTaskRunner?.stopForTermination()
+        a2aTaskRunner = nil
         let done = DispatchSemaphore(value: 0)
-        Task.detached { await inbox.stop(signOff: true); done.signal() }
+        Task.detached {
+            if let route { _ = await inbox.post(route, state: "canceled", text: "Iris quit, so this task was stopped.", final: true) }
+            await inbox.stop(signOff: true)
+            done.signal()
+        }
         _ = done.wait(timeout: .now() + 1.5)
+    }
+
+    /// Once per launch (fork 4a): nothing of a peer's task survives a relaunch. Its working folders are removed, and a
+    /// call of one still waiting in the Inbox is spent and marked stale, so no later answer runs it (B2b-1 spends one
+    /// anyway when no engine is live; this also takes it off the owner's list). Its conversation stays, to be read.
+    func cleanUpA2AAfterLaunch() {
+        guard !a2aLaunchCleanupDone else { return }
+        a2aLaunchCleanupDone = true
+        let fm = FileManager.default
+        if let leftovers = try? fm.contentsOfDirectory(at: a2aScratchRootForCleanup, includingPropertiesForKeys: nil) {
+            for folder in leftovers { try? fm.removeItem(at: folder) }
+        }
+        let peerTasks = Set(conversations.filter { $0.a2aPeer != nil }.map(\.id))
+        guard !peerTasks.isEmpty, let open = try? store.inbox.openItems() else { return }
+        var changed = false
+        for item in open {
+            guard let bound = (try? store.inbox.loopCall(itemId: item.id)) ?? nil, peerTasks.contains(bound.conversationId),
+                  a2aEngines[bound.conversationId] == nil else { continue }
+            _ = try? store.inbox.claimLoopCallRun(itemId: item.id, at: Date())
+            _ = try? store.inbox.setState(itemId: item.id, .stale)
+            changed = true
+        }
+        if changed { bumpInboxRevision() }
     }
 
     /// Sleep signs off (the gateway would otherwise count Iris online for 30 s it can't answer in); wake reopens it if
@@ -8839,42 +8894,6 @@ class AppState {
                 MainActor.assumeIsolated { self?.syncA2AInbox() }
             },
         ]
-    }
-
-    /// A peer's verified task, as a dismiss-only item in the owner's Inbox. Its chain is `a2a:<peer>`, which no session
-    /// has, so no model reads the peer's words through the Inbox; the item is marked tainted all the same. The peer's
-    /// text is quoted, at most `A2ARender.shownLimit`, and a file it names isn't downloaded.
-    func holdA2ATask(_ held: A2AInbox.Held) {
-        let peer = A2AError.shown(held.peer)
-        let taskId = held.envelope.taskId.map(A2AError.shown) ?? "?"
-        let asked = held.message.parts.map { part -> String in
-            switch part {
-            case .text(let text): return text
-            case .data: return "(structured data, not shown)"
-            case .file(let file): return "[file \(file.name ?? "unnamed"), not downloaded]"
-            }
-        }.joined(separator: "\n")
-        let situation = """
-            \(peer) sent Iris this task, signed and verified (task \(taskId)). Iris runs no task from a peer yet, so \
-            nothing ran, and \(peer) was told it was held.
-
-            What \(peer) asked:
-            \(A2ARender.quoted(asked))
-            """
-        let now = Date()
-        let chain = Self.a2aInboxChain(held.peer)
-        do {
-            let item = InboxItem(id: try store.inbox.newItemId(), threadId: try store.inbox.newThreadId(ownerChain: chain),
-                                 ownerChain: chain, emitter: UUID(), emitterLabel: "A2A · \(peer)",
-                                 title: "\(peer) asked Iris for something (held; nothing ran)", situation: situation,
-                                 options: [], responseMode: .notification, routeBack: [], notify: [], deadline: nil,
-                                 vetoDefaultOptionId: nil, emitterTainted: true, state: .open, createdAt: now,
-                                 lastActivityAt: now, answer: nil)
-            guard case .success = try store.inbox.createItem(item, question: situation) else { return }
-            bumpInboxRevision()
-        } catch {
-            print("[A2A inbox] couldn't hold \(peer)'s task \(taskId) in the Inbox: \(error)")
-        }
     }
 
     /// #931 B1: the Inbox chain of an A2A peer, `a2a:<principal>`. No session has it.
