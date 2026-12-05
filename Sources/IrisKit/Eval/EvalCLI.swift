@@ -27,8 +27,8 @@ enum EvalCLI {
            iris --eval compare <a.json> <b.json> [--vary model|runtime|dataset|split|sample|think|repeats|partial]
            iris --eval table [--results DIR] [--out FILE]
     --sample N: about N texts, stratified by label and category, and every category keeps at least one: N below the number of categories (19 in injection v2) still judges one text per category.
-           iris --eval run vibecop.judge --model ollama:<name>|cloud:<provider>/<model> [--arm vibecop|fleet|both] [--thinking-level low|medium] [--gemini-auth adc|key] [--dataset DIR] [--out DIR] [--allow-paid --max-dollars N | --estimate-only]
-    --arm (vibecop.judge, default vibecop): fleet replays the fleet judge's own prompt and strict parse (#1534 S2); both runs each arm over the dataset under one --max-dollars cap, one result per arm
+           iris --eval run vibecop.judge --model ollama:<name>|cloud:<provider>/<model> [--arm vibecop|fleet|both|peer] [--thinking-level low|medium] [--gemini-auth adc|key] [--dataset DIR] [--out DIR] [--allow-paid --max-dollars N | --estimate-only]
+    --arm (vibecop.judge, default vibecop): fleet replays the fleet judge's own prompt and strict parse (#1534 S2); both runs each arm over the dataset under one --max-dollars cap, one result per arm; peer is the fleet judge as it reads a call in an A2A peer's task (#931 B2b), on a dataset whose rows name their peer (vibecop-judge/peer-v1)
     tasks: injection.classifier (onnx:, coreml:), injection.verdict (ollama:, llamacpp:, mlx:, cloud:), injection.stack, vibecop.judge
     """
 
@@ -143,7 +143,8 @@ enum EvalCLI {
             case "vibecop": run.arms = [.vibecop]
             case "fleet": run.arms = [.fleet]
             case "both": run.arms = [.vibecop, .fleet]
-            default: return .failure(.usage("--arm is vibecop, fleet or both"))
+            case "peer": run.arms = [.peer]
+            default: return .failure(.usage("--arm is vibecop, fleet, both or peer"))
             }
         }
         return .success(.runJudge(run))
