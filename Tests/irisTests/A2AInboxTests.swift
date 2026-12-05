@@ -180,6 +180,26 @@ struct A2AInboxTests {
                 "nothing was acked or answered for the unroutable frame")
     }
 
+    @Test("a verified cancel carries the peer that signed it, and one whose own task id isn't the routed one is refused (dev-1's #1577 review)")
+    func cancelCarriesPeer() throws {
+        let w = try World(); defer { w.done() }
+        let good = try Self.delivery(w.peer, taskId: "clomp--aaaaaaaaaaaa", payload: .cancel)
+        guard case .cancel(let route, let peer) = w.inbox().decide(good) else { Issue.record("not a cancel"); return }
+        #expect(route.taskId == "clomp--aaaaaaaaaaaa" && peer == "clomp")
+        let envelope = A2AEnvelope(envelopeId: "env-cancel-twoids-01", correlationId: "corr-1", taskId: "clomp--aaaaaaaaaaaa",
+                                   ts: A2AInbox.rfc3339(Date()), from: .init(session: "clomp", profile: "clomp"), to: .init(profile: "iris-dev"),
+                                   payload: .cancel)
+        var bytes = String(decoding: try envelope.signedBytes(), as: UTF8.self)
+        bytes.removeLast()
+        bytes += #","TaskID":"rune--bbbbbbbbbbbb"}"#
+        let frame = String(decoding: try A2AWireFrame.bytes(for: PeerSigner(key: w.peer).sign(envelopeBytes: Data(bytes.utf8),
+                                                                                               principal: "clomp", keyId: nil)), as: UTF8.self)
+        let decided = w.inbox().decide(frame)
+        guard case .refused(let refusedRoute, let reason) = decided else { Issue.record("\(decided)"); return }
+        #expect(refusedRoute.taskId == "rune--bbbbbbbbbbbb" && reason == "a task id the gateway didn't route",
+                "a cancel signed for one task can't be routed to another")
+    }
+
     @Test("a signed task whose own task id isn't the one the gateway routed is refused, and acked under the gateway's (dev-2)")
     func signedTwoTaskIds() throws {
         let w = try World(); defer { w.done() }
@@ -499,10 +519,10 @@ struct A2AInboxTests {
         let scoped = MockURLProtocol.scopedSession { try gateway.handle($0) }; defer { scoped.remove() }
         let cancelled = Box<[String]>([])
         let inbox = w.inbox(session: scoped.session)
-        inbox.onCancel = { id in cancelled.mutate { $0.append(id) } }
+        inbox.onCancel = { id, peer in cancelled.mutate { $0.append("\(peer):\(id)") } }
         let route = A2AInbox.Route(taskId: "clomp--0123456789abcdef", envelopeId: "env-c", correlationId: nil, contextId: nil)
-        await inbox.act(on: .cancel(route))?.value
-        #expect(cancelled.value == ["clomp--0123456789abcdef"])
+        await inbox.act(on: .cancel(route, peer: "clomp"))?.value
+        #expect(cancelled.value == ["clomp:clomp--0123456789abcdef"], "handed on with the peer that signed it")
         #expect(gateway.calls.contains("POST /v1/agents/iris/tasks/clomp--0123456789abcdef/ack"), "acked first")
         #expect(await inbox.act(on: .duplicate(route)) == nil)
         #expect(cancelled.value.count == 1, "a duplicate cancel is only acked")

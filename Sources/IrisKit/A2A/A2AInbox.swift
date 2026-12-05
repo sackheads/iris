@@ -63,10 +63,11 @@ final class A2AInbox: @unchecked Sendable {
     var now: @Sendable () -> Date = { Date() }
     var clock: UptimeClock = .live
     let pause: @Sendable (Double) async throws -> Void
-    /// A verified, acked task: `A2ATaskRunner` runs it or answers it busy (B2b-2).
-    let onTask: @Sendable (Held, Route) async -> Void
-    /// A verified, acked `cancel` for a task id.
-    var onCancel: @Sendable (String) async -> Void = { _ in }
+    /// A verified, acked task: `A2ATaskRunner` runs it or answers it busy (B2b-2). Set to the inbox's own runner, so a
+    /// delivery still in flight when the inbox closes reaches that runner, which answers it, never a newer one (dev-1).
+    var onTask: @Sendable (Held, Route) async -> Void
+    /// A verified, acked `cancel`: its task id, and the peer that signed it.
+    var onCancel: @Sendable (String, String) async -> Void = { _, _ in }
     /// The tasks running now, which every heartbeat lists so the gateway keeps them in flight (romar §4.2).
     var activeTaskIds: @Sendable () -> [String] = { [] }
     var onStatus: @Sendable (Status) -> Void = { _ in }
@@ -83,7 +84,7 @@ final class A2AInbox: @unchecked Sendable {
 
     init(transport: A2ATransport, principal: String, signingKey: @escaping @Sendable () throws -> IrisSigningKey,
          registry: PeerKeyRegistry, seenSet: SeenSetStore, pause: @escaping @Sendable (Double) async throws -> Void,
-         onTask: @escaping @Sendable (Held, Route) async -> Void) {
+         onTask: @escaping @Sendable (Held, Route) async -> Void = { _, _ in }) {
         self.transport = transport
         self.principal = principal
         self.signingKey = signingKey
@@ -217,8 +218,8 @@ final class A2AInbox: @unchecked Sendable {
     enum Disposition: Equatable {
         /// A verified task, and the route the gateway gave it, which names the same task (`decide` checks).
         case held(Held, Route)
-        /// A verified `cancel`: nothing of the task runs, so there's nothing to stop.
-        case cancel(Route)
+        /// A verified `cancel`, and the peer that signed it: only that peer's own task may be stopped by it (dev-1).
+        case cancel(Route, peer: String)
         case duplicate(Route)
         case refused(Route, reason: String)
         case undecided(Route, reason: String)
@@ -262,9 +263,9 @@ final class A2AInbox: @unchecked Sendable {
         case .held(let held, let route):
             guard await ack(route) else { return nil }
             return Task { [self] in await onTask(held, route) }
-        case .cancel(let route):
+        case .cancel(let route, let peer):
             guard await ack(route) else { return nil }
-            return Task { [self] in await onCancel(route.taskId) }
+            return Task { [self] in await onCancel(route.taskId, peer) }
         case .duplicate(let route):
             // A duplicate is never answered: its first copy was, or its first ack failed, and then the gateway had
             // already failed the task (its 5 s window), so there's no one waiting for an answer (dev-1).
@@ -310,7 +311,11 @@ final class A2AInbox: @unchecked Sendable {
                 }
                 return .held(Held(peer: envelope.fromProfile, envelope: envelope, message: message), route)
             case .cancel:
-                return .cancel(route)
+                // As for a task: the cancel Iris read must name the task the gateway routed (dev-1's #1577 review).
+                guard let taskId = envelope.taskId, taskId == route.taskId else {
+                    return .refused(route, reason: "a task id the gateway didn't route")
+                }
+                return .cancel(route, peer: envelope.fromProfile)
             default:
                 return .refused(route, reason: "channel_kind_mismatch")
             }

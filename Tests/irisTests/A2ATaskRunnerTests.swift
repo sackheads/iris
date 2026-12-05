@@ -269,9 +269,12 @@ struct A2ATaskRunnerTests {
         let (task, route) = held(deadline: r.wall.value.addingTimeInterval(600))
         await runner.accept(task, route: route)
         let id = try taskConversation(r)
-        await runner.cancel(taskId: "rune--ffffffffffff")
+        await runner.cancel(taskId: "rune--ffffffffffff", peer: "rune")
         #expect(runner.runningTaskId == route.taskId, "another task's cancel is no business of this one")
-        await runner.cancel(taskId: route.taskId)
+        await runner.cancel(taskId: route.taskId, peer: "clomp")
+        #expect(runner.runningTaskId == route.taskId, "another peer can't cancel rune's task, even naming its id (dev-1)")
+        #expect(!r.posts.value.contains { $0.state == "canceled" })
+        await runner.cancel(taskId: route.taskId, peer: "rune")
         #expect(r.posts.value.last == Post(taskId: route.taskId, state: "canceled", text: "Canceled at the peer's request.", final: true))
         #expect(r.state.a2aEngines[id] == nil && runner.runningTaskId == nil)
 
@@ -281,6 +284,36 @@ struct A2ATaskRunnerTests {
         #expect(r.posts.value.last == Post(taskId: route2.taskId, state: "canceled",
                                            text: "Iris stopped taking tasks, so this one was stopped.", final: true))
         parked.gate.open()
+    }
+
+    @Test("once its inbox closes, a delivery still in flight is answered rejected and starts nothing (dev-1)")
+    func closingAnswers() async throws {
+        let r = try rig(); defer { done(r) }
+        let runner = makeRunner(r, client: Recorder([reply("x")]))
+        runner.stopAccepting()
+        let (task, route) = held(deadline: r.wall.value.addingTimeInterval(600))
+        await runner.accept(task, route: route)
+        #expect(r.posts.value == [Post(taskId: route.taskId, state: "rejected", text: "Iris stopped taking tasks; nothing ran.", final: true)])
+        #expect(!r.state.conversations.contains { $0.a2aPeer != nil })
+    }
+
+    @Test("a part that isn't text isn't passed on, and the model is told how many weren't (dev-1)")
+    func nonTextNoted() async throws {
+        let r = try rig(); defer { done(r) }
+        let runner = makeRunner(r, client: Recorder([reply("ok")]))
+        let given = Box<String?>(nil)
+        let start = runner.startTask
+        runner.startTask = { state, peer, text in given.mutate { $0 = text }; return start(state, peer, text) }
+        let deadline = r.wall.value.addingTimeInterval(600)
+        let message = A2AMessage(messageId: "msg-1", taskId: "rune--0123456789ab",
+                                 parts: [.text("tidy these"), .data(.object(["k": .string("v")])), .text("and these")],
+                                 metadata: .init(deadline: A2AInbox.rfc3339(deadline)))
+        let envelope = A2AEnvelope(envelopeId: "env-1", taskId: "rune--0123456789ab", ts: A2AInbox.rfc3339(deadline.addingTimeInterval(-60)),
+                                   from: .init(profile: "rune"), to: .init(profile: "iris-dev"), payload: .message(message))
+        await runner.accept(A2AInbox.Held(peer: "rune", envelope: envelope, message: message),
+                            route: .init(taskId: "rune--0123456789ab", envelopeId: "env-1", correlationId: nil, contextId: nil))
+        #expect(given.value == "tidy these\nand these\n\n(Iris's note: the task also had 1 part that isn't text, which Iris doesn't pass on yet.)")
+        await runner.cancelAll()
     }
 
     @Test("a 409 on a status means the gateway already ended the task: it's stopped here and nothing more is posted")

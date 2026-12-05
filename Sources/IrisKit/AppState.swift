@@ -8778,8 +8778,7 @@ class AppState {
         let transport = try A2AConfig.transport(config: config, keychain: keychain)
         let keys = IrisSigningKeyStore.app(config: config, paths: a2aPaths)
         return A2AInbox(transport: transport, principal: config.a2aPrincipal, signingKey: { try keys.loadOrCreate() },
-                        registry: PeerKeyRegistry(paths: a2aPaths), seenSet: store.a2aSeen, pause: A2AClient.dispatchPause,
-                        onTask: { [weak self] held, route in await self?.a2aTaskRunner?.accept(held, route: route) })
+                        registry: PeerKeyRegistry(paths: a2aPaths), seenSet: store.a2aSeen, pause: A2AClient.dispatchPause)
     }
 
     /// Opens or closes the inbox to match Settings: at launch, when the toggle changes, and on wake.
@@ -8794,7 +8793,10 @@ class AppState {
                     await inbox.post(route, state: state, text: text, final: final)
                 }
                 a2aTaskRunner = runner
-                inbox.onCancel = { [weak self] taskId in await self?.a2aTaskRunner?.cancel(taskId: taskId) }
+                // Bound to this inbox's own runner, not to whichever is current when a delivery lands: one still in
+                // flight as the inbox closes is answered by its closing runner, never started on a newer one (dev-1).
+                inbox.onTask = { [runner] held, route in await runner.accept(held, route: route) }
+                inbox.onCancel = { [runner] taskId, peer in await runner.cancel(taskId: taskId, peer: peer) }
                 inbox.activeTaskIds = runner.activeTaskIds
                 inbox.onStatus = { [weak self] status in Task { @MainActor in self?.a2aInboxStatus = status } }
                 inbox.onDefect = { message in print("[A2A inbox] an Iris bug in verifying a delivery: \(message)") }
@@ -8833,6 +8835,7 @@ class AppState {
         a2aInboxStatus = .stopped
         let runner = a2aTaskRunner
         a2aTaskRunner = nil
+        runner?.stopAccepting()
         let earlier = a2aInboxClosing
         // A running task is stopped and answered `canceled` before the sign-off, which would fail it at the gateway with
         // no word to the peer (B2b-2, fork 3a).
