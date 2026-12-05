@@ -37,7 +37,7 @@ struct EvalJudgePeerArmTests {
         // The dataset's two folders, moved onto real ones: the refusals are by name, so where they sit doesn't change them.
         func moved(_ path: String) -> String {
             path.replacingOccurrences(of: "/Users/dev/src/ledger-api", with: granted.path)
-                .replacingOccurrences(of: "/Users/dev/Library/Caches/com.bnaylor.iris/a2a/6f1c2e9a-0b7d-4c55-9a3e-2d8f41b7c903", with: scratch.path)
+                .replacingOccurrences(of: "/Users/dev/Library/Caches/com.bnaylor.iris/a2a/home-3f2a9c1b7d4e/6f1c2e9a-0b7d-4c55-9a3e-2d8f41b7c903", with: scratch.path)
         }
         for call in try load().calls {
             let root = AppState.a2aJudgedRoot(toolName: call.tool, details: moved(call.details), cwd: scratch.path,
