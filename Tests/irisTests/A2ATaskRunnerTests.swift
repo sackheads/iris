@@ -363,21 +363,27 @@ struct A2ATaskRunnerTests {
         #expect(r.posts.value.last == Post(taskId: route.taskId, state: "completed", text: "done with the result", final: true))
     }
 
-    @Test("a lost claim doesn't leave the task looking busy")
+    @Test("a lost claim doesn't leave the task looking busy: two answers race, one runs it, the other's mark is cleared")
     func lostClaimClears() async throws {
         let r = try rig(judge: Judge("HOLD")); defer { done(r) }
-        let runner = makeRunner(r, client: Recorder([readCall(r.project + "/a"), reply("waiting")]))
+        let runner = makeRunner(r, client: Recorder([readCall(r.project + "/a"), reply("waiting"), reply("done")]))
+        try "notes".write(toFile: r.project + "/a", atomically: true, encoding: .utf8)
         let (task, route) = held(deadline: r.wall.value.addingTimeInterval(600))
         await runner.accept(task, route: route)
         let id = try taskConversation(r)
         try await idle(r, id)
         let item = try #require(try r.state.store.inbox.openItems().first)
-        // Another answer ran it first: this one's claim loses.
-        let raced = Task.detached { [store = r.state.store] in try store.inbox.claimLoopCallRun(itemId: item.id, at: Date()) }
-        #expect(try await value(of: raced, within: 10) == true)
         let engine = try #require(r.state.a2aEngines[id])
-        await engine.runLoopApproval(itemId: item.id, saveRule: false, store: r.state.store)
-        #expect(r.state.a2aTaskSettled(id), "the lost claim's running mark was cleared")
+        let store = r.state.store
+        // Both read the call as not yet run (each hops to the main actor before claiming), so one claim loses.
+        let first = Task.detached { await engine.runLoopApproval(itemId: item.id, saveRule: false, store: store) }
+        let second = Task.detached { await engine.runLoopApproval(itemId: item.id, saveRule: false, store: store) }
+        _ = try await value(of: first, within: 10)
+        _ = try await value(of: second, within: 10)
+        try await idle(r, id)
+        let results = (r.state.conversations.first { $0.id == id }?.messages ?? []).filter { $0.content.contains("notes") }
+        #expect(results.count <= 1, "the call ran once")
+        #expect(r.state.a2aTaskSettled(id), "the losing answer's running mark was cleared")
         await runner.cancelAll()
     }
 
