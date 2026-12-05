@@ -183,8 +183,11 @@ struct A2APeerTaskTests {
 
     @Test("the scratch root is under ~/Library/Caches and outside Iris's home and the user-wide temporary folder")
     func scratchRootPlace() {
-        let root = AppState.a2aScratchRoot(home: "/Users/x", bundleId: "com.bnaylor.iris.dev").path
-        #expect(root == "/Users/x/Library/Caches/com.bnaylor.iris.dev/a2a")
+        let root = AppState.a2aScratchRoot(home: "/Users/x", bundleId: "com.bnaylor.iris.dev", irisHome: "/Users/x/.iris-dev").path
+        #expect(root.hasPrefix("/Users/x/Library/Caches/com.bnaylor.iris.dev/a2a/home-"))
+        // Keyed by the Iris home too (B2b-2, dev-3): another dev home's launch cleanup never reaches these folders.
+        #expect(root != AppState.a2aScratchRoot(home: "/Users/x", bundleId: "com.bnaylor.iris.dev", irisHome: "/tmp/other-home/.iris-dev").path)
+        #expect(root == AppState.a2aScratchRoot(home: "/Users/x", bundleId: "com.bnaylor.iris.dev", irisHome: "/Users/x/.iris-dev").path)
         #expect(!root.hasPrefix(IrisPaths.realPath(NSTemporaryDirectory())))
     }
 

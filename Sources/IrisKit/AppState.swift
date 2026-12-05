@@ -2088,9 +2088,13 @@ class AppState {
 
     /// Where peer tasks' working folders live: outside Iris's home (a non-owner reads nothing there) and outside the
     /// user-wide temporary folder (a fleet role's judged command may write that; it may not write here).
-    nonisolated static func a2aScratchRoot(home: String = NSHomeDirectory(), bundleId: String = IrisDefaults.appDomain) -> URL {
-        URL(fileURLWithPath: home).appendingPathComponent("Library/Caches").appendingPathComponent(bundleId)
-            .appendingPathComponent("a2a")
+    /// Keyed by Iris's home too (B2b-2, dev-3): two dev processes on different `IRIS_DEV_HOME`s share a bundle id, and
+    /// one's launch cleanup must never empty the other's live task folders.
+    nonisolated static func a2aScratchRoot(home: String = NSHomeDirectory(), bundleId: String = IrisDefaults.appDomain,
+                                           irisHome: String = IrisPaths.default.root.path) -> URL {
+        let digest = SHA256.hash(data: Data(IrisPaths.realPath(irisHome).utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
+        return URL(fileURLWithPath: home).appendingPathComponent("Library/Caches").appendingPathComponent(bundleId)
+            .appendingPathComponent("a2a").appendingPathComponent("home-" + digest)
     }
 
     /// Starts a verified peer's task: its own 0700 working folder, a conversation that only an `.a2aPeer` engine for
