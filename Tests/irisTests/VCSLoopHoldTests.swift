@@ -131,6 +131,34 @@ struct VCSLoopHoldTests {
         #expect(approvals.contains { $0.line?.hasPrefix("Approved by the fleet judge") == true }, "the pill shows the judge's approval, not ungated")
     }
 
+    @Test("#1582: a vcs write the judge's provider refuses as unsafe is refused quietly: told why, no Inbox item, nothing sent")
+    func safetyRefusedVCSWriteIsQuiet() async throws {
+        let state = try state()
+        let suite = "iris-1582-vcs-\(UUID().uuidString)"
+        defer {
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+            IrisDefaults.removeSuiteFile(named: suite, in: IrisDefaults.preferencesDirectory)
+        }
+        let config = ConfigManager(store: UserDefaults(suiteName: suite)!)
+        config.judgeFleetLoops = true
+        state.fleetJudgeConfig = { config }
+        state.fleetJudgeFactory = { _ in
+            .success(FleetJudge.Live(engine: JudgeRefusalTests.Refusing("blockReason: SAFETY"), provider: .gemini,
+                                     model: "gemini-4-hydrogen", thinkingLevel: "medium"))
+        }
+        let id = dev(state)
+        let ws = URL(fileURLWithPath: IrisPaths.realPath(NSTemporaryDirectory())).appendingPathComponent("iris-1582-vcs-ws-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: ws) }
+        state.conversations[state.conversations.firstIndex { $0.id == id }!].workspacePath = ws.path
+        let recorder = Recorder()
+        let (_, result) = try await tick(state, id, try scoped(recorder))
+        #expect(result.contains(FleetJudge.safetyRefusedResult(tool: VCSTool.name)), Comment(rawValue: result))
+        #expect(!recorder.sent.contains { $0.hasPrefix("POST") }, "nothing reached GitHub")
+        #expect(try state.store.inbox.openItems().isEmpty)
+        #expect(state.conversations.first { $0.id == id }?.fleetJudgeDenied == false)
+    }
+
     @Test("#1534: a judged pr_ready tells the judge the PR's head as GitHub reports it, and whose it is")
     func judgedReadyCarriesTheTarget() async throws {
         let state = try state()
