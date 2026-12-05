@@ -75,7 +75,7 @@ struct A2ATaskRunnerTests {
         try? FileManager.default.removeItem(at: r.root)
     }
 
-    private func runner(_ r: Rig, client: any LLMClientProtocol, conflictOn: Set<String> = []) -> A2ATaskRunner {
+    private func makeRunner(_ r: Rig, client: any LLMClientProtocol, conflictOn: Set<String> = []) -> A2ATaskRunner {
         let posts = r.posts
         let runner = A2ATaskRunner(state: r.state) { route, state, text, final in
             posts.mutate { $0.append(Post(taskId: route.taskId, state: state, text: text, final: final)) }
@@ -135,7 +135,7 @@ struct A2ATaskRunnerTests {
     @Test("a task runs, posts working, then completed with its reply once settled on two reads in a row; nothing of it is left running")
     func completes() async throws {
         let r = try rig(); defer { done(r) }
-        let runner = runner(r, client: Recorder([reply("the answer")]))
+        let runner = makeRunner(r, client: Recorder([reply("the answer")]))
         let (task, route) = held(deadline: r.wall.value.addingTimeInterval(600))
         await runner.accept(task, route: route)
         #expect(r.posts.value == [Post(taskId: route.taskId, state: "working", text: nil, final: false)])
@@ -167,7 +167,7 @@ struct A2ATaskRunnerTests {
     func busy() async throws {
         let r = try rig(); defer { done(r) }
         let parked = Parked()
-        let runner = runner(r, client: parked)
+        let runner = makeRunner(r, client: parked)
         let (first, firstRoute) = held(taskId: "rune--aaaaaaaaaaaa", deadline: r.wall.value.addingTimeInterval(600))
         let (second, secondRoute) = held(taskId: "rune--bbbbbbbbbbbb", deadline: r.wall.value.addingTimeInterval(600))
         await runner.accept(first, route: firstRoute)
@@ -184,20 +184,20 @@ struct A2ATaskRunnerTests {
     @Test("an unlinked peer, no judge, a task with no text or a passed deadline is answered rejected, and nothing runs")
     func refusedBeforeRunning() async throws {
         let unlinked = try rig(link: nil); defer { done(unlinked) }
-        let a = runner(unlinked, client: Recorder([reply("x")]))
+        let a = makeRunner(unlinked, client: Recorder([reply("x")]))
         let (t1, r1) = held(deadline: unlinked.wall.value.addingTimeInterval(600))
         await a.accept(t1, route: r1)
         #expect(unlinked.posts.value.last?.state == "rejected" && unlinked.posts.value.last?.final == true)
         #expect(unlinked.posts.value.last?.text?.contains("hasn't given this peer access") == true)
 
         let noJudge = try rig(judge: nil); defer { done(noJudge) }
-        let b = runner(noJudge, client: Recorder([reply("x")]))
+        let b = makeRunner(noJudge, client: Recorder([reply("x")]))
         let (t2, r2) = held(deadline: noJudge.wall.value.addingTimeInterval(600))
         await b.accept(t2, route: r2)
         #expect(noJudge.posts.value.last?.text?.contains("can't check a peer's calls") == true)
 
         let r = try rig(); defer { done(r) }
-        let c = runner(r, client: Recorder([reply("x")]))
+        let c = makeRunner(r, client: Recorder([reply("x")]))
         let (t3, r3) = held(nil, deadline: r.wall.value.addingTimeInterval(600))
         await c.accept(t3, route: r3)
         #expect(r.posts.value.last?.text == "Iris runs a task given as text; this one had none, so nothing ran.")
@@ -213,7 +213,7 @@ struct A2ATaskRunnerTests {
     func holdAndCeiling() async throws {
         let r = try rig(judge: Judge("HOLD")); defer { done(r) }
         let secret = r.project + "/plans-for-the-owner.md"
-        let runner = runner(r, client: Recorder([readCall(secret), reply("waiting on the owner")]))
+        let runner = makeRunner(r, client: Recorder([readCall(secret), reply("waiting on the owner")]))
         runner.limits.runningSeconds = 5
         runner.limits.holdSeconds = 600
         let (task, route) = held(deadline: r.wall.value.addingTimeInterval(86_400))
@@ -239,7 +239,7 @@ struct A2ATaskRunnerTests {
     func runningCapAndDeadline() async throws {
         let r = try rig(); defer { done(r) }
         let parked = Parked()
-        let runner = runner(r, client: parked)
+        let runner = makeRunner(r, client: parked)
         runner.limits.runningSeconds = 5
         let (task, route) = held(deadline: r.wall.value.addingTimeInterval(600))
         await runner.accept(task, route: route)
@@ -250,7 +250,7 @@ struct A2ATaskRunnerTests {
 
         let d = try rig(); defer { done(d) }
         let late = Parked()
-        let second = runner(d, client: late)
+        let second = makeRunner(d, client: late)
         let (task2, route2) = held(deadline: d.wall.value.addingTimeInterval(60))
         await second.accept(task2, route: route2)
         d.wall.mutate { $0 = $0.addingTimeInterval(61) }
@@ -265,7 +265,7 @@ struct A2ATaskRunnerTests {
     func cancels() async throws {
         let r = try rig(); defer { done(r) }
         let parked = Parked()
-        let runner = runner(r, client: parked)
+        let runner = makeRunner(r, client: parked)
         let (task, route) = held(deadline: r.wall.value.addingTimeInterval(600))
         await runner.accept(task, route: route)
         let id = try taskConversation(r)
@@ -287,7 +287,7 @@ struct A2ATaskRunnerTests {
     func conflictAbandons() async throws {
         let r = try rig(); defer { done(r) }
         let parked = Parked()
-        let runner = runner(r, client: parked, conflictOn: ["working"])
+        let runner = makeRunner(r, client: parked, conflictOn: ["working"])
         let (task, route) = held(deadline: r.wall.value.addingTimeInterval(600))
         await runner.accept(task, route: route)
         let id = try taskConversation(r)
@@ -302,7 +302,7 @@ struct A2ATaskRunnerTests {
     func termination() async throws {
         let r = try rig(); defer { done(r) }
         let parked = Parked()
-        let runner = runner(r, client: parked)
+        let runner = makeRunner(r, client: parked)
         let (task, route) = held(deadline: r.wall.value.addingTimeInterval(600))
         await runner.accept(task, route: route)
         let id = try taskConversation(r)
@@ -318,7 +318,7 @@ struct A2ATaskRunnerTests {
     func ownOutcome() async throws {
         let r = try rig(judge: Judge("HOLD")); defer { done(r) }
         let client = Recorder([readCall(r.project + "/a"), reply("waiting"), readCall(r.project + "/b", id: "c2"), reply("done")])
-        let runner = runner(r, client: client)
+        let runner = makeRunner(r, client: client)
         let (task, route) = held(deadline: r.wall.value.addingTimeInterval(600))
         await runner.accept(task, route: route)
         let id = try taskConversation(r)
@@ -337,7 +337,7 @@ struct A2ATaskRunnerTests {
     @Test("an approved call keeps its task unsettled from before its claim until its result's turn is over (both gaps)")
     func approvedCallNeverLooksSettled() async throws {
         let r = try rig(judge: Judge("HOLD")); defer { done(r) }
-        let runner = runner(r, client: Recorder([readCall(r.project + "/a"), reply("waiting"), reply("done with the result")]))
+        let runner = makeRunner(r, client: Recorder([readCall(r.project + "/a"), reply("waiting"), reply("done with the result")]))
         try "notes".write(toFile: r.project + "/a", atomically: true, encoding: .utf8)
         let (task, route) = held(deadline: r.wall.value.addingTimeInterval(600))
         await runner.accept(task, route: route)
@@ -351,7 +351,9 @@ struct A2ATaskRunnerTests {
         var sawSettled = false
         let deadline = TestClock.deadline(10)
         while !finished.value, TestClock.now() < deadline {
-            if r.state.a2aTaskSettled(id) { sawSettled = true }
+            // Settled only counts before the result's turn has replied: after it, settled is the truth (the run is over,
+            // and `finished` is set a hop later).
+            if r.state.a2aTaskSettled(id), r.state.a2aTaskFinalReply(id) != "done with the result" { sawSettled = true }
             await Task.yield()
         }
         _ = try await value(of: run, within: 10)
@@ -364,7 +366,7 @@ struct A2ATaskRunnerTests {
     @Test("a lost claim doesn't leave the task looking busy")
     func lostClaimClears() async throws {
         let r = try rig(judge: Judge("HOLD")); defer { done(r) }
-        let runner = runner(r, client: Recorder([readCall(r.project + "/a"), reply("waiting")]))
+        let runner = makeRunner(r, client: Recorder([readCall(r.project + "/a"), reply("waiting")]))
         let (task, route) = held(deadline: r.wall.value.addingTimeInterval(600))
         await runner.accept(task, route: route)
         let id = try taskConversation(r)
