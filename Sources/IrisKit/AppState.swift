@@ -6079,7 +6079,8 @@ class AppState {
     /// The judge's decision on one call of an unattended loop: only for a role-holding conversation's own call (not a
     /// delegate's), in its workspace, past every hard line (`judgeHardLine`), with no Deny stuck on it, and with a judge
     /// that qualifies. Its APPROVE runs the call as judged; anything else holds it for the person with the judge's reason,
-    /// and a DENY stops judging in that conversation until the person clears it.
+    /// and a DENY stops judging in that conversation until the person clears it. A call the judge's provider refused to
+    /// read as unsafe is `.refused` instead (#1582): not run, no Inbox item, and judging goes on.
     func fleetJudgeOutcome(toolName: String, details: String, args: [String: JSONValue], workspace: String?, inSandbox: Bool,
                            conversationId: UUID?, heldDetails: String? = nil, personOnly: Bool = false,
                            isOwner: Bool, target: FleetJudgeTarget? = nil) async -> FleetJudgeOutcome {
@@ -6156,8 +6157,9 @@ class AppState {
     }
 
     /// The fleet judge on a peer task's call, whatever `judgeFleetLoops` says (Brian's F3): mandatory here, not opt-in. Its
-    /// APPROVE runs the call; its DENY or HOLD waits for the person, and a DENY sends every later call there too. With no
-    /// qualified judge, the call is refused: a peer's call never runs unjudged.
+    /// APPROVE runs the call; its DENY or HOLD waits for the person, and a DENY sends every later call there too. A call
+    /// the judge's provider refused to read as unsafe is refused instead, with nothing waiting and later calls still
+    /// judged (#1582). With no qualified judge, the call is refused: a peer's call never runs unjudged.
     func a2aJudgeOutcome(toolName: String, details: String, args: [String: JSONValue], workspace: String?, inSandbox: Bool,
                          conversationId id: UUID) async -> A2AJudgeOutcome {
         guard let c = conversations.first(where: { $0.id == id }), let peer = c.a2aPeer else { return .refused }
