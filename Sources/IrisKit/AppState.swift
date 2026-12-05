@@ -6101,17 +6101,15 @@ class AppState {
     }
 
     /// The decision on one call of a peer's task. A call only a person may approve (Iris's settings, a workspace's
-    /// `.iris`, a git dir, a policy store, a protected or run-later file) goes straight to the Inbox.
+    /// `.iris`, a git dir, a policy store, a protected or run-later file) is refused.
     func a2aApprovalSource(toolName: String, details: String, args: [String: JSONValue], workspace: String?,
                            inSandbox: Bool, conversationId id: UUID, personOnly: Bool) async -> ApprovalSource? {
         let resolved = ToolExecutor.resolvePath(details, cwd: workspace)
         let plantsRunFile = toolName == "write_file"
             && (HostRunFiles.isRunFile(resolved) || HostRunFiles.isRunFile(IrisPaths.realPath(resolved)))
-        if personOnly || plantsRunFile || permissions.isProtectedWrite(toolName: toolName, path: resolved) {
-            holdA2ACall(toolName: toolName, details: details, args: args, workspace: workspace, in: id,
-                        reason: UnattendedLoop.personOnlyReason)
-            return nil
-        }
+        // Refused, never raised: the profile is the owner's standing grant (planner). Dispatch refuses these first with
+        // the profile's name; this keeps the ladder right without relying on that.
+        if personOnly || plantsRunFile || permissions.isProtectedWrite(toolName: toolName, path: resolved) { return nil }
         switch await a2aJudgeOutcome(toolName: toolName, details: details, args: args, workspace: workspace,
                                      inSandbox: inSandbox, conversationId: id) {
         case .approved(let source): return source
@@ -6128,9 +6126,10 @@ class AppState {
         let roots = a2aRoots[id] ?? []
         let judgedRoot = workspace.flatMap { Self.a2aJudgedRoot(toolName: toolName, details: details, cwd: $0, roots: roots,
                                                                  permissions: permissions) }
-        guard !c.fleetJudgeDenied, let judgedRoot else {
-            holdA2ACall(toolName: toolName, details: details, args: args, workspace: workspace, in: id,
-                        reason: c.fleetJudgeDenied ? Self.a2aDeniedReason : Self.a2aHardLineReason)
+        // Outside the grant, or a write only the person may make: refused, not raised (planner).
+        guard let judgedRoot else { return .refused }
+        guard !c.fleetJudgeDenied else {
+            holdA2ACall(toolName: toolName, details: details, args: args, workspace: workspace, in: id, reason: Self.a2aDeniedReason)
             return .held
         }
         let judge: FleetJudge.Live
@@ -6165,10 +6164,9 @@ class AppState {
     }
 
     static let a2aDeniedReason = "The judge, or you, refused an earlier call in this task, so every call waits for you."
-    static let a2aHardLineReason = "It isn't a read or write inside the folders this peer was given, or it writes a file Iris keeps for you to decide, so the judge doesn't decide it."
 
     /// The peer's granted folder a call works in (its real path), which the judge is shown as the workspace, or nil when
-    /// the judge mustn't decide it: a tool other than the two file tools, a path in no granted folder, a host read
+    /// the call is refused outright: a tool other than the two file tools, a path in no granted folder, a host read
     /// a non-owner never gets, or a write into a git dir, a run-later file, a protected store, a workspace's `.iris`
     /// or an instruction file. `cwd` is the task's working folder, against which a relative path resolves.
     nonisolated static func a2aJudgedRoot(toolName: String, details: String, cwd: String, roots: [String],

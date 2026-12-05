@@ -232,18 +232,54 @@ struct A2APeerTaskTests {
         #expect(h.state.conversations.first { $0.id == hid }?.fleetJudgeDenied == false)
     }
 
-    @Test("a call only the person may approve goes straight to the Inbox, unjudged")
-    func personOnlyUnjudged() async throws {
+    @Test("a call outside the grant, or one only the person may make, is refused outright: unjudged, and nothing waits")
+    func outsideGrantRefused() async throws {
         let judge = Judge("APPROVE")
         let r = try rig(judge: judge); defer { done(r) }
         try link(r)
         guard case .started(let id) = start(r) else { Issue.record("not started"); return }
         try await settle(r, id)
         let before = judge.prompts.count
-        let hook = r.project + "/.git/hooks/pre-commit"
-        #expect(await call(r, id, tool: "write_file", path: hook, content: "#!/bin/sh") == nil)
-        #expect(judge.prompts.count == before, "the judge never saw it")
-        #expect(try r.state.store.inbox.openItems().count == 1)
+        for (tool, path) in [("write_file", r.project + "/.git/hooks/pre-commit"), ("write_file", r.project + "/AGENTS.md"),
+                             ("read_file", r.root.path + "/elsewhere.txt"), ("write_file", r.root.path + "/elsewhere.txt")] {
+            #expect(await call(r, id, tool: tool, path: path, content: "x") == nil, "\(tool) \(path)")
+        }
+        #expect(judge.prompts.count == before, "the judge never saw them")
+        #expect(try r.state.store.inbox.openItems().isEmpty, "nothing became a click")
+        #expect(r.state.a2aTaskSettled(id))
+    }
+
+    @Test("a peer's model naming a path outside its grant gets a refusal that names the profile, before the judge",
+          arguments: ["outside", "readonly", "gitdir"])
+    func dispatchRefusesOutsideGrant(which: String) async throws {
+        let judge = Judge("APPROVE")
+        let r = try rig(judge: judge); defer { done(r) }
+        let ro = r.root.appendingPathComponent("ro")
+        try FileManager.default.createDirectory(at: ro, withIntermediateDirectories: true)
+        let roPath = IrisPaths.realPath(ro.path)
+        try A2APeerGrants.set(.init(tools: ["read_file", "write_file"], roots: [.init(path: r.project, readOnly: false),
+                                                                              .init(path: roPath, readOnly: true)]),
+                              principal: "rune", store: r.store, writer: AccessProfileWriter(paths: r.paths),
+                              rootRefusal: { _, _ in nil }).get()
+        let (tool, path): (String, String) = switch which {
+        case "outside": ("read_file", r.root.path + "/secret.txt")
+        case "readonly": ("write_file", roPath + "/a.txt")
+        default: ("write_file", r.project + "/.git/config")
+        }
+        let named = GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [Part(functionCall: FunctionCall(
+            name: tool, args: ["path": .string(path), "content": .string("x")], id: "c1"))]))], usageMetadata: nil)
+        guard case .started(let id) = r.state.startA2ATask(peer: "rune", text: "go", scratchRoot: r.scratchRoot, store: r.store,
+                                                           client: Recorder([named, reply("ok")])) else { Issue.record("not started"); return }
+        try await settle(r, id)
+        let history = r.state.conversations.first { $0.id == id }?.history ?? []
+        let result = history.flatMap(\.parts).compactMap { part -> String? in
+            guard case .string(let s)? = part.functionResponse?.response["result"] else { return nil }
+            return s
+        }.last ?? ""
+        #expect(result == A2APeerPrompt.outsideGrantRefusal(tool: tool, path: path, profileId: "a2a-rune"), "\(which): \(result)")
+        #expect(judge.prompts.isEmpty)
+        #expect(try r.state.store.inbox.openItems().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: path))
     }
 
     @Test("with the judge gone mid-task a call is refused, and nothing waits")
@@ -418,24 +454,26 @@ struct A2APeerTaskTests {
         #expect(!prompt.contains("developer role in a team"))
     }
 
-    @Test("an approved call still runs under the peer's binding: the person's click doesn't widen the peer's folders")
-    func approvedCallStaysConfined() async throws {
-        let r = try rig(judge: Judge("APPROVE")); defer { done(r) }
+    @Test("an approved call runs on the task's own engine: its result continues the task, never refused as another engine's")
+    func approvedCallOnPeerEngine() async throws {
+        let r = try rig(judge: Judge("HOLD")); defer { done(r) }
         try link(r)
         guard case .started(let id) = start(r, replies: ["done", "after"]) else { Issue.record("not started"); return }
         try await settle(r, id)
-        // Outside every granted folder: held unjudged, and the person runs it once.
-        let outside = r.root.appendingPathComponent("outside.txt").path
-        #expect(await call(r, id, tool: "write_file", path: outside, content: "escaped") == nil)
+        let ws = try #require(r.state.conversations.first { $0.id == id }?.workspacePath)
+        #expect(await call(r, id, tool: "write_file", path: ws + "/a.txt", content: "a") == nil)
         let item = try #require(try r.state.store.inbox.openItems().first)
         let main = IrisEngine(state: r.state, tier: .medium, principal: .main, client: FakeLLMClient(responses: [reply("x")]),
                               retryDelays: [], protectionEnabled: false, sessionPeerCount: 0)
+        r.state.installEngine(main)
         _ = await main.submitInboxAnswer(itemId: item.id, choice: UnattendedLoop.runOnceOption, freeText: nil,
                                          deliver: { _, _, _ in .delivered })
         let run = try #require(await main.loopApprovalRunForTesting)
         try await value(of: run)
-        #expect(!FileManager.default.fileExists(atPath: outside), "ran under the owner's binding, not the peer's")
-        #expect(try r.state.store.inbox.loopCall(itemId: item.id)?.ran == true)
+        try await settle(r, id)
+        let messages = r.state.conversations.first { $0.id == id }?.messages ?? []
+        #expect(!messages.contains { $0.content.contains(IrisEngine.principalMismatchRefusal) }, "run by the wrong engine")
+        #expect(r.state.a2aTaskFinalReply(id) == "after")
     }
 
     @Test("a peer's turn fires none of the owner's hooks, even when they're passed in")

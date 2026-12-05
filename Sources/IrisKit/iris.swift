@@ -6868,6 +6868,13 @@ actor IrisEngine {
         return AccessBinding(profile: profile, principal: .a2aPeer, isOwner: false).capped(by: PrincipalFloor.floor(for: .a2aPeer))
     }
 
+    /// The profile a peer is mapped to, for a refusal to name: its own generated one, or the one the owner pointed it at.
+    nonisolated static func a2aProfileId(peer: String?, store: AccessProfileStore) -> String {
+        guard let peer, let identity = IdentityKey.a2aPeer(principal: peer) else { return "none" }
+        if case .found(let id) = store.lookupMapping(for: identity) { return id }
+        return A2APeerGrants.generatedProfileId(principal: peer) ?? "none"
+    }
+
     /// The tool names a binding grants; `.allTools` (the owner's) names none here, since only non-owner callers ask.
     nonisolated static func boundToolNames(_ binding: AccessBinding) -> Set<String> {
         if case .set(let names) = binding.profile.tools { return names }
@@ -7534,6 +7541,21 @@ actor IrisEngine {
            !PrincipalFloor.isAllowed(functionCall.name, floor: PrincipalFloor.floor(for: .a2aPeer), boundTools: [])
             || !Self.boundToolNames(binding).contains(functionCall.name) {
             return A2APeerPrompt.refusal(for: functionCall.name)
+        }
+        // And a path outside the peer's granted folders, or one only the person may write, is refused outright
+        // (planner): the profile is the owner's standing grant, so nothing out of it becomes a click.
+        if principal == .a2aPeer {
+            let localState = state
+            let (cwd, permissions) = await MainActor.run {
+                (localState?.conversations.first(where: { $0.id == conversationId })?.workspacePath, localState?.permissions)
+            }
+            let path = functionCall.args["path"]?.stringValue ?? ""
+            if cwd == nil || permissions == nil
+                || AppState.a2aJudgedRoot(toolName: functionCall.name, details: path, cwd: cwd ?? "",
+                                          roots: Array(binding.profile.fsRoots), permissions: permissions ?? .shared) == nil {
+                return A2APeerPrompt.outsideGrantRefusal(tool: functionCall.name, path: path,
+                                                         profileId: Self.a2aProfileId(peer: a2aPeer, store: accessProfileStore))
+            }
         }
         // A guest's `send_to_session` has no `attachments` (or any argument the guest schema lacks):
         // refused before the handler can read a host file the guest's model named.
