@@ -207,7 +207,8 @@ enum FleetJudge {
 
     static func decideTraced(toolName: String, details: String, branch: String? = nil, writeContent: String?, path: String?,
                              workspace: String, facts: FleetJudgeFacts, engine: any AuxiliaryInferenceEngine,
-                             timeoutSeconds: Double, instructions: String = instructions) async -> (verdict: FleetJudgeVerdict, outcome: Outcome) {
+                             timeoutSeconds: Double, instructions: String = instructions,
+                             charge: (@Sendable (_ promptBytes: Int, _ replyBytes: Int) async -> Void)? = nil) async -> (verdict: FleetJudgeVerdict, outcome: Outcome) {
         if details.utf8.count > detailsCap {
             return (.hold(reason: "The call is too long for the judge to read whole, so it's yours to decide."), .notAsked)
         }
@@ -217,16 +218,24 @@ enum FleetJudge {
         }
         let text = prompt(toolName: toolName, details: details, branch: branch, body: body, workspace: workspace, facts: facts,
                           instructions: instructions)
-        let reply: String
+        let asked: Result<String, Error>
         do {
-            reply = try await withTimeout(seconds: timeoutSeconds) { try await engine.generate(prompt: text, jsonSchema: verdictSchema) }
-        } catch is TimeoutError {
-            return (.hold(reason: "The judge didn't answer within \(String(format: "%g", timeoutSeconds)) s, so it's yours to decide."), .timedOut)
-        } catch let error as APIError where error.refusal.map(isSafetyRefusal) == true {
-            return (.deny(reason: safetyRefusedReason), .safetyRefused)
-        } catch let error as APIError where error.refusal != nil {
-            return (.hold(reason: "The judge's provider declined to read this call (\(error.refusal ?? "")), so it's yours to decide."), .refused)
+            asked = .success(try await withTimeout(seconds: timeoutSeconds) { try await engine.generate(prompt: text, jsonSchema: verdictSchema) })
         } catch {
+            asked = .failure(error)
+        }
+        // #1575: whoever the call is for pays for asking, answered or not: a timed-out or failed call may still be billed.
+        if let charge { await charge(text.utf8.count, (try? asked.get())?.utf8.count ?? 0) }
+        let reply: String
+        switch asked {
+        case .success(let answer): reply = answer
+        case .failure(is TimeoutError):
+            return (.hold(reason: "The judge didn't answer within \(String(format: "%g", timeoutSeconds)) s, so it's yours to decide."), .timedOut)
+        case .failure(let error as APIError) where error.refusal.map(isSafetyRefusal) == true:
+            return (.deny(reason: safetyRefusedReason), .safetyRefused)
+        case .failure(let error as APIError) where error.refusal != nil:
+            return (.hold(reason: "The judge's provider declined to read this call (\(error.refusal ?? "")), so it's yours to decide."), .refused)
+        case .failure:
             return (.hold(reason: "The judge couldn't be reached, so it's yours to decide."), .unreachable)
         }
         guard let verdict = parse(reply) else {

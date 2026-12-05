@@ -854,6 +854,9 @@ actor IrisEngine {
     /// #1578: how many parts of the peer's task weren't text and weren't passed on, told to the model in Iris's own
     /// system prompt, never inside the peer's text, where the peer could write a lookalike.
     nonisolated let a2aSkippedParts: Int
+    /// #1575: where every turn on this engine reports its spend when its caller passes no sink of its own: a peer
+    /// task's later turns (an approved call's result) are started by the Inbox, which knows nothing of the peer's ledger.
+    nonisolated let standingUsageSink: (any TurnUsageSink)?
     /// #1417: whether a guest turn is offered `inbox_item` (guest sessions on). Injectable so a test reads no
     /// process-global setting.
     let guestSessionsEnabled: @MainActor @Sendable () -> Bool
@@ -996,7 +999,9 @@ actor IrisEngine {
          githubToolsEnabled: Bool? = nil,
          binding: AccessBinding? = nil,
          accessProfileStore: AccessProfileStore? = nil,
-         knownSecrets: (@Sendable () async -> Set<String>)? = nil) {
+         knownSecrets: (@Sendable () async -> Set<String>)? = nil,
+         standingUsageSink: (any TurnUsageSink)? = nil) {
+        self.standingUsageSink = standingUsageSink
         self.githubToolsOverride = githubToolsEnabled
         self.state = state
         self.guestClientId = guestClientId
@@ -5494,7 +5499,7 @@ actor IrisEngine {
                     if let (run, accounting) = localState?.registeredRun(for: conversationId) {
                         return (localState?.runUsage(for: run) ?? TokenUsage(), accounting.sink)
                     }
-                    return (localState?.runUsage(for: conversationId) ?? TokenUsage(), usageSink)
+                    return (localState?.runUsage(for: conversationId) ?? TokenUsage(), usageSink ?? standingUsageSink)
                 }
                 // What the run has spent, on the run's own row, before the next round can start
                 // (#187 §4). A row only ever costed by its `finish` counts as zero against the
@@ -6862,10 +6867,13 @@ actor IrisEngine {
     }
 
     /// The engine for a binding `a2aPeerBinding` resolved.
+    /// `spend` is the ledger its turns are charged to (#1575); `startA2ATask` always passes `AppState.a2aSpend`.
     static func makeA2APeerEngine(state: AppState, peer: String, binding: AccessBinding, store: AccessProfileStore,
-                                  client: any LLMClientProtocol, skippedParts: Int = 0) -> IrisEngine {
+                                  client: any LLMClientProtocol, skippedParts: Int = 0,
+                                  spend: GuestSpendLedger? = nil) -> IrisEngine {
         IrisEngine(state: state, tier: .easy, principal: .a2aPeer, roleLabel: "a2a:\(peer)", client: client,
-                   a2aPeer: peer, a2aSkippedParts: skippedParts, binding: binding, accessProfileStore: store)
+                   a2aPeer: peer, a2aSkippedParts: skippedParts, binding: binding, accessProfileStore: store,
+                   standingUsageSink: spend.map { GuestSpendSink(clientId: A2APeerSpend.key(peer), ledger: $0) })
     }
 
     /// The binding a peer's task runs under: its mapped profile plus `scratch` read-write, capped by the `.a2aPeer` floor.

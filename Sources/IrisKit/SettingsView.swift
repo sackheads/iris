@@ -1028,7 +1028,7 @@ struct SettingsView: View {
                 // #1013 part 1: this Iris's own A2A signing key, shown and copied, never served.
                 A2AIdentitySection(config: config)
                 // #1013 part 2: the peers whose keys this Iris verifies, changed only here.
-                A2APeersSection()
+                A2APeersSection(spend: state.a2aSpend)
                 // #931 A1: the gateway the A2A client calls, and its bearer token.
                 A2AGatewaySection(config: config, inboxStatus: state.a2aInboxStatus, unroutable: state.a2aInboxUnroutable,
                                   onInboundChange: { state.syncA2AInbox() })
