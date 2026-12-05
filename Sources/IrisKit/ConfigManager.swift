@@ -508,8 +508,8 @@ class ConfigManager: @unchecked Sendable {
         didSet { persistGuarded(.mcpGuestSessionsEnabled) { $0.set(mcpGuestSessionsEnabled, forKey: "MCP_GUEST_SESSIONS_ENABLED") } }
     }
 
-    /// #931 B1: hold Iris's inbox open at the A2A gateway while the app runs, so a peer's task reaches the owner's Inbox
-    /// (held: nothing runs). Off is the protective default, like `mcpProviderEnabled`.
+    /// #931 B1: hold Iris's inbox open at the A2A gateway while the app runs, so a verified peer's task runs on the access
+    /// the owner gave that peer (B2b-2, `A2ATaskRunner`). Off is the protective default, like `mcpProviderEnabled`.
     var a2aAcceptInbound: Bool {
         didSet { persistGuarded(.a2aAcceptInbound) { $0.set(a2aAcceptInbound, forKey: "A2A_ACCEPT_INBOUND") } }
     }
