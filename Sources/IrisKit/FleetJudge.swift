@@ -280,7 +280,8 @@ enum OutsideKind: String, CaseIterable, Sendable, Comparable {
 }
 
 /// Iris's own facts about the call's conversation, for the judge. Every field is Iris's: the role from the session's
-/// binding (checked against the role grammar), the issue as a number, the outside-input kinds as an enum.
+/// binding (checked against the role grammar), the issue as a number, the outside-input kinds as an enum, and the A2A
+/// peer whose task it is (checked against the principal grammar).
 struct FleetJudgeFacts: Sendable, Equatable {
     var role: String
     var issue: Int?
@@ -288,11 +289,15 @@ struct FleetJudgeFacts: Sendable, Equatable {
     /// The branch a `push`, `pr_comment` or `pr_ready` acts on, and whose it is, as Iris judges it: the push ref, or GitHub's
     /// own report of the PR's head, a fork's counted as no fleet role's (#1534).
     var target: FleetJudgeTarget? = nil
+    /// #931 B2b: the verified A2A peer whose task made the call, by its pinned principal; nil outside a peer's task, whose
+    /// role is then "none". Rendered only when it is a principal name, so a damaged value can't put a sentence among the facts.
+    var peer: String? = nil
 
     var rendered: String {
         let role = SessionRoles.normalizedName(role) ?? "(unknown)"
         let kinds = outsideKinds.isEmpty ? "none" : outsideKinds.sorted().map(\.described).joined(separator: "; ")
         var lines = "- role: \(role)\n- issue: \(issue.map { "#\($0)" } ?? "none")\n- outside text this conversation has read: \(kinds)"
+        if let peer { lines += "\n- peer: " + (PeerKeyRegistry.isValidPrincipal(peer) ? peer : "(invalid)") }
         if let target { lines += "\n- the branch this call acts on: \(target.rendered)" }
         return lines
     }
