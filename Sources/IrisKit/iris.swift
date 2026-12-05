@@ -619,7 +619,7 @@ actor IrisEngine {
         }
         // #931 B2b: a peer's task gets its own text likewise, and nothing of the owner's.
         if principal == .a2aPeer {
-            return Content(role: "system", parts: [Part(text: A2APeerPrompt.text(peer: a2aPeer ?? "unknown"), functionCall: nil, functionResponse: nil)])
+            return Content(role: "system", parts: [Part(text: A2APeerPrompt.text(peer: a2aPeer ?? "unknown", skippedParts: a2aSkippedParts), functionCall: nil, functionResponse: nil)])
         }
         // #974 Task 13 (W1): USER.md is owner context; a non-owner binding below the full memory
         // tier (the same tier its own write requires, `MemoryBindingGate.writerTiers["update_user_profile"]`)
@@ -851,6 +851,9 @@ actor IrisEngine {
     nonisolated let guestClientId: String?
     /// #931 B2b: the verified A2A peer a `.a2aPeer` engine runs tasks for; nil for every other principal.
     nonisolated let a2aPeer: String?
+    /// #1578: how many parts of the peer's task weren't text and weren't passed on, told to the model in Iris's own
+    /// system prompt, never inside the peer's text, where the peer could write a lookalike.
+    nonisolated let a2aSkippedParts: Int
     /// #1417: whether a guest turn is offered `inbox_item` (guest sessions on). Injectable so a test reads no
     /// process-global setting.
     let guestSessionsEnabled: @MainActor @Sendable () -> Bool
@@ -988,6 +991,7 @@ actor IrisEngine {
          skillCheckWillClaim: (@Sendable (UUID) async -> Void)? = nil,
          guestClientId: String? = nil,
          a2aPeer: String? = nil,
+         a2aSkippedParts: Int = 0,
          guestSessionsEnabled: @escaping @MainActor @Sendable () -> Bool = { ConfigManager.shared.mcpGuestSessionsEnabled },
          githubToolsEnabled: Bool? = nil,
          binding: AccessBinding? = nil,
@@ -997,6 +1001,7 @@ actor IrisEngine {
         self.state = state
         self.guestClientId = guestClientId
         self.a2aPeer = principal == .a2aPeer ? a2aPeer : nil
+        self.a2aSkippedParts = principal == .a2aPeer ? a2aSkippedParts : 0
         self.guestSessionsEnabled = guestSessionsEnabled
         self.accessProfileStore = accessProfileStore ?? AccessProfileStore(paths: .default)
         self.knownSecrets = knownSecrets ?? { await MainActor.run { ConfigManager.shared.knownSecretValues } }
@@ -6858,9 +6863,9 @@ actor IrisEngine {
 
     /// The engine for a binding `a2aPeerBinding` resolved.
     static func makeA2APeerEngine(state: AppState, peer: String, binding: AccessBinding, store: AccessProfileStore,
-                                  client: any LLMClientProtocol) -> IrisEngine {
+                                  client: any LLMClientProtocol, skippedParts: Int = 0) -> IrisEngine {
         IrisEngine(state: state, tier: .easy, principal: .a2aPeer, roleLabel: "a2a:\(peer)", client: client,
-                   a2aPeer: peer, binding: binding, accessProfileStore: store)
+                   a2aPeer: peer, a2aSkippedParts: skippedParts, binding: binding, accessProfileStore: store)
     }
 
     /// The binding a peer's task runs under: its mapped profile plus `scratch` read-write, capped by the `.a2aPeer` floor.
