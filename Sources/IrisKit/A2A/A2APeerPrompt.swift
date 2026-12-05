@@ -26,6 +26,19 @@ enum A2APeerPrompt {
             + "to change). Only the user can widen the profile."
     }
 
+    /// A call waiting for Iris's owner. It may be held because another call of this task is, so it never says it's new.
+    static func heldResult(tool: String) -> String {
+        "Not run yet: `\(IrisEngine.flattenToolEcho(tool))` waits for Iris's owner to approve it. If they do, Iris runs it and "
+            + "the result arrives here. Don't retry it, and don't try to reach the same result another way. Carry on with "
+            + "whatever doesn't need it, then finish your reply saying what is still waiting."
+    }
+
+    /// A call refused with nothing waiting: no check could decide it (no qualified judge).
+    static func unjudgedResult(tool: String) -> String {
+        "Not run: `\(IrisEngine.flattenToolEcho(tool))` couldn't be checked, so it isn't allowed. Don't retry it; finish "
+            + "your reply saying what you couldn't do."
+    }
+
     static func refusal(for name: String) -> String {
         "Refused: '\(IrisEngine.flattenToolEcho(name))' isn't one of the tools this peer was granted."
     }

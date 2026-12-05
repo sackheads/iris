@@ -556,4 +556,37 @@ struct A2APeerTaskTests {
         #expect(r.state.a2aTaskHasOpenHold(id), "asked again, so the task waits")
         #expect(!r.state.a2aTaskSettled(id))
     }
+
+    @Test("a held call's tool result says it waits for Iris's owner, and one no judge could check says so: never 'the user denied it'",
+          arguments: [true, false])
+    func heldAndUnjudgedResults(judged: Bool) async throws {
+        let r = try rig(judge: judged ? Judge("HOLD") : Judge("APPROVE")); defer { done(r) }
+        try link(r)
+        let file = r.project + "/notes.md"
+        try "notes".write(toFile: file, atomically: true, encoding: .utf8)
+        let named = GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [Part(functionCall: FunctionCall(
+            name: "read_file", args: ["path": .string(file)], id: "c1"))]))], usageMetadata: nil)
+        guard case .started(let id) = r.state.startA2ATask(peer: "rune", text: "go", scratchRoot: r.scratchRoot, store: r.store,
+                                                           client: Recorder([named, reply("ok")])) else { Issue.record("not started"); return }
+        if !judged { r.state.fleetJudgeFactory = { _ in .failure(.noCredentials(.gemini)) } }
+        try await settleTurn(r, id)
+        let history = r.state.conversations.first { $0.id == id }?.history ?? []
+        let result = history.flatMap(\.parts).compactMap { part -> String? in
+            guard case .string(let s)? = part.functionResponse?.response["result"] else { return nil }
+            return s
+        }.last ?? ""
+        #expect(result == (judged ? A2APeerPrompt.heldResult(tool: "read_file") : A2APeerPrompt.unjudgedResult(tool: "read_file")),
+                "\(result)")
+        #expect(!result.contains("User denied"))
+        #expect(r.state.a2aTaskHasOpenHold(id) == judged)
+    }
+
+    /// Waits for the task's turn to end, whether or not a call is left waiting.
+    private func settleTurn(_ r: Rig, _ id: UUID) async throws {
+        let deadline = TestClock.deadline(10)
+        while r.state.hasTurnInFlight(for: id) {
+            guard TestClock.now() < deadline else { Issue.record("the turn never ended"); return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
 }

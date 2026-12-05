@@ -9107,6 +9107,11 @@ actor IrisEngine {
                        let file = Self.workspaceRuleFile(path: details) {
                         await pushToUI(role: .system, text: AppState.untrustedRulesNote([file]), conversationId: conversationId)
                     }
+                } else if principal == .a2aPeer {
+                    // #931 B2b (dev-2's #1573 review): nobody denied it, and "the user" would read as the peer.
+                    let peerState = state
+                    let held = await MainActor.run { peerState?.a2aTaskHasOpenHold(conversationId) ?? false }
+                    result = held ? A2APeerPrompt.heldResult(tool: functionCall.name) : A2APeerPrompt.unjudgedResult(tool: functionCall.name)
                 } else {
                     result = isUnattended ? Self.unattendedDeniedToolResult(tool: functionCall.name)
                         : UnattendedLoop.turn ? UnattendedLoop.deniedToolResult(tool: functionCall.name)
