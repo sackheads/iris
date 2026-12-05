@@ -119,6 +119,50 @@ struct A2AInboxWiringTests {
         #expect(state.a2aInbox == nil)
         #expect(state.a2aInboxStatus == .failed(A2AError.notConfigured("gateway URL").errorDescription ?? ""))
     }
+
+    @Test("turning the inbox off answers the running task canceled before the sign-off, so the gateway's disconnect isn't all the peer hears (B2b-2, fork 3a)")
+    func toggleOffCancelsFirst() async throws {
+        let state = try appState()
+        let (config, cleanup) = self.config(); defer { cleanup() }
+        let calls = A2AInboxTests.Box<[String]>([])
+        let scoped = MockURLProtocol.scopedSession { request in
+            calls.mutate { $0.append("\(request.httpMethod ?? "") \(request.url?.path ?? "")") }
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!,
+                    Data(": connected\n\n".utf8))
+        }
+        defer { scoped.remove() }
+        let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("iris-a2a-wiring-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        state.makeA2AInbox = { _ in
+            A2AInbox(transport: A2ATransport(baseURL: URL(string: "https://gateway.test")!, bearerToken: "t", session: scoped.session),
+                     principal: "iris-dev", signingKey: { IrisSigningKey() }, registry: PeerKeyRegistry(paths: IrisPaths(root: root)),
+                     seenSet: CallSeenSet(), pause: { _ in try await Task.sleep(nanoseconds: 20_000_000) }, onTask: { _, _ in })
+        }
+        config.a2aAcceptInbound = true
+        state.syncA2AInbox(config: config)
+        let runner = try #require(state.a2aTaskRunner)
+        runner.limits.pollSeconds = 3600
+        // A task that's "running": no engine needed for this row, only the runner's own record of it.
+        let conversation = state.createNewConversation(a2aPeer: "rune", title: "A2A task from rune", select: false)
+        runner.startTask = { _, _, _ in .started(conversation) }
+        let message = A2AMessage(messageId: "msg-1", taskId: "rune--0123456789ab", parts: [.text("go")],
+                                 metadata: .init(deadline: A2AInbox.rfc3339(Date().addingTimeInterval(600))))
+        let envelope = A2AEnvelope(envelopeId: "env-1", taskId: "rune--0123456789ab", ts: A2AInbox.rfc3339(Date()),
+                                   from: .init(profile: "rune"), to: .init(profile: "iris-dev"), payload: .message(message))
+        await runner.accept(A2AInbox.Held(peer: "rune", envelope: envelope, message: message),
+                            route: .init(taskId: "rune--0123456789ab", envelopeId: "env-1", correlationId: nil, contextId: nil))
+        #expect(runner.runningTaskId == "rune--0123456789ab")
+
+        config.a2aAcceptInbound = false
+        state.syncA2AInbox(config: config)
+        let deadline = TestClock.deadline(10)
+        while !calls.value.contains("DELETE /v1/agents/iris/inbox"), TestClock.now() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        let events = calls.value.indices.filter { calls.value[$0] == "POST /v1/agents/iris/tasks/rune--0123456789ab/events" }
+        let delete = try #require(calls.value.firstIndex(of: "DELETE /v1/agents/iris/inbox"))
+        #expect(events.count == 2, "working, then canceled: \(calls.value)")
+        #expect(events.allSatisfy { $0 < delete }, "both before the sign-off")
+        #expect(runner.runningTaskId == nil)
+    }
 }
 
 /// #931 B1: who can open the inbox. A scan of the sources, off the main actor.
