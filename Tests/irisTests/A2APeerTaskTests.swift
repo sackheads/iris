@@ -458,6 +458,7 @@ struct A2APeerTaskTests {
         let prompt = try #require(judge.prompts.last)
         #expect(prompt.hasPrefix(FleetJudge.peerInstructions))
         #expect(!prompt.contains("developer role in a team"))
+        #expect(prompt.contains("- peer: rune") && prompt.contains("- role: none"), "the judge is told whose task it is")
     }
 
     @Test("an approved call runs on the task's own engine: its result continues the task, never refused as another engine's")

@@ -6148,8 +6148,9 @@ class AppState {
             if fleetJudgeOffNoticed.insert(id).inserted { appendMessage(role: .system, content: why.notice, to: id) }
             return .refused
         }
-        let facts = FleetJudgeFacts(role: Self.a2aInboxChain(peer), issue: nil,
-                                    outsideKinds: Self.fleetJudgeKinds(c).union([.a2a]).union(FleetJudge.batchKinds))
+        // The peer is its own fact: a principal isn't a fleet role, and "a2a:<peer>" doesn't fit the role grammar.
+        let facts = FleetJudgeFacts(role: "none", issue: nil,
+                                    outsideKinds: Self.fleetJudgeKinds(c).union([.a2a]).union(FleetJudge.batchKinds), peer: peer)
         let content = toolName == "write_file" ? args["content"]?.stringValue : nil
         let (verdict, outcome) = await FleetJudge.decideTraced(toolName: toolName, details: details, writeContent: content,
                                                                path: toolName == "write_file" ? details : nil,
