@@ -106,7 +106,7 @@ final class A2ATaskRunner {
             current = Running(route: route, peer: held.peer, conversationId: id, deadline: deadline, lastTick: clock.now(), posted: "working")
             active.ids = [route.taskId]
             startTimer()
-            if await post(route, "working", nil, false) == .conflict { abandon() }
+            if await post(route, "working", nil, false) == .conflict { abandon(route.taskId) }
         case .unlinked:
             _ = await post(route, "rejected", "Iris's owner hasn't given this peer access to anything, so nothing ran.", true)
         case .noJudge:
@@ -202,7 +202,7 @@ final class A2ATaskRunner {
         current?.posted = now
         // Generic only (fork 5): never the held call's arguments, which the peer may have planted.
         let text = held ? "Waiting for Iris's owner to approve a call." : nil
-        if await post(running.route, now, text, false) == .conflict { abandon() }
+        if await post(running.route, now, text, false) == .conflict { abandon(running.route.taskId) }
     }
 
     /// Ends the task once: its turn and any held call are stopped (`endA2ATask` keeps the conversation for the owner
@@ -216,9 +216,11 @@ final class A2ATaskRunner {
         _ = await post(running.route, final, text, true)
     }
 
-    /// The gateway already ended the task (a 409): stop it here and post nothing more (romar §4.4).
-    private func abandon() {
-        guard let running = current else { return }
+    /// The gateway already ended task `taskId` (a 409): stop it here and post nothing more (romar §4.4). Only if it's
+    /// still the one running: the 409 answers a post that awaited, and meanwhile a cancel may have ended it and another
+    /// delivery started a task the 409 says nothing about (#1584).
+    private func abandon(_ taskId: String) {
+        guard let running = current, running.route.taskId == taskId else { return }
         stopTimer()
         current = nil
         active.ids = []

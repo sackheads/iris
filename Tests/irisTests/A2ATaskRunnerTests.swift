@@ -316,6 +316,44 @@ struct A2ATaskRunnerTests {
         await runner.cancelAll()
     }
 
+    @Test("a 409 for a task a cancel already ended doesn't stop the task that started after it (#1584)")
+    func lateConflictSparesTheNextTask() async throws {
+        let r = try rig(); defer { done(r) }
+        let first = "rune--0123456789ab", second = "rune--ba9876543210"
+        let gate = TestGate()
+        let posts = r.posts
+        // The first task's `working` parks until released, then comes back a 409; every other post goes through.
+        let runner = A2ATaskRunner(state: r.state) { route, state, text, final in
+            posts.mutate { $0.append(Post(taskId: route.taskId, state: state, text: text, final: final)) }
+            guard route.taskId == first, state == "working" else { return .posted }
+            await gate.wait()
+            return .conflict
+        }
+        runner.limits.pollSeconds = 3600
+        let uptime = r.uptime, wall = r.wall
+        runner.clock = UptimeClock { uptime.value }
+        runner.now = { wall.value }
+        runner.startTask = { state, peer, text in
+            state.startA2ATask(peer: peer, text: text, scratchRoot: r.scratchRoot, store: r.store, client: Parked())
+        }
+        let deadline = r.wall.value.addingTimeInterval(600)
+        let (taskA, routeA) = held(taskId: first, deadline: deadline)
+        let accepting = Task { await runner.accept(taskA, route: routeA) }
+        try await gate.waitForArrivals(1)
+        #expect(runner.runningTaskId == first)
+
+        await runner.cancel(taskId: first, peer: "rune")
+        let (taskB, routeB) = held(taskId: second, deadline: deadline)
+        await runner.accept(taskB, route: routeB)
+        #expect(runner.runningTaskId == second)
+
+        gate.open()
+        try await value(of: accepting)
+        #expect(runner.runningTaskId == second, "the first task's late 409 stopped the second")
+        #expect(r.posts.value.filter { $0.taskId == second } == [Post(taskId: second, state: "working", text: nil, final: false)])
+        await runner.cancelAll()
+    }
+
     @Test("a 409 on a status means the gateway already ended the task: it's stopped here and nothing more is posted")
     func conflictAbandons() async throws {
         let r = try rig(); defer { done(r) }
