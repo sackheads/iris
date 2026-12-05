@@ -48,7 +48,7 @@ Settings → Integrations → **A2A peers** (#1013) is the only place a peer's k
 - **Add Peer Key…** takes the peer's principal, a key id (defaults to the principal) and the `ed25519:` line the peer gave you. A key id that already holds a different key is refused: revoke it first.
 - **Revoke…** drops one key, and **Remove Peer…** drops a peer with every key it had. Either asks first, and the next message signed with that key is refused.
 - **Recent changes** shows the last ten adds, revokes and removals, with each key's fingerprint. They're appended to `config/a2a-peers/changes.log`, which, like the keys beside it, no agent can write or truncate.
-- **Access** (#931 B2a) is what that peer's tasks may use, set on the peer's row. A peer starts with none, which means its tasks can't run anything. Tick `read_file` or `write_file`, the only tools a peer can be given, and **Add Folder…** for each folder they may reach. `run_command` isn't offered: the sandbox limits a command's writes, not its reads. A folder is read-only until you untick that. A folder the sandbox would refuse to mount read-write is refused here in either mode: your home folder or above it, LaunchAgents, `~/.config`, `~/bin`, a credential store, a login-PATH folder, and Iris's own settings and memory. Iris keeps the grant as the access profile `a2a-<principal>`, under the peer's identity; removing the peer removes it too, and each change is in **Recent changes**. If that profile can't be read, **Clear Access** removes it. Nothing runs a peer's task yet. When B2b does, every call it makes will be checked by the fleet judge first.
+- **Access** (#931 B2a) is what that peer's tasks may use, set on the peer's row. A peer starts with none, which means its tasks can't run anything. Tick `read_file` or `write_file`, the only tools a peer can be given, and **Add Folder…** for each folder they may reach. `run_command` isn't offered: the sandbox limits a command's writes, not its reads. A folder is read-only until you untick that. A folder the sandbox would refuse to mount read-write is refused here in either mode: your home folder or above it, LaunchAgents, `~/.config`, `~/bin`, a credential store, a login-PATH folder, and Iris's own settings and memory. Iris keeps the grant as the access profile `a2a-<principal>`, under the peer's identity; removing the peer removes it too, and each change is in **Recent changes**. If that profile can't be read, **Clear Access** removes it. Each call a peer's task makes is checked by the fleet judge first (below).
 - **No tool, command or agent reaches any of this.**
 
 ## The gateway in Settings
@@ -75,25 +75,38 @@ every 15 s. It signs off (`DELETE`) when the Mac sleeps, when Iris quits, and wh
 gateway queues or fails what arrives, per each task's `queuePolicy`. It reopens on wake. A gateway that refuses the
 token stops it until you turn it off and on again, and Settings shows why.
 
-**Nothing a peer sends runs yet.** Each delivered task is decided within the gateway's 5 s ack window, since a missed
-ack fails the task and signs Iris off:
+Each delivered task is decided within the gateway's 5 s ack window, since a missed ack fails the task and signs Iris
+off:
 - **A task that verifies** (signed by a key you pinned for that peer, addressed to this build's principal, fresh, not a
-  replay) is recorded in the replay ledger, acked, and held. It becomes a dismiss-only item in your Inbox, quoting
-  what the peer asked; a file it names isn't downloaded. The peer gets Iris's signed, final `rejected` status saying
-  the task was held and nothing ran.
+  replay) is recorded in the replay ledger, acked, and run (below).
 - **A replay** is acked and dropped.
 - **Anything else** (a forged or unsigned frame, an unknown key, another recipient) is acked and answered with a
-  signed `rejected` naming the reason, and nothing reaches your Inbox.
+  signed `rejected` naming the reason. Nothing runs.
 
 A delivery Iris can't read a task id from can't be acked or answered either: the gateway fails that task and signs
 Iris off, and the inbox reconnects. Connections that close quickly back off (1, 2, 5, then 15 s), and Settings shows
 the run of drops and how many deliveries couldn't be read, so a loop is visible.
 
-Delivery is at most once: a crash after the replay record is written, and before the Inbox item, drops that task,
-and its peer sees its deadline pass.
+### Running a peer's task (#931 B2b)
 
-The item's chain is `a2a:<peer>`, which no session has, so no model reads a peer's words through the Inbox. Running a
-peer's task is #931's next step (B2b); the access it would run under is set in Settings (above).
+**Keep the setting off for now.** The peer judge's evaluation (#1574) and a per-peer spend cap (#1575) come first.
+
+- **One task at a time.** It runs in a conversation of its own, grouped under the peer in the sidebar and kept for
+  you to read, on that peer's access (above), in a fresh working folder that's removed when the task ends. A second
+  task that arrives meanwhile is answered `rejected`, busy, and nothing of it runs.
+- **Every call is checked first.** A call outside the peer's folders, or one only you may make, is refused. The rest
+  go to the fleet judge. One it doesn't approve waits in your Inbox, and the peer is told `input-required` ("waiting
+  for Iris's owner to approve a call") without the call's details.
+- **The peer sees signed statuses:** `working`, `input-required` while a call waits for you, then one final status.
+  - `completed` carries the task's last reply as its result, text only, cut at 256 KiB.
+  - `failed` is sent when the peer's deadline passes, when the task runs for more than 300 s (time waiting on you
+    doesn't count), or when a call waits for you for more than an hour.
+  - `canceled` is sent when the peer cancels it, or when you turn the setting off, the Mac sleeps or Iris quits.
+- **If the gateway says the task is already over** (its 409), the task stops and nothing more is sent.
+
+Delivery is at most once: a crash after the replay record is written drops that task, and the gateway fails it when
+Iris's heartbeat stops. Nothing of it reruns on relaunch. Its working folder is removed and any call it left waiting in
+your Inbox is marked stale, so no later answer runs it. Its conversation stays.
 
 ## Where the pieces live
 
@@ -115,8 +128,9 @@ peer's task is #931's next step (B2b); the access it would run under is set in S
   streams back against the call it belongs to. A frame it can't verify (the gateway's own status) is never shown as
   the answer. Its only caller is the typed `/a2a` command (`A2ACommand.swift`, [slash commands](slash_commands.md)).
 - `A2AInbox.swift` (#931 B1): the inbound side, Iris's inbox at the gateway. It verifies each delivery with
-  `PeerSignatureVerifier` on the `.inbox` channel, acks it, and answers it signed; `AppState.holdA2ATask` makes the
-  Inbox item. It's opened only by the launch gate, the Settings toggle and wake.
+  `PeerSignatureVerifier` on the `.inbox` channel, acks it, and hands it to `A2ATaskRunner.swift` (#931 B2b-2), which
+  runs it on B2b-1's peer engine (`AppState.startA2ATask`) and posts its signed statuses. It's opened only by the
+  launch gate, the Settings toggle and wake.
 - Files (#931 A3, `A2AFileTransfer.swift`): a file you send is inline up to 128 KiB, and above that uploaded to the
   gateway's object store under the task id Iris mints for the send, up to 64 MiB. Either way its SHA-256 is inside
   the part Iris signs. A peer's file in an answer is rebuilt from its signed chunks strictly in order (start, then

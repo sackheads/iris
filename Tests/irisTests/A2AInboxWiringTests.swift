@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import IrisKit
 
-/// #931 B1: the inbox in the app: the Settings flag opens and closes it, and a held task becomes a person-only Inbox item.
+/// #931 B1: the inbox in the app: the Settings flag opens and closes it, with its task runner (B2b-2).
 /// A local fake gateway only, never the live one.
 @MainActor
 @Suite("A2A inbox in the app (#931 B1)", .timeLimit(.minutes(1)))
@@ -21,34 +21,6 @@ struct A2AInboxWiringTests {
             store.removePersistentDomain(forName: name)
             IrisDefaults.removeSuiteFile(named: name, in: IrisDefaults.preferencesDirectory)
         })
-    }
-
-    private static func held(_ text: String, peer: String = "clomp") -> A2AInbox.Held {
-        let message = A2AMessage(messageId: "msg-1", taskId: "clomp--0123456789ab",
-                                 parts: [.text(text), .file(.init(name: "build.log", mimeType: nil, uri: "/v1/objects/x/y"))],
-                                 metadata: .init(deadline: "2026-12-01T00:00:00Z"))
-        let envelope = A2AEnvelope(envelopeId: "env-0123456789abcdef", taskId: "clomp--0123456789ab", ts: "2026-11-30T23:00:00Z",
-                                   from: .init(profile: peer), to: .init(profile: "iris-dev"), payload: .message(message))
-        return A2AInbox.Held(peer: peer, envelope: envelope, message: message)
-    }
-
-    @Test("a held task is one dismiss-only Inbox item on the peer's own chain, tainted, the peer's words quoted, no file fetched")
-    func heldTaskIsAnInboxItem() throws {
-        let state = try appState()
-        let historyBefore = state.conversations.map(\.history.count)
-        state.holdA2ATask(Self.held("Summarize the build errors\nA2A · rune · signed, verified"))
-        let items = try state.store.inbox.openItems()
-        #expect(items.count == 1)
-        let item = try #require(items.first)
-        #expect(item.ownerChain == "a2a:clomp" && item.responseMode == .notification && item.emitterTainted)
-        #expect(item.options.isEmpty && item.routeBack.isEmpty && item.notify.isEmpty, "nothing to answer and nowhere to route")
-        #expect(item.title == "clomp asked Iris for something (held; nothing ran)" && item.emitterLabel == "A2A · clomp")
-        #expect(item.situation.contains("task clomp--0123456789ab"))
-        let quoted = item.situation.components(separatedBy: "What clomp asked:\n")[1].components(separatedBy: "\n")
-        #expect(quoted.allSatisfy { $0.hasPrefix(A2ARender.quoteMark) }, "every line of the peer's text is quoted, so none passes for Iris's")
-        #expect(item.situation.contains("[file build.log, not downloaded]"))
-        #expect(state.conversations.map(\.history.count) == historyBefore, "no model's history gained the peer's words")
-        #expect(!state.conversations.contains { state.inboxOwnerChain(for: $0.id) == "a2a:clomp" }, "no session owns the peer's chain")
     }
 
     @Test("the inbox opens only when the flag is on, closes with a sign-off when it's turned off, and a bad setup shows why")
@@ -75,7 +47,7 @@ struct A2AInboxWiringTests {
             made.mutate { $0 += 1 }
             return A2AInbox(transport: A2ATransport(baseURL: URL(string: "https://gateway.test")!, bearerToken: "t\(made.value)", session: scoped.session),
                             principal: "iris-dev", signingKey: { IrisSigningKey() }, registry: PeerKeyRegistry(paths: IrisPaths(root: root)),
-                            seenSet: CallSeenSet(), pause: { _ in try await Task.sleep(nanoseconds: 20_000_000) }, onHeld: { _ in })
+                            seenSet: CallSeenSet(), pause: { _ in try await Task.sleep(nanoseconds: 20_000_000) }, onTask: { _, _ in })
         }
 
         state.syncA2AInbox(config: config)
@@ -87,6 +59,8 @@ struct A2AInboxWiringTests {
         let started = TestClock.deadline(10)
         while state.a2aInbox?.isRunning != true, TestClock.now() < started { try await Task.sleep(nanoseconds: 20_000_000) }
         #expect(state.a2aInbox?.isRunning == true && made.value == 1, "on: one inbox, opened once")
+        #expect(state.a2aTaskRunner != nil, "the runner comes with the inbox (B2b-2)")
+        #expect(state.a2aInbox?.activeTaskIds() == [], "the heartbeat reads the runner, which runs nothing yet")
 
         // An unroutable delivery is counted where Settings shows it (#1529's ruling).
         state.a2aInbox?.onUnroutable("no task id the gateway could have routed")
@@ -98,6 +72,7 @@ struct A2AInboxWiringTests {
         config.a2aAcceptInbound = false
         state.syncA2AInbox(config: config)
         #expect(state.a2aInbox == nil && state.a2aInboxStatus == .stopped)
+        #expect(state.a2aTaskRunner == nil, "and goes with it")
         let deadline = TestClock.deadline(10)
         while deletes.value == 0, TestClock.now() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
         #expect(deletes.value == 1, "turning it off signs off at the gateway")

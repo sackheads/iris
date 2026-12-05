@@ -1,13 +1,13 @@
 import Foundation
 
 /// #931 B1: Iris's inbox at the A2A gateway. While it runs, it holds `GET /v1/agents/iris/inbox` open, heartbeats every
-/// 15 s, and decides every `task-delivery` within the gateway's 5 s ack window (romar iris-client-spec §4). Nothing a
-/// peer sends runs in B1: a verified task is handed to `onHeld` (the owner's Inbox) and answered with a signed
-/// `rejected` status saying it was held.
+/// 15 s, and decides every `task-delivery` within the gateway's 5 s ack window (romar iris-client-spec §4). A verified
+/// task is acked and handed to `onTask` (B2b-2: `A2ATaskRunner`, which runs it and posts its statuses through `post`),
+/// and a verified `cancel` to `onCancel`.
 ///
 /// Every delivery is decided in this order (the plan's Task 4 table):
 /// - **Verified** (`PeerSignatureVerifier` on the `.inbox` channel, which records the envelope id in the persisted
-///   seen-set first, so delivery is at most once): acked, held, and answered.
+///   seen-set first, so delivery is at most once): acked, then handed on.
 /// - **A duplicate**: acked and dropped, never answered twice.
 /// - **Refused** for a romar reason (a bad signature, an unknown key, an unsigned frame, …): acked and answered with a
 ///   signed `rejected` naming the reason. It's acked because an un-acked delivery fails the task and signs Iris off.
@@ -36,7 +36,7 @@ final class A2AInbox: @unchecked Sendable {
         var ackMarginSeconds: Double = 0.5
     }
 
-    /// A verified task, as the owner's Inbox shows it.
+    /// A verified task, as the runner receives it.
     struct Held: Sendable, Equatable {
         let peer: String
         let envelope: A2AEnvelope
@@ -63,7 +63,12 @@ final class A2AInbox: @unchecked Sendable {
     var now: @Sendable () -> Date = { Date() }
     var clock: UptimeClock = .live
     let pause: @Sendable (Double) async throws -> Void
-    let onHeld: @Sendable (Held) async -> Void
+    /// A verified, acked task: `A2ATaskRunner` runs it or answers it busy (B2b-2).
+    let onTask: @Sendable (Held, Route) async -> Void
+    /// A verified, acked `cancel` for a task id.
+    var onCancel: @Sendable (String) async -> Void = { _ in }
+    /// The tasks running now, which every heartbeat lists so the gateway keeps them in flight (romar §4.2).
+    var activeTaskIds: @Sendable () -> [String] = { [] }
     var onStatus: @Sendable (Status) -> Void = { _ in }
     var onDefect: @Sendable (String) -> Void = { _ in }
     /// A delivery with no task id the gateway could have routed: it can't be acked or answered, so the gateway fails the
@@ -78,13 +83,13 @@ final class A2AInbox: @unchecked Sendable {
 
     init(transport: A2ATransport, principal: String, signingKey: @escaping @Sendable () throws -> IrisSigningKey,
          registry: PeerKeyRegistry, seenSet: SeenSetStore, pause: @escaping @Sendable (Double) async throws -> Void,
-         onHeld: @escaping @Sendable (Held) async -> Void) {
+         onTask: @escaping @Sendable (Held, Route) async -> Void) {
         self.transport = transport
         self.principal = principal
         self.signingKey = signingKey
         self.verifier = PeerSignatureVerifier(registry: registry, seenSet: seenSet)
         self.pause = pause
-        self.onHeld = onHeld
+        self.onTask = onTask
     }
 
     // MARK: Lifecycle
@@ -169,18 +174,23 @@ final class A2AInbox: @unchecked Sendable {
 
     // MARK: Heartbeat
 
-    /// Every `heartbeatSeconds` on a dispatch timer (Invariant 4), never `Task.sleep`. B1 runs nothing, so no task is
-    /// ever active.
+    /// Every `heartbeatSeconds` on a dispatch timer (Invariant 4), never `Task.sleep`, listing the running task's id.
     func startHeartbeat() {
         stopHeartbeat()
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "iris.a2a.inbox-heartbeat"))
         timer.schedule(deadline: .now(), repeating: limits.heartbeatSeconds)
         let transport = transport
+        let active = activeTaskIds
         timer.setEventHandler {
-            Task { _ = try? await transport.postAgent(["heartbeat"], body: Data(#"{"activeTaskIds":[]}"#.utf8)) }
+            let body = Self.heartbeatBody(active())
+            Task { _ = try? await transport.postAgent(["heartbeat"], body: body) }
         }
         lock.withLock { heartbeat = timer }
         timer.resume()
+    }
+
+    static func heartbeatBody(_ ids: [String]) -> Data {
+        (try? JSONSerialization.data(withJSONObject: ["activeTaskIds": ids], options: [.sortedKeys])) ?? Data(#"{"activeTaskIds":[]}"#.utf8)
     }
 
     private func stopHeartbeat() {
@@ -242,8 +252,8 @@ final class A2AInbox: @unchecked Sendable {
         }
     }
 
-    /// Acks inline, in the read loop, so the next delivery's 5 s window isn't spent waiting on this one; the hold and the
-    /// answer run after it, off the loop (dev-1). Returns that follow-up, for tests to await.
+    /// Acks inline, in the read loop, so the next delivery's 5 s window isn't spent waiting on this one; the task's run
+    /// and any answer happen after it, off the loop (dev-1). Returns that follow-up, for tests to await.
     @discardableResult
     func act(on disposition: Disposition, arrived: Double? = nil) async -> Task<Void, Never>? {
         let arrived = arrived ?? clock.now()
@@ -251,22 +261,22 @@ final class A2AInbox: @unchecked Sendable {
         switch disposition {
         case .held(let held, let route):
             guard await ack(route) else { return nil }
-            return Task { [self] in
-                await onHeld(held)
-                await answer(route, text: Self.heldText)
-            }
-        case .cancel(let route), .duplicate(let route):
+            return Task { [self] in await onTask(held, route) }
+        case .cancel(let route):
+            guard await ack(route) else { return nil }
+            return Task { [self] in await onCancel(route.taskId) }
+        case .duplicate(let route):
             // A duplicate is never answered: its first copy was, or its first ack failed, and then the gateway had
             // already failed the task (its 5 s window), so there's no one waiting for an answer (dev-1).
             _ = await ack(route)
             return nil
         case .refused(let route, let reason):
             guard await ack(route) else { return nil }
-            return Task { [self] in await answer(route, text: "Iris refused this task (\(reason)); nothing ran.") }
+            return Task { [self] in _ = await post(route, state: "rejected", text: "Iris refused this task (\(reason)); nothing ran.", final: true) }
         case .undecided(let route, let reason):
             guard await ack(route) else { return nil }
             return Task { [self] in
-                await answer(route, text: "Iris couldn't check this task's signature (\(reason)), so it didn't take it; nothing ran.")
+                _ = await post(route, state: "rejected", text: "Iris couldn't check this task's signature (\(reason)), so it didn't take it; nothing ran.", final: true)
             }
         case .defect(let message):
             onDefect(message)
@@ -276,8 +286,6 @@ final class A2AInbox: @unchecked Sendable {
             return nil
         }
     }
-
-    static let heldText = "Iris received this task and is holding it for its owner. It runs no task from a peer yet, so nothing ran."
 
     /// The decision for one `task-delivery` frame. Pure but for the seen-set write the verifier makes.
     func decide(_ data: String) -> Disposition {
@@ -348,25 +356,43 @@ final class A2AInbox: @unchecked Sendable {
         } catch { return false }
     }
 
-    /// A signed, final `rejected` status for the task, posted to its events (romar §4.4), Iris's frame forwarded as is.
-    /// No `to`: an `.events` frame carries none, its addressee is the subject (peer-signature-spec §5.1).
-    private func answer(_ route: Route, text: String) async {
+    /// What posting one status came to.
+    enum PostOutcome: Equatable, Sendable {
+        case posted
+        /// The gateway's 409: the task is already over there (`TaskAlreadyTerminal`, `TaskNotAckedOrNotInFlight`), so
+        /// whatever still runs it locally stops (romar §4.4).
+        case conflict
+        /// Not sent, or not accepted for another reason (logged).
+        case failed
+    }
+
+    /// One signed status for the task, posted to its events (romar §4.4), Iris's frame forwarded as is: `state` is
+    /// romar's (`working`, `input-required`, `completed`, `failed`, `canceled`, `rejected`), `text` its message, if
+    /// any, and `final` whether it ends the task. No `to`: an `.events` frame carries none, its addressee is the subject
+    /// (peer-signature-spec §5.1).
+    func post(_ route: Route, state: String, text: String?, final: Bool) async -> PostOutcome {
         do {
             let key = try signingKey()
             let at = now()
-            let status = A2AStatus(state: "rejected", timestamp: Self.rfc3339(at),
-                                   message: A2AMessage(role: "agent", messageId: "msg-\(UUID().uuidString.lowercased())",
-                                                       contextId: route.contextId, taskId: route.taskId, parts: [.text(text)], metadata: nil))
+            let message = text.map {
+                A2AMessage(role: "agent", messageId: "msg-\(UUID().uuidString.lowercased())",
+                           contextId: route.contextId, taskId: route.taskId, parts: [.text($0)], metadata: nil)
+            }
+            let status = A2AStatus(state: state, timestamp: Self.rfc3339(at), message: message)
             let envelope = A2AEnvelope(
                 envelopeId: "iris-\(UUID().uuidString.lowercased())", correlationId: route.correlationId, taskId: route.taskId,
                 contextId: route.contextId, ts: Self.rfc3339(at), from: .init(session: principal, profile: principal),
                 to: nil,
-                payload: .statusUpdate(A2AStatusUpdate(taskId: route.taskId, contextId: route.contextId, status: status, isFinal: true)))
+                payload: .statusUpdate(A2AStatusUpdate(taskId: route.taskId, contextId: route.contextId, status: status, isFinal: final)))
             let frame = try A2AWireFrame.bytes(for: PeerSigner(key: key).sign(envelopeBytes: try envelope.signedBytes(),
                                                                               principal: principal, keyId: nil))
-            _ = try await transport.postAgent(["tasks", route.taskId, "events"], body: frame)
+            switch try await transport.postAgent(["tasks", route.taskId, "events"], body: frame) {
+            case .ok: return .posted
+            case .conflict: return .conflict
+            }
         } catch {
-            print("[A2A inbox] couldn't answer task \(route.taskId): \(error)")
+            print("[A2A inbox] couldn't post \(state) for task \(route.taskId): \(error)")
+            return .failed
         }
     }
 

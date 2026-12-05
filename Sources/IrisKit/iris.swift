@@ -2420,20 +2420,26 @@ actor IrisEngine {
                 return
             }
         }
-        guard (try? store.inbox.claimLoopCallRun(itemId: itemId, at: Date())) == true else { return }
+        // #931 B2b-2: in a peer's task the call counts as running from before its claim until its result's turn is over,
+        // so the task never looks settled in between: B2b-2's status poll would post `completed` in either gap.
+        if peerTask.isPeer { await MainActor.run { localState?.noteA2AApprovedCall(bound.conversationId, running: true) } }
+        guard (try? store.inbox.claimLoopCallRun(itemId: itemId, at: Date())) == true else {
+            // A lost claim (another answer ran or spent it) mustn't leave the task looking busy for ever (planner).
+            if peerTask.isPeer { await MainActor.run { localState?.noteA2AApprovedCall(bound.conversationId, running: false) } }
+            return
+        }
         let call = bound.call
         let details = Self.approvalDetails(for: call)
         let saveRule = saveRule && !peerTask.isPeer
         if saveRule {
             await MainActor.run { localState?.saveLoopApprovalRule(toolName: call.toolName, details: details, workspace: call.cwd) }
         }
-        await MainActor.run { localState?.noteA2AApprovedCall(bound.conversationId, running: true) }
         let result = await executeApprovedCall(call, conversationId: bound.conversationId, allowHost: !peerTask.isPeer)
-        await MainActor.run { localState?.noteA2AApprovedCall(bound.conversationId, running: false) }
         // Tool output, not Brian's words: guarded and tainting on the post-back path a background subagent uses.
         await handleSystemEvent(UnattendedLoop.resultEvent(tool: call.toolName, details: details, result: result),
                                 source: Self.loopApprovalResultSource, conversationId: bound.conversationId,
                                 taint: Self.taintSource(call.toolName, args: call.args, fleetCode: false))
+        if peerTask.isPeer { await MainActor.run { localState?.noteA2AApprovedCall(bound.conversationId, running: false) } }
     }
 
     nonisolated static let loopApprovalResultSource = "Approved call"
@@ -9081,7 +9087,10 @@ actor IrisEngine {
             // waves through is ever opened by path — a link swapped in after the gate is met by the
             // walk, not followed.
             if needsApproval {
-                let source = await localState?.requestApprovalSource(
+                // #931 B2b-2: a peer's call gets a probe of its own, so its result says whether THIS call was held.
+                let peerProbe = principal == .a2aPeer ? LoopApprovalProbe() : nil
+                let source = await LoopApprovalProbe.$current.withValue(peerProbe ?? LoopApprovalProbe.current) { () async -> AppState.ApprovalSource? in
+                    await localState?.requestApprovalSource(
                     toolName: functionCall.name, details: details, args: callArgs,
                     workspace: workspacePath,
                     conversationId: conversationId, origin: approvalOrigin, inSandbox: useSandbox,
@@ -9092,6 +9101,7 @@ actor IrisEngine {
                     offersAlwaysAllow: !(subagentRoute?.isEndpoint ?? false),
                     // #653: a call recorded for a card here already went through its hooks.
                     beforeToolFired: Self.isGatedFileOrCommand(functionCall), isOwner: await callIsOwner(conversationId))
+                }
                 if let source {
                     var approval = ToolApproval(source)
                     approval.hookRewrite = rewrittenByHook
@@ -9108,9 +9118,9 @@ actor IrisEngine {
                         await pushToUI(role: .system, text: AppState.untrustedRulesNote([file]), conversationId: conversationId)
                     }
                 } else if principal == .a2aPeer {
-                    // #931 B2b (dev-2's #1573 review): nobody denied it, and "the user" would read as the peer.
-                    let peerState = state
-                    let held = await MainActor.run { peerState?.a2aTaskHasOpenHold(conversationId) ?? false }
+                    // #931 B2b (dev-2's #1573 review): nobody denied it, and "the user" would read as the peer. Held or not is
+                    // this call's own outcome (its probe), never another call's open hold in the same task (dev-1).
+                    let held = peerProbe?.held ?? false
                     result = held ? A2APeerPrompt.heldResult(tool: functionCall.name) : A2APeerPrompt.unjudgedResult(tool: functionCall.name)
                 } else {
                     result = isUnattended ? Self.unattendedDeniedToolResult(tool: functionCall.name)

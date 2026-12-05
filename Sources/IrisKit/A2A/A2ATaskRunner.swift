@@ -1,0 +1,249 @@
+import Foundation
+
+/// #931 B2b-2: runs the verified tasks `A2AInbox` hands it, one at a time, on B2b-1's engine (`AppState.startA2ATask`),
+/// and tells the peer how each goes with signed statuses (romar iris-client-spec §4.4):
+/// `working`, `input-required` while a held call waits for Iris's owner, then exactly one final (`completed` with the
+/// reply, or `failed`, `canceled` or `rejected` with why). The planner's rulings on #931 (B2b-2 design note):
+/// - **Time** (fork 1b): the task runs for at most `runningSeconds` of its own running time; a hold's wait doesn't count,
+///   but each hold waits at most `holdSeconds`; and nothing outlives the peer's signed deadline.
+/// - **One task** (fork 2a): a second one while one runs is acked and answered `rejected`, busy.
+/// - **Toggle-off, sleep and quit** (fork 3a): the running task is cancelled and answered `canceled` before Iris signs off.
+/// - **A 409** on any status means the gateway already ended the task, so Iris stops it and says nothing more.
+@MainActor
+final class A2ATaskRunner {
+    struct Limits: Sendable {
+        /// romar §6.5's cap on a task's turn, counted only while it runs (fork 1b).
+        var runningSeconds: Double = 300
+        /// How long one held call may wait for the owner.
+        var holdSeconds: Double = 3600
+        /// How often the task's state is read, on a dispatch timer (Invariant 4).
+        var pollSeconds: Double = 1
+        /// The reply's text past this many UTF-8 bytes is cut (romar §2.3: an event POST is at most 1 MiB, signed).
+        var replyBytes: Int = 256 * 1024
+    }
+
+    /// Posts one signed status (`A2AInbox.post`).
+    typealias Poster = @Sendable (A2AInbox.Route, String, String?, Bool) async -> A2AInbox.PostOutcome
+
+    private weak var state: AppState?
+    private let post: Poster
+    var limits = Limits()
+    var now: () -> Date = { Date() }
+    var clock: UptimeClock = .live
+    /// B2b-1's start; tests inject one over their own store, folder and model.
+    var startTask: @MainActor (AppState, String, String) -> AppState.A2ATaskStart = { state, peer, text in
+        state.startA2ATask(peer: peer, text: text)
+    }
+
+    private struct Running {
+        let route: A2AInbox.Route
+        let conversationId: UUID
+        let deadline: Date
+        /// Uptime seconds the task has spent running (not waiting on a hold), as of `lastTick`.
+        var ranFor: Double = 0
+        var lastTick: Double
+        /// When the current hold began, on the uptime clock; nil while running.
+        var heldSince: Double?
+        /// The last state posted, so each is posted once per change.
+        var posted: String
+        /// Settled at the previous tick too: a task is done only when two reads in a row say so, so a turn the task
+        /// is about to start can't be mistaken for its end.
+        var settledOnce = false
+    }
+
+    private var current: Running?
+    private var timer: DispatchSourceTimer?
+    private var ticking = false
+    /// What the heartbeat lists, readable off the main actor.
+    private let active = ActiveIds()
+
+    init(state: AppState, post: @escaping Poster) {
+        self.state = state
+        self.post = post
+    }
+
+    /// The running task's id, for every heartbeat (romar §4.2). Safe to call from any thread.
+    nonisolated var activeTaskIds: @Sendable () -> [String] { { [active] in active.ids } }
+
+    var runningTaskId: String? { current?.route.taskId }
+
+    // MARK: Deliveries
+
+    /// A verified, acked task: runs it, or answers it busy (fork 2a) or refused, so the peer is never left waiting.
+    func accept(_ held: A2AInbox.Held, route: A2AInbox.Route) async {
+        if current != nil {
+            _ = await post(route, "rejected", "Iris is busy with another task; nothing ran. Try again later.", true)
+            return
+        }
+        let text = held.message.parts.compactMap { part -> String? in
+            if case .text(let text) = part { return text }
+            return nil
+        }.joined(separator: "\n")
+        guard !text.isEmpty else {
+            _ = await post(route, "rejected", "Iris runs a task given as text; this one had none, so nothing ran.", true)
+            return
+        }
+        guard let state else { return }
+        let deadline = Self.date(held.envelope.deadline) ?? now().addingTimeInterval(limits.runningSeconds)
+        guard deadline > now() else {
+            _ = await post(route, "rejected", "The task's deadline had passed, so nothing ran.", true)
+            return
+        }
+        switch startTask(state, held.peer, text) {
+        case .started(let id):
+            current = Running(route: route, conversationId: id, deadline: deadline, lastTick: clock.now(), posted: "working")
+            active.ids = [route.taskId]
+            startTimer()
+            if await post(route, "working", nil, false) == .conflict { abandon() }
+        case .unlinked:
+            _ = await post(route, "rejected", "Iris's owner hasn't given this peer access to anything, so nothing ran.", true)
+        case .noJudge:
+            _ = await post(route, "rejected", "Iris can't check a peer's calls right now, so it runs no task; nothing ran.", true)
+        case .failed(let why):
+            _ = await post(route, "failed", "Iris couldn't start the task: \(why)", true)
+        }
+    }
+
+    /// A verified `cancel` from the peer: the task stops and is answered `canceled`. One for no running task is
+    /// already answered, or never ran here, so nothing more is said.
+    func cancel(taskId: String) async {
+        guard current?.route.taskId == taskId else { return }
+        await finish("canceled", text: "Canceled at the peer's request.")
+    }
+
+    /// Toggle-off, sleep and quit (fork 3a): the running task stops and is answered `canceled`, before Iris signs off.
+    func cancelAll() async {
+        guard current != nil else { return }
+        await finish("canceled", text: "Iris stopped taking tasks, so this one was stopped.")
+    }
+
+    /// For quit, which can't wait on the main actor: stops the task here and returns the route to answer `canceled` on.
+    func stopForTermination() -> A2AInbox.Route? {
+        guard let running = current else { return nil }
+        stopTimer()
+        current = nil
+        active.ids = []
+        state?.endA2ATask(running.conversationId)
+        return running.route
+    }
+
+    // MARK: The task's progress
+
+    private func startTimer() {
+        stopTimer()
+        let source = DispatchSource.makeTimerSource(queue: .main)
+        source.schedule(deadline: .now() + limits.pollSeconds, repeating: limits.pollSeconds)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.fire() }
+        }
+        timer = source
+        source.resume()
+    }
+
+    private func stopTimer() {
+        timer?.cancel()
+        timer = nil
+    }
+
+    private func fire() {
+        guard !ticking else { return }
+        ticking = true
+        Task { await tick(); ticking = false }
+    }
+
+    /// One read of the task: a deadline or an overrun ends it; a change between running and holding is posted; a task
+    /// settled on two reads in a row is complete. Internal so a test can drive it without the timer.
+    func tick() async {
+        guard var running = current, let state else { return }
+        let id = running.conversationId
+        let at = clock.now()
+        let held = state.a2aTaskHasOpenHold(id)
+        if running.heldSince == nil { running.ranFor += at - running.lastTick }
+        running.lastTick = at
+        if held { running.heldSince = running.heldSince ?? at } else { running.heldSince = nil }
+        current = running
+
+        if now() >= running.deadline {
+            return await finish("failed", text: "The task's deadline passed before it finished.")
+        }
+        if running.ranFor >= limits.runningSeconds {
+            return await finish("failed", text: "The task ran past Iris's limit of \(Int(limits.runningSeconds)) seconds.")
+        }
+        if let since = running.heldSince, at - since >= limits.holdSeconds {
+            return await finish("failed", text: "Iris's owner didn't answer a call the task needed in time.")
+        }
+        let settled = state.a2aTaskSettled(id)
+        if settled, !held {
+            if running.settledOnce {
+                return await finish("completed", text: Self.capped(state.a2aTaskFinalReply(id) ?? "", bytes: limits.replyBytes))
+            }
+            current?.settledOnce = true
+            return
+        }
+        current?.settledOnce = false
+        let now = held ? "input-required" : "working"
+        guard now != running.posted else { return }
+        current?.posted = now
+        // Generic only (fork 5): never the held call's arguments, which the peer may have planted.
+        let text = held ? "Waiting for Iris's owner to approve a call." : nil
+        if await post(running.route, now, text, false) == .conflict { abandon() }
+    }
+
+    /// Ends the task once: its turn and any held call are stopped (`endA2ATask` keeps the conversation for the owner
+    /// to read), then the one final status is posted. A 409 then means the gateway had already ended it.
+    private func finish(_ final: String, text: String) async {
+        guard let running = current else { return }
+        stopTimer()
+        current = nil
+        active.ids = []
+        state?.endA2ATask(running.conversationId)
+        _ = await post(running.route, final, text, true)
+    }
+
+    /// The gateway already ended the task (a 409): stop it here and post nothing more (romar §4.4).
+    private func abandon() {
+        guard let running = current else { return }
+        stopTimer()
+        current = nil
+        active.ids = []
+        state?.endA2ATask(running.conversationId)
+    }
+
+    // MARK: Helpers
+
+    static func date(_ rfc3339: String?) -> Date? {
+        guard let rfc3339 else { return nil }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        if let date = plain.date(from: rfc3339) { return date }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return fractional.date(from: rfc3339)
+    }
+
+    /// `text` cut to at most `bytes` UTF-8 bytes on a character boundary, marked when cut.
+    static func capped(_ text: String, bytes: Int) -> String {
+        guard text.utf8.count > bytes else { return text }
+        let mark = "\n(truncated)"
+        var out = ""
+        var used = 0
+        let room = max(0, bytes - mark.utf8.count)
+        for character in text {
+            let size = String(character).utf8.count
+            guard used + size <= room else { break }
+            out.append(character)
+            used += size
+        }
+        return out + mark
+    }
+}
+
+/// The heartbeat's view of the running task, read on the heartbeat's own queue.
+private final class ActiveIds: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: [String] = []
+    var ids: [String] {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
