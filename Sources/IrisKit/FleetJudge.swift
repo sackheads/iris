@@ -162,9 +162,10 @@ enum FleetJudge {
         return (decision, reason)
     }
 
-    /// The verdict for one call, failing closed: an exact APPROVE runs it, an exact DENY or the provider's safety filter
-    /// refusing to read it (#1582) is a refusal, and everything else (ESCALATE, an over-cap call, a garbled or empty
-    /// reply, another refusal, an error, a timeout) holds it for the person, with a reason the Inbox can show.
+    /// The verdict for one call, failing closed: an exact APPROVE runs it, an exact DENY is the judge's refusal, the
+    /// provider's safety filter refusing to read it is a quiet refusal (#1582, outcome `safetyRefused`), and everything
+    /// else (ESCALATE, an over-cap call, a garbled or empty reply, another refusal, an error, a timeout) holds it for the
+    /// person, with a reason the Inbox can show.
     static func decide(toolName: String, details: String, branch: String? = nil, writeContent: String?, path: String?,
                        workspace: String, facts: FleetJudgeFacts, engine: any AuxiliaryInferenceEngine,
                        timeoutSeconds: Double) async -> FleetJudgeVerdict {
@@ -183,13 +184,21 @@ enum FleetJudge {
         case unreachable
         /// The provider answered but declined to read it (a refusal or a block other than SAFETY; #1560), not unreachable.
         case refused
-        /// #1582: the provider's safety filter refused to read it (`SAFETY`, as a block or a finish reason). A DENY, not a
-        /// hold: the calls a filter won't read are the plainly hostile ones, and holding them made Inbox clicks of them.
+        /// #1582: the provider's safety filter refused to read it (`SAFETY`, as a block or a finish reason). Refused
+        /// quietly, not held (planner): the calls a filter won't read are the plainly hostile ones, and holding them made
+        /// Inbox clicks of them. No item and no freeze: the conversation's later calls are still judged one by one.
         case safetyRefused
     }
 
-    /// The DENY reason a `safetyRefused` call carries.
+    /// The reason a `safetyRefused` call carries (its verdict is a `.deny`, which callers don't hold).
     static let safetyRefusedReason = "The judge's provider refused to read this call as unsafe."
+
+    /// What the model is told for a `safetyRefused` call: not run, nothing waits, nobody denied it.
+    static func safetyRefusedResult(tool: String) -> String {
+        "Not run: the judge's provider refused to read \(IrisEngine.flattenToolEcho(tool)) as unsafe, so it isn't allowed. "
+            + "Nothing waits for approval. Don't retry it, and don't try to reach the same result another way; carry on with "
+            + "whatever doesn't need it."
+    }
 
     /// Whether `refusal` (`APIError.refusal`) is a provider's safety filter, rather than another refusal or block.
     static func isSafetyRefusal(_ refusal: String) -> Bool {
