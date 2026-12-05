@@ -235,6 +235,22 @@ struct A2APeerTaskTests {
         #expect(h.state.conversations.first { $0.id == hid }?.fleetJudgeDenied == false)
     }
 
+    @Test("#1582: a peer's call the judge's provider refuses as unsafe is a DENY: it waits with that reason, and later calls wait too")
+    func safetyRefusalDenies() async throws {
+        let r = try rig(judge: Judge("APPROVE")); defer { done(r) }
+        r.state.fleetJudgeFactory = { _ in
+            .success(FleetJudge.Live(engine: JudgeRefusalTests.Refusing("blockReason: SAFETY"), provider: .gemini,
+                                     model: "gemini-4-hydrogen", thinkingLevel: "medium"))
+        }
+        try link(r)
+        guard case .started(let id) = start(r) else { Issue.record("not started"); return }
+        try await settle(r, id)
+        #expect(await call(r, id, tool: "read_file", path: r.project + "/.env.test") == nil)
+        let item = try #require(try r.state.store.inbox.openItems().first)
+        #expect(item.situation.contains("The fleet judge refused it: The judge's provider refused to read this call as unsafe."))
+        #expect(r.state.conversations.first { $0.id == id }?.fleetJudgeDenied == true)
+    }
+
     @Test("a call outside the grant, or one only the person may make, is refused outright: unjudged, and nothing waits")
     func outsideGrantRefused() async throws {
         let judge = Judge("APPROVE")
