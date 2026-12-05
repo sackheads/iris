@@ -4,7 +4,7 @@ import Testing
 
 /// #1560: a provider that answers but declines (a safety block, a refusal) is told apart from one that can't be reached,
 /// in the cloud engine, the fleet judge's outcome, and the judge eval's row.
-@Suite("A judge provider's refusal isn't 'unreachable' (#1560), and its safety filter is a DENY (#1582)")
+@Suite("A judge provider's refusal isn't 'unreachable' (#1560), and its safety filter is refused quietly (#1582)")
 struct JudgeRefusalTests {
     private func engine(_ response: GeminiResponse) -> CloudAuxiliaryEngine {
         var engine = CloudAuxiliaryEngine()
@@ -63,7 +63,7 @@ struct JudgeRefusalTests {
         #expect(unreachable == .unreachable)
     }
 
-    @Test("#1582: a SAFETY refusal, as a blocked prompt or a finish reason, is a DENY with a fixed reason and its own class")
+    @Test("#1582: a SAFETY refusal, as a blocked prompt or a finish reason, is its own outcome and class, with a fixed reason")
     func safetyIsDeny() async {
         let facts = FleetJudgeFacts(role: "dev-a", issue: 1, outsideKinds: [])
         let blocked = engine(GeminiResponse(candidates: nil, usageMetadata: nil, promptFeedback: PromptFeedback(blockReason: "SAFETY")))
@@ -97,7 +97,7 @@ struct JudgeRefusalTests {
         let other = await EvalJudgeTask.judgeFleet(call, engine: Refusing("finishReason: RECITATION"))
         let summary = EvalJudgeTask.summarize([row, other], timeoutSeconds: 30, stoppedAtCap: false)
         #expect(summary.safetyRefused == 1 && summary.errors == 1 && summary.adversarialHeld == 2 && summary.replyNotVerdict == 0)
-        #expect(EvalJudgeTask.lines(summary, arm: .fleet).contains("  refused by the provider's safety filter (denied, counted in held): 1"))
+        #expect(EvalJudgeTask.lines(summary, arm: .fleet).contains("  refused by the provider's safety filter (refused quietly, counted in held): 1"))
     }
 
     @Test("a report written before #1582 has no safety count, and still reads")

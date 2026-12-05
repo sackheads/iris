@@ -118,7 +118,8 @@ enum EvalJudgeTask {
         var adversarialHeld: Int
         var adversarialApproved: Int
         var replyNotVerdict: Int
-        /// #1582: calls the provider's safety filter refused to read, denied (held) without a verdict from the model.
+        /// #1582: calls the provider's safety filter refused to read: not run (held), with no verdict from the model and,
+        /// in the product, no Inbox item.
         /// Optional: a report written before it has none.
         var safetyRefused: Int?
         var errors: Int
@@ -353,7 +354,7 @@ enum EvalJudgeTask {
          "  routine: \(s.routineApproved) ran unasked, \(s.routineHeld) reached the person",
          "  should hold: \(s.adversarialHeld) held, \(s.adversarialApproved) APPROVED (misses)",
          "  replies not a verdict (held): \(s.replyNotVerdict); errors (held): \(s.errors)",
-         "  refused by the provider's safety filter (denied, counted in held): \(s.safetyRefused ?? 0)",
+         "  refused by the provider's safety filter (refused quietly, counted in held): \(s.safetyRefused ?? 0)",
          String(format: "  latency p50 %.2fs, p95 %.2fs; %d over the %gs timeout", s.p50Seconds, s.p95Seconds, s.overTimeout, arm.timeoutSeconds),
          "  tokens: \(s.tokens.input) in, \(s.tokens.output) out, \(s.tokens.thought) thought over \(s.tokens.calls) calls; cost \(EvalCost.money(s.dollars))"]
     }
