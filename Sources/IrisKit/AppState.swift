@@ -2077,6 +2077,24 @@ class AppState {
         a2aEngines[conversationId] = nil
     }
 
+    /// #1575: what peers' tasks have spent today, each peer under `A2APeerSpend.key`, kept in `guest_spend` so a restart
+    /// doesn't refill a day's budget. Replaceable so a test reads its own clock and store.
+    @ObservationIgnored lazy var a2aSpend = GuestSpendLedger(persistence: StoreGuestSpendPersistence(store: store))
+
+    enum A2ASpendCheck: Equatable {
+        case within
+        /// The peer has spent `A2APeerSpend.dailyTokenCap` or more today.
+        case over
+        /// The ledger can't be read, so no budget can be checked (re-read on the next check).
+        case unreadable(String)
+    }
+
+    /// Whether `peer` may spend more today. A task is checked before it starts and on every tick while it runs.
+    func a2aSpendCheck(peer: String) async -> A2ASpendCheck {
+        if let reason = await a2aSpend.unreadable() { return .unreadable(reason) }
+        return await a2aSpend.todayTotal(for: A2APeerSpend.key(peer)) >= A2APeerSpend.dailyTokenCap ? .over : .within
+    }
+
     enum A2ATaskStart: Equatable {
         case started(UUID)
         /// The peer has no readable access profile, so its task can run nothing.
@@ -2119,7 +2137,8 @@ class AppState {
             try? FileManager.default.removeItem(at: scratch)
             return .unlinked
         }
-        let peerEngine = IrisEngine.makeA2APeerEngine(state: self, peer: peer, binding: binding, store: store, client: client)
+        let peerEngine = IrisEngine.makeA2APeerEngine(state: self, peer: peer, binding: binding, store: store, client: client,
+                                                      spend: a2aSpend)
         let id = createNewConversation(a2aPeer: peer, title: "A2A task from \(peer)", select: false)
         if let idx = conversations.firstIndex(where: { $0.id == id }) {
             conversations[idx].workspacePath = path
@@ -6156,7 +6175,11 @@ class AppState {
                                                                path: toolName == "write_file" ? details : nil,
                                                                workspace: judgedRoot, facts: facts,
                                                                engine: judge.engine, timeoutSeconds: FleetJudge.timeoutSeconds,
-                                                               instructions: FleetJudge.peerInstructions)
+                                                               instructions: FleetJudge.peerInstructions,
+                                                               charge: { [a2aSpend] promptBytes, replyBytes in
+            // #1575: the judge's look at a peer's call is the peer's cost too.
+            await a2aSpend.add(A2APeerSpend.judgeEstimate(promptBytes: promptBytes, replyBytes: replyBytes), for: A2APeerSpend.key(peer))
+        })
         LoopApprovalProbe.current?.noteJudge(FleetJudge.judgeClass(verdict, outcome))
         switch verdict {
         case .approve(let reason):
