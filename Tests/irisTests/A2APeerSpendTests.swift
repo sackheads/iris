@@ -229,6 +229,64 @@ struct A2APeerSpendTests {
         #expect(client.requests.isEmpty && runner.runningTaskId == nil)
     }
 
+    /// The `nth` budget check parks on `gate`; the others answer at once.
+    private func parkCheck(_ runner: A2ATaskRunner, on gate: TestGate, nth: Int = 1) {
+        let calls = Box(0)
+        runner.spendCheck = { state, peer in
+            calls.mutate { $0 += 1 }
+            if calls.value == nth { await gate.wait() }
+            return await state.a2aSpendCheck(peer: peer)
+        }
+    }
+
+    private func held(_ r: Rig, taskId: String) -> (A2AInbox.Held, A2AInbox.Route) {
+        let (task, route) = held(r)
+        let message = A2AMessage(messageId: "msg-\(taskId)", taskId: taskId, parts: task.message.parts, metadata: task.message.metadata)
+        let envelope = A2AEnvelope(envelopeId: "env-\(taskId)", taskId: taskId, ts: task.envelope.ts, from: task.envelope.from,
+                                   to: task.envelope.to, payload: .message(message))
+        return (A2AInbox.Held(peer: task.peer, envelope: envelope, message: message),
+                A2AInbox.Route(taskId: taskId, envelopeId: "env-\(taskId)", correlationId: route.correlationId, contextId: route.contextId))
+    }
+
+    @Test("a task that started while another's budget check was waiting makes that one busy: one task runs, one conversation (fork 2a)")
+    func busyAfterTheCheck() async throws {
+        let r = try rig(); defer { done(r) }
+        let parked = Parked()
+        let runner = makeRunner(r, client: parked)
+        let gate = TestGate()
+        parkCheck(runner, on: gate)
+        let (first, firstRoute) = held(r, taskId: "rune--aaaaaaaaaaaa")
+        let (second, secondRoute) = held(r, taskId: "rune--bbbbbbbbbbbb")
+        let waiting = Task { await runner.accept(first, route: firstRoute) }
+        try await gate.waitForArrivals(1)
+        await runner.accept(second, route: secondRoute)
+        #expect(runner.runningTaskId == secondRoute.taskId)
+        gate.open()
+        _ = try await value(of: waiting, within: 10)
+        #expect(r.posts.value.last == Post(state: "rejected", text: "Iris is busy with another task; nothing ran. Try again later.", final: true))
+        #expect(r.state.conversations.filter { $0.a2aPeer != nil }.count == 1, "only the second's conversation")
+        #expect(runner.runningTaskId == secondRoute.taskId, "the running task is untouched")
+        await runner.cancelAll()
+        parked.gate.open()
+    }
+
+    @Test("an inbox that closed while a task's budget check was waiting answers it rejected, and nothing runs")
+    func closingAfterTheCheck() async throws {
+        let r = try rig(); defer { done(r) }
+        let client = Recorder([reply("x", tokens: 10)])
+        let runner = makeRunner(r, client: client)
+        let gate = TestGate()
+        parkCheck(runner, on: gate)
+        let (task, route) = held(r)
+        let waiting = Task { await runner.accept(task, route: route) }
+        try await gate.waitForArrivals(1)
+        runner.stopAccepting()
+        gate.open()
+        _ = try await value(of: waiting, within: 10)
+        #expect(r.posts.value == [Post(state: "rejected", text: "Iris stopped taking tasks; nothing ran.", final: true)])
+        #expect(r.state.conversations.allSatisfy { $0.a2aPeer == nil } && client.requests.isEmpty)
+    }
+
     // MARK: Mid-task
 
     @Test("crossing the cap mid-task ends it failed, naming the cap, and stops its turn")
@@ -248,6 +306,29 @@ struct A2APeerSpendTests {
                                            final: true))
         #expect(runner.runningTaskId == nil && r.state.a2aEngines[id] == nil)
         parked.gate.open()
+    }
+
+    @Test("a cancel that lands while a tick's budget check waits ends the task once; the tick posts nothing after it")
+    func cancelDuringTheCheck() async throws {
+        let r = try rig(judge: Judge("ESCALATE")); defer { done(r) }
+        let note = r.project + "/notes.txt"
+        try "notes".write(toFile: note, atomically: true, encoding: .utf8)
+        let runner = makeRunner(r, client: Recorder([readCall(note, tokens: 10), reply("waiting", tokens: 10)]))
+        let gate = TestGate()
+        parkCheck(runner, on: gate, nth: 2)   // the first is accept's
+        let (task, route) = held(r)
+        await runner.accept(task, route: route)
+        let id = try #require(r.state.conversations.last { $0.a2aPeer != nil }?.id)
+        try await idle(r, id)
+        #expect(r.state.a2aTaskHasOpenHold(id), "the call waits for the owner")
+        let ticking = Task { await runner.tick() }   // reads the hold, then parks on the check
+        try await gate.waitForArrivals(1)
+        await runner.cancel(taskId: route.taskId, peer: "rune")
+        gate.open()
+        _ = try await value(of: ticking, within: 10)
+        #expect(r.posts.value == [Post(state: "working", text: nil, final: false),
+                                  Post(state: "canceled", text: "Canceled at the peer's request.", final: true)],
+                "no input-required from the stale read after the final")
     }
 
     @Test("a task already settled when the cap is crossed completes with its reply")

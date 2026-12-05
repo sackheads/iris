@@ -216,8 +216,9 @@ final class A2ATaskRunner {
         // completes with its reply rather than throwing that away.
         if !settled {
             let spend = await spendCheck(state, running.peer)
+            // The check awaited: a cancel or a deadline may have ended this task meanwhile, and what was read above is stale.
+            guard current?.route.taskId == running.route.taskId else { return }
             if spend != .within {
-                guard current?.route.taskId == running.route.taskId else { return }
                 let why = spend == .over ? Self.overBudget : "Iris can no longer check this peer's budget."
                 return await finish("failed", text: why + " The task was stopped there.")
             }
