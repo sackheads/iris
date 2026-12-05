@@ -96,7 +96,8 @@ the run of drops and how many deliveries couldn't be read, so a loop is visible.
   task that arrives meanwhile is answered `rejected`, busy, and nothing of it runs.
 - **Every call is checked first.** A call outside the peer's folders, or one only you may make, is refused. The rest
   go to the fleet judge. One it doesn't approve waits in your Inbox, and the peer is told `input-required` ("waiting
-  for Iris's owner to approve a call") without the call's details.
+  for Iris's owner to approve a call") without the call's details. One the judge's provider refuses to read as unsafe
+  is refused instead, with nothing in your Inbox: the task is told it isn't allowed and carries on (#1582).
 - **The peer sees signed statuses:** `working`, `input-required` while a call waits for you, then one final status.
   - `completed` carries the task's last reply as its result, text only, cut at 256 KiB.
   - `failed` is sent when the peer's deadline passes, when the task runs for more than 300 s (time waiting on you
