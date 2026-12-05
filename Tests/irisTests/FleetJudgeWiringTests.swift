@@ -116,6 +116,24 @@ struct FleetJudgeWiringTests {
         #expect(records.count == 1 && records[0].judge == nil && records[0].layer == "unattended-held")
     }
 
+    @Test("#1582: a loop call the judge's provider refuses as unsafe is a DENY: held with that reason, judging stops, logged by its class")
+    func safetyRefusalDenies() async throws {
+        let r = try rig(judge: nil); defer { done(r) }
+        r.state.fleetJudgeFactory = { _ in
+            .success(FleetJudge.Live(engine: JudgeRefusalTests.Refusing("finishReason: SAFETY"), provider: .gemini,
+                                     model: "gemini-4-hydrogen", thinkingLevel: "medium"))
+        }
+        var records: [LoopApprovalRecord] = []
+        r.state.loopApprovalSink = { records.append($0) }
+        let id = loop(r.state)
+        let source = await call(r, id, tool: "run_command", details: "swift build", args: ["command": .string("swift build")])
+        #expect(source == nil, "nothing runs")
+        #expect(records.last?.judge == "safetyRefused" && records.last?.layer == "unattended-held")
+        #expect(r.state.conversations.first { $0.id == id }?.fleetJudgeDenied == true, "a DENY stops judging there")
+        let item = try #require(try r.state.store.inbox.openItems().first)
+        #expect(item.situation.contains("The fleet judge refused it: The judge's provider refused to read this call as unsafe."), "\(item.situation)")
+    }
+
     @Test("the class names each way the judge fails closed; an old log line without judge or role still reads")
     func classesAndOldLines() throws {
         #expect(FleetJudge.judgeClass(.approve(reason: ""), .verdict) == "approve")
@@ -124,6 +142,7 @@ struct FleetJudgeWiringTests {
         for outcome in [FleetJudge.Outcome.timedOut, .unreachable, .notAVerdict, .refused, .notAsked] {
             #expect(FleetJudge.judgeClass(.hold(reason: ""), outcome) == outcome.rawValue)
         }
+        #expect(FleetJudge.judgeClass(.deny(reason: ""), .safetyRefused) == "safetyRefused", "#1582: its own class, not deny")
         let old = #"{"kind":"approval","at":0,"conversationId":"\#(UUID())","loopId":"\#(UUID())","tick":true,"ownerTurn":false,"tool":"write_file","shape":"write_file","tainted":false,"layer":"denied","asked":false,"approved":false}"#
         let record = try JSONDecoder().decode(LoopApprovalRecord.self, from: Data(old.utf8))
         #expect(record.judge == nil && record.role == nil)

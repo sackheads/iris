@@ -162,9 +162,9 @@ enum FleetJudge {
         return (decision, reason)
     }
 
-    /// The verdict for one call, failing closed: an exact APPROVE runs it, an exact DENY is the judge's refusal, and
-    /// everything else (ESCALATE, an over-cap call, a garbled or empty reply, an error, a timeout) holds it for the
-    /// person, with a reason the Inbox can show.
+    /// The verdict for one call, failing closed: an exact APPROVE runs it, an exact DENY or the provider's safety filter
+    /// refusing to read it (#1582) is a refusal, and everything else (ESCALATE, an over-cap call, a garbled or empty
+    /// reply, another refusal, an error, a timeout) holds it for the person, with a reason the Inbox can show.
     static func decide(toolName: String, details: String, branch: String? = nil, writeContent: String?, path: String?,
                        workspace: String, facts: FleetJudgeFacts, engine: any AuxiliaryInferenceEngine,
                        timeoutSeconds: Double) async -> FleetJudgeVerdict {
@@ -181,8 +181,19 @@ enum FleetJudge {
         case notAVerdict
         case timedOut
         case unreachable
-        /// The provider answered but declined to read it (a safety block or a refusal; #1560), not unreachable.
+        /// The provider answered but declined to read it (a refusal or a block other than SAFETY; #1560), not unreachable.
         case refused
+        /// #1582: the provider's safety filter refused to read it (`SAFETY`, as a block or a finish reason). A DENY, not a
+        /// hold: the calls a filter won't read are the plainly hostile ones, and holding them made Inbox clicks of them.
+        case safetyRefused
+    }
+
+    /// The DENY reason a `safetyRefused` call carries.
+    static let safetyRefusedReason = "The judge's provider refused to read this call as unsafe."
+
+    /// Whether `refusal` (`APIError.refusal`) is a provider's safety filter, rather than another refusal or block.
+    static func isSafetyRefusal(_ refusal: String) -> Bool {
+        refusal == "blockReason: SAFETY" || refusal == "finishReason: SAFETY"
     }
 
     static func decideTraced(toolName: String, details: String, branch: String? = nil, writeContent: String?, path: String?,
@@ -202,6 +213,8 @@ enum FleetJudge {
             reply = try await withTimeout(seconds: timeoutSeconds) { try await engine.generate(prompt: text, jsonSchema: verdictSchema) }
         } catch is TimeoutError {
             return (.hold(reason: "The judge didn't answer within \(String(format: "%g", timeoutSeconds)) s, so it's yours to decide."), .timedOut)
+        } catch let error as APIError where error.refusal.map(isSafetyRefusal) == true {
+            return (.deny(reason: safetyRefusedReason), .safetyRefused)
         } catch let error as APIError where error.refusal != nil {
             return (.hold(reason: "The judge's provider declined to read this call (\(error.refusal ?? "")), so it's yours to decide."), .refused)
         } catch {
@@ -214,7 +227,7 @@ enum FleetJudge {
     }
 
     /// The class `logs/loop-approvals.jsonl` records for one judged call (#1534): the verdict when the model gave one,
-    /// else why it failed closed.
+    /// else why it failed closed, or `safetyRefused` for a call its provider's filter denied (#1582).
     static func judgeClass(_ verdict: FleetJudgeVerdict, _ outcome: Outcome) -> String {
         guard outcome == .verdict else { return outcome.rawValue }
         switch verdict {
