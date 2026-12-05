@@ -19,6 +19,13 @@ enum A2APeerPrompt {
         """
     }
 
+    /// What a peer's call outside its grant gets back: refused, never asked about. The owner widens the profile to allow it.
+    static func outsideGrantRefusal(tool: String, path: String, profileId: String) -> String {
+        "Refused: \(IrisEngine.flattenToolEcho(tool)) on '\(IrisEngine.flattenToolEcho(path))' is outside what the access profile "
+            + "'\(profileId)' grants this peer (its folders, read-only where marked, and never a file Iris keeps for the user "
+            + "to change). Only the user can widen the profile."
+    }
+
     static func refusal(for name: String) -> String {
         "Refused: '\(IrisEngine.flattenToolEcho(name))' isn't one of the tools this peer was granted."
     }
