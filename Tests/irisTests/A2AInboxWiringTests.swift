@@ -144,7 +144,7 @@ struct A2AInboxWiringTests {
         runner.limits.pollSeconds = 3600
         // A task that's "running": no engine needed for this row, only the runner's own record of it.
         let conversation = state.createNewConversation(a2aPeer: "rune", title: "A2A task from rune", select: false)
-        runner.startTask = { _, _, _ in .started(conversation) }
+        runner.startTask = { _, _, _, _ in .started(conversation) }
         let message = A2AMessage(messageId: "msg-1", taskId: "rune--0123456789ab", parts: [.text("go")],
                                  metadata: .init(deadline: A2AInbox.rfc3339(Date().addingTimeInterval(600))))
         let envelope = A2AEnvelope(envelopeId: "env-1", taskId: "rune--0123456789ab", ts: A2AInbox.rfc3339(Date()),
@@ -162,6 +162,41 @@ struct A2AInboxWiringTests {
         #expect(events.count == 2, "working, then canceled: \(calls.value)")
         #expect(events.allSatisfy { $0 < delete }, "both before the sign-off")
         #expect(runner.runningTaskId == nil)
+    }
+
+    @Test("once turned off and signed off, the inbox and its runner are freed: neither keeps the other alive (#1578)")
+    func closeFreesInboxAndRunner() async throws {
+        let state = try appState()
+        let (config, cleanup) = self.config(); defer { cleanup() }
+        let calls = A2AInboxTests.Box<[String]>([])
+        let scoped = MockURLProtocol.scopedSession { request in
+            calls.mutate { $0.append("\(request.httpMethod ?? "") \(request.url?.path ?? "")") }
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!,
+                    Data(": connected\n\n".utf8))
+        }
+        defer { scoped.remove() }
+        let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("iris-a2a-wiring-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        state.makeA2AInbox = { _ in
+            A2AInbox(transport: A2ATransport(baseURL: URL(string: "https://gateway.test")!, bearerToken: "t", session: scoped.session),
+                     principal: "iris-dev", signingKey: { IrisSigningKey() }, registry: PeerKeyRegistry(paths: IrisPaths(root: root)),
+                     seenSet: CallSeenSet(), pause: { _ in try await Task.sleep(nanoseconds: 20_000_000) }, onTask: { _, _ in })
+        }
+        config.a2aAcceptInbound = true
+        state.syncA2AInbox(config: config)
+        weak let inbox = state.a2aInbox
+        weak let runner = state.a2aTaskRunner
+        #expect(inbox != nil && runner != nil)
+        var deadline = TestClock.deadline(10)
+        while !calls.value.contains("GET /v1/agents/iris/inbox"), TestClock.now() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+
+        config.a2aAcceptInbound = false
+        state.syncA2AInbox(config: config)
+        deadline = TestClock.deadline(10)
+        while inbox != nil || runner != nil, TestClock.now() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        #expect(calls.value.contains("DELETE /v1/agents/iris/inbox"))
+        #expect(inbox == nil, "the inbox outlived its close")
+        #expect(runner == nil, "the runner outlived its close")
     }
 }
 
