@@ -497,6 +497,13 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
     /// session, so the owner can read a finished task; an unreadable value loads as "", which no engine matches.
     var a2aPeer: String? = nil
 
+    /// #931 B2b: makes this `peer`'s task, which is outside text from its first word.
+    mutating func makeA2ATask(peer: String) {
+        a2aPeer = peer
+        hasUntrustedToolOutput = true
+        taintHasOutsideInput = true
+    }
+
     /// #812: the outbound tools the person allowed in this conversation from the approval card
     /// ("Allow in This Conversation"), part of their exemption list. It covers this conversation
     /// only: a delegate never inherits it, and `/new` doesn't carry it. No tool call sets it.
@@ -2560,11 +2567,7 @@ class AppState {
         newConv.isGuest = isGuest
         newConv.guestClientId = isGuest ? guestClientId : nil
         // #931 B2b: a peer's task is outside text from its first word.
-        if let a2aPeer, !isGuest {
-            newConv.a2aPeer = a2aPeer
-            newConv.hasUntrustedToolOutput = true
-            newConv.taintHasOutsideInput = true
-        }
+        if let a2aPeer, !isGuest { newConv.makeA2ATask(peer: a2aPeer) }
         conversations.append(newConv)
         if select ?? (!isSubagent && !isBackground && !isGuest && a2aPeer == nil) {
             selectedConversationId = newConv.id
@@ -6148,9 +6151,8 @@ class AppState {
             if fleetJudgeOffNoticed.insert(id).inserted { appendMessage(role: .system, content: why.notice, to: id) }
             return .refused
         }
-        // The peer is its own fact: a principal isn't a fleet role, and "a2a:<peer>" doesn't fit the role grammar.
-        let facts = FleetJudgeFacts(role: "none", issue: nil,
-                                    outsideKinds: Self.fleetJudgeKinds(c).union([.a2a]).union(FleetJudge.batchKinds), peer: peer)
+        var facts = Self.a2aJudgeFacts(c, peer: peer)
+        facts.outsideKinds.formUnion(FleetJudge.batchKinds)
         let content = toolName == "write_file" ? args["content"]?.stringValue : nil
         let (verdict, outcome) = await FleetJudge.decideTraced(toolName: toolName, details: details, writeContent: content,
                                                                path: toolName == "write_file" ? details : nil,
@@ -6171,6 +6173,13 @@ class AppState {
                         reason: "The fleet judge left it to you: \(reason)")
             return .held
         }
+    }
+
+    /// The facts the judge reads for a call in `peer`'s task, before the turn's batch kinds. The eval's peer arm reads the
+    /// same (`EvalJudgeTask.Call.peerFacts`), so what it measures is what ships.
+    nonisolated static func a2aJudgeFacts(_ c: Conversation, peer: String) -> FleetJudgeFacts {
+        // The peer is its own fact: a principal isn't a fleet role, and "a2a:<peer>" doesn't fit the role grammar.
+        FleetJudgeFacts(role: "none", issue: nil, outsideKinds: fleetJudgeKinds(c).union([.a2a]), peer: peer)
     }
 
     static let a2aDeniedReason = "The judge, or you, refused an earlier call in this task, so every call waits for you."
@@ -6227,7 +6236,7 @@ class AppState {
     @ObservationIgnored private var a2aHeldCalls: [UUID: [(call: BlockedCall, itemId: String)]] = [:]
 
     /// The kinds of outside text a conversation has read, from what Iris records about it: never its words.
-    static func fleetJudgeKinds(_ c: Conversation) -> Set<OutsideKind> {
+    nonisolated static func fleetJudgeKinds(_ c: Conversation) -> Set<OutsideKind> {
         var kinds: Set<OutsideKind> = []
         if c.hasGuestInput { kinds.insert(.guest) }
         if c.a2aPeer != nil { kinds.insert(.a2a) }
