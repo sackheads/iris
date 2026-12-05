@@ -7636,6 +7636,7 @@ actor IrisEngine {
                     localState.recordLoopVCSCall(conversationId: conversationId, details: details, args: functionCall.args,
                                                  isOwner: ownerTurn, source: approvedBy, probe: probe)
                 }
+                if case .refused = judged { return FleetJudge.safetyRefusedResult(tool: VCSTool.name) }
                 guard let approvedBy else { return UnattendedLoop.deniedToolResult(tool: VCSTool.name) }
                 judgedVCSApproval = ToolApproval(approvedBy)
             } else {
@@ -9087,9 +9088,10 @@ actor IrisEngine {
             // waves through is ever opened by path — a link swapped in after the gate is met by the
             // walk, not followed.
             if needsApproval {
-                // #931 B2b-2: a peer's call gets a probe of its own, so its result says whether THIS call was held.
-                let peerProbe = principal == .a2aPeer ? LoopApprovalProbe() : nil
-                let source = await LoopApprovalProbe.$current.withValue(peerProbe ?? LoopApprovalProbe.current) { () async -> AppState.ApprovalSource? in
+                // #931 B2b-2: a peer's call gets a probe of its own, so its result says whether THIS call was held; so does an
+                // unattended loop's, so a call the judge's provider refused as unsafe is told so (#1582).
+                let callProbe = principal == .a2aPeer || UnattendedLoop.turn ? LoopApprovalProbe() : nil
+                let source = await LoopApprovalProbe.$current.withValue(callProbe ?? LoopApprovalProbe.current) { () async -> AppState.ApprovalSource? in
                     await localState?.requestApprovalSource(
                     toolName: functionCall.name, details: details, args: callArgs,
                     workspace: workspacePath,
@@ -9117,10 +9119,12 @@ actor IrisEngine {
                        let file = Self.workspaceRuleFile(path: details) {
                         await pushToUI(role: .system, text: AppState.untrustedRulesNote([file]), conversationId: conversationId)
                     }
+                } else if callProbe?.judge == FleetJudge.Outcome.safetyRefused.rawValue {
+                    result = FleetJudge.safetyRefusedResult(tool: functionCall.name)
                 } else if principal == .a2aPeer {
                     // #931 B2b (dev-2's #1573 review): nobody denied it, and "the user" would read as the peer. Held or not is
                     // this call's own outcome (its probe), never another call's open hold in the same task (dev-1).
-                    let held = peerProbe?.held ?? false
+                    let held = callProbe?.held ?? false
                     result = held ? A2APeerPrompt.heldResult(tool: functionCall.name) : A2APeerPrompt.unjudgedResult(tool: functionCall.name)
                 } else {
                     result = isUnattended ? Self.unattendedDeniedToolResult(tool: functionCall.name)

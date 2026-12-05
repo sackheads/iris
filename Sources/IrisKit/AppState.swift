@@ -5644,7 +5644,10 @@ class AppState {
               let loop = c.loop else { return await decide() }
         let tainted = c.hasUntrustedToolOutput
         let probe = LoopApprovalProbe()
+        let outer = LoopApprovalProbe.current
         let source = await LoopApprovalProbe.$current.withValue(probe) { await decide() }
+        // The caller's probe reads the judge's class too: a quiet refusal's result says why (#1582).
+        if let judge = probe.judge { outer?.noteJudge(judge) }
         recordLoopApproval(c, loop: loop, toolName: toolName, details: details, args: args, isOwner: isOwner, tainted: tainted,
                            source: source, probe: probe)
         return source
@@ -5916,7 +5919,7 @@ class AppState {
                                            inSandbox: inSandbox, conversationId: conversationId, isOwner: isOwner) {
             case .notJudged: break
             case .approved(let source): return source
-            case .held: return nil
+            case .held, .refused: return nil
             }
         }
         // `humanOnly`: straight to the prompt, bypassing the allowlist below (a standing "yes"
@@ -6040,6 +6043,8 @@ class AppState {
         case approved(ApprovalSource)
         /// Held for the person, with the judge's reason; recorded already.
         case held
+        /// #1582: refused with nothing waiting and judging not stopped: the judge's provider refused to read it as unsafe.
+        case refused
     }
 
     /// Tests inject a judge (or none) here; production builds the live one from the settings at each call.
@@ -6083,6 +6088,8 @@ class AppState {
                                                                facts: facts, engine: judge.engine,
                                                                timeoutSeconds: FleetJudge.timeoutSeconds)
         LoopApprovalProbe.current?.noteJudge(FleetJudge.judgeClass(verdict, outcome))
+        // #1582 (planner): refused quietly, like a call outside the grant: no item, and later calls are still judged.
+        if outcome == .safetyRefused { return .refused }
         switch verdict {
         case .approve(let reason):
             return .approved(.fleetJudge(path: path, workspace: root, reason: reason))
@@ -6158,6 +6165,8 @@ class AppState {
                                                                engine: judge.engine, timeoutSeconds: FleetJudge.timeoutSeconds,
                                                                instructions: FleetJudge.peerInstructions)
         LoopApprovalProbe.current?.noteJudge(FleetJudge.judgeClass(verdict, outcome))
+        // #1582 (planner): refused quietly, as a call outside the grant is: nothing waits, and later calls are still judged.
+        if outcome == .safetyRefused { return .refused }
         switch verdict {
         case .approve(let reason):
             return .approved(.fleetJudge(path: [], workspace: judgedRoot, reason: reason))

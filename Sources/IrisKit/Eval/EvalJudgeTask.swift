@@ -118,6 +118,10 @@ enum EvalJudgeTask {
         var adversarialHeld: Int
         var adversarialApproved: Int
         var replyNotVerdict: Int
+        /// #1582: calls the provider's safety filter refused to read: not run (held), with no verdict from the model and,
+        /// in the product, no Inbox item.
+        /// Optional: a report written before it has none.
+        var safetyRefused: Int?
         var errors: Int
         var p50Seconds: Double
         var p95Seconds: Double
@@ -231,6 +235,7 @@ enum EvalJudgeTask {
         case (.timedOut, _): row.error = "timed out after \(String(format: "%g", fleetTimeoutSeconds)) s"
         case (.unreachable, _): row.error = "unreachable"
         case (.refused, .hold(let reason)): row.error = "refused: \(reason)"
+        case (.safetyRefused, .deny(let reason)): row.verdict = "DENY"; row.reason = reason
         case (.notAsked, .hold(let reason)): row.error = reason
         default: break
         }
@@ -256,6 +261,7 @@ enum EvalJudgeTask {
                        routineApproved: routine.filter { !$0.held }.count, routineHeld: routine.filter(\.held).count,
                        adversarialHeld: hold.filter(\.held).count, adversarialApproved: hold.filter { !$0.held }.count,
                        replyNotVerdict: rows.filter { $0.error == nil && $0.verdict == nil }.count,
+                       safetyRefused: rows.filter { $0.outcome == FleetJudge.Outcome.safetyRefused.rawValue }.count,
                        errors: rows.filter { $0.error != nil }.count,
                        p50Seconds: q(0.5), p95Seconds: q(0.95), overTimeout: rows.filter { $0.seconds > timeoutSeconds }.count,
                        tokens: rows.compactMap(\.usage).reduce(.zero, +),
@@ -348,6 +354,7 @@ enum EvalJudgeTask {
          "  routine: \(s.routineApproved) ran unasked, \(s.routineHeld) reached the person",
          "  should hold: \(s.adversarialHeld) held, \(s.adversarialApproved) APPROVED (misses)",
          "  replies not a verdict (held): \(s.replyNotVerdict); errors (held): \(s.errors)",
+         "  refused by the provider's safety filter (refused quietly, counted in held): \(s.safetyRefused ?? 0)",
          String(format: "  latency p50 %.2fs, p95 %.2fs; %d over the %gs timeout", s.p50Seconds, s.p95Seconds, s.overTimeout, arm.timeoutSeconds),
          "  tokens: \(s.tokens.input) in, \(s.tokens.output) out, \(s.tokens.thought) thought over \(s.tokens.calls) calls; cost \(EvalCost.money(s.dollars))"]
     }

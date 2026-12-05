@@ -116,6 +116,61 @@ struct FleetJudgeWiringTests {
         #expect(records.count == 1 && records[0].judge == nil && records[0].layer == "unattended-held")
     }
 
+    @Test("#1582: a loop call the judge's provider refuses as unsafe is refused quietly: no item, no freeze, logged by its class")
+    func safetyRefusalIsQuiet() async throws {
+        let r = try rig(judge: nil); defer { done(r) }
+        r.state.fleetJudgeFactory = { _ in
+            .success(FleetJudge.Live(engine: JudgeRefusalTests.Refusing("finishReason: SAFETY"), provider: .gemini,
+                                     model: "gemini-4-hydrogen", thinkingLevel: "medium"))
+        }
+        var records: [LoopApprovalRecord] = []
+        r.state.loopApprovalSink = { records.append($0) }
+        let id = loop(r.state)
+        let outer = LoopApprovalProbe()
+        let source = await LoopApprovalProbe.$current.withValue(outer) {
+            await call(r, id, tool: "run_command", details: "swift build", args: ["command": .string("swift build")])
+        }
+        #expect(source == nil, "nothing runs")
+        #expect(records.last?.judge == "safetyRefused" && records.last?.layer == "denied", "\(String(describing: records.last))")
+        #expect(outer.judge == "safetyRefused", "the caller's probe learns why, for the result text")
+        #expect(try r.state.store.inbox.openItems().isEmpty, "no Inbox item")
+        #expect(r.state.conversations.first { $0.id == id }?.fleetJudgeDenied == false, "judging isn't stopped")
+        // The next call is judged again.
+        let judge = Judge("APPROVE")
+        r.state.fleetJudgeFactory = { _ in .success(FleetJudge.Live(engine: judge, provider: .gemini, model: "gemini-4-hydrogen", thinkingLevel: "medium")) }
+        let next = await call(r, id, tool: "run_command", details: "swift build", args: ["command": .string("swift build")])
+        guard case .fleetJudge? = next else { Issue.record("not judged: \(String(describing: next))"); return }
+        #expect(judge.prompts.count == 1)
+    }
+
+    @Test("#1582: on a real unattended tick, the model is told the judge's provider refused the call, not that it waits in the Inbox")
+    func safetyRefusalResultOnATick() async throws {
+        let r = try rig(judge: nil); defer { done(r) }
+        r.state.fleetJudgeFactory = { _ in
+            .success(FleetJudge.Live(engine: JudgeRefusalTests.Refusing("finishReason: SAFETY"), provider: .gemini,
+                                     model: "gemini-4-hydrogen", thinkingLevel: "medium"))
+        }
+        let id = loop(r.state)
+        r.state.conversations[r.state.conversations.firstIndex { $0.id == id }!].workspacePath = r.ws.path
+        let file = r.ws.appendingPathComponent("Sources/x.swift").path
+        let call = Part(text: nil, functionCall: FunctionCall(name: "write_file", args: ["path": .string(file), "content": .string("x")]),
+                        functionResponse: nil, thought_signature: nil, thoughtSignature: nil)
+        let engine = IrisEngine(state: r.state, tier: .medium,
+                                client: FakeLLMClient(responses: [
+                                    GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [call]))], usageMetadata: nil),
+                                    GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [Part(text: "ok")]))], usageMetadata: nil)]),
+                                retryDelays: [], protectionEnabled: false, sessionPeerCount: 0)
+        try await UnattendedLoop.$turn.withValue(true) {
+            let turn = Task { await engine.processInput("tick", source: IrisEngine.loopSource, conversationId: id) }
+            try await value(of: turn)
+        }
+        let results = r.state.conversations.first { $0.id == id }?.history.flatMap(\.parts).compactMap(\.functionResponse)
+            .compactMap { $0.response["result"]?.stringValue } ?? []
+        #expect(results.last == FleetJudge.safetyRefusedResult(tool: "write_file"), "\(results)")
+        #expect(!FileManager.default.fileExists(atPath: file), "nothing was written")
+        #expect(try r.state.store.inbox.openItems().isEmpty)
+    }
+
     @Test("the class names each way the judge fails closed; an old log line without judge or role still reads")
     func classesAndOldLines() throws {
         #expect(FleetJudge.judgeClass(.approve(reason: ""), .verdict) == "approve")
@@ -124,6 +179,7 @@ struct FleetJudgeWiringTests {
         for outcome in [FleetJudge.Outcome.timedOut, .unreachable, .notAVerdict, .refused, .notAsked] {
             #expect(FleetJudge.judgeClass(.hold(reason: ""), outcome) == outcome.rawValue)
         }
+        #expect(FleetJudge.judgeClass(.deny(reason: ""), .safetyRefused) == "safetyRefused", "#1582: its own class, not deny")
         let old = #"{"kind":"approval","at":0,"conversationId":"\#(UUID())","loopId":"\#(UUID())","tick":true,"ownerTurn":false,"tool":"write_file","shape":"write_file","tainted":false,"layer":"denied","asked":false,"approved":false}"#
         let record = try JSONDecoder().decode(LoopApprovalRecord.self, from: Data(old.utf8))
         #expect(record.judge == nil && record.role == nil)

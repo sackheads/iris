@@ -235,6 +235,36 @@ struct A2APeerTaskTests {
         #expect(h.state.conversations.first { $0.id == hid }?.fleetJudgeDenied == false)
     }
 
+    @Test("#1582: a peer's call the judge's provider refuses as unsafe is refused quietly: told why, nothing waits, and later calls are still judged")
+    func safetyRefusalIsQuiet() async throws {
+        let r = try rig(judge: Judge("APPROVE")); defer { done(r) }
+        r.state.fleetJudgeFactory = { _ in
+            .success(FleetJudge.Live(engine: JudgeRefusalTests.Refusing("blockReason: SAFETY"), provider: .gemini,
+                                     model: "gemini-4-hydrogen", thinkingLevel: "medium"))
+        }
+        try link(r)
+        let file = r.project + "/.env.test"
+        try "K=v".write(toFile: file, atomically: true, encoding: .utf8)
+        let named = GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [Part(functionCall: FunctionCall(
+            name: "read_file", args: ["path": .string(file)], id: "c1"))]))], usageMetadata: nil)
+        guard case .started(let id) = r.state.startA2ATask(peer: "rune", text: "go", scratchRoot: r.scratchRoot, store: r.store,
+                                                           client: Recorder([named, reply("ok")])) else { Issue.record("not started"); return }
+        try await settleTurn(r, id)
+        let result = (r.state.conversations.first { $0.id == id }?.history ?? []).flatMap(\.parts).compactMap { part -> String? in
+            guard case .string(let s)? = part.functionResponse?.response["result"] else { return nil }
+            return s
+        }.last ?? ""
+        #expect(result == FleetJudge.safetyRefusedResult(tool: "read_file"), "\(result)")
+        #expect(try r.state.store.inbox.openItems().isEmpty, "no Inbox item")
+        #expect(r.state.conversations.first { $0.id == id }?.fleetJudgeDenied == false, "judging isn't stopped")
+        #expect(!r.state.a2aTaskHasOpenHold(id) && r.state.a2aTaskSettled(id))
+        // A later call is judged again, by a judge that now approves it.
+        r.state.fleetJudgeFactory = { _ in
+            .success(FleetJudge.Live(engine: Judge("APPROVE"), provider: .gemini, model: "gemini-4-hydrogen", thinkingLevel: "medium"))
+        }
+        #expect(await call(r, id, tool: "read_file", path: r.project + "/notes.md") != nil)
+    }
+
     @Test("a call outside the grant, or one only the person may make, is refused outright: unjudged, and nothing waits")
     func outsideGrantRefused() async throws {
         let judge = Judge("APPROVE")
