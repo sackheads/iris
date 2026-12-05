@@ -5830,7 +5830,8 @@ class AppState {
             // config that runs programs, `core.hooksPath` and the like, keeps `HostRunFiles`' YOLO-off ladder.)
             || (toolName == "run_command" && !inSandbox && HostVCSCommands.needsPerson(details))
         // #931 B2b: a peer's task asks nobody and takes no rule, YOLO, Vibecop or allowlist: the judge decides first,
-        // and whatever it doesn't approve waits in the Inbox for the person.
+        // and whatever it doesn't approve waits in the Inbox for the person, except a call its provider refused to read
+        // as unsafe, which is refused (#1582).
         if let id = conversationId, conversations.first(where: { $0.id == id })?.a2aPeer != nil {
             return await a2aApprovalSource(toolName: toolName, details: details, args: args, workspace: workspace,
                                            inSandbox: inSandbox, conversationId: id,
@@ -6135,7 +6136,8 @@ class AppState {
         case approved(ApprovalSource)
         /// Waiting in the Inbox for the person; recorded already.
         case held
-        /// No qualified judge: the call doesn't run, and nothing waits.
+        /// The call doesn't run, and nothing waits: no qualified judge, a call outside the grant, or one the judge's
+        /// provider refused to read as unsafe (#1582).
         case refused
     }
 
