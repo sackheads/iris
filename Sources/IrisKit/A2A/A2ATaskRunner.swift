@@ -31,8 +31,8 @@ final class A2ATaskRunner {
     var now: () -> Date = { Date() }
     var clock: UptimeClock = .live
     /// B2b-1's start; tests inject one over their own store, folder and model.
-    var startTask: @MainActor (AppState, String, String) -> AppState.A2ATaskStart = { state, peer, text in
-        state.startA2ATask(peer: peer, text: text)
+    var startTask: @MainActor (AppState, String, String, Int) -> AppState.A2ATaskStart = { state, peer, text, skipped in
+        state.startA2ATask(peer: peer, text: text, skippedParts: skipped)
     }
 
     private struct Running {
@@ -97,11 +97,10 @@ final class A2ATaskRunner {
             _ = await post(route, "rejected", "The task's deadline had passed, so nothing ran.", true)
             return
         }
-        // A part that isn't text (data, a file) isn't passed on yet (ruling F); the model is told, so it can say so (dev-1).
+        // A part that isn't text (data, a file) isn't passed on yet (ruling F). The model is told in Iris's own system
+        // prompt, not in the peer's text, where the peer could forge the same line (#1578).
         let skipped = held.message.parts.count - texts.count
-        let text = texts.joined(separator: "\n")
-            + (skipped > 0 ? "\n\n(Iris's note: the task also had \(skipped) part\(skipped == 1 ? "" : "s") that \(skipped == 1 ? "isn't" : "aren't") text, which Iris doesn't pass on yet.)" : "")
-        switch startTask(state, held.peer, text) {
+        switch startTask(state, held.peer, texts.joined(separator: "\n"), skipped) {
         case .started(let id):
             current = Running(route: route, peer: held.peer, conversationId: id, deadline: deadline, lastTick: clock.now(), posted: "working")
             active.ids = [route.taskId]

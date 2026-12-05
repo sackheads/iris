@@ -2107,7 +2107,7 @@ class AppState {
     /// Starts a verified peer's task: its own 0700 working folder, a conversation that only an `.a2aPeer` engine for
     /// that peer may run, and its first turn on `text`. Nothing is created when the peer is unlinked or no judge
     /// qualifies. `peer` must be the principal `PeerSignatureVerifier` admitted, never a name from the task's body.
-    func startA2ATask(peer: String, text: String, scratchRoot: URL = AppState.a2aScratchRoot(),
+    func startA2ATask(peer: String, text: String, skippedParts: Int = 0, scratchRoot: URL = AppState.a2aScratchRoot(),
                       store: AccessProfileStore = AccessProfileStore(paths: .default),
                       client: any LLMClientProtocol = LLMClient()) -> A2ATaskStart {
         guard IdentityKey.a2aPeer(principal: peer) != nil else { return .unlinked }
@@ -2126,7 +2126,8 @@ class AppState {
             try? FileManager.default.removeItem(at: scratch)
             return .unlinked
         }
-        let peerEngine = IrisEngine.makeA2APeerEngine(state: self, peer: peer, binding: binding, store: store, client: client)
+        let peerEngine = IrisEngine.makeA2APeerEngine(state: self, peer: peer, binding: binding, store: store, client: client,
+                                                     skippedParts: skippedParts)
         let id = createNewConversation(a2aPeer: peer, title: "A2A task from \(peer)", select: false)
         if let idx = conversations.firstIndex(where: { $0.id == id }) {
             conversations[idx].workspacePath = path
@@ -8803,8 +8804,11 @@ class AppState {
             guard a2aInbox == nil else { return }
             do {
                 let inbox = try makeA2AInbox(self)
-                let runner = A2ATaskRunner(state: self) { [inbox] route, state, text, final in
-                    await inbox.post(route, state: state, text: text, final: final)
+                // Weak, or the inbox (whose handlers hold the runner) and the runner keep each other alive after a close
+                // (#1578). The close path holds both until `stop` returns, and quit posts through its own reference.
+                let runner = A2ATaskRunner(state: self) { [weak inbox] route, state, text, final in
+                    guard let inbox else { return .failed }
+                    return await inbox.post(route, state: state, text: text, final: final)
                 }
                 a2aTaskRunner = runner
                 // Bound to this inbox's own runner, not to whichever is current when a delivery lands: one still in
