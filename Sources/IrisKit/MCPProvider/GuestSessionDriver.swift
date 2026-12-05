@@ -63,7 +63,7 @@ actor GuestSpendLedger {
     private let persistence: GuestSpendPersistence?
     /// What a client whose row is damaged counts as spent today: far past any cap, so the day's budget is refused,
     /// not reset. A missing row is different: it is a client that has spent nothing.
-    private static let spentForTheDay = Int.max / 4
+    static let spentForTheDay = Int.max / 4
     /// The UTC day on which every client counts as spent, because a row could not be attributed to a client. Past
     /// that day the ordinary count applies again.
     private var allSpentOn: Int?
