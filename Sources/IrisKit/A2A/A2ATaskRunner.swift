@@ -37,6 +37,8 @@ final class A2ATaskRunner {
 
     private struct Running {
         let route: A2AInbox.Route
+        /// The peer whose task it is: only that peer's cancel stops it (dev-1).
+        let peer: String
         let conversationId: UUID
         let deadline: Date
         /// Uptime seconds the task has spent running (not waiting on a hold), as of `lastTick`.
@@ -52,6 +54,8 @@ final class A2ATaskRunner {
     }
 
     private var current: Running?
+    /// Set when its inbox closes: a delivery still in flight is answered, and nothing new starts (dev-1).
+    private var closing = false
     private var timer: DispatchSourceTimer?
     private var ticking = false
     /// What the heartbeat lists, readable off the main actor.
@@ -71,15 +75,19 @@ final class A2ATaskRunner {
 
     /// A verified, acked task: runs it, or answers it busy (fork 2a) or refused, so the peer is never left waiting.
     func accept(_ held: A2AInbox.Held, route: A2AInbox.Route) async {
+        if closing {
+            _ = await post(route, "rejected", "Iris stopped taking tasks; nothing ran.", true)
+            return
+        }
         if current != nil {
             _ = await post(route, "rejected", "Iris is busy with another task; nothing ran. Try again later.", true)
             return
         }
-        let text = held.message.parts.compactMap { part -> String? in
+        let texts = held.message.parts.compactMap { part -> String? in
             if case .text(let text) = part { return text }
             return nil
-        }.joined(separator: "\n")
-        guard !text.isEmpty else {
+        }
+        guard !texts.isEmpty else {
             _ = await post(route, "rejected", "Iris runs a task given as text; this one had none, so nothing ran.", true)
             return
         }
@@ -89,9 +97,13 @@ final class A2ATaskRunner {
             _ = await post(route, "rejected", "The task's deadline had passed, so nothing ran.", true)
             return
         }
+        // A part that isn't text (data, a file) isn't passed on yet (ruling F); the model is told, so it can say so (dev-1).
+        let skipped = held.message.parts.count - texts.count
+        let text = texts.joined(separator: "\n")
+            + (skipped > 0 ? "\n\n(Iris's note: the task also had \(skipped) part\(skipped == 1 ? "" : "s") that \(skipped == 1 ? "isn't" : "aren't") text, which Iris doesn't pass on yet.)" : "")
         switch startTask(state, held.peer, text) {
         case .started(let id):
-            current = Running(route: route, conversationId: id, deadline: deadline, lastTick: clock.now(), posted: "working")
+            current = Running(route: route, peer: held.peer, conversationId: id, deadline: deadline, lastTick: clock.now(), posted: "working")
             active.ids = [route.taskId]
             startTimer()
             if await post(route, "working", nil, false) == .conflict { abandon() }
@@ -105,11 +117,14 @@ final class A2ATaskRunner {
     }
 
     /// A verified `cancel` from the peer: the task stops and is answered `canceled`. One for no running task is
-    /// already answered, or never ran here, so nothing more is said.
-    func cancel(taskId: String) async {
-        guard current?.route.taskId == taskId else { return }
+    /// already answered, or never ran here, so nothing more is said; one signed by another peer stops nothing (dev-1).
+    func cancel(taskId: String, peer: String) async {
+        guard let running = current, running.route.taskId == taskId, running.peer == peer else { return }
         await finish("canceled", text: "Canceled at the peer's request.")
     }
+
+    /// Its inbox is closing: what arrives from now on is answered, never started.
+    func stopAccepting() { closing = true }
 
     /// Toggle-off, sleep and quit (fork 3a): the running task stops and is answered `canceled`, before Iris signs off.
     func cancelAll() async {
@@ -119,6 +134,7 @@ final class A2ATaskRunner {
 
     /// For quit, which can't wait on the main actor: stops the task here and returns the route to answer `canceled` on.
     func stopForTermination() -> A2AInbox.Route? {
+        closing = true
         guard let running = current else { return nil }
         stopTimer()
         current = nil
