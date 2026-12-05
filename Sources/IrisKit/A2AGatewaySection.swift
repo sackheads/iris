@@ -31,7 +31,7 @@ struct A2AGatewaySection: View {
             Text(verbatim: problem ?? status).font(.caption).foregroundColor(problem == nil ? .secondary : .orange)
             Toggle("Accept tasks from peers", isOn: Binding(get: { config.a2aAcceptInbound },
                                                             set: { config.a2aAcceptInbound = $0; onInboundChange() }))
-            Text("While Iris runs, it keeps its inbox open at this gateway. A peer's signed task runs on the access you gave that peer, one at a time: every call is checked first, and one that isn't approved waits in your Inbox. Turning this off, sleep and quit stop a running task. Iris signs off when the Mac sleeps or Iris quits.")
+            Text("While Iris runs, it keeps its inbox open at this gateway. A peer's signed task runs on the access you gave that peer, one at a time: every call is checked first, and one that isn't approved waits in your Inbox, unless the judge's provider refused to read it as unsafe. Turning this off, sleep and quit stop a running task. Iris signs off when the Mac sleeps or Iris quits.")
                 .font(.caption).foregroundColor(.secondary)
             if config.a2aAcceptInbound {
                 Text(verbatim: Self.describe(inboxStatus) + Self.describe(unroutable: unroutable)).font(.caption)
