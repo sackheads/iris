@@ -89,18 +89,23 @@ the run of drops and how many deliveries couldn't be read, so a loop is visible.
 
 ### Running a peer's task (#931 B2b)
 
-**Keep the setting off for now.** The peer judge's evaluation (#1574) and a per-peer spend cap (#1575) come first.
+**Keep the setting off for now.** The peer judge's evaluation (#1574) comes first.
 
 - **One task at a time.** It runs in a conversation of its own, grouped under the peer in the sidebar and kept for
   you to read, on that peer's access (above), in a fresh working folder that's removed when the task ends. A second
   task that arrives meanwhile is answered `rejected`, busy, and nothing of it runs.
+- **Each peer has a daily budget** of 500,000 tokens, counted per UTC day (#1575). Its task's model turns count, and so
+  does the fleet judge's look at each of its calls (an estimate, since the judge's model doesn't report its usage). A
+  task from a peer that has spent it, or arriving when the count can't be read, is answered `rejected` naming why, and
+  nothing runs. The count survives a restart. Settings → A2A peers shows each peer's "Today: X of 500,000 tokens".
 - **Every call is checked first.** A call outside the peer's folders, or one only you may make, is refused. The rest
   go to the fleet judge. One it doesn't approve waits in your Inbox, and the peer is told `input-required` ("waiting
   for Iris's owner to approve a call") without the call's details.
 - **The peer sees signed statuses:** `working`, `input-required` while a call waits for you, then one final status.
   - `completed` carries the task's last reply as its result, text only, cut at 256 KiB.
   - `failed` is sent when the peer's deadline passes, when the task runs for more than 300 s (time waiting on you
-    doesn't count), or when a call waits for you for more than an hour.
+    doesn't count), when a call waits for you for more than an hour, or when the peer's daily budget runs out
+    mid-task (a task that has already finished completes).
   - `canceled` is sent when the peer cancels it, or when you turn the setting off, the Mac sleeps or Iris quits.
 - **If the gateway says the task is already over** (its 409), the task stops and nothing more is sent.
 

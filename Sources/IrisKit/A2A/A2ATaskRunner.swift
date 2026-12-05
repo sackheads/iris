@@ -34,6 +34,12 @@ final class A2ATaskRunner {
     var startTask: @MainActor (AppState, String, String) -> AppState.A2ATaskStart = { state, peer, text in
         state.startA2ATask(peer: peer, text: text)
     }
+    /// #1575: the peer's day's budget, read before a task starts and on every tick.
+    var spendCheck: @MainActor (AppState, String) async -> AppState.A2ASpendCheck = { state, peer in
+        await state.a2aSpendCheck(peer: peer)
+    }
+
+    static let overBudget = "This peer has used its daily budget of \(A2APeerSpend.grouped(A2APeerSpend.dailyTokenCap)) tokens."
 
     private struct Running {
         let route: A2AInbox.Route
@@ -75,14 +81,7 @@ final class A2ATaskRunner {
 
     /// A verified, acked task: runs it, or answers it busy (fork 2a) or refused, so the peer is never left waiting.
     func accept(_ held: A2AInbox.Held, route: A2AInbox.Route) async {
-        if closing {
-            _ = await post(route, "rejected", "Iris stopped taking tasks; nothing ran.", true)
-            return
-        }
-        if current != nil {
-            _ = await post(route, "rejected", "Iris is busy with another task; nothing ran. Try again later.", true)
-            return
-        }
+        if await refusedForNow(route) { return }
         let texts = held.message.parts.compactMap { part -> String? in
             if case .text(let text) = part { return text }
             return nil
@@ -97,6 +96,18 @@ final class A2ATaskRunner {
             _ = await post(route, "rejected", "The task's deadline had passed, so nothing ran.", true)
             return
         }
+        // #1575: a peer over its day's budget, or a ledger that can't be read, runs nothing.
+        switch await spendCheck(state, held.peer) {
+        case .within: break
+        case .over:
+            _ = await post(route, "rejected", Self.overBudget + " Nothing ran; it resets at 00:00 UTC.", true)
+            return
+        case .unreadable:
+            _ = await post(route, "rejected", "Iris can't check this peer's budget right now, so nothing ran.", true)
+            return
+        }
+        // The check awaited: another delivery may have started a task, or the inbox closed, meanwhile.
+        if await refusedForNow(route) { return }
         // A part that isn't text (data, a file) isn't passed on yet (ruling F); the model is told, so it can say so (dev-1).
         let skipped = held.message.parts.count - texts.count
         let text = texts.joined(separator: "\n")
@@ -114,6 +125,19 @@ final class A2ATaskRunner {
         case .failed(let why):
             _ = await post(route, "failed", "Iris couldn't start the task: \(why)", true)
         }
+    }
+
+    /// Answers `route` `rejected` when the inbox is closing or a task is running (fork 2a); true when it did.
+    private func refusedForNow(_ route: A2AInbox.Route) async -> Bool {
+        if closing {
+            _ = await post(route, "rejected", "Iris stopped taking tasks; nothing ran.", true)
+            return true
+        }
+        if current != nil {
+            _ = await post(route, "rejected", "Iris is busy with another task; nothing ran. Try again later.", true)
+            return true
+        }
+        return false
     }
 
     /// A verified `cancel` from the peer: the task stops and is answered `canceled`. One for no running task is
@@ -189,6 +213,16 @@ final class A2ATaskRunner {
             return await finish("failed", text: "Iris's owner didn't answer a call the task needed in time.")
         }
         let settled = state.a2aTaskSettled(id)
+        // #1575: crossing the day's budget mid-task ends it. A task already settled has spent all it will, so it
+        // completes with its reply rather than throwing that away.
+        if !settled {
+            let spend = await spendCheck(state, running.peer)
+            if spend != .within {
+                guard current?.route.taskId == running.route.taskId else { return }
+                let why = spend == .over ? Self.overBudget : "Iris can no longer check this peer's budget."
+                return await finish("failed", text: why + " The task was stopped there.")
+            }
+        }
         if settled, !held {
             if running.settledOnce {
                 return await finish("completed", text: Self.capped(state.a2aTaskFinalReply(id) ?? "", bytes: limits.replyBytes))

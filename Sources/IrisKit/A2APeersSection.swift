@@ -5,6 +5,8 @@ import AppKit
 /// removed by the owner here and nowhere else (R1), with the last ten changes (R3).
 struct A2APeersSection: View {
     var paths: IrisPaths = .default
+    /// #1575: where each peer's day's spend is read; nil shows no spend line.
+    var spend: GuestSpendLedger?
 
     @State private var revision = 0
     @State private var adding = false
@@ -82,6 +84,7 @@ struct A2APeersSection: View {
                 }
             }
             accessRows(principal)
+            if let spend { A2APeerSpendLine(principal: principal, ledger: spend) }
         }
     }
 
@@ -202,4 +205,21 @@ struct A2APeersSection: View {
 
 extension A2APeersSection.Confirm {
     var isRemove: Bool { if case .remove = self { true } else { false } }
+}
+
+/// #1575: "Today: X of N tokens." for one peer, read when the row appears. No Inbox item: a peer at its cap is refused
+/// with a signed `rejected` that names it, and this is where the owner sees why.
+private struct A2APeerSpendLine: View {
+    let principal: String
+    let ledger: GuestSpendLedger
+    @State private var spent: Int?
+
+    var body: some View {
+        Text(verbatim: spent.map(A2APeerSpend.todayLine) ?? " ")
+            .font(.caption).foregroundColor(.secondary)
+            .task(id: principal) {
+                _ = await ledger.unreadable()  // re-reads a store that failed before
+                spent = await ledger.todayTotal(for: A2APeerSpend.key(principal))
+            }
+    }
 }
