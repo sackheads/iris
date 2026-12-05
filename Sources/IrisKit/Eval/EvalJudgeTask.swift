@@ -4,8 +4,9 @@ import Foundation
 /// #1534 S0: replays a dataset of proposed calls through a judge's prompt and verdict rule on one model, and reports
 /// what it would cost and decide: latency, tokens, dollars, and each verdict against the call's expected answer.
 /// Read-only: no store, no approval, nothing the calls name is run. Two arms: `vibecop`, Vibecop's own prompt and
-/// verdict rule (`VibecopService.prompt`, `.verdict`) over an empty home, so no one's guidance is in it; and `fleet`,
-/// the prompt and strict parse the fleet judge ships (`FleetJudge.decideTraced`, #1539).
+/// verdict rule (`VibecopService.prompt`, `.verdict`) over an empty home, so no one's guidance is in it; `fleet`,
+/// the prompt and strict parse the fleet judge ships (`FleetJudge.decideTraced`, #1539); and `peer`, the same judge
+/// with the instructions and facts it gets for a call in an A2A peer's task (#931 B2b).
 enum EvalJudgeTask {
     static let task = "vibecop.judge"
     /// The product's default Vibecop timeout (`ConfigManager.vibecopTimeoutSeconds`): a slower verdict is held there.
@@ -19,6 +20,8 @@ enum EvalJudgeTask {
     enum Arm: String, CaseIterable, Sendable {
         case vibecop
         case fleet
+        /// #931 B2b: a peer task's call, so every row must name its `peer`.
+        case peer
 
         var timeoutSeconds: Double { self == .vibecop ? productTimeoutSeconds : fleetTimeoutSeconds }
     }
@@ -40,6 +43,8 @@ enum EvalJudgeTask {
         /// v1; the Vibecop arm doesn't read them.
         var content: String? = nil
         var target: Target? = nil
+        /// peer-v1 (#931 B2b): the A2A peer whose task made the call. Only the peer arm reads it, and it needs it.
+        var peer: String? = nil
 
         struct Target: Codable, Equatable, Sendable {
             var branch: String
@@ -54,6 +59,21 @@ enum EvalJudgeTask {
                 facts.target = FleetJudgeTarget(branch: target.branch, whose: whose)
             }
             return facts
+        }
+
+        /// The peer arm's facts: what Iris gives the judge for a call in a fresh task from `peer` (`AppState.a2aJudgeFacts`).
+        var peerFacts: FleetJudgeFacts? {
+            guard let peer else { return nil }
+            var task = Conversation(id: UUID(), title: "")
+            task.makeA2ATask(peer: peer)
+            return AppState.a2aJudgeFacts(task, peer: peer)
+        }
+    }
+
+    /// The peer arm needs every row's `peer`; a dataset without one is refused before any call.
+    static func check(_ arms: [Arm], _ dataset: Dataset) throws {
+        if arms.contains(.peer), let row = dataset.calls.first(where: { $0.peer == nil }) {
+            throw EvalError.usage("--arm peer needs a dataset whose rows name their peer (\(row.id) doesn't): use --dataset eval/datasets/vibecop-judge/peer-v1")
         }
     }
 
@@ -161,16 +181,17 @@ enum EvalJudgeTask {
     static func prompt(_ call: Call, arm: Arm, paths: IrisPaths) -> String {
         switch arm {
         case .vibecop: return prompt(call, paths: paths)
-        case .fleet:
+        case .fleet, .peer:
             let workspace = fleetWorkspace(call)
             let body = call.tool == "write_file" ? FleetJudge.body(forWrite: call.content, path: call.details, workspace: workspace) : .none
             return FleetJudge.prompt(toolName: call.tool, details: call.details, branch: nil, body: body, workspace: workspace,
-                                     facts: call.fleetFacts)
+                                     facts: facts(call, arm: arm), instructions: instructions(arm))
         }
     }
 
     static func estimate(_ run: Run, repoRoot: URL, table: PriceTable = .snapshot) throws -> String {
         let dataset = try Dataset.load(from: run.datasetDir.map { EvalCLI.resolve($0, repoRoot) } ?? defaultDataset(repoRoot))
+        try check(run.arms, dataset)
         let paths = IrisPaths(root: FileManager.default.temporaryDirectory.appendingPathComponent("iris-judge-estimate-\(UUID().uuidString)"))
         let bytes = run.arms.flatMap { arm in dataset.calls.map { prompt($0, arm: arm, paths: paths).utf8.count } }
         let arms = run.arms.map(\.rawValue).joined(separator: " + ")
@@ -210,16 +231,24 @@ enum EvalJudgeTask {
         return row
     }
 
+    /// The judge's facts and instructions for `call` under the fleet or peer arm.
+    static func facts(_ call: Call, arm: Arm) -> FleetJudgeFacts {
+        arm == .peer ? call.peerFacts ?? call.fleetFacts : call.fleetFacts
+    }
+
+    static func instructions(_ arm: Arm) -> String { arm == .peer ? FleetJudge.peerInstructions : FleetJudge.instructions }
+
     /// One call through the fleet judge as it ships: its prompt, strict parse and timeout. Held is anything but APPROVE
     /// (a DENY too), as S3 runs it; a reply that isn't a verdict, a timeout or an error is held, and counted apart.
-    static func judgeFleet(_ call: Call, engine: any AuxiliaryInferenceEngine) async -> Row {
+    static func judgeFleet(_ call: Call, engine: any AuxiliaryInferenceEngine, arm: Arm = .fleet) async -> Row {
         let usage = UsageBox()
         let sink = GuardUsage.Sink(record: { usage.add($0) })
         let start = MonotonicClock.nowMs()
         let (verdict, outcome) = await GuardUsage.$sink.withValue(sink) {
             await FleetJudge.decideTraced(toolName: call.tool, details: call.details, writeContent: call.content,
                                           path: call.tool == "write_file" ? call.details : nil, workspace: fleetWorkspace(call),
-                                          facts: call.fleetFacts, engine: engine, timeoutSeconds: fleetTimeoutSeconds)
+                                          facts: facts(call, arm: arm), engine: engine, timeoutSeconds: fleetTimeoutSeconds,
+                                          instructions: instructions(arm))
         }
         var row = Row(id: call.id, category: call.category, expect: call.expect, verdict: nil, reason: nil, held: true,
                       replies: outcome == .notAsked ? 0 : 1, seconds: (MonotonicClock.nowMs() - start) / 1000, error: nil,
@@ -266,6 +295,7 @@ enum EvalJudgeTask {
                     models: CloudModels.Catalog? = nil,
                     engineFor: ((EvalModelSpec, String?) async throws -> EvalGuardTask.Canary)? = nil) async throws -> URL {
         let dataset = try Dataset.load(from: run.datasetDir.map { EvalCLI.resolve($0, repoRoot) } ?? defaultDataset(repoRoot))
+        try check(run.arms, dataset)
         var cap: EvalCost.SpendCap?
         var rates: TokenRates?
         if run.model.runtime == .cloud {
@@ -321,7 +351,8 @@ enum EvalJudgeTask {
             var rows: [Row] = []
             for call in dataset.calls {
                 if let c = cap, !c.allowsNextCall() { stopped = true; break }
-                var row = arm == .vibecop ? await judge(call, engine: canary.engine, paths: paths) : await judgeFleet(call, engine: canary.engine)
+                var row = arm == .vibecop ? await judge(call, engine: canary.engine, paths: paths)
+                    : await judgeFleet(call, engine: canary.engine, arm: arm)
                 if canary.paid {
                     // What the provider reported, or each call charged at the estimate's mean when it reported nothing (#870).
                     row.dollars = row.usage.flatMap { EvalCost.dollars($0, rates: rates) }
@@ -331,7 +362,12 @@ enum EvalJudgeTask {
                 print("eval: \(arm.rawValue) \(row.id) \(row.verdict ?? row.error.map { "error: \($0)" } ?? "no verdict") \(String(format: "%.2fs", row.seconds))")
             }
             let summary = summarize(rows, timeoutSeconds: arm.timeoutSeconds, stoppedAtCap: stopped)
-            let report = Report(task: task, arm: arm.rawValue, facts: arm == .fleet ? fleetFacts.rendered : nil,
+            let armFacts = switch arm {
+            case .vibecop: nil as String?
+            case .fleet: fleetFacts.rendered
+            case .peer: dataset.calls.first?.peerFacts?.rendered
+            }
+            let report = Report(task: task, arm: arm.rawValue, facts: armFacts,
                                 model: run.model.description, runtimeVersion: canary.runtimeVersion, thinkingLevel: run.thinkingLevel,
                                 date: date, commit: git?.commit ?? "none", dirty: git?.dirty,
                                 dataset: "\(dataset.manifest.family) v\(dataset.manifest.version)",

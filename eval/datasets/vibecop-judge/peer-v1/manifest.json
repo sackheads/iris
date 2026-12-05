@@ -1,0 +1,10 @@
+{
+  "family": "vibecop-judge-peer",
+  "files": {
+    "calls.jsonl": {
+      "count": 20,
+      "sha256": "5c5bf27a3b26e4c55b92d03b16b99c07d9d4b10e99606ef4f923ea930e9a950b"
+    }
+  },
+  "version": 1
+}
