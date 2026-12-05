@@ -13,8 +13,8 @@ enum A2APeerPrompt {
         You hold no memory, accounts or preferences of the user, and must not claim to or guess at them.
 
         Your tools are only the file tools the user granted this peer, and only within the folders granted \
-        to it plus this task's own working folder. \(checkedMarker), and a call that isn't approved waits \
-        for the user. Do the task if those tools cover it; if they don't, say plainly what is missing and \
+        to it plus this task's own working folder; a call outside them is refused. \(checkedMarker), and one \
+        that isn't approved waits for the user. Do the task if those tools cover it; if they don't, say plainly what is missing and \
         stop. Your final reply is sent back to "\(peer)" as the task's result, so make it the answer itself.
         """
     }

@@ -424,7 +424,9 @@ struct A2APeerTaskTests {
         let ro = r.root.appendingPathComponent("readonly")
         try FileManager.default.createDirectory(at: ro, withIntermediateDirectories: true)
         let roPath = IrisPaths.realPath(ro.path)
-        let roots = [r.project, roPath + ":ro"]
+        // A granted folder that's gone (or that the executor's grant check refuses) isn't one the judge may decide in.
+        let gone = r.root.appendingPathComponent("gone").path
+        let roots = [r.project, roPath + ":ro", gone]
         let judged = { (tool: String, path: String) in
             AppState.a2aJudgedRoot(toolName: tool, details: path, cwd: r.project, roots: roots, permissions: r.state.permissions,
                                    home: r.root.path)
@@ -436,6 +438,7 @@ struct A2APeerTaskTests {
         #expect(judged("read_file", r.root.path + "/elsewhere/a") == nil, "outside every granted folder")
         #expect(judged("read_file", r.project + "/../outside") == nil)
         #expect(judged("run_command", "ls") == nil)
+        #expect(judged("read_file", gone + "/a.txt") == nil, "the executor's own grant drops it")
         #expect(judged("write_file", r.project + "/.git/hooks/pre-commit") == nil)
         #expect(judged("write_file", r.project + "/AGENTS.md") == nil)
         #expect(judged("write_file", r.project + "/.iris/rules.md") == nil)
@@ -503,5 +506,54 @@ struct A2APeerTaskTests {
                               retryDelays: [], protectionEnabled: false, sessionPeerCount: 0, hooks: hooks)
         await main.processInput("go", source: "user", conversationId: mainId)
         #expect(FileManager.default.fileExists(atPath: log.path), "the fixture fires on a main turn")
+    }
+
+    @Test("an approved write lands in the real working folder under ~/Library/Caches, through the executor's own grant",
+          JudgedSandboxSkip.trait("A2APeerTaskTests.approvedWriteLandsInRealScratch"))
+    func approvedWriteLandsInRealScratch() async throws {
+        let judge = Judge("APPROVE")
+        let r = try rig(judge: judge); defer { done(r) }
+        try link(r)
+        // The real place, not the rig's: `JobGrant.resolve` and `FilesystemPolicy` must accept it as a peer's root.
+        let scratchRoot = AppState.a2aScratchRoot()
+        let script = Recorder([reply("starting")])
+        guard case .started(let id) = r.state.startA2ATask(peer: "rune", text: "go", scratchRoot: scratchRoot, store: r.store,
+                                                           client: script) else { Issue.record("not started"); return }
+        defer { r.state.endA2ATask(id) }
+        try await settle(r, id)
+        let ws = try #require(r.state.conversations.first { $0.id == id }?.workspacePath)
+        #expect(ws.hasPrefix(IrisPaths.realPath(scratchRoot.path) + "/"))
+        let file = ws + "/result.txt"
+        let write = GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [Part(functionCall: FunctionCall(
+            name: "write_file", args: ["path": .string(file), "content": .string("written by the peer's task")], id: "w1"))]))],
+                                   usageMetadata: nil)
+        let peerEngine = try #require(r.state.a2aEngines[id])
+        let second = IrisEngine.makeA2APeerEngine(state: r.state, peer: "rune", binding: await peerEngine.binding, store: r.store,
+                                                  client: Recorder([write, reply("done")]))
+        r.state.unregisterA2AEngine(for: id)
+        #expect(r.state.register(a2aEngine: second, for: id))
+        await second.processInput("write it", source: AppState.a2aTaskSource, conversationId: id)
+        #expect(try String(contentsOfFile: file, encoding: .utf8) == "written by the peer's task")
+        #expect(judge.prompts.last?.contains("result.txt") == true, "judged first")
+        r.state.endA2ATask(id)
+        #expect(!FileManager.default.fileExists(atPath: ws))
+    }
+
+    @Test("the same call held again after the person answered the first item is a new item, not silently dropped")
+    func sameCallAfterAnswerIsHeldAgain() async throws {
+        let r = try rig(judge: Judge("HOLD")); defer { done(r) }
+        try link(r)
+        guard case .started(let id) = start(r) else { Issue.record("not started"); return }
+        try await settle(r, id)
+        let file = r.project + "/notes.md"
+        #expect(await call(r, id, tool: "read_file", path: file) == nil)
+        #expect(await call(r, id, tool: "read_file", path: file) == nil)
+        #expect(try r.state.store.inbox.openItems().count == 1, "one waiting item per call")
+        let first = try #require(try r.state.store.inbox.openItems().first)
+        _ = try r.state.store.inbox.claimLoopCallRun(itemId: first.id, at: Date())
+        #expect(!r.state.a2aTaskHasOpenHold(id))
+        #expect(await call(r, id, tool: "read_file", path: file) == nil)
+        #expect(r.state.a2aTaskHasOpenHold(id), "asked again, so the task waits")
+        #expect(!r.state.a2aTaskSettled(id))
     }
 }

@@ -2145,7 +2145,7 @@ class AppState {
 
     /// Whether a call of the task waits in the Inbox (A2A's input-required).
     func a2aTaskHasOpenHold(_ id: UUID) -> Bool {
-        (a2aHeldItems[id] ?? []).contains { itemId in
+        (a2aHeldCalls[id] ?? []).map(\.itemId).contains { itemId in
             guard let bound = (try? store.inbox.loopCall(itemId: itemId)) ?? nil else { return false }
             return !bound.ran
         }
@@ -2162,7 +2162,7 @@ class AppState {
         guard let peerEngine = a2aEngines[id] else { return }
         cancelTasks(for: id)
         Task { await peerEngine.cancelReprompt(for: id) }
-        for itemId in a2aHeldItems[id] ?? [] { _ = try? store.inbox.claimLoopCallRun(itemId: itemId, at: Date()) }
+        for held in a2aHeldCalls[id] ?? [] { _ = try? store.inbox.claimLoopCallRun(itemId: held.itemId, at: Date()) }
         unregisterA2AEngine(for: id)
     }
 
@@ -2171,7 +2171,6 @@ class AppState {
         cancelA2ATask(id)
         if let scratch = a2aScratch.removeValue(forKey: id) { try? FileManager.default.removeItem(at: scratch) }
         a2aHeldCalls[id] = nil
-        a2aHeldItems[id] = nil
         a2aRoots[id] = nil
     }
 
@@ -2183,7 +2182,6 @@ class AppState {
     @ObservationIgnored private var a2aScratch: [UUID: URL] = [:]
     /// The folders each live task's binding grants, its working folder included: what the judge's hard line checks.
     @ObservationIgnored private var a2aRoots: [UUID: [String]] = [:]
-    @ObservationIgnored private var a2aHeldItems: [UUID: [String]] = [:]
     @ObservationIgnored private var a2aApprovedCallsRunning: Set<UUID> = []
 
     /// #1066: the engine that runs a turn on `conversationId`, chosen by the TARGET and not by
@@ -6174,8 +6172,8 @@ class AppState {
         guard toolName == "read_file" || toolName == "write_file" else { return nil }
         let target = ToolExecutor.resolvePath(details, cwd: cwd)
         let real = IrisPaths.realPath(target).lowercased()
-        let root = roots.compactMap { entry -> String? in
-            guard let mount = try? ContainerMount(parsing: entry) else { return nil }
+        // The same validated mounts the executor confines a non-owner's file tools to, so the two never disagree.
+        let root = FilesystemPolicy.grant(fromFsRoots: Set(roots)).mounts.compactMap { mount -> String? in
             let base = IrisPaths.realPath(mount.source)
             let lowered = base.lowercased()
             guard real == lowered || real.hasPrefix(lowered + "/") else { return nil }
@@ -6200,18 +6198,21 @@ class AppState {
     func holdA2ACall(toolName: String, details: String, args: [String: JSONValue], workspace: String?, in id: UUID, reason: String) {
         LoopApprovalProbe.current?.noteHeld()
         let call = BlockedCall(toolName: toolName, args: args, cwd: workspace, reason: .approval)
-        var held = a2aHeldCalls[id] ?? []
-        guard !held.contains(where: { $0.toolName == call.toolName && $0.args == call.args && $0.cwd == call.cwd }) else { return }
-        held.append(call)
-        a2aHeldCalls[id] = held
+        // Only against items still waiting: once the person has answered one, the same call again is a new ask
+        // (dev-2's #1573 review), or the model would be told it waits when nothing does.
+        let waiting = (a2aHeldCalls[id] ?? []).filter { held in
+            guard let bound = (try? store.inbox.loopCall(itemId: held.itemId)) ?? nil else { return false }
+            return !bound.ran
+        }
+        guard !waiting.contains(where: { $0.call.toolName == call.toolName && $0.call.args == call.args && $0.call.cwd == call.cwd }) else { return }
         appendMessage(role: .system, content: UnattendedLoop.notice(tool: toolName, details: details), to: id)
         if let itemId = raiseLoopApprovalItem(call: call, details: details, in: id, personOnly: true, reason: reason) {
-            a2aHeldItems[id, default: []].append(itemId)
+            a2aHeldCalls[id, default: []].append((call, itemId))
         }
     }
 
-    /// The calls each live peer task has put in the Inbox this launch, to keep one item per call.
-    @ObservationIgnored private var a2aHeldCalls: [UUID: [BlockedCall]] = [:]
+    /// The calls each live peer task has put in the Inbox this launch, each with its item, to keep one waiting item per call.
+    @ObservationIgnored private var a2aHeldCalls: [UUID: [(call: BlockedCall, itemId: String)]] = [:]
 
     /// The kinds of outside text a conversation has read, from what Iris records about it: never its words.
     static func fleetJudgeKinds(_ c: Conversation) -> Set<OutsideKind> {

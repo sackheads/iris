@@ -14,6 +14,7 @@ enum JudgedSandboxSkip {
         "LiveContainerNamesTests.deletesInParallelInTheirOwnGroups": "lists processes (ps)",
         "VCSMirrorCredentialHelperTests.credentialAskFailsFast": "lists processes",
         "VolatileDefaultsTests.removeVolatileCopyDeletesTheNamedPlist": "writes ~/Library/Preferences",
+        "A2APeerTaskTests.approvedWriteLandsInRealScratch": "writes ~/Library/Caches",
         "RawHTMLSanitizerLiveOracleTests": "resolves names (DNS), and its oracle guards every test in it",
         "ViewerZeroLookupTests": "resolves names (DNS), and its sanity check guards every test in it",
         "ViewerZeroConnectionsTests": "resolves names (DNS), and its unblocked arm guards the rest",
@@ -81,6 +82,7 @@ struct JudgedSandboxSkipListTests {
             "ViewerContentRulesTests.documentURLLoadsUnderTheRuleList",
             "ViewerDocumentInitiatedNavigationTests.metaRefreshToAppScheme",
             "ViewerDocumentInitiatedNavigationTests.metaRefreshToHTTP",
+            "A2APeerTaskTests.approvedWriteLandsInRealScratch",   // #931 B2b-1 (dev-3's review): the real ~/Library/Caches
         ])
     }
 
