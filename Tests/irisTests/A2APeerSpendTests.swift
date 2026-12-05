@@ -78,8 +78,8 @@ struct A2APeerSpendTests {
         runner.limits.pollSeconds = 3600
         let wall = r.wall
         runner.now = { wall.value }
-        runner.startTask = { state, peer, text in
-            state.startA2ATask(peer: peer, text: text, scratchRoot: r.scratchRoot, store: r.store, client: client)
+        runner.startTask = { state, peer, text, skipped in
+            state.startA2ATask(peer: peer, text: text, skippedParts: skipped, scratchRoot: r.scratchRoot, store: r.store, client: client)
         }
         return runner
     }
