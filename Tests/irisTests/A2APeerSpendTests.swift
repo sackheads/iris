@@ -212,6 +212,130 @@ struct A2APeerSpendTests {
         #expect(held == .notAsked && none.value.isEmpty)
     }
 
+    /// A cloud judge (#1579): reports what the call used to the bound sink, as `CloudAuxiliaryEngine` does, then answers
+    /// APPROVE or throws `refusal`. With a gate, it parks first, deaf to cancellation as a wedged provider is.
+    final class Reporting: AuxiliaryInferenceEngine, @unchecked Sendable {
+        let tokens: Int
+        let refusal: String?
+        let gate: TestGate?
+        init(tokens: Int, refusal: String? = nil, after gate: TestGate? = nil) {
+            self.tokens = tokens
+            self.refusal = refusal
+            self.gate = gate
+        }
+        func loadModel(config: AuxiliaryModelConfig) async throws {}
+        func unloadModel() async {}
+        func generate(prompt: String, jsonSchema: String?) async throws -> String {
+            if let gate { await gate.waitIgnoringCancellation() }
+            await GuardUsage.report(UsageMetadata(promptTokenCount: tokens - 10, candidatesTokenCount: 10, totalTokenCount: tokens),
+                                    role: "test judge (#1579)")
+            if let refusal { throw APIError(message: "The cloud provider declined to answer (\(refusal)).", refusal: refusal) }
+            return #"{"decision":"APPROVE","reason":"because"}"#
+        }
+    }
+
+    /// A judge that reports nothing, as a local engine doesn't, answering APPROVE once `gate` lets it.
+    final class Quiet: AuxiliaryInferenceEngine, @unchecked Sendable {
+        let gate: TestGate?
+        init(after gate: TestGate? = nil) { self.gate = gate }
+        func loadModel(config: AuxiliaryModelConfig) async throws {}
+        func unloadModel() async {}
+        func generate(prompt: String, jsonSchema: String?) async throws -> String {
+            if let gate { await gate.wait() }
+            return #"{"decision":"APPROVE","reason":"because"}"#
+        }
+    }
+
+    /// One judged call with a ledger's two inputs kept apart: `real`, what reached the bound sink, and `estimates`, what
+    /// `charge` was asked to add.
+    nonisolated private func judged(_ engine: any AuxiliaryInferenceEngine, timeoutSeconds: Double = 5,
+                                    real: Box<Int>, estimates: Box<[Int]>) async -> FleetJudge.Outcome {
+        let facts = FleetJudgeFacts(role: "a2a:rune", issue: nil, outsideKinds: [.a2a])
+        return await FleetJudge.decideTraced(toolName: "read_file", details: "/tmp/x", writeContent: nil, path: nil, workspace: "/tmp",
+                                             facts: facts, engine: engine, timeoutSeconds: timeoutSeconds,
+                                             charge: { promptBytes, replyBytes in
+            estimates.mutate { $0.append(A2APeerSpend.judgeEstimate(promptBytes: promptBytes, replyBytes: replyBytes)) }
+        }).outcome
+    }
+
+    nonisolated private func sink(_ real: Box<Int>) -> GuardUsage.Sink {
+        GuardUsage.Sink { usage in real.mutate { $0 += usage.totalTokenCount ?? 0 } }
+    }
+
+    @Test("a cloud judge's reported usage is the peer's charge for that call, once, with no estimate on top (#1579)")
+    func cloudJudgeChargedOnce() async throws {
+        let r = try rig(judge: Reporting(tokens: 777)); defer { done(r) }
+        let note = r.project + "/notes.txt"
+        try "notes".write(toFile: note, atomically: true, encoding: .utf8)
+        let client = Recorder([readCall(note, tokens: 100), reply("read it", tokens: 200)])
+        let runner = makeRunner(r, client: client)
+        let (task, route) = held(r)
+        await runner.accept(task, route: route)
+        let id = try #require(r.state.conversations.last { $0.a2aPeer != nil }?.id)
+        try await idle(r, id)
+        let total = await spent(r)
+        #expect(total == 300 + 777, "both rounds' 300 tokens and the judge's 777 as it reported them")
+        await runner.cancelAll()
+    }
+
+    @Test("the estimate is charged exactly when the call reported no usage, refused or not (#1579)",
+          arguments: [(tokens: 777, refusal: nil, outcome: FleetJudge.Outcome.verdict),
+                      (tokens: 777, refusal: "blockReason: SAFETY", outcome: .safetyRefused),
+                      (tokens: 777, refusal: "finishReason: RECITATION", outcome: .refused),
+                      (tokens: 0, refusal: nil, outcome: .verdict),
+                      (tokens: 0, refusal: "blockReason: SAFETY", outcome: .safetyRefused)])
+    nonisolated func estimateOnlyWithoutUsage(_ row: (tokens: Int, refusal: String?, outcome: FleetJudge.Outcome)) async {
+        let real = Box(0), estimates = Box<[Int]>([])
+        let engine: any AuxiliaryInferenceEngine = row.tokens > 0
+            ? Reporting(tokens: row.tokens, refusal: row.refusal)
+            : (row.refusal == nil ? Quiet() as any AuxiliaryInferenceEngine : SafetyRefusing())
+        let outcome = await GuardUsage.$sink.withValue(sink(real)) {
+            await judged(engine, real: real, estimates: estimates)
+        }
+        #expect(outcome == row.outcome)
+        #expect(real.value == row.tokens)
+        #expect(estimates.value.count == (row.tokens > 0 ? 0 : 1))
+    }
+
+    @Test("a judge's usage that reaches no sink isn't charged anywhere, so the call is charged its estimate (#1579)")
+    nonisolated func unboundUsageEstimated() async {
+        let real = Box(0), estimates = Box<[Int]>([])
+        let outcome = await judged(Reporting(tokens: 777), real: real, estimates: estimates)
+        #expect(outcome == .verdict)
+        #expect(estimates.value.count == 1)
+    }
+
+    @Test("two judged calls at once under one sink, one reporting and one not: the real usage plus one estimate (#1579)")
+    nonisolated func concurrentCallsKeepTheirOwnFlag() async {
+        let real = Box(0), estimates = Box<[Int]>([])
+        let gate = TestGate()
+        await GuardUsage.$sink.withValue(sink(real)) {
+            // The quiet call is asked first and answers last, after the reporting call has reported and been charged.
+            async let quiet = judged(Quiet(after: gate), real: real, estimates: estimates)
+            let loud = await judged(Reporting(tokens: 777), real: real, estimates: estimates)
+            gate.open()
+            #expect(loud == .verdict)
+            #expect(await quiet == .verdict)
+        }
+        #expect(real.value == 777)
+        #expect(estimates.value.count == 1, "the quiet call's estimate, and none for the call that reported")
+    }
+
+    @Test("usage reported after the judge timed out is still charged: an over-charge (estimate and real), never an under-charge (#1579)")
+    nonisolated func lateReportOverCharges() async throws {
+        let real = Box(0), estimates = Box<[Int]>([])
+        let gate = TestGate()
+        let outcome = await GuardUsage.$sink.withValue(sink(real)) {
+            await judged(Reporting(tokens: 777, after: gate), timeoutSeconds: 0.05, real: real, estimates: estimates)
+        }
+        #expect(outcome == .timedOut)
+        #expect(estimates.value.count == 1, "nothing was reported by the deadline")
+        gate.open()
+        let deadline = TestClock.deadline(10)
+        while real.value == 0, TestClock.now() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(real.value == 777, "the abandoned call's report still reaches the sink it was bound to")
+    }
+
     @Test("the day's count is kept in the store under the peer's key, so a restart doesn't refill it")
     func survivesRestart() async throws {
         let r = try rig(); defer { done(r) }
