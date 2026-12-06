@@ -4,7 +4,7 @@ import Foundation
 
 /// #1575: a verified peer's tasks spend from a daily budget of its own, `A2APeerSpend.dailyTokenCap` tokens per UTC day,
 /// kept in the guest ledger under `a2a:<peer>`. Its model turns are charged through the engine's standing sink, the
-/// judge's look at each call by estimate; a peer at its cap, or a ledger that can't be read, is answered `rejected`
+/// judge's look at each call as a cloud judge reports it or else by estimate (#1579); a peer at its cap, or a ledger that can't be read, is answered `rejected`
 /// before anything runs, and crossing the cap mid-task ends the task `failed`.
 @MainActor
 @Suite("A2A peer spend cap (#1575)", .serialized, .timeLimit(.minutes(1)))

@@ -26,6 +26,16 @@ enum GuardUsage {
         }
     }
 
+    /// The bound sink, wrapped to note in `reported` that a call's usage reached it, or nil when none is bound (#1579).
+    /// Bound fresh around one call, so two calls at once each learn only about their own.
+    static func noting(into reported: OSAllocatedUnfairLock<Bool>) -> Sink? {
+        guard let outer = sink else { return nil }
+        return Sink { usage in
+            reported.withLock { $0 = true }
+            await outer.record(usage)
+        }
+    }
+
     /// Whether `role` has had unattributed usage in this process; for tests.
     static func wasUnattributed(_ role: String) -> Bool { unattributed.withLock { $0.contains(role) } }
 
