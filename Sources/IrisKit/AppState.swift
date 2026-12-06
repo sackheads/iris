@@ -6190,7 +6190,7 @@ class AppState {
                                                                engine: judge.engine, timeoutSeconds: FleetJudge.timeoutSeconds,
                                                                instructions: FleetJudge.peerInstructions,
                                                                charge: { [a2aSpend] promptBytes, replyBytes in
-            // #1575: the judge's look at a peer's call is the peer's cost too.
+            // #1575: the judge's look at a peer's call is the peer's cost too; called only when it reported no usage (#1579).
             await a2aSpend.add(A2APeerSpend.judgeEstimate(promptBytes: promptBytes, replyBytes: replyBytes), for: A2APeerSpend.key(peer))
         })
         LoopApprovalProbe.current?.noteJudge(FleetJudge.judgeClass(verdict, outcome))

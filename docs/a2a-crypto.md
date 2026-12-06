@@ -95,7 +95,8 @@ the run of drops and how many deliveries couldn't be read, so a loop is visible.
   you to read, on that peer's access (above), in a fresh working folder that's removed when the task ends. A second
   task that arrives meanwhile is answered `rejected`, busy, and nothing of it runs.
 - **Each peer has a daily budget** of 500,000 tokens, counted per UTC day (#1575). Its task's model turns count, and so
-  does the fleet judge's look at each of its calls (an estimate, since the judge's model doesn't report its usage). A
+  does the fleet judge's look at each of its calls: what a cloud judge reports it used, or an estimate when it
+  reports nothing, as a local one doesn't (#1579). A
   task from a peer that has spent it, or arriving when the count can't be read, is answered `rejected` naming why, and
   nothing runs. The count survives a restart. Settings → A2A peers shows each peer's "Today: X of 500,000 tokens".
 - **Every call is checked first.** A call outside the peer's folders, or one only you may make, is refused. The rest

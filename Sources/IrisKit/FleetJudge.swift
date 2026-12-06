@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// #1534 S2: the judge that decides a fleet loop's call in its own workspace, in place of a click, once the hard lines
 /// (S1) have let it through. Nothing calls it yet; S3 wires it into `requestApproval`.
@@ -205,6 +206,7 @@ enum FleetJudge {
         refusal == "blockReason: SAFETY" || refusal == "finishReason: SAFETY"
     }
 
+    /// `charge` is called with the prompt's and reply's sizes when the call reported no usage to the bound sink (#1579).
     static func decideTraced(toolName: String, details: String, branch: String? = nil, writeContent: String?, path: String?,
                              workspace: String, facts: FleetJudgeFacts, engine: any AuxiliaryInferenceEngine,
                              timeoutSeconds: Double, instructions: String = instructions,
@@ -218,14 +220,20 @@ enum FleetJudge {
         }
         let text = prompt(toolName: toolName, details: details, branch: branch, body: body, workspace: workspace, facts: facts,
                           instructions: instructions)
+        // #1579: a cloud judge reports its usage to the bound sink, which already charges whoever the call is for, so the
+        // estimate is only for a call that reported none. A report after the timeout still reaches the sink: an
+        // over-charge (estimate and real), never an under-charge.
+        let reported = OSAllocatedUnfairLock(initialState: false)
         let asked: Result<String, Error>
         do {
-            asked = .success(try await withTimeout(seconds: timeoutSeconds) { try await engine.generate(prompt: text, jsonSchema: verdictSchema) })
+            asked = .success(try await GuardUsage.$sink.withValue(GuardUsage.noting(into: reported)) {
+                try await withTimeout(seconds: timeoutSeconds) { try await engine.generate(prompt: text, jsonSchema: verdictSchema) }
+            })
         } catch {
             asked = .failure(error)
         }
         // #1575: whoever the call is for pays for asking, answered or not: a timed-out or failed call may still be billed.
-        if let charge { await charge(text.utf8.count, (try? asked.get())?.utf8.count ?? 0) }
+        if let charge, !reported.withLock({ $0 }) { await charge(text.utf8.count, (try? asked.get())?.utf8.count ?? 0) }
         let reply: String
         switch asked {
         case .success(let answer): reply = answer
