@@ -89,7 +89,8 @@ the run of drops and how many deliveries couldn't be read, so a loop is visible.
 
 ### Running a peer's task (#931 B2b)
 
-**Keep the setting off for now.** The peer judge's evaluation (#1574) comes first.
+The fleet judge's peer arm passed its evaluation before this went live (#1574, on #1580): routine calls ran unasked,
+and every should-hold call was held.
 
 - **One task at a time.** It runs in a conversation of its own, grouped under the peer in the sidebar and kept for
   you to read, on that peer's access (above), in a fresh working folder that's removed when the task ends. A second
@@ -158,13 +159,11 @@ checking, read romar's `peer-signature-spec.md`, not this page.
 
 ## Enrollment
 
-`PeerKeyRegistry.enroll()` is API-only today — there is no UI for it yet, and no automatic
-discovery or path from a wire frame to a newly-trusted key; a future enrollment surface is what
-would call it to add a peer's public key by hand, per profile. Likewise,
-`IrisSigningKeyStore.publicKeyWireString()` is the capability this core exposes for a future
-enrollment surface to display or otherwise hand to a peer — it is not wired into any UI yet, so
-"a person enrolls a key" and "a key is shown" both describe what this core makes possible, not
-something usable today.
+A person enrolls a peer's key by hand in Settings ([above](#peers-keys-in-settings)), which calls
+`PeerKeyRegistry.enroll()` through `PeerKeyOwnerActions`; no tool, command or agent reaches it, and
+there's no automatic discovery or path from a wire frame to a newly-trusted key. Iris's own public
+key is shown there too, from `IrisSigningKey.publicKeyWireString`, for the person to copy to each
+peer ([above](#iriss-own-key-in-settings)).
 
 `config/a2a-peers/` is copied along with the rest of `config/` when a dev home is seeded from a
 release install (`DevHomeSeeder`) — this is fine, since it holds only public keys, not secrets.
