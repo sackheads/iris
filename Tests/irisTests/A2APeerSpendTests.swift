@@ -234,7 +234,7 @@ struct A2APeerSpendTests {
         }
     }
 
-    /// A judge that reports nothing, as a local engine doesn't, answering APPROVE once `gate` lets it.
+    /// A judge whose call reports no usage, answering APPROVE once `gate` lets it.
     final class Quiet: AuxiliaryInferenceEngine, @unchecked Sendable {
         let gate: TestGate?
         init(after gate: TestGate? = nil) { self.gate = gate }
@@ -275,6 +275,36 @@ struct A2APeerSpendTests {
         try await idle(r, id)
         let total = await spent(r)
         #expect(total == 300 + 777, "both rounds' 300 tokens and the judge's 777 as it reported them")
+        await runner.cancelAll()
+    }
+
+    /// Answers its first request with `first`, then fails every later one: a task that ends before its next round.
+    final class FailsAfterFirst: LLMClientProtocol, @unchecked Sendable {
+        private let lock = NSLock()
+        private var first: GeminiResponse?
+        init(_ first: GeminiResponse) { self.first = first }
+        var supportsStreaming: Bool { false }
+        var producerId: String? { nil }
+        func generateContent(request: GeminiRequest, tier: ModelTier) async throws -> GeminiResponse {
+            guard let reply = lock.withLock({ () -> GeminiResponse? in defer { first = nil }; return first }) else {
+                throw URLError(.notConnectedToInternet)
+            }
+            return reply
+        }
+    }
+
+    @Test("a cloud judge's usage is charged to the peer even when the task ends before its next round (#1579, dev-1's review)")
+    func cloudJudgeChargedWithNoNextRound() async throws {
+        let r = try rig(judge: Reporting(tokens: 777)); defer { done(r) }
+        let note = r.project + "/notes.txt"
+        try "notes".write(toFile: note, atomically: true, encoding: .utf8)
+        let runner = makeRunner(r, client: FailsAfterFirst(readCall(note, tokens: 100)))
+        let (task, route) = held(r)
+        await runner.accept(task, route: route)
+        let id = try #require(r.state.conversations.last { $0.a2aPeer != nil }?.id)
+        try await idle(r, id)
+        let total = await spent(r)
+        #expect(total == 100 + 777, "the one round's 100 tokens and the judge's 777, with no round after the call to carry them")
         await runner.cancelAll()
     }
 

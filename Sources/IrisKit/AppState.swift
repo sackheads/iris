@@ -6193,6 +6193,10 @@ class AppState {
             // #1575: the judge's look at a peer's call is the peer's cost too; called only when it reported no usage (#1579).
             await a2aSpend.add(A2APeerSpend.judgeEstimate(promptBytes: promptBytes, replyBytes: replyBytes), for: A2APeerSpend.key(peer))
         })
+        // #1579 (dev-1's review): a cloud judge's reported usage reaches the conversation's tokens at once, but the peer's
+        // ledger only at the next round's record; record it now, so a task that ends first is still charged. The sink
+        // adds only the growth since its last record, so that round doesn't charge it again.
+        if let sink = a2aEngines[id]?.standingUsageSink { await sink.record(runUsage(for: id)) }
         LoopApprovalProbe.current?.noteJudge(FleetJudge.judgeClass(verdict, outcome))
         // #1582 (planner): refused quietly, as a call outside the grant is: nothing waits, and later calls are still judged.
         if outcome == .safetyRefused { return .refused }

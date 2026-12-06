@@ -11,9 +11,9 @@ enum A2APeerSpend {
     /// The ledger key for `peer`. `peer` is the admitted principal, never a name from the task.
     static func key(_ peer: String) -> String { "a2a:" + peer }
 
-    /// What one judged call is charged when its engine reported no usage (a local one, or a call that failed before any;
-    /// a cloud judge's reported usage is charged as the turn's own, #1579): the prompt and the reply at 4 bytes a
-    /// token, plus a flat `judgeThinkingTokens`.
+    /// What one judged call is charged when it reported no usage, as one that fails before any (the judge's reported
+    /// usage is charged as the turn's own, #1579): the prompt and the reply at 4 bytes a token, plus a flat
+    /// `judgeThinkingTokens`.
     static func judgeEstimate(promptBytes: Int, replyBytes: Int) -> Int {
         (promptBytes + replyBytes + 3) / 4 + judgeThinkingTokens
     }
