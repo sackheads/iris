@@ -5,14 +5,15 @@ import Foundation
 /// (`ProviderTokenRegistry.isValidClientIdShape`), so the two never share a row.
 enum A2APeerSpend {
     /// Tokens one peer's tasks may spend in a UTC day, the guest cap's figure. Its model turns count, and so does the
-    /// fleet judge's look at each of its calls (`judgeEstimate`).
+    /// fleet judge's look at each of its calls (as reported, or `judgeEstimate`).
     static let dailyTokenCap = 500_000
 
     /// The ledger key for `peer`. `peer` is the admitted principal, never a name from the task.
     static func key(_ peer: String) -> String { "a2a:" + peer }
 
-    /// What one judged call is charged, since the judge's engine returns its text but not its usage (#1579): the
-    /// prompt and the reply at 4 bytes a token, plus a flat `judgeThinkingTokens`.
+    /// What one judged call is charged when it reported no usage, as one that fails before any (the judge's reported
+    /// usage is charged as the turn's own, #1579): the prompt and the reply at 4 bytes a token, plus a flat
+    /// `judgeThinkingTokens`.
     static func judgeEstimate(promptBytes: Int, replyBytes: Int) -> Int {
         (promptBytes + replyBytes + 3) / 4 + judgeThinkingTokens
     }
