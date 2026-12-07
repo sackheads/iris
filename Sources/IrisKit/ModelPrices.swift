@@ -11,6 +11,31 @@ struct TokenRates: Codable, Equatable, Sendable {
     var output: Double
     var cacheRead: Double
     var cacheWrite: Double?
+    /// The dearer rates a request pays when its whole prompt is over a size (#1607); nil when the model has none.
+    var longContext: LongContextRates? = nil
+
+    /// The rates one request is charged at: the long-context ones when its prompt, cache reads and writes
+    /// included, is over the threshold, else these. Either way flat, so a ledger bucket holds one price.
+    /// Only per request: a total of many small requests must never cross a threshold none of them did.
+    func forPrompt(_ promptTokens: Int) -> TokenRates {
+        guard let tier = longContext, promptTokens > tier.above else {
+            var flat = self
+            flat.longContext = nil
+            return flat
+        }
+        return TokenRates(input: tier.input, output: tier.output, cacheRead: tier.cacheRead ?? cacheRead,
+                          cacheWrite: tier.cacheWrite ?? cacheWrite)
+    }
+}
+
+/// A model's long-context prices (#1607): what a request whose whole prompt is over `above` tokens pays, as
+/// LiteLLM's `*_above_<N>k_tokens` fields give them. A field it doesn't give is the base rate's.
+struct LongContextRates: Codable, Equatable, Sendable {
+    var above: Int
+    var input: Double
+    var output: Double
+    var cacheRead: Double?
+    var cacheWrite: Double?
 }
 
 enum RateSource: String, Codable, Sendable {
@@ -28,6 +53,13 @@ struct ResolvedRate: Equatable, Sendable {
     var estimated: Bool
     /// Why it's estimated, for the card ("set a rate for <endpoint> in Settings").
     var note: String?
+
+    /// This rate for one request of `promptTokens` (`TokenRates.forPrompt`).
+    func forPrompt(_ promptTokens: Int) -> ResolvedRate {
+        var one = self
+        one.rates = rates.forPrompt(promptTokens)
+        return one
+    }
 }
 
 /// Which side of the conversion a rate is on (the typed-rate and fallback directions differ).
@@ -41,16 +73,22 @@ struct PriceTable: Sendable {
 
     init(rows: [String: [String: TokenRates]]) { self.rows = rows }
 
-    /// The generated snapshot's `family|model|input|output|cacheRead|cacheWrite` lines. A zero or
-    /// empty cache-write is unknown.
+    /// The generated snapshot's `family|model|input|output|cacheRead|cacheWrite` lines, and for a model with
+    /// long-context prices (#1607) five more fields: `above|input|output|cacheRead|cacheWrite`. A zero or empty
+    /// cache-write is unknown; a long-context field left empty is the base rate's.
     init(parsing text: String) {
         var rows: [String: [String: TokenRates]] = [:]
         for line in text.split(whereSeparator: \.isNewline) {
             let f = line.trimmingCharacters(in: .whitespaces).split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-            guard f.count == 6, let input = Double(f[2]), let output = Double(f[3]) else { continue }
+            guard f.count == 6 || f.count == 11, let input = Double(f[2]), let output = Double(f[3]) else { continue }
             let read = Double(f[4]) ?? input
             let write = Double(f[5]).flatMap { $0 > 0 ? $0 : nil }
-            rows[f[0], default: [:]][f[1]] = TokenRates(input: input, output: output, cacheRead: read, cacheWrite: write)
+            var rates = TokenRates(input: input, output: output, cacheRead: read, cacheWrite: write)
+            if f.count == 11, let above = Int(f[6]), above > 0, let tierIn = Double(f[7]), let tierOut = Double(f[8]) {
+                rates.longContext = LongContextRates(above: above, input: tierIn, output: tierOut, cacheRead: Double(f[9]),
+                                                     cacheWrite: Double(f[10]).flatMap { $0 > 0 ? $0 : nil })
+            }
+            rows[f[0], default: [:]][f[1]] = rates
         }
         self.rows = rows
     }
@@ -66,9 +104,16 @@ enum PriceGuards {
     /// The band against the snapshot, either way (rule 3).
     static let band = 10.0
 
-    /// Rule 3, per field: every rate above zero, and cache read no more than input.
+    /// Rule 3, per field: every rate above zero, and cache read no more than input. A long-context tier is
+    /// dearer than the base and within `band` of it, field by field (#1607): a fetched tier is never cheaper.
     static func fieldsValid(_ r: TokenRates) -> Bool {
-        r.input > 0 && r.output > 0 && r.cacheRead > 0 && r.cacheRead <= r.input && (r.cacheWrite.map { $0 > 0 } ?? true)
+        guard r.input > 0 && r.output > 0 && r.cacheRead > 0 && r.cacheRead <= r.input && (r.cacheWrite.map { $0 > 0 } ?? true)
+        else { return false }
+        guard let t = r.longContext else { return true }
+        func dearer(_ x: Double, _ base: Double) -> Bool { x >= base && x <= base * band }
+        return t.above > 0 && dearer(t.input, r.input) && dearer(t.output, r.output)
+            && (t.cacheRead.map { dearer($0, r.cacheRead) } ?? true)
+            && (t.cacheWrite.map { write in write > 0 && (r.cacheWrite.map { dearer(write, $0) } ?? true) } ?? true)
     }
 
     private static func fields(_ r: TokenRates) -> [Double] { [r.input, r.output, r.cacheRead] + (r.cacheWrite.map { [$0] } ?? []) }
@@ -166,7 +211,7 @@ enum ModelPricing {
         if delegated.source == .loopback || primary.rates.input <= 0 {
             return CostWeights.weighted(usage, provider: primaryProvider, model: primaryModel)
         }
-        return Int((dollars(usage, delegated.rates) / primary.rates.input).rounded(.up))
+        return Int((dollars(usage, delegated.rates.forPrompt(usage.prompt)) / primary.rates.input).rounded(.up))
     }
 }
 

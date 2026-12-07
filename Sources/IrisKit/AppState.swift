@@ -159,7 +159,10 @@ struct TokenUsage: Codable, Equatable, Sendable {
     /// A call that finds no room is left in the totals alone, which is the unattributed share.
     /// `turn`: the user turn's number; the call is then also charged to that turn's entry for the
     /// bucket (#1146), which rounds of one turn on one model share.
+    /// The call is priced at `rate` for its own prompt (#1607): one over a long-context threshold is charged, and
+    /// bucketed, at the long-context rates, and a bucket's stored rate is always flat.
     mutating func record(_ usage: UsageMetadata, provider: String, model: String, rate: ResolvedRate, turn: Int? = nil) {
+        let rate = rate.forPrompt(usage.promptTokenCount ?? 0)
         let index: Int
         if let i = byModel.firstIndex(where: { $0.matches(provider: provider, model: model, rate: rate) }) {
             byModel[i].usage.add(usage)
