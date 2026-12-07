@@ -80,19 +80,21 @@ pr 114 false '[]' no "$repo" OPEN false MERGEABLE 'PR_kw1;x' >"$work/fix/pr-114.
 # The re-arm rule: after a merge-queue eject or a disable, a sweep arms only on a newer label change,
 # ready, reopen or force push, or a head past the eject or newer than the disable.
 with() { jq "$2" "$work/fix/pr-$1.json" >"$work/fix/tmp" && mv "$work/fix/tmp" "$work/fix/pr-$1.json"; }
-eject() { echo "{__typename: \"RemovedFromMergeQueueEvent\", createdAt: \"2026-12-07T11:00:00Z\", beforeCommit: {oid: \"$1\"}}"; }
+# An eject as GitHub reports it: its time, and a beforeCommit that is the merge queue's own commit,
+# never the PR's head (#1530, #1548), so the rule reads only the time.
+eject() { echo "{__typename: \"RemovedFromMergeQueueEvent\", createdAt: \"${1:-2026-12-07T11:00:00Z}\", beforeCommit: {oid: \"3accf16e\"}}"; }
 disable() { echo "{__typename: \"AutoMergeDisabledEvent\", createdAt: \"$1\"}"; }
 event() { echo "{__typename: \"$1\", createdAt: \"2026-12-07T12:00:00Z\"}"; }
 for n in 115 116 117 118 119 120 121 122 123 124; do pr $n false '[]' no >"$work/fix/pr-$n.json"; done
-with 115 ".timelineItems.nodes = [$(eject head115)]"                                  # ejected at this head: no
-with 116 ".timelineItems.nodes = [$(eject head116), $(event LabeledEvent)]"           # then a label: yes
-with 117 ".timelineItems.nodes = [$(eject old117)]"                                   # ejected at an older head: yes
+with 115 ".timelineItems.nodes = [$(eject)]"                                          # ejected since its last push: no
+with 116 ".timelineItems.nodes = [$(eject), $(event LabeledEvent)]"                   # then a label: yes
+with 117 ".timelineItems.nodes = [$(eject 2026-12-07T09:00:00Z)]"                     # pushed since the eject: yes
 with 118 ".timelineItems.nodes = [$(disable 2026-12-07T11:00:00Z)]"                   # disabled after the head: no
 with 119 ".timelineItems.nodes = [$(disable 2026-12-07T09:00:00Z)]"                   # head newer than the disable: yes
 with 120 ".timelineItems.nodes = [$(disable 2026-12-07T11:00:00Z), $(event ReadyForReviewEvent)]"  # readied since: yes
 with 121 '.timelineItems.pageInfo.hasPreviousPage = true'                              # last disarm may be unread: no
-with 122 ".timelineItems.nodes = [$(eject head122), $(event UnlabeledEvent), $(eject head122)]"  # retried, ejected again: no
-with 123 ".timelineItems.nodes = [$(eject head123), $(event HeadRefForcePushedEvent)]"  # force-pushed since: yes
+with 122 ".timelineItems.nodes = [$(eject), $(event UnlabeledEvent), $(eject 2026-12-07T13:00:00Z)]"  # retried, ejected again: no
+with 123 ".timelineItems.nodes = [$(eject), $(event HeadRefForcePushedEvent)]"        # force-pushed since: yes
 with 124 ".timelineItems.nodes = [$(disable 2026-12-07T11:00:00Z), $(event ReopenedEvent)]"  # reopened since: yes
 # Two pages, as --paginate prints them.
 page() { jq -s '{data: {repository: {pullRequests: {nodes: ., pageInfo: {hasNextPage: false, endCursor: null}}}}}' "$@"; }
@@ -112,7 +114,7 @@ check "sweep exits 0"                           "$(go schedule '')" 0
 check "sweep arms only the ready, unarmed, same-repo PRs, and disarms the held" "$(log)" \
     "merge 101 --auto;dequeue PR_kw104;merge 105 --disable-auto;merge 108 --auto;merge 116 --auto;merge 117 --auto;merge 119 --auto;merge 120 --auto;merge 123 --auto;merge 124 --auto;"
 check "sweep logs a line per PR"               "$(grep -c '^#1[012][0-9]' "$work/out")" 23
-check "an eject at this head stays disarmed"    "$(grep -c '#115 was ejected or disarmed' "$work/out")" 1
+check "an eject since the last push stays disarmed" "$(grep -c '#115 was ejected or disarmed' "$work/out")" 1
 check "a disable newer than the head stays disarmed" "$(grep -c '#118 was ejected or disarmed' "$work/out")" 1
 check "a second eject after a retry stays disarmed" "$(grep -c '#122 was ejected or disarmed' "$work/out")" 1
 check "an unread last disarm is skipped"        "$(grep -c '#121: its last disarm is older' "$work/out")" 1
@@ -161,5 +163,22 @@ for bad in '' 0 012 '1;id' '$(id)' 1234567890; do
     check "dispatch refuses pr '$bad' before any call" "$(go workflow_dispatch "$bad")/$(log)" "1/"
 done
 check "nothing ran from a fixture"              "$(ls "$work/pwned" 2>/dev/null)" ""
+
+# Real timelines, as the workflow's own query read them (scripts/auto-merge-fixtures, fetched
+# 2026-12-07), cut where each decision was made and reopened unarmed: #1530 was ejected for
+# failed_checks, retried by a label toggle and ejected again on one head; #1545's auto-merge was
+# disabled on its page, then the branch was pushed.
+real() { # real <pr> <items to keep>
+    jq --argjson k "$2" '.state = "OPEN" | .isInMergeQueue = false | .autoMergeRequest = null
+        | .timelineItems.nodes |= .[:$k]' "$here/auto-merge-fixtures/pr-$1.json" >"$work/fix/pr-$1.json"
+    jq '{data: {repository: {pullRequests: {nodes: [.], pageInfo: {hasNextPage: false}}}}}' \
+        "$work/fix/pr-$1.json" >"$work/fix/list.json"
+    go schedule '' >/dev/null; log
+}
+check "#1530 after its first eject stays disarmed"   "$(real 1530 2)" ""
+check "#1530 after the label toggle is armed"        "$(real 1530 4)" "merge 1530 --auto;"
+check "#1530 after its second eject stays disarmed"  "$(real 1530 5)" ""
+check "#1545 after the disable and a push is armed"  "$(real 1545 3)" "merge 1545 --auto;"
+check "real fixtures carry no title, branch or body" "$(jq -r 'paths | map(tostring) | join(".")' "$here"/auto-merge-fixtures/*.json | grep -ciE 'title|body|headRefName')" 0
 
 exit $fail

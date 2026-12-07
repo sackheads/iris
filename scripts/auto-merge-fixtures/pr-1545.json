@@ -1,0 +1,54 @@
+{
+  "autoMergeRequest": null,
+  "baseRepository": {
+    "nameWithOwner": "sackheads/iris"
+  },
+  "commits": {
+    "nodes": [
+      {
+        "commit": {
+          "committedDate": "2026-12-01T12:01:23Z"
+        }
+      }
+    ]
+  },
+  "headRepository": {
+    "nameWithOwner": "sackheads/iris"
+  },
+  "id": "PR_kwDOTT1Iwc8AAAABTK0O_A",
+  "isDraft": false,
+  "isInMergeQueue": false,
+  "labels": {
+    "nodes": [],
+    "pageInfo": {
+      "hasNextPage": false
+    }
+  },
+  "mergeable": "UNKNOWN",
+  "number": 1545,
+  "state": "MERGED",
+  "timelineItems": {
+    "nodes": [
+      {
+        "__typename": "ReadyForReviewEvent"
+      },
+      {
+        "__typename": "LabeledEvent"
+      },
+      {
+        "__typename": "AutoMergeDisabledEvent",
+        "createdAt": "2026-12-01T10:13:28Z"
+      },
+      {
+        "__typename": "UnlabeledEvent"
+      },
+      {
+        "__typename": "RemovedFromMergeQueueEvent",
+        "createdAt": "2026-12-01T18:05:08Z"
+      }
+    ],
+    "pageInfo": {
+      "hasPreviousPage": false
+    }
+  }
+}
