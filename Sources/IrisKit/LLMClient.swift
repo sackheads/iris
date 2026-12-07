@@ -223,11 +223,12 @@ struct LLMClient {
         return config.openaiReasoningEffort(for: tier)
     }
 
-    /// #1043: a streamed OpenAI chat call goes to the Responses API only on api.openai.com, and only
-    /// when its tier asks for an effort this route and model have not refused: a call that asks for no
-    /// reasoning (gpt-4o and the like) stays on Chat Completions and never pays a failed first call.
-    static func usesResponses(baseURL: String, effort: String?, effortKey: String) -> Bool {
-        guard let effort, !effort.isEmpty, OpenAIResponsesClient.applies(baseURL: baseURL) else { return false }
+    /// #1043: a streamed OpenAI call goes to the Responses API only for a `.main` turn on api.openai.com,
+    /// and only when its tier asks for an effort this route and model have not refused: a call that asks
+    /// for no reasoning (gpt-4o and the like) stays on Chat Completions and never pays a failed first call.
+    /// An evaluator (whose verdict is a tool call), a subagent and every other principal stay there too.
+    static func usesResponses(baseURL: String, effort: String?, effortKey: String, principal: Principal?) -> Bool {
+        guard principal == .main, let effort, !effort.isEmpty, OpenAIResponsesClient.applies(baseURL: baseURL) else { return false }
         return !OpenAIEffortFallback.isRefused(effortKey)
     }
 
@@ -243,7 +244,7 @@ struct LLMClient {
                 return OpenAIClient.streamContent(request: attempt, model: model, apiKey: apiKey, baseURL: baseURL, session: session)
             }
         }
-        guard usesResponses(baseURL: baseURL, effort: sent.reasoningEffort, effortKey: key) else { return chat() }
+        guard usesResponses(baseURL: baseURL, effort: sent.reasoningEffort, effortKey: key, principal: sent.principal) else { return chat() }
         return OpenAIResponsesFallback.stream(key: OpenAIResponsesFallback.key(baseURL: baseURL, model: model),
                                               responses: { OpenAIResponsesClient.streamContent(request: sent, model: model, apiKey: apiKey,
                                                                                                baseURL: baseURL, session: session) },

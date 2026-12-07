@@ -75,11 +75,17 @@ struct OpenAIResponsesTests {
     func routesOnlyWithEffort() {
         let model = "gpt-test-\(UUID().uuidString)"
         let key = OpenAIEffortFallback.key(baseURL: "", model: model, effort: "high")
-        #expect(LLMClient.usesResponses(baseURL: "", effort: "high", effortKey: key))
-        #expect(!LLMClient.usesResponses(baseURL: "", effort: nil, effortKey: ""), "no effort: gpt-4o and the like stay on Chat Completions")
-        #expect(!LLMClient.usesResponses(baseURL: "", effort: "", effortKey: ""))
+        #expect(LLMClient.usesResponses(baseURL: "", effort: "high", effortKey: key, principal: .main))
+        #expect(!LLMClient.usesResponses(baseURL: "", effort: nil, effortKey: "", principal: .main), "no effort: gpt-4o and the like stay on Chat Completions")
+        #expect(!LLMClient.usesResponses(baseURL: "", effort: "", effortKey: "", principal: .main))
         #expect(!LLMClient.usesResponses(baseURL: "https://api.deepseek.com", effort: "high",
-                                         effortKey: OpenAIEffortFallback.key(baseURL: "https://api.deepseek.com", model: model, effort: "high")))
+                                         effortKey: OpenAIEffortFallback.key(baseURL: "https://api.deepseek.com", model: model, effort: "high"),
+                                         principal: .main))
+        // Only a main turn: an evaluator's verdict is a tool call, and it keeps Chat Completions' parsing.
+        for other in [Principal.subagent, .evaluator, .mcpGuest, .broker, .a2aPeer] {
+            #expect(!LLMClient.usesResponses(baseURL: "", effort: "high", effortKey: key, principal: other), "\(other)")
+        }
+        #expect(!LLMClient.usesResponses(baseURL: "", effort: "high", effortKey: key, principal: nil), "no engine round")
     }
 
     @Test("an effort Chat Completions already refused keeps the call off Responses")
@@ -92,7 +98,7 @@ struct OpenAIResponsesTests {
             return 1
         }
         #expect(OpenAIEffortFallback.isRefused(key))
-        #expect(!LLMClient.usesResponses(baseURL: "", effort: "minimal", effortKey: key))
+        #expect(!LLMClient.usesResponses(baseURL: "", effort: "minimal", effortKey: key, principal: .main))
     }
 
     @Test("a routed endpoint, even one at api.openai.com, and DeepSeek stay on Chat Completions")
@@ -388,7 +394,7 @@ struct OpenAIResponsesTests {
     ])
 
     /// Every URL the call asked for, and its events or error.
-    private func run(effort: String?, baseURL: String, model: String = "gpt-test-\(UUID().uuidString)",
+    private func run(effort: String?, baseURL: String, model: String = "gpt-test-\(UUID().uuidString)", principal: Principal? = .main,
                      responses: @escaping (URLRequest) -> (HTTPURLResponse, Data) = { Self.ok($0, Self.responsesOK) })
         async -> (urls: [String], events: [LLMStreamEvent], error: Error?) {
         let urls = LockedBox<[String]>([])
@@ -397,7 +403,7 @@ struct OpenAIResponsesTests {
             return request.url?.path.hasSuffix("/responses") == true ? responses(request) : Self.ok(request, Self.chatOK)
         }
         defer { remove() }
-        var request = hello; request.reasoningEffort = effort
+        var request = hello; request.reasoningEffort = effort; request.principal = principal
         do {
             let events = try await Self.collect(LLMClient.openAIStream(request: request, model: model, apiKey: "k", baseURL: baseURL, session: session))
             return (urls.withLock { $0 }, events, nil)
@@ -436,6 +442,36 @@ struct OpenAIResponsesTests {
         #expect(second.urls == ["https://api.openai.com/v1/chat/completions"])
     }
 
+    @Test("an evaluator's or a subagent's round on api.openai.com with an effort is Chat Completions, byte for byte")
+    func nonMainStaysOnChatBytes() async throws {
+        let raw = LockedBox<[(String, Data)]>([])
+        let (session, remove) = MockURLProtocol.scopedSession { request in
+            var data = request.httpBody ?? Data()
+            if data.isEmpty, let stream = request.httpBodyStream {
+                stream.open(); defer { stream.close() }
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable { let n = stream.read(&buffer, maxLength: buffer.count); if n <= 0 { break }; data.append(buffer, count: n) }
+            }
+            raw.withLock { $0.append((request.url?.absoluteString ?? "", data)) }
+            return Self.ok(request, Self.chatOK)
+        }
+        defer { remove() }
+        for principal in [Principal.evaluator, .subagent] {
+            raw.withLock { $0 = [] }
+            var request = GeminiRequest(contents: hello.contents, systemInstruction: nil, tools: [Tool(functionDeclarations: [
+                FunctionDeclaration(name: "submit_evaluation", description: "d", parameters: Schema(type: "OBJECT", properties: ["v": Schema(type: "STRING")]))])])
+            request.reasoningEffort = "high"; request.principal = principal
+            let model = "gpt-test-\(UUID().uuidString)"
+            _ = try await Self.collect(LLMClient.openAIStream(request: request, model: model, apiKey: "k", baseURL: "", session: session))
+            let sent = try #require(raw.withLock { $0 }.first)
+            #expect(raw.withLock { $0 }.count == 1)
+            #expect(sent.0 == "https://api.openai.com/v1/chat/completions", "\(principal)")
+            let expected = try OpenAIClient.makeURLRequest(request: request, model: model, apiKey: "k", stream: true)
+            #expect(sent.1 == expected.httpBody, "the bytes a Chat Completions round has always sent")
+            #expect(String(data: sent.1, encoding: .utf8)?.contains(#""reasoning_effort":"high""#) == true)
+        }
+    }
+
     @Test("a context-length 400 from Responses is the call's error: one request, no retry")
     func providerSurfacesOtherFour00() async {
         let r = await run(effort: "high", baseURL: "") {
@@ -443,5 +479,46 @@ struct OpenAIResponsesTests {
         }
         #expect(r.urls == ["https://api.openai.com/v1/responses"])
         #expect((r.error as? APIError)?.statusCode == 400)
+    }
+}
+
+/// #1043 ruling: the engine stamps its own principal on each streamed round, so only a `.main` turn can
+/// reach the Responses route; an evaluator's grading round never does.
+@MainActor
+@Suite("OpenAI Responses route follows the engine's principal (#1043)", .timeLimit(.minutes(1)))
+struct OpenAIResponsesPrincipalTests {
+    private final class Recorder: LLMClientProtocol, @unchecked Sendable {
+        private let lock = NSLock()
+        private var seen: [GeminiRequest] = []
+        var supportsStreaming: Bool { true }
+        var requests: [GeminiRequest] { lock.withLock { seen } }
+        func generateContent(request: GeminiRequest, tier: ModelTier) async throws -> GeminiResponse {
+            GeminiResponse(candidates: nil, usageMetadata: nil)
+        }
+        func streamContent(request: GeminiRequest, tier: ModelTier) -> AsyncThrowingStream<LLMStreamEvent, Error> {
+            lock.withLock { seen.append(request) }
+            return AsyncThrowingStream { c in c.yield(.textDelta("ok")); c.yield(.done(finishReason: "stop")); c.finish() }
+        }
+    }
+
+    @Test("an evaluator's streamed round is stamped .evaluator, a main turn's .main, and only .main routes to Responses")
+    func stampsPrincipal() async throws {
+        for principal in [Principal.main, .evaluator, .subagent] {
+            let app = AppState(store: try ConversationStore.inMemory(), createIfEmpty: false, emitLaunchNotices: false)
+            let recorder = Recorder()
+            let engine = IrisEngine(state: app, tier: .hard, principal: principal, client: recorder)
+            let id = app.createNewConversation(select: true)
+            let streamer = await engine.makeStreamer(conversationId: id)
+            let request = GeminiRequest(contents: [Content(role: "user", parts: [Part(text: "grade")])], systemInstruction: nil, tools: nil)
+            _ = try await value(of: Task { () async throws -> Bool in
+                _ = try await engine.consumeModelStream(request: request, streamed: true, streamer: streamer, conversationId: id)
+                return true
+            }, within: 10)
+            let sent = try #require(recorder.requests.first)
+            #expect(sent.principal == principal)
+            let key = OpenAIEffortFallback.key(baseURL: "", model: "gpt-test-\(UUID().uuidString)", effort: "high")
+            #expect(LLMClient.usesResponses(baseURL: "", effort: "high", effortKey: key, principal: sent.principal) == (principal == .main),
+                    "\(principal)")
+        }
     }
 }
