@@ -14,6 +14,17 @@ enum HedgeSignal {
 struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
     typealias Send = @Sendable (GeminiRequest, String?) async throws -> GeminiResponse
 
+    /// The provider doesn't serve the easy tier's model (#1610): a 404, or a 400 in not-found words
+    /// (`isModelUnavailable`). Thrown in place of the raw `APIError` so the guard can say what it is and how to fix
+    /// it; the check still fails closed.
+    struct ModelNotServed: LocalizedError, Equatable {
+        let provider: String
+        let model: String
+        /// The provider's own words, which may name a project or region instead.
+        let detail: String
+        var errorDescription: String? { "model not served by this provider (\(provider), \(model)): \(detail)" }
+    }
+
     /// The role tier 3's canary engine is built for.
     static let canaryRole = "canary"
 
@@ -48,6 +59,8 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         return CloudModels.row(provider: .gemini, id: effectiveModel(role: role, config: config))?.guardThinkingLevel
     }
 
+    /// The easy tier's model, for naming it when its provider doesn't serve it (#1610). Read at each call.
+    var easyModel: @Sendable () -> String = { ConfigManager.shared.getModel(for: .easy) }
     /// The configured model, read at each call so a change in Settings applies at once; nil or
     /// blank is the easy tier. The default is Vibecop's; `AuxiliaryModelManager` sets the role's.
     var model: @Sendable () -> String? = { ConfigManager.shared.vibecopCloudModel }
@@ -80,6 +93,7 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         var cloud = CloudAuxiliaryEngine()
         cloud.role = role
         cloud.model = { configuredModel(role: role, config: config) }
+        cloud.easyModel = { config.getModel(for: .easy) }
         cloud.thinkingLevel = { thinkingLevel(role: role, config: config) }
         if isTier3(role) {
             cloud.hedgeAfter = canaryHedgeSeconds
@@ -137,11 +151,11 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
                     // the model alone.
                     await notice("Vibecop's cloud model \(chosen) couldn't be used on \(error.provider ?? "the primary provider") (\(error.message)); using the easy tier's model instead. Change it in Settings → Vibecop.")
                 }
-                response = try await sendAsking(request, nil)
+                response = try await sendEasy(request)
             }
         } else {
             // The easy tier, as always: speed and cost.
-            response = try await sendAsking(request, nil)
+            response = try await sendEasy(request)
         }
         
         // #689: the call's tokens go to whoever caused it, not nowhere.
@@ -159,6 +173,16 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         }
         
         return text
+    }
+
+    /// The easy tier's model, as `sendAsking(_, nil)` asks it. Below it there's nothing to fall back to, so a
+    /// provider that doesn't serve it is said as such (#1610), not as the provider's raw error.
+    private func sendEasy(_ request: GeminiRequest) async throws -> GeminiResponse {
+        do {
+            return try await sendAsking(request, nil)
+        } catch let error as APIError where Self.isModelUnavailable(error) {
+            throw ModelNotServed(provider: error.provider ?? "the primary provider", model: easyModel(), detail: error.message)
+        }
     }
 
     /// Sends `request`. A model that answers 400 to a request carrying a thinking level (Gemini 2.5 takes
