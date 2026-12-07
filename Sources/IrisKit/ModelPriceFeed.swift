@@ -41,8 +41,8 @@ struct ModelPriceFeed: Sendable {
     var download: @Sendable (URL) async throws -> Data = ModelPriceFeed.boundedDownload
 
     var cacheURL: URL { paths.stagingDir.appendingPathComponent("model-prices.json") }
-    /// Where the cache lived before #1515. The first fetch after the move deletes it, so no fetched
-    /// bytes stay in `config/`; until then it is never read.
+    /// Where the cache lived before #1515. The app's first fetch attempt after the move deletes it,
+    /// whether or not the fetch succeeds, so no fetched bytes stay in `config/`; it is never read.
     var legacyCacheURL: URL { paths.configDir.appendingPathComponent("model-prices.json") }
 
     /// The cache, only when its bytes match the fingerprint the last fetch stored. A missing,
@@ -72,6 +72,8 @@ struct ModelPriceFeed: Sendable {
     @discardableResult
     func refresh(now: Date = Date(), role: ProcessRole? = ProcessRole.current) async throws -> Cached? {
         guard role == .app else { return nil }
+        // Before the download, so a failed fetch doesn't leave it (dev-2's #1600 review).
+        try? FileManager.default.removeItem(at: legacyCacheURL)
         let data = try await withTimeout(seconds: Self.timeoutSeconds) { [download] in try await download(Self.url) }
         guard var rows = Self.parse(data), !rows.isEmpty else { throw FetchError.unparseable }
         // #701: OpenRouter's own list, best effort: a failure leaves its models on the fallback
@@ -91,7 +93,6 @@ struct ModelPriceFeed: Sendable {
         // Only after the file is in place, so a fingerprint never vouches for a file that isn't.
         let fingerprint = Self.fingerprint(bytes)
         try keychain.updateSecretsOrThrow { $0[Self.fingerprintKey] = fingerprint }
-        try? FileManager.default.removeItem(at: legacyCacheURL)
         return cached
     }
 
