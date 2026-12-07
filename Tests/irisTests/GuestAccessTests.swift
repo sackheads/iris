@@ -129,6 +129,60 @@ struct GuestAccessTests {
         await r.runtime.stop()
     }
 
+    /// A loopback port nothing listens on right now.
+    private func freePort() throws -> UInt16 {
+        let fd = socket(AF_INET, SOCK_STREAM, 0); defer { close(fd) }
+        var addr = sockaddr_in(sin_len: UInt8(MemoryLayout<sockaddr_in>.size), sin_family: sa_family_t(AF_INET), sin_port: 0,
+                               sin_addr: in_addr(s_addr: inet_addr("127.0.0.1")), sin_zero: (0, 0, 0, 0, 0, 0, 0, 0))
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, len) == 0 && getsockname(fd, $0, &len) == 0 } }
+        try #require(bound)
+        return UInt16(bigEndian: addr.sin_port)
+    }
+
+    @Test("a switch turned off while the provider binds never serves: no server is kept and the port is closed (dev-1's review)")
+    func offDuringBindNeverServes() async throws {
+        let calls = Count()
+        let port = try freePort()
+        let tokens = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("iris-guest-access-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        // On for start()'s first check, off by the time the bind returns.
+        let runtime = MCPProviderRuntime(isEnabled: { calls.value += 1; return calls.value == 1 }, guestSessionsEnabled: { false },
+                                         makeRegistry: { ProviderTokenRegistry(keychain: tokens, accessPaths: IrisPaths(root: root)) },
+                                         configuredPort: { port }, artifactRoot: root.appendingPathComponent("a"),
+                                         report: { _ in }, makeGuestRegistry: { nil })
+        await runtime.start()
+        #expect(calls.value >= 2, "the switch was read again after the bind")
+        #expect(runtime.status == .off)
+        #expect(runtime.serverGuestDriver == nil && runtime.guestSessions == nil, "no server is kept")
+        #expect(!(await listening(port)), "the bound port was closed")
+    }
+
+    @Test("a registry whose Keychain load failed is rebuilt by a start, never by a Settings read (dev-1's review)")
+    func registryRetriesOnlyOnStart() async throws {
+        let builds = Count()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("iris-guest-access-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = MCPProviderRuntime(isEnabled: { true }, guestSessionsEnabled: { false },
+                                         makeRegistry: {
+                                             builds.value += 1
+                                             let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
+                                             if builds.value == 1 { keychain.simulateReadFailure(errSecInteractionNotAllowed) }
+                                             return ProviderTokenRegistry(keychain: keychain, accessPaths: IrisPaths(root: root))
+                                         },
+                                         configuredPort: { 0 }, artifactRoot: root.appendingPathComponent("a"),
+                                         report: { _ in }, makeGuestRegistry: { nil })
+        #expect(runtime.registry().keychainLoadError != nil)
+        _ = runtime.registry(); _ = runtime.registry()
+        #expect(builds.value == 1, "a read after a failed load doesn't ask the Keychain again")
+        await runtime.start()
+        #expect(builds.value == 2, "a start retries it")
+        guard case .running = runtime.status else { Issue.record("not running: \(runtime.status)"); return }
+        #expect(runtime.registry().keychainLoadError == nil)
+        await runtime.stop()
+    }
+
     // MARK: guests and their grants
 
     @Test("adding a guest issues a token shown once; a bad or taken name is refused; reissue replaces the token")

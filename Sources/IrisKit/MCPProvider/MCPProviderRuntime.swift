@@ -36,7 +36,8 @@ final class MCPProviderRuntime {
     private var isStarting = false
     /// How many starts got past the guards and built a server; a test reads it.
     private(set) var startsBegun = 0
-    /// The one token registry, shared by the server and Settings; rebuilt only while its Keychain load failed.
+    /// The one token registry, shared by the server and Settings. Rebuilt only by `start()` after its Keychain
+    /// load failed, never by a Settings read, so a refused item isn't asked again on every refresh.
     private var tokenRegistry: ProviderTokenRegistry?
     /// The guests the last start couldn't copy into the access-profile store: they have no roles until it can.
     private(set) var unmigratedGuests: [String] = []
@@ -87,6 +88,8 @@ final class MCPProviderRuntime {
         startsBegun += 1
         defer { isStarting = false }
 
+        // A start retries a registry whose Keychain load failed (the item may be readable now).
+        if let existing = self.tokenRegistry, existing.keychainLoadError != nil { self.tokenRegistry = makeRegistry() }
         let tokenRegistry = registry()
         // A registry that failed to load its durable token store can authenticate nobody
         // correctly (every `clientId(forToken:)` lookup runs against whatever partial/empty
@@ -175,9 +178,10 @@ final class MCPProviderRuntime {
     }
 
     /// The registry the server uses, or will use at its next start. Settings issues and revokes tokens and
-    /// writes grants through this one, so the running server's cache sees them at once.
+    /// writes grants through this one, so the running server's cache sees them at once. Built once; only
+    /// `start()` replaces one whose load failed.
     func registry() -> ProviderTokenRegistry {
-        if let tokenRegistry, tokenRegistry.keychainLoadError == nil { return tokenRegistry }
+        if let tokenRegistry { return tokenRegistry }
         let made = makeRegistry()
         tokenRegistry = made
         return made

@@ -123,7 +123,8 @@ it: a guest never gets an address a role session could message first.
   address. A guest with no mapping has no roles, and a store that cannot be read gives it none. The
   Keychain roles item (`iris.mcp.provider.roles`) older builds read as a fallback is retired (#1088 S0):
   when the provider starts it copies any roles there into the store (a guest that already has a mapping
-  is left alone) and then deletes the item. No build could write that item from the app, so in practice
+  is left alone) and then deletes the item. Roles held there for a client id with no token are not
+  copied: no guest has that id, and a later registration of it starts with no roles. No build could write that item from the app, so in practice
   it is empty. If a guest's roles can't be copied (the store can't be read, or a profile file is in the
   way), that guest has no roles, Guest access names it, and the item is kept so the next start tries
   again. The same row has a tick for **Iris's own GitHub account** (#966), offered once its token is set

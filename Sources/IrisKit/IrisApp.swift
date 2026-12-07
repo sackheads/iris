@@ -26,8 +26,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             // and `openStore()` have happened, whichever is later. The gate also activates Iris,
             // except for a link launch while it waits (decision 13), and alerts a refused launch.
             LaunchGate.shared.didFinishLaunching()
-            // #1067: a no-op unless ConfigManager.shared.mcpProviderEnabled is on; read once here,
-            // not reactively — toggling the setting takes effect on the next launch.
+            // #1067: a no-op unless ConfigManager.shared.mcpProviderEnabled is on. Settings → Guest access
+            // turns it on or off while running, through `apply()` (#1088 S0).
             Task { await MCPProviderRuntime.shared.start() }
         }
     }
