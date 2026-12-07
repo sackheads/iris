@@ -223,6 +223,33 @@ struct LLMClient {
         return config.openaiReasoningEffort(for: tier)
     }
 
+    /// #1043: a streamed OpenAI chat call goes to the Responses API only on api.openai.com, and only
+    /// when its tier asks for an effort this route and model have not refused: a call that asks for no
+    /// reasoning (gpt-4o and the like) stays on Chat Completions and never pays a failed first call.
+    static func usesResponses(baseURL: String, effort: String?, effortKey: String) -> Bool {
+        guard let effort, !effort.isEmpty, OpenAIResponsesClient.applies(baseURL: baseURL) else { return false }
+        return !OpenAIEffortFallback.isRefused(effortKey)
+    }
+
+    /// The built-in OpenAI provider's streamed call, with `request.reasoningEffort` already resolved:
+    /// Chat Completions with the effort ladder, or the Responses API in front of it (#1043).
+    static func openAIStream(request sent: GeminiRequest, model: String, apiKey: String, baseURL: String,
+                             session: URLSession = .shared) -> AsyncThrowingStream<LLMStreamEvent, Error> {
+        let key = sent.reasoningEffort.map { OpenAIEffortFallback.key(baseURL: baseURL, model: model, effort: $0) } ?? ""
+        let chat: @Sendable () -> AsyncThrowingStream<LLMStreamEvent, Error> = {
+            OpenAIEffortFallback.stream(key: key, effort: sent.reasoningEffort) { effort in
+                var attempt = sent
+                attempt.reasoningEffort = effort
+                return OpenAIClient.streamContent(request: attempt, model: model, apiKey: apiKey, baseURL: baseURL, session: session)
+            }
+        }
+        guard usesResponses(baseURL: baseURL, effort: sent.reasoningEffort, effortKey: key) else { return chat() }
+        return OpenAIResponsesFallback.stream(key: OpenAIResponsesFallback.key(baseURL: baseURL, model: model),
+                                              responses: { OpenAIResponsesClient.streamContent(request: sent, model: model, apiKey: apiKey,
+                                                                                               baseURL: baseURL, session: session) },
+                                              chat: chat)
+    }
+
     var supportsStreaming: Bool { true }
 
     /// The Anthropic provider's transport for this call (#181): the API key, or Vertex AI with an
@@ -260,14 +287,7 @@ struct LLMClient {
             // #1020: the tier's reasoning effort, dropped on a model or route that 400s it.
             var asked = request
             asked.reasoningEffort = Self.resolvedReasoningEffort(request: request, tier: tier, config: config, modelOverride: false)
-            let sent = asked
-            let baseURL = config.openAIBaseURL, apiKey = config.openAIAPIKey
-            let key = sent.reasoningEffort.map { OpenAIEffortFallback.key(baseURL: baseURL, model: modelName, effort: $0) } ?? ""
-            inner = OpenAIEffortFallback.stream(key: key, effort: sent.reasoningEffort) { effort in
-                var attempt = sent
-                attempt.reasoningEffort = effort
-                return OpenAIClient.streamContent(request: attempt, model: modelName, apiKey: apiKey, baseURL: baseURL)
-            }
+            inner = Self.openAIStream(request: asked, model: modelName, apiKey: config.openAIAPIKey, baseURL: config.openAIBaseURL)
         } else {
             // The missing-key check lives in `makeGeminiURLRequest`, so it throws inside the
             // metrics wrapper below and is recorded like any other failed call.

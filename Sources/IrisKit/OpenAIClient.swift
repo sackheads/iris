@@ -131,39 +131,12 @@ struct OpenAIClient {
         if let tools = request.tools, let fds = tools.first?.functionDeclarations {
             var openAITools = [[String: Any]]()
             for fd in fds {
-                var parameters: [String: Any] = ["type": "object", "properties": [:] as [String: Any]]
-                if let schema = fd.parameters {
-                    let schemaEncoder = JSONEncoder()
-                    schemaEncoder.outputFormatting = [.sortedKeys]
-                    let schemaData = try? schemaEncoder.encode(schema)
-                    if var dict = try? JSONSerialization.jsonObject(with: schemaData ?? Data()) as? [String: Any] {
-                        func lowerCaseTypes(_ dictionary: inout [String: Any]) {
-                            if let type = dictionary["type"] as? String {
-                                dictionary["type"] = type.lowercased()
-                            }
-                            if var properties = dictionary["properties"] as? [String: [String: Any]] {
-                                for (k, var v) in properties {
-                                    lowerCaseTypes(&v)
-                                    properties[k] = v
-                                }
-                                dictionary["properties"] = properties
-                            }
-                            if var items = dictionary["items"] as? [String: Any] {
-                                lowerCaseTypes(&items)
-                                dictionary["items"] = items
-                            }
-                        }
-                        
-                        lowerCaseTypes(&dict)
-                        parameters = dict
-                    }
-                }
                 openAITools.append([
                     "type": "function",
                     "function": [
                         "name": fd.name,
                         "description": fd.description,
-                        "parameters": parameters
+                        "parameters": parameters(of: fd)
                     ]
                 ])
             }
@@ -198,6 +171,38 @@ struct OpenAIClient {
 
         LLMRequestPolicy.apply(to: &urlRequest)
         return urlRequest
+    }
+
+    /// A declaration's JSON schema with its types lower-cased, as both OpenAI endpoints take it.
+    static func parameters(of fd: FunctionDeclaration) -> [String: Any] {
+        var parameters: [String: Any] = ["type": "object", "properties": [:] as [String: Any]]
+        if let schema = fd.parameters {
+            let schemaEncoder = JSONEncoder()
+            schemaEncoder.outputFormatting = [.sortedKeys]
+            let schemaData = try? schemaEncoder.encode(schema)
+            if var dict = try? JSONSerialization.jsonObject(with: schemaData ?? Data()) as? [String: Any] {
+                func lowerCaseTypes(_ dictionary: inout [String: Any]) {
+                    if let type = dictionary["type"] as? String {
+                        dictionary["type"] = type.lowercased()
+                    }
+                    if var properties = dictionary["properties"] as? [String: [String: Any]] {
+                        for (k, var v) in properties {
+                            lowerCaseTypes(&v)
+                            properties[k] = v
+                        }
+                        dictionary["properties"] = properties
+                    }
+                    if var items = dictionary["items"] as? [String: Any] {
+                        lowerCaseTypes(&items)
+                        dictionary["items"] = items
+                    }
+                }
+
+                lowerCaseTypes(&dict)
+                parameters = dict
+            }
+        }
+        return parameters
     }
 
     /// One streamed call: the same request with the streaming switches on, mapped to stream events.
