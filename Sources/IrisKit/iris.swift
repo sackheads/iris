@@ -5115,13 +5115,16 @@ actor IrisEngine {
         // the `github_*` tools act as Iris's own account with no approval step, so it is not offered them.
         // #974 gap A: nor, on any binding that is not the owner's, a tool the class table calls owner-only
         // (Google, jobs, sessions, workspace, MCP and plugin tools): none has an approval step.
-        let guestSensitiveOffered = toolsList.contains { ToolClassTable.isOwnerOnly($0.name) }
+        // #1088 S1: a tool that spends one of Iris's accounts is offered to a non-owner binding only when it holds one.
+        let guestSensitiveOffered = toolsList.contains { ToolClassTable.isBindingGated($0.name) }
         let guestOrigin = guestSensitiveOffered ? await isGuestOriginConversation(conversationId) : false
         // A subagent or evaluator carries its parent turn's binding (#1306); a guest and a broker have their own floors.
         let bindingGated = principal == .main || principal == .subagent || principal == .evaluator
-        let nonOwnerTurn = guestSensitiveOffered && bindingGated ? !(await callIsOwner(conversationId)) : false
+        let stripBinding = guestSensitiveOffered && bindingGated ? await bindingForCall(conversationId: conversationId) : nil
+        let nonOwnerTurn = stripBinding.map { !$0.isOwner } ?? false
         toolsList = Self.hardStrip(toolsList, isUnattended: isUnattended, principal: principal, guestOrigin: guestOrigin,
-                                   nonOwner: nonOwnerTurn, keepUnattended: isEmittingJobRun ? Self.jobRunInboxTools : [])
+                                   nonOwner: nonOwnerTurn, binding: nonOwnerTurn ? stripBinding : nil,
+                                   keepUnattended: isEmittingJobRun ? Self.jobRunInboxTools : [])
         // #1425: an unattended loop's turn isn't offered what a job run isn't, bar the session and inbox tools, and,
         // being stripped, a call to one is refused as not offered (#811). Beside the hard strip, so no sticky set brings one back.
         if UnattendedLoop.turn { toolsList.removeAll { UnattendedLoop.strippedTools.contains($0.name) } }
@@ -6913,6 +6916,7 @@ actor IrisEngine {
 
     nonisolated static func hardStrip(_ tools: [FunctionDeclaration], isUnattended: Bool,
                                       principal: Principal, guestOrigin: Bool = false, nonOwner: Bool = false,
+                                      binding: AccessBinding? = nil,
                                       keepUnattended: Set<String> = []) -> [FunctionDeclaration] {
         var denied: Set<String> = []
         if guestOrigin { denied.formUnion(ToolExecutor.githubProxyTools.union([VCSTool.name])) }
@@ -6920,10 +6924,16 @@ actor IrisEngine {
         if isUnattended { denied.formUnion(unattendedNeverDeclared.subtracting(keepUnattended.intersection(jobRunInboxTools))) }
         if principal != .main { denied.formUnion(mainOnlyDeclared) }
         // #974 gap A: a binding that is not the owner's is not offered the owner-only tools, or any tool
-        // the table has no row for (an MCP server's or a plugin's).
+        // the table has no row for (an MCP server's or a plugin's). #1088 S1: nor a tool that spends an account
+        // its binding doesn't hold; with no binding to read, every such tool is stripped.
         let refuseOwnerOnly = nonOwner || guestOrigin   // a turn a guest steered is a non-owner turn
         if denied.isEmpty, !refuseOwnerOnly { return tools }
-        return tools.filter { !denied.contains($0.name) && !(refuseOwnerOnly && ToolClassTable.isOwnerOnly($0.name)) }
+        func refused(_ name: String) -> Bool {
+            guard refuseOwnerOnly else { return false }
+            if let binding, !binding.isOwner { return !ToolClassTable.allows(name, binding: binding) }
+            return ToolClassTable.isBindingGated(name)
+        }
+        return tools.filter { !denied.contains($0.name) && !refused($0.name) }
     }
 
     /// What the owner sees on the approval dialog for a job-creating call (fix round 2, #187; every
@@ -7109,13 +7119,14 @@ actor IrisEngine {
     /// #974 gap A: the one gate for a tool the table calls owner-only (`ToolClassTable`), on the turn's own
     /// binding (`bindingForCall`), so a turn a guest steered and a session bound to a role profile meet it
     /// alike. Asked by the live dispatcher, the approved-card replay and the held-write release. The
-    /// binding is read only for a tool the table refuses to non-owners.
+    /// binding is read only for a tool the table gates on it: owner-only, or spending one of Iris's accounts,
+    /// which a non-owner binding may spend only when its profile lists it (`CredentialBroker`, #1088 S1).
     func toolClassGate(tool: String, conversationId: UUID) async -> String? {
         // The shared `.main` engine serves the owner, role sessions, guest-steered turns and job runs, and its
         // binding varies per turn. A subagent or evaluator carries its parent turn's binding, capped (#1306): a
         // profile-bound session's subagent is non-owner too. A guest and a broker have their own floors.
         guard principal == .main || principal == .subagent || principal == .evaluator,
-              ToolClassTable.isOwnerOnly(tool) else { return nil }
+              ToolClassTable.isBindingGated(tool) else { return nil }
         let binding = await bindingForCall(conversationId: conversationId)
         guard !binding.isOwner else { return nil }
         let localState = state

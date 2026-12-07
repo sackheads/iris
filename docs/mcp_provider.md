@@ -106,10 +106,13 @@ it: a guest never gets an address a role session could message first.
   the person (#1150, #1151).
   That turn is not offered, and a call that arrives anyway is refused at dispatch for, every tool the tool class
   table (`ToolClassTable`, #1015 gap A) calls owner-only: the Google tools (mail, Drive, Docs, Sheets, calendar,
-  tasks), the GitHub tools, `list_jobs` and `get_job_run` (#1195), the session roster (`list_sessions`,
+  tasks), `github_approve`, `list_jobs` and `get_job_run` (#1195), the session roster (`list_sessions`,
   `describe_session`, #1293), job scheduling (`schedule_job`, `register_directory_watcher`, #1294), `set_alarm` (a later turn would run without the guest's stamp), `set_workspace`
   (it re-points which `AGENTS.md` reaches the prompt) and any tool the table has no row for, which is an MCP
-  server's or a plugin's. None of them has an approval step, and a job it made would have run as the owner. The
+  server's or a plugin's. None of them has an approval step, and a job it made would have run as the owner.
+  `vcs` acts as Iris's own GitHub account (#1088 S1): a guest-steered turn never holds that account (its floor
+  grants no credentials), so it is refused `vcs` as well; a session bound to a profile has `vcs` only when the
+  profile grants that account ([GitHub identity](github-identity.md)). The
   same rule applies to any turn whose binding is not the owner's, so a session bound to a role profile loses
   them too, and so do the subagents and graders it delegates to, which carry its binding (#1306). A new built-in tool fails `ToolClassTableTests` until it has a class. The memory tools (`search_memory`, `search_conversations`, `read_conversation` and the writers
   `save_fact`, `manage_fact`, `update_memory`, `update_user_profile`, `update_soul`, `create_skill`,
