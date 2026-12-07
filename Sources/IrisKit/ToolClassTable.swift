@@ -88,6 +88,17 @@ enum ToolClassTable {
     /// outcome, and whoever hits an over-block needs to read which tool and which class closed it (#1309).
     static func refusalLead(tool: String) -> String { "Not run: `\(tool)` is owner-only in the tool class table" }
 
+    /// The same, for a tool that spends one of Iris's accounts (#1088 S1): tool and class first, as above.
+    static func spendsLead(tool: String) -> String {
+        let type = spentAccountType(tool) ?? "an"
+        return "Not run: `\(tool)` spends Iris's own \(type == "github" ? "GitHub" : type) account in the tool class table"
+    }
+
+    /// A subagent or evaluator of a non-owner turn never spends an account, granted or not: only the turn itself does.
+    static func spendsOffMainRefusal(tool: String) -> String {
+        spendsLead(tool: tool) + ", and a subagent or evaluator of a turn that isn't the owner's never spends one."
+    }
+
     /// `profileId` is the conversation's persisted profile id, named only for a session bound to one: a guest-steered
     /// turn's refusal goes back to the guest, so it says "guest-steered" and never a profile id.
     static func refusal(tool: String, binding: AccessBinding, profileId: String? = nil) -> String? {
@@ -100,9 +111,9 @@ enum ToolClassTable {
         } else {
             origin = "bound to a non-owner profile"
         }
-        if let type = spentAccountType(tool) {
-            return "Not run: `\(tool)` acts as Iris's own \(type == "github" ? "GitHub" : type) account, and this turn is \(origin), "
-                + "whose access doesn't include that account. Only the owner, or a profile granted the account, may use it."
+        if spentAccountType(tool) != nil {
+            return spendsLead(tool: tool) + ", and this turn is \(origin), whose access doesn't include that account. "
+                + "Only the owner, or a profile granted the account, may use it."
         }
         return refusalLead(tool: tool) + ", and this turn is \(origin), not the owner's. Owner-only tools act as the user "
             + "(their Google and GitHub accounts, jobs, sessions, workspace, added MCP and plugin tools) with no approval step."
