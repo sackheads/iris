@@ -200,6 +200,7 @@ struct GuestAccessTests {
         m.setRole("reviewer", true, for: "dev-1")
         m.setGitHubAccount(true, for: "dev-1")
         #expect(try Data(contentsOf: r.paths.profilesDir.appendingPathComponent("ops.json")) == bytes)
+        #expect(m.message == nil, "the row offers no change, so the model attempts none (the registry would refuse it too)")
         #expect(r.runtime.registry().guestRoles(forClientId: "dev-1") == ["auditor"])
     }
 
