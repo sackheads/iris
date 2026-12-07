@@ -8,7 +8,8 @@ import Testing
 struct CostByModelTests {
     private let book = PriceBook.snapshotOnly
     // Snapshot: haiku-5-5 $0.10 in / $0.50 out per MTok; sonnet-5-5 $2 in / $10 out.
-    private func rate(_ model: String) -> ResolvedRate { book.resolve(family: "anthropic", model: model, side: .primary) }
+    // Flat (no long-context tier, #1607): these 1M-token calls test the ledger's sums, not a price threshold.
+    private func rate(_ model: String) -> ResolvedRate { book.resolve(family: "anthropic", model: model, side: .primary).forPrompt(0) }
     private func call(_ prompt: Int, _ output: Int) -> UsageMetadata {
         UsageMetadata(promptTokenCount: prompt, candidatesTokenCount: output, totalTokenCount: prompt + output)
     }
@@ -192,7 +193,8 @@ struct CostByModelTests {
         #expect(usage.byModel.map(\.model) == ["claude-haiku-5-5", "claude-sonnet-5-5"])
         #expect(usage.promptTokenCount == 3_000_000 && usage.unattributed.promptTokenCount == 1_000_000)
         let cost = ConversationCost.estimate(usage: usage, provider: "Anthropic", model: "claude-sonnet-5-5", book: state.priceBook)
-        #expect(abs(cost.dollars - (0.1 + 2.0 + 2.0)) < 1e-9, "haiku's round stays at haiku's rate after the switch")
+        // AppState resolves the real rate, so haiku's 1M-token round is over its 100K threshold: $0.50, not $0.10 (#1607).
+        #expect(abs(cost.dollars - (0.5 + 2.0 + 2.0)) < 1e-9, "haiku's round stays at haiku's rate after the switch")
     }
 
     private final class UsageClient: LLMClientProtocol, @unchecked Sendable {

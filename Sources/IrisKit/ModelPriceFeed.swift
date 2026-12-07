@@ -109,9 +109,31 @@ struct ModelPriceFeed: Sendable {
             guard !model.contains("/"), !model.contains("|") else { continue }
             let read = (v["cache_read_input_token_cost"] as? NSNumber)?.doubleValue ?? input
             let write = (v["cache_creation_input_token_cost"] as? NSNumber).map(\.doubleValue).flatMap { $0 > 0 ? $0 : nil }
-            rows[family, default: [:]][model] = TokenRates(input: input, output: output, cacheRead: read, cacheWrite: write)
+            var rates = TokenRates(input: input, output: output, cacheRead: read, cacheWrite: write)
+            rates.longContext = longContext(v)
+            rows[family, default: [:]][model] = rates
         }
         return rows
+    }
+
+    /// A row's long-context prices (#1607), as the generator reads them: the plain `*_above_<N>k_tokens` fields
+    /// (never the batch, priority, flex or cache-duration variants), all with one threshold, input and output
+    /// both present. Nil otherwise.
+    static func longContext(_ v: [String: Any]) -> LongContextRates? {
+        let fields = ["input_cost_per_token", "output_cost_per_token", "cache_read_input_token_cost", "cache_creation_input_token_cost"]
+        var thresholds: Set<Int> = []
+        var found: [String: Double] = [:]
+        for (key, value) in v {
+            guard let field = fields.first(where: { key.hasPrefix($0 + "_above_") }), key.hasSuffix("k_tokens"),
+                  let n = Int(key.dropFirst(field.count + "_above_".count).dropLast("k_tokens".count)),
+                  let price = (value as? NSNumber)?.doubleValue else { continue }
+            thresholds.insert(n)
+            found[field] = price
+        }
+        guard thresholds.count == 1, let n = thresholds.first, n > 0,
+              let input = found[fields[0]], let output = found[fields[1]] else { return nil }
+        return LongContextRates(above: n * 1000, input: input, output: output, cacheRead: found[fields[2]],
+                                cacheWrite: found[fields[3]].flatMap { $0 > 0 ? $0 : nil })
     }
 
     /// OpenRouter's `/api/v1/models`: `data[].id` with `pricing.prompt`, `pricing.completion` and

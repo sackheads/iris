@@ -9,7 +9,8 @@ import Testing
 struct ConversationCostReportTests {
     private let book = PriceBook.snapshotOnly
     // Snapshot: haiku-5-5 $0.10 in / $0.50 out per MTok; sonnet-5-5 $2 in / $10 out.
-    private func rate(_ model: String) -> ResolvedRate { book.resolve(family: "anthropic", model: model, side: .primary) }
+    // Flat (no long-context tier, #1607): these 1M-token calls test the ledger's sums, not a price threshold.
+    private func rate(_ model: String) -> ResolvedRate { book.resolve(family: "anthropic", model: model, side: .primary).forPrompt(0) }
     private func call(_ prompt: Int, _ output: Int = 0) -> UsageMetadata {
         UsageMetadata(promptTokenCount: prompt, candidatesTokenCount: output, totalTokenCount: prompt + output)
     }
