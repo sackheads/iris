@@ -1324,7 +1324,12 @@ public struct InjectionGuard {
             let durationMs = UptimeClock.live.seconds(since: startTime) * 1000
             await MetricsManager.shared.trackLatency(operation: .promptGuardTier3, modelName: modelName, durationMs: durationMs, success: false)
             print("[InjectionGuard] Canary execution failed: \(error). Failing closed for canary.")
-            await MainActor.run { GuardTierHealth.current.recordTier3Failure("\(error)", engine: engineTypeString, role: role) }
+            // #1610: a model the provider doesn't serve is said as such; the block is the same either way.
+            if let notServed = error as? CloudAuxiliaryEngine.ModelNotServed {
+                await MainActor.run { GuardTierHealth.current.recordTier3NotServed(notServed, engine: engineTypeString, role: role) }
+            } else {
+                await MainActor.run { GuardTierHealth.current.recordTier3Failure("\(error)", engine: engineTypeString, role: role) }
+            }
             return .error
         }
     }

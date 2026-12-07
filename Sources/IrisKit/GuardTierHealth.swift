@@ -111,6 +111,35 @@ import Foundation
         tier3Announced = announce(Self.notice(tier: 3, description: description, engine: engine))
     }
 
+    /// #1610: the provider doesn't serve the cloud canary's model. Recorded as its own reason, from the engine's
+    /// typed error rather than its text, so the light names the model and the provider instead of a raw 404 body,
+    /// and the notice points at the setting that fixes it. The check still fails closed; only what's said changes.
+    /// The spell and its announcement are the failure's own, as for any remote failure.
+    func recordTier3NotServed(_ notServed: CloudAuxiliaryEngine.ModelNotServed, engine: String,
+                              role: String = CloudAuxiliaryEngine.canaryRole) {
+        let reason = Self.notServedReason(notServed)
+        guard role == CloudAuxiliaryEngine.canaryRole else { libraryCanaryFailure = reason; return }
+        tier3Failure = reason
+        tier3Consecutive += 1
+        guard !tier3Announced, tier3Consecutive >= Self.announceThreshold(engine: engine),
+              let announce else { return }
+        tier3Announced = announce(Self.notServedNotice(notServed))
+    }
+
+    static func notServedReason(_ notServed: CloudAuxiliaryEngine.ModelNotServed) -> String {
+        "model not served by this provider (\(notServed.provider), \(notServed.model))"
+    }
+
+    /// Names the model and the provider, says guarded output is blocked until it's fixed, and gives the fix: a model
+    /// the provider serves, for the easy tier or for tier 3 alone. No off-switch: the fix is a model, not less
+    /// protection. The provider's words close it, since a 404 can also mean a wrong project or region.
+    static func notServedNotice(_ notServed: CloudAuxiliaryEngine.ModelNotServed) -> String {
+        "The tier-3 prompt-injection guard asks \(notServed.model), which \(notServed.provider) doesn't serve, "
+            + "so guarded output is being blocked rather than checked until it's changed. Choose a model the provider serves: "
+            + "Easy Subagent Model under your provider in Settings → Models, or Cloud Model under Tier 3: Canary Probe in Settings → Security "
+            + "(List Available Models… shows what it serves). The provider said: \(notServed.detail)"
+    }
+
     /// What the light and the notice say when the canary answers without a clear verdict.
     static let tier3UnreadableReason = "the canary's reply had no clear verdict"
 
