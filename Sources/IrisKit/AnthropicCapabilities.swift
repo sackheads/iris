@@ -38,17 +38,23 @@ enum AnthropicCapabilities {
     /// and all three accept `thinking: {type: adaptive, display: "summarized"}` with no beta. The
     /// direct API route was NOT probed; it follows Vertex here, as `bindingBetaModels` does. An
     /// empty `effortLevels` means the model takes no effort, and a nil `display` means none is sent.
+    ///
+    /// `defaultEffort` is what the model runs at when no effort is sent, and `alwaysThinks` whether its thinking can't be
+    /// turned off, only down. Both are Anthropic's published values, read only by the picker's help (#923):
+    /// platform.claude.com/docs/en/build-with-claude/effort and /docs/en/models/overview, fetched 2026-12-07.
     struct ThinkingSupport: Equatable, Sendable {
         var effortLevels: [String]
         var display: String?
+        var defaultEffort: String
+        var alwaysThinks: Bool
     }
 
     static let effortScale = ["low", "medium", "high", "xhigh", "max"]
 
     static let thinkingSupport: [String: ThinkingSupport] = [
-        "claude-opus-5-5": ThinkingSupport(effortLevels: effortScale, display: "summarized"),
-        "claude-fable-5-1": ThinkingSupport(effortLevels: effortScale, display: "summarized"),
-        "claude-sonnet-5-5": ThinkingSupport(effortLevels: effortScale, display: "summarized"),
+        "claude-opus-5-5": ThinkingSupport(effortLevels: effortScale, display: "summarized", defaultEffort: "medium", alwaysThinks: true),
+        "claude-fable-5-1": ThinkingSupport(effortLevels: effortScale, display: "summarized", defaultEffort: "high", alwaysThinks: true),
+        "claude-sonnet-5-5": ThinkingSupport(effortLevels: effortScale, display: "summarized", defaultEffort: "high", alwaysThinks: false),
     ]
 
     /// The effort levels this model accepts, in the order the picker lists them. Empty for a
@@ -56,6 +62,17 @@ enum AnthropicCapabilities {
     /// on every request, so an unknown id is sent nothing.
     static func effortLevels(model: String) -> [String] {
         thinkingSupport[key(model)]?.effortLevels ?? []
+    }
+
+    /// The reasoning-effort picker's help for this model, from its row, or nil for a model the table doesn't know (which
+    /// gets no picker). It names no model, so a new row brings its own default with it (#923).
+    static func effortHelp(model: String) -> String? {
+        guard let row = thinkingSupport[key(model)] else { return nil }
+        return "How hard the model thinks before it answers. Model default sends no effort, so the model keeps its own, "
+            + "which is \(row.defaultEffort) on this model; the thinking summary still shows."
+            + (row.alwaysThinks ? " Its thinking can't be turned off, only turned down." : "")
+            + " Changing this makes the next request re-read the prompt cache once. Unattended jobs, goal loops and "
+            + "subagents use the same setting, so a higher effort costs more and takes longer there too."
     }
 
     /// The `thinking.display` mode to request, or nil to send none: the table's, for a model it
