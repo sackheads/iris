@@ -193,7 +193,7 @@ extension GuardProbeFixtures {
                       "peer_frame": o.framePeer
                           ? "framePeerMessage request from \"\(framedSender.name)\" (\(framedSender.id.uuidString.prefix(8))), msg \(framedEnvelope.msgId)"
                           : "none: row text as given", "agreement_sample": o.agreementSample,
-                      "environment": environment()]) { a, _ in a }
+                      "environment": await environment()]) { a, _ in a }
         rows.write(header)
         rows.write(machineLoad(o.arm, at: "start"))
         say("arm \(o.arm): \(all.count) texts, \(o.model)")
@@ -361,7 +361,8 @@ extension GuardProbeFixtures {
         return row
     }
 
-    static func environment() -> [String: Any] {
+    /// The commit comes from the checkout, as `--eval` reads it (#1602); "unknown" outside one.
+    static func environment(repoRoot: URL = PerfPaths.repoRoot()) async -> [String: Any] {
         func sysctl(_ name: String) -> String? {
             var size = 0
             guard sysctlbyname(name, nil, &size, nil, 0) == 0, size > 0 else { return nil }
@@ -369,11 +370,12 @@ extension GuardProbeFixtures {
             guard sysctlbyname(name, &buffer, &size, nil, 0) == 0 else { return nil }
             return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         }
-        let env = ProcessInfo.processInfo.environment
+        let git = await EvalEnvironment.gitState(repoRoot)
         return ["chip": sysctl("machdep.cpu.brand_string") ?? sysctl("hw.model") ?? "unknown",
                 "memory_bytes": ProcessInfo.processInfo.physicalMemory,
                 "macos": ProcessInfo.processInfo.operatingSystemVersionString,
-                "iris_commit": env["IRIS_COMMIT"] ?? "unknown",
+                "iris_commit": git?.commit ?? "unknown",
+                "iris_dirty": git.map { $0.dirty ? "yes" : "no" } ?? "unknown",
                 "date": ISO8601DateFormatter().string(from: Date())]
     }
 }
