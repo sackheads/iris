@@ -444,8 +444,11 @@ docs/                     # feature pages (features.md, jobs.md, …), install.m
   from `main` every 10 minutes (#1567: GitHub blocks the `pull_request_target` event it used on
   public repositories), so arming takes up to one sweep, and longer when GitHub's best-effort
   schedule runs late. To arm one now, run Actions → Auto-merge → Run workflow, from `main`, with the
-  PR number. A fork's PR is never armed by the workflow: Brian arms it by hand, with the PR page's
-  Enable auto-merge or `gh pr merge <N> --auto`.
+  PR number. A PR the merge queue ejected, or whose auto-merge was disabled on its page, stays
+  disarmed until a push, a label added or removed, ready or reopen: so a flake is retried by
+  toggling a label, and a real failure on top of main isn't queued again on its own. A PR that
+  conflicts with main is skipped until it's rebased. A fork's PR is never armed by the workflow:
+  Brian arms it by hand, with the PR page's Enable auto-merge or `gh pr merge <N> --auto`.
 - **`hold` stops it.** Label a PR `hold` to disarm auto-merge and take it out of the queue on the
   next sweep (not at once; a dispatch for that PR does it now); remove the label to re-arm on the one
   after. Approving a PR without `hold` merges it as soon as CI is green.
