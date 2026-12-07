@@ -113,7 +113,8 @@ public enum IrisMain {
                     if provider == .anthropic {
                         let config = ConfigManager.shared
                         config.anthropicAuthMode = AnthropicAuthMode.vertex.rawValue
-                        if let problem = EvalCLI.vertexProblem(project: config.anthropicVertexProject, location: config.effectiveVertexLocation) {
+                        if !EvalCLI.isEstimate(command),
+                           let problem = EvalCLI.vertexProblem(project: config.anthropicVertexProject, location: config.effectiveVertexLocation) {
                             FileHandle.standardError.write(Data("iris --eval: \(problem)\n".utf8))
                             exit(78)   // EX_CONFIG, as the Keychain gate
                         }
