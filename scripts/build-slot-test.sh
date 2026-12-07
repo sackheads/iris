@@ -103,8 +103,18 @@ kill -KILL "$w"; wait "$w" 2>/dev/null
 check "a SIGKILLed wrapper's command still holds the slot" False "$("$slot" status | field free)"
 kill -KILL -- "-$group"
 wait_until sh -c '! kill -0 -- -'"$group"' 2>/dev/null'
-check "once its group is gone the slot is reclaimable" "holder process and its group are gone" \
+check "once its group is gone the slot is reclaimable" "holder process is gone, and its group is gone" \
     "$("$slot" status | field reclaimable_because)"
+
+# A run whose wrapper pid was reused still holds while its command's group lives (dev-1's review).
+reset
+python3 -I -c 'import os, time; os.setsid(); time.sleep(300)' & group=$!; pids+=($group)
+wait_until sh -c '[ "$(ps -o pgid= -p '"$group"' | tr -d " ")" = '"$group"' ]'
+now=$(date +%s)
+write_record "{\"v\":1,\"mode\":\"run\",\"holder\":{\"pid\":$a,\"pgid\":$group,\"start\":\"Thu Jan  1 00:00:00 2026\"},\"purpose\":\"r\",\"acquired_at\":$now,\"max_minutes\":60}"
+check "a reused wrapper pid with a live group stays held" False "$("$slot" status | field free)"
+kill "$group"; wait "$group" 2>/dev/null
+check "and frees once the group is gone" "holder pid was reused, and its group is gone" "$("$slot" status | field reclaimable_because)"
 
 # --max-minutes ends the command's group, not the caller's, and releases.
 reset
