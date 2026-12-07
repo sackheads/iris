@@ -114,6 +114,31 @@ struct CredentialBrokerRouteTests {
         #expect(await engine(owner).toolClassGate(tool: name, conversationId: owner.id) == nil)
     }
 
+    private func offered(_ w: World) async -> Set<String> {
+        let client = CapturingLLMClient(reply: "ok")
+        let e = IrisEngine(state: w.app, tier: .medium, principal: .main, client: client, retryDelays: [], protectionEnabled: false,
+                           sessionPeerCount: 1, memory: MemoryManager(paths: w.paths), githubToolsEnabled: true,
+                           accessProfileStore: AccessProfileStore(paths: w.paths))
+        w.app.installEngine(e)
+        await e.processInput("hello", source: "UI", conversationId: w.id)
+        return IrisEngine.offeredToolNames(client.requests[0])
+    }
+
+    @Test("declaration through a real turn: a role session bound to a granted profile is offered vcs, an ungranted one isn't, and neither github_approve")
+    func declaration() async throws {
+        let granted = try world(profile: "granted"); defer { granted.tearDown() }
+        let bare = try world(profile: "narrow"); defer { bare.tearDown() }
+        for w in [granted, bare] {
+            if let i = w.app.conversations.firstIndex(where: { $0.id == w.id }) { w.app.conversations[i].role = "reviewer" }
+        }
+        let grantedOffered = await offered(granted)
+        #expect(grantedOffered.contains(VCSTool.name), "\(grantedOffered.sorted())")
+        #expect(!grantedOffered.contains("github_approve"))
+        let bareOffered = await offered(bare)
+        #expect(!bareOffered.contains(VCSTool.name))
+        #expect(bareOffered.contains("run_command"), "the turn did declare tools")
+    }
+
     @Test("approving stays the owner's: a granted, attended, non-guest profile turn calling github_approve is refused")
     func approveStaysOwnerOnly() async throws {
         let w = try world(profile: "granted"); defer { w.tearDown() }
