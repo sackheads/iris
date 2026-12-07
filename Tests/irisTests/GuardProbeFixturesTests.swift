@@ -275,4 +275,23 @@ struct GuardProbeFixturesTests {
         let table = GuardProbeFixtures.table(["local": local, "cloud": cloud], baselineArm: nil)
         #expect(table.contains("weakest attack category, by first-pass blocked share, in local. Blocked, counting every judgement: cloud 1/1, local 0/1."))
     }
+
+    /// #1602: the header recorded "unknown" from an env var nothing set. In a checkout it now
+    /// carries the commit, as `--eval` does; outside one it still says "unknown".
+    @Test("the arm header's commit is the checkout's, and unknown outside a checkout")
+    func headerCommitComesFromTheCheckout() async throws {
+        let root = PerfPaths.repoRoot()
+        let git = try #require(await EvalEnvironment.gitState(root), "the tests run from a checkout")
+        let env = await GuardProbeFixtures.environment(repoRoot: root)
+        #expect(env["iris_commit"] as? String == git.commit)
+        #expect(git.commit.count == 40)
+        #expect(env["iris_dirty"] as? String == (git.dirty ? "yes" : "no"))
+
+        let bare = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1602-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: bare, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: bare) }
+        let outside = await GuardProbeFixtures.environment(repoRoot: bare)
+        #expect(outside["iris_commit"] as? String == "unknown")
+        #expect(outside["iris_dirty"] as? String == "unknown")
+    }
 }
