@@ -31,7 +31,8 @@ grep -E '✘ Test .* (failed|recorded an issue)' "$log" | head -n 40
 echo "full-gate: scripts/check-warnings.sh"
 "$here/check-warnings.sh" >>"$log" 2>&1
 warnings_status=$?
-grep -E '^check-warnings:|: warning:' "$log" | tail -n 20
+# check-warnings prints our own warnings with repo-relative paths, then its verdict.
+grep -E '^check-warnings:|^(Sources|Tests)/[^:]+:[0-9]+:[0-9]+: warning:' "$log" | tail -n 20
 
 # The same two checks as CI's Tests step (.github/workflows/test.yml).
 if [ "$test_status" -eq 0 ] && [ "$warnings_status" -eq 0 ] \
