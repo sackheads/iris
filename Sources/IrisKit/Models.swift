@@ -40,6 +40,10 @@ struct GeminiRequest: Codable {
     /// call's tier. Nil sends none, so the model keeps its own default. The client sends it only to
     /// a model whose `AnthropicCapabilities` row lists the level. Never encoded.
     var reasoningEffort: String? = nil
+    /// #1043: the principal of the engine whose round this is, set where the engine streams it. Only a
+    /// `.main` turn takes OpenAI's Responses route; an evaluator, a subagent or any other principal stays
+    /// on Chat Completions. Nil (a call not made by an engine round) is not `.main`. Never encoded.
+    var principal: Principal? = nil
 
     private enum CodingKeys: String, CodingKey { case contents, systemInstruction, tools }
 }

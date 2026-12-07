@@ -9954,6 +9954,9 @@ actor IrisEngine {
         let start = MonotonicClock.nowMs()
         var assembler = StreamAssembler()
         let client = turnClient, tier = currentTier
+        var stamped = request
+        stamped.principal = principal
+        let request = stamped
         let stream = streamed
             ? client.streamContent(request: request, tier: tier)
             : LLMStreamEvent.replay { try await client.generateContent(request: request, tier: tier) }
