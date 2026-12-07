@@ -246,6 +246,19 @@ struct ModelPriceFeedTests {
         #expect(!FileManager.default.fileExists(atPath: feed.legacyCacheURL.path), "no fetched bytes stay in config/")
     }
 
+    @Test("a failed fetch deletes the old cache in config too; a headless run leaves it")
+    func failedFetchDeletesLegacyCache() async throws {
+        struct Down: Error {}
+        let (paths, cleanup) = try home(); defer { cleanup() }
+        let feed = ModelPriceFeed(paths: paths, keychain: keychain(), download: { _ in throw Down() })
+        try FileManager.default.createDirectory(at: paths.configDir, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: feed.legacyCacheURL)
+        #expect(try await feed.refresh(role: .runJob) == nil)
+        #expect(FileManager.default.fileExists(atPath: feed.legacyCacheURL.path), "only the app fetches, or deletes")
+        await #expect(throws: (any Error).self) { try await feed.refresh(role: .app) }
+        #expect(!FileManager.default.fileExists(atPath: feed.legacyCacheURL.path), "an offline launch doesn't leave it")
+    }
+
     @Test("a cache changed after its fetch is never used: the snapshot applies, and the feed asks to fetch again")
     func plantedCacheIgnored() async throws {
         let (paths, cleanup) = try home(); defer { cleanup() }
