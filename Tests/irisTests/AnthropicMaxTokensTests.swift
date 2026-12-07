@@ -23,7 +23,7 @@ struct AnthropicMaxTokensTests {
 
     @Test("5.x and documented older models get 32000; Haiku's 64K is capped to 32000",
           arguments: ["claude-fable-5-1", "claude-mythos-5-1", "claude-fable-5", "claude-mythos-5",
-                      "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-sonnet-5", "claude-opus-4-8",
+                      "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-sonnet-5", "claude-haiku-5-5", "claude-opus-4-8",
                       "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-5", "claude-haiku-4-5"])
     func tableValues(model: String) {
         #expect(AnthropicClient.maxTokens(for: model, stream: true) == 32_000)

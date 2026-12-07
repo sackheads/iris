@@ -39,6 +39,7 @@ struct AnthropicClient {
         "claude-opus-5": 32_000,
         "claude-sonnet-5-5": 32_000,
         "claude-sonnet-5": 32_000,
+        "claude-haiku-5-5": 32_000,    // 128K (models overview, platform.claude.com, 2026-12-07)
         "claude-opus-4-8": 32_000,     // 128K
         "claude-opus-4-7": 32_000,     // 128K
         "claude-opus-4-6": 32_000,     // 128K
