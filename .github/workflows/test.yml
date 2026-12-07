@@ -57,6 +57,10 @@ jobs:
           scripts/eval-append-only-test.sh
           scripts/eval-append-only.sh "$BASE" HEAD
 
+      - name: Test the Auto-merge workflow's arming script
+        # #1567: the sweep's decisions (arm, disarm, skip a fork's or a draft) against a stub gh.
+        run: scripts/auto-merge-test.sh
+
       - name: Third-party notices cover every dependency
         # #787: a Package.resolved pin with no section in THIRD_PARTY_NOTICES.md fails here, and the
         # release app ships that file. Here, not in `test`: it needs no build and runs on every change.

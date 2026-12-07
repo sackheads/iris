@@ -438,14 +438,17 @@ docs/                     # feature pages (features.md, jobs.md, …), install.m
 - **Post the review on the PR** (`gh pr review <N> --comment`), never only as a message to a peer:
   a review that is not on the PR is invisible to Brian and to the merge.
 - **Out of draft means armed to merge.** `gh pr ready <N>` is the reviewer's lgtm. The Auto-merge
-  workflow then arms the PR, and Brian's approval (CODEOWNERS) sends it to the merge queue, which
-  tests it on top of everything ahead of it and rebase-merges it. Nobody runs `gh pr merge`.
-  Every review thread must be resolved first; an open one blocks the merge. If GitHub drops the
-  ready event (no Auto-merge run for it, as on 12-02, #1567), re-arm it from Actions → Auto-merge →
-  Run workflow, from `main`, with the PR number, rather than toggling a label. If that run fails too,
-  Brian arms it by hand: the PR page's Enable auto-merge, or `gh pr merge <N> --auto`.
-- **`hold` stops it.** Label a PR `hold` to disarm auto-merge and take it out of the queue; remove
-  the label to re-arm. Approving a PR without `hold` merges it as soon as CI is green.
+  workflow arms the PR on its next sweep, and Brian's approval (CODEOWNERS) sends it to the merge
+  queue, which tests it on top of everything ahead of it and rebase-merges it. Nobody runs
+  `gh pr merge`. Every review thread must be resolved first; an open one blocks the merge. The sweep runs
+  from `main` every 10 minutes (#1567: GitHub blocks the `pull_request_target` event it used on
+  public repositories), so arming takes up to one sweep, and longer when GitHub's best-effort
+  schedule runs late. To arm one now, run Actions → Auto-merge → Run workflow, from `main`, with the
+  PR number. A fork's PR is never armed by the workflow: Brian arms it by hand, with the PR page's
+  Enable auto-merge or `gh pr merge <N> --auto`.
+- **`hold` stops it.** Label a PR `hold` to disarm auto-merge and take it out of the queue on the
+  next sweep (not at once; a dispatch for that PR does it now); remove the label to re-arm on the one
+  after. Approving a PR without `hold` merges it as soon as CI is green.
 
 ## House style
 
