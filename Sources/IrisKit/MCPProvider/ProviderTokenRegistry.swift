@@ -42,9 +42,12 @@ final class ProviderTokenRegistry: @unchecked Sendable {
     private let writeLock = NSLock()
     private var cache: [String: String] = [:]          // clientId -> token
     private var reverseCache: [String: String] = [:]   // token -> clientId
-    /// The roles a guest client may address (#1066), normalised. Absent means none: the default is
-    /// empty, never "all".
+    /// The roles the old Keychain roles item granted (#1066), normalised, kept only to be copied into the
+    /// access-profile store (#1088 S0). They grant nothing: `guestRoles` reads the store alone.
     private var roleCache: [String: Set<String>] = [:]
+    /// The roles item couldn't be read at load, so `migrateRolesToAccessStore` must not delete it: what it
+    /// holds was never copied.
+    private var rolesLoadFailed = false
 
     /// Set when the Keychain load in `init` failed (locked item, a Deny, a damaged item). The
     /// cache then starts empty — fail-closed: nothing resolves until a client re-registers via
@@ -100,9 +103,9 @@ final class ProviderTokenRegistry: @unchecked Sendable {
         }
         self.cache = cache
         self.reverseCache = reverseCache
-        // Fail closed like the token load: an unreadable roles item leaves every client with no
-        // roles, and an entry that is malformed, for an unusable client id, or for a role name
-        // that does not normalise is dropped rather than trusted.
+        // The old roles item, read only to be copied into the store: an unreadable one copies nothing
+        // (and is never deleted), and an entry that is malformed, for an unusable client id, or for a
+        // role name that does not normalise is dropped rather than copied.
         var roleCache: [String: Set<String>] = [:]
         do {
             let loaded = try keychain.secretsOrThrow(service: KeychainManager.mcpProviderRolesService)
@@ -115,6 +118,7 @@ final class ProviderTokenRegistry: @unchecked Sendable {
             }
         } catch {
             keychainLoadError = keychainLoadError ?? error
+            rolesLoadFailed = true
         }
         self.roleCache = roleCache
     }
@@ -180,62 +184,56 @@ final class ProviderTokenRegistry: @unchecked Sendable {
         }
     }
 
-    /// What `clientId` may address as a guest: the access-profile store's answer (it wins), with the roles
-    /// item above as a fallback only for a guest the store has no mapping for (#974 Task 16 S3). Read on
-    /// every call, so a narrowed or removed mapping reaches a live guest's next send.
+    /// What `clientId` may address as a guest: the access-profile store's answer, and nothing for a guest it
+    /// has no mapping for (#1088 S0 retired the Keychain fallback). Read on every call, so a narrowed or removed
+    /// mapping reaches a live guest's next send. A registry with no store (a test of the registry alone)
+    /// grants nothing.
     func guestRoles(forClientId clientId: String) -> Set<String> {
-        guard let accessStore else { return roles(forClientId: clientId) }
+        guard let accessStore else { return [] }
         return ProviderGuestGrants.allowedRoles(clientId: clientId, registry: self, store: accessStore)
     }
 
-    /// Copies the Keychain roles of every registered guest into the store, once (see `ProviderGuestGrants.migrate`).
+    /// Copies the old Keychain roles of every registered guest into the store (see `ProviderGuestGrants.migrate`),
+    /// then deletes the roles item once nothing was skipped, so the copy happens once. A guest it skipped has no
+    /// roles until the store is fixed: the item stays, and the next start copies it again. Returns the skipped ids.
     @discardableResult
     func migrateRolesToAccessStore() -> [String] {
         guard let accessStore, let accessWriter else { return [] }
-        return ProviderGuestGrants.migrate(registry: self, store: accessStore, writer: accessWriter)
+        let skipped = ProviderGuestGrants.migrate(registry: self, store: accessStore, writer: accessWriter)
+        guard skipped.isEmpty, !rolesLoadFailed else { return skipped }
+        writeLock.withLock {
+            keychain.deleteSecrets(service: KeychainManager.mcpProviderRolesService)
+            lock.withLock { roleCache = [:] }
+        }
+        return skipped
     }
 
-    /// The roles item's own answer for `clientId` (#1066): empty unless granted here. Since S3 this is
-    /// the fallback, not the gate; the gate is `guestRoles(forClientId:)`.
-    func roles(forClientId clientId: String) -> Set<String> {
+    /// The old roles item's grant for `clientId` (#1066), read only by the one-time copy into the store.
+    func legacyRoles(forClientId clientId: String) -> Set<String> {
         lock.withLock { cache[clientId] == nil ? [] : (roleCache[clientId] ?? []) }
     }
 
-    /// Replaces `clientId`'s granted roles. Every name goes through `SessionRoles.normalizedName`
-    /// (one rejected name fails the whole call and changes nothing), and a client id that cannot be
-    /// registered cannot hold roles either. An empty set clears the grant.
-    func setRoles(_ roles: Set<String>, forClientId clientId: String) throws {
+    /// Replaces `clientId`'s grant in the access-profile store (#1088 S0): the roles it may steer and the Iris
+    /// accounts they may spend for it. Every role goes through `SessionRoles.normalizedName` (one rejected name
+    /// fails the whole call and changes nothing), and a client id that cannot be registered cannot hold a grant.
+    /// An empty grant clears it. A guest mapped to a profile the registry didn't write is refused, never changed.
+    func setGrant(_ grant: ProviderGuestGrants.Grant, forClientId clientId: String) throws {
         guard Self.isValidClientIdShape(clientId) else { throw RegistryError.invalidClientId }
         guard !Self.isReservedSpelling(clientId) else { throw RegistryError.reservedClientId }
-        var normalised: Set<String> = []
-        for role in roles {
+        var normalised = grant
+        normalised.roles = []
+        for role in grant.roles {
             guard let name = SessionRoles.normalizedName(role) else { throw RegistryError.invalidRole }
-            normalised.insert(name)
+            normalised.roles.insert(name)
         }
+        guard let accessStore, let accessWriter else { throw RegistryError.accessStoreUnreadable }
         try writeLock.withLock {
             guard isRegistered(clientId: clientId) else { throw RegistryError.notRegistered }
-            // The store first (it wins over the Keychain item). If the Keychain write then fails the call
-            // reports failure, so the store is put back as it was: a failed call must not change reach.
-            var restore: (() -> Void)?
-            if let accessStore, let accessWriter {
-                let prior = ProviderGuestGrants.registryGrant(clientId: clientId, store: accessStore)
-                switch try ProviderGuestGrants.grant(normalised, clientId: clientId, store: accessStore, writer: accessWriter) {
-                case .unreadable: throw RegistryError.accessStoreUnreadable
-                case .operatorOwned: throw RegistryError.storeOwnsGrant
-                case .written: break
-                }
-                restore = { _ = try? ProviderGuestGrants.grant(prior, clientId: clientId, store: accessStore, writer: accessWriter) }
+            switch try ProviderGuestGrants.grant(normalised, clientId: clientId, store: accessStore, writer: accessWriter) {
+            case .unreadable: throw RegistryError.accessStoreUnreadable
+            case .operatorOwned: throw RegistryError.storeOwnsGrant
+            case .written: break
             }
-            let encoded = String(data: try JSONEncoder().encode(normalised.sorted()), encoding: .utf8) ?? "[]"
-            do {
-                try keychain.updateSecretsOrThrow(service: KeychainManager.mcpProviderRolesService) { dict in
-                    dict[clientId] = normalised.isEmpty ? nil : encoded
-                }
-            } catch {
-                restore?()
-                throw error
-            }
-            lock.withLock { roleCache[clientId] = normalised.isEmpty ? nil : normalised }
         }
     }
 

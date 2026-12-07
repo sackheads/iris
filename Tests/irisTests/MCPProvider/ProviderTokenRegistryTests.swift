@@ -166,76 +166,83 @@ struct ProviderTokenRegistryTests {
         #expect(!registry.isRegistered(clientId: "c"))
     }
 
-    // MARK: guest role grants (#1066)
+    // MARK: guest grants (#1066; the access-profile store alone since #1088 S0)
 
-    private func fresh() -> (KeychainManager, ProviderTokenRegistry) {
+    private func fresh() -> (KeychainManager, IrisPaths, ProviderTokenRegistry) {
         let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
-        return (keychain, ProviderTokenRegistry(keychain: keychain))
+        let paths = IrisPaths(root: FileManager.default.temporaryDirectory.appendingPathComponent("iris-grants-\(UUID().uuidString)"))
+        return (keychain, paths, ProviderTokenRegistry(keychain: keychain, accessPaths: paths))
+    }
+
+    private func grant(_ roles: Set<String>, github: Bool = false) -> ProviderGuestGrants.Grant {
+        ProviderGuestGrants.Grant(roles: roles, accounts: github ? [.irisGitHub] : [])
     }
 
     @Test("a client holds no roles until granted")
     func rolesDefaultEmpty() throws {
-        let (_, registry) = fresh()
+        let (_, paths, registry) = fresh(); defer { try? FileManager.default.removeItem(at: paths.root) }
         _ = try registry.issueToken(forClientId: "dev-1")
-        #expect(registry.roles(forClientId: "dev-1").isEmpty)
-        #expect(registry.roles(forClientId: "never-seen").isEmpty)
+        #expect(registry.guestRoles(forClientId: "dev-1").isEmpty)
+        #expect(registry.guestRoles(forClientId: "never-seen").isEmpty)
     }
 
-    @Test("granted roles are normalised, replace the earlier grant, and survive a reload")
-    func rolesSurviveReload() throws {
-        let (keychain, registry) = fresh()
+    @Test("a grant's roles are normalised, it carries its accounts, replaces the earlier grant, survives a reload, and an empty one clears it")
+    func grantSurvivesReload() throws {
+        let (keychain, paths, registry) = fresh(); defer { try? FileManager.default.removeItem(at: paths.root) }
         _ = try registry.issueToken(forClientId: "dev-1")
-        try registry.setRoles(["Reviewer", " builder "], forClientId: "dev-1")
-        #expect(registry.roles(forClientId: "dev-1") == ["reviewer", "builder"])
-        try registry.setRoles(["builder"], forClientId: "dev-1")
-        #expect(ProviderTokenRegistry(keychain: keychain).roles(forClientId: "dev-1") == ["builder"])
-        try registry.setRoles([], forClientId: "dev-1")
-        #expect(ProviderTokenRegistry(keychain: keychain).roles(forClientId: "dev-1").isEmpty, "an empty set clears the grant")
+        try registry.setGrant(grant(["Reviewer", " builder "], github: true), forClientId: "dev-1")
+        #expect(registry.guestRoles(forClientId: "dev-1") == ["reviewer", "builder"])
+        #expect(ProviderGuestGrants.registryGrant(clientId: "dev-1", store: AccessProfileStore(paths: paths)).accounts == [.irisGitHub])
+        try registry.setGrant(grant(["builder"]), forClientId: "dev-1")
+        let reloaded = ProviderTokenRegistry(keychain: keychain, accessPaths: paths)
+        #expect(reloaded.guestRoles(forClientId: "dev-1") == ["builder"])
+        #expect(ProviderGuestGrants.registryGrant(clientId: "dev-1", store: AccessProfileStore(paths: paths)).accounts.isEmpty)
+        try registry.setGrant(grant([]), forClientId: "dev-1")
+        #expect(ProviderTokenRegistry(keychain: keychain, accessPaths: paths).guestRoles(forClientId: "dev-1").isEmpty, "an empty grant clears it")
+        #expect(try keychain.secretsOrThrow(service: KeychainManager.mcpProviderRolesService).isEmpty, "the Keychain roles item is never written")
     }
 
-    @Test("revoking the token removes the client's roles, in memory and in the Keychain")
-    func revokeRemovesRoles() throws {
-        let (keychain, registry) = fresh()
+    @Test("revoking the token removes the client's grant, and re-registering the id does not bring it back")
+    func revokeRemovesGrant() throws {
+        let (keychain, paths, registry) = fresh(); defer { try? FileManager.default.removeItem(at: paths.root) }
         _ = try registry.issueToken(forClientId: "dev-1")
         _ = try registry.issueToken(forClientId: "dev-2")
-        try registry.setRoles(["reviewer"], forClientId: "dev-1")
-        try registry.setRoles(["builder"], forClientId: "dev-2")
+        try registry.setGrant(grant(["reviewer"]), forClientId: "dev-1")
+        try registry.setGrant(grant(["builder"]), forClientId: "dev-2")
         try registry.revokeToken(forClientId: "dev-1")
-        #expect(registry.roles(forClientId: "dev-1").isEmpty)
-        let reloaded = ProviderTokenRegistry(keychain: keychain)
-        #expect(reloaded.roles(forClientId: "dev-1").isEmpty)
-        #expect(reloaded.roles(forClientId: "dev-2") == ["builder"], "another client's grant is untouched")
-        // Re-registering the same id does not bring the old grant back.
+        #expect(registry.guestRoles(forClientId: "dev-1").isEmpty)
+        let reloaded = ProviderTokenRegistry(keychain: keychain, accessPaths: paths)
+        #expect(reloaded.guestRoles(forClientId: "dev-2") == ["builder"], "another client's grant is untouched")
         _ = try reloaded.issueToken(forClientId: "dev-1")
-        #expect(reloaded.roles(forClientId: "dev-1").isEmpty)
+        #expect(reloaded.guestRoles(forClientId: "dev-1").isEmpty)
     }
 
     @Test("re-issuing a token keeps the client's grant")
-    func reissueKeepsRoles() throws {
-        let (_, registry) = fresh()
+    func reissueKeepsGrant() throws {
+        let (_, paths, registry) = fresh(); defer { try? FileManager.default.removeItem(at: paths.root) }
         _ = try registry.issueToken(forClientId: "dev-1")
-        try registry.setRoles(["reviewer"], forClientId: "dev-1")
+        try registry.setGrant(grant(["reviewer"]), forClientId: "dev-1")
         _ = try registry.issueToken(forClientId: "dev-1")
-        #expect(registry.roles(forClientId: "dev-1") == ["reviewer"])
+        #expect(registry.guestRoles(forClientId: "dev-1") == ["reviewer"])
     }
 
-    @Test("a client id that fails the shape check, or is reserved, cannot hold roles; a bad role name changes nothing")
+    @Test("a client id that fails the shape check, or is reserved, cannot hold a grant; a bad role name changes nothing")
     func badInputsHoldNothing() throws {
-        let (_, registry) = fresh()
+        let (_, paths, registry) = fresh(); defer { try? FileManager.default.removeItem(at: paths.root) }
         for bad in ["Iris", "ir\u{200B}is", "has/slash", "", String(repeating: "a", count: 65)] {
-            #expect(throws: ProviderTokenRegistry.RegistryError.invalidClientId) { try registry.setRoles(["reviewer"], forClientId: bad) }
-            #expect(registry.roles(forClientId: bad).isEmpty)
+            #expect(throws: ProviderTokenRegistry.RegistryError.invalidClientId) { try registry.setGrant(grant(["reviewer"]), forClientId: bad) }
+            #expect(registry.guestRoles(forClientId: bad).isEmpty)
         }
-        #expect(throws: ProviderTokenRegistry.RegistryError.reservedClientId) { try registry.setRoles(["reviewer"], forClientId: "iris") }
+        #expect(throws: ProviderTokenRegistry.RegistryError.reservedClientId) { try registry.setGrant(grant(["reviewer"]), forClientId: "iris") }
         _ = try registry.issueToken(forClientId: "dev-1")
-        try registry.setRoles(["reviewer"], forClientId: "dev-1")
+        try registry.setGrant(grant(["reviewer"]), forClientId: "dev-1")
         for bad in ["iris", "clear", "has space", "", "UPPER_case", String(repeating: "a", count: 33)] {
-            #expect(throws: ProviderTokenRegistry.RegistryError.invalidRole) { try registry.setRoles(["builder", bad], forClientId: "dev-1") }
+            #expect(throws: ProviderTokenRegistry.RegistryError.invalidRole) { try registry.setGrant(grant(["builder", bad]), forClientId: "dev-1") }
         }
-        #expect(registry.roles(forClientId: "dev-1") == ["reviewer"], "a rejected call changed nothing")
+        #expect(registry.guestRoles(forClientId: "dev-1") == ["reviewer"], "a rejected call changed nothing")
     }
 
-    @Test("the load path drops a stored grant that is malformed, for an unusable client id, or for a role that does not normalise")
+    @Test("the old roles item's load drops a stored grant that is malformed, for an unusable client id, or for a role that does not normalise")
     func loadDropsBadGrants() throws {
         let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
         try keychain.updateSecretsOrThrow(service: KeychainManager.mcpProviderRolesService) { dict in
@@ -251,21 +258,19 @@ struct ProviderTokenRegistryTests {
             for id in ["good", "garbled", "only-bad"] { dict[id] = "token-\(id)" }
         }
         let registry = ProviderTokenRegistry(keychain: keychain)
-        #expect(registry.roles(forClientId: "good") == ["reviewer"])
-        #expect(registry.roles(forClientId: "no-token").isEmpty, "a stored grant with no token is not served")
-        for id in ["Iris", "iris", "has/slash", "garbled", "only-bad"] { #expect(registry.roles(forClientId: id).isEmpty, "\(id)") }
+        #expect(registry.legacyRoles(forClientId: "good") == ["reviewer"])
+        #expect(registry.legacyRoles(forClientId: "no-token").isEmpty, "a stored grant with no token is not loaded")
+        for id in ["Iris", "iris", "has/slash", "garbled", "only-bad"] { #expect(registry.legacyRoles(forClientId: id).isEmpty, "\(id)") }
+        #expect(registry.guestRoles(forClientId: "good").isEmpty, "the old item grants nothing by itself")
     }
 
-    @Test("a grant needs a registered client, and an id with no token lends nothing to the next registrant")
+    @Test("a grant needs a registered client, and a registry with no access-profile store can't record one")
     func grantNeedsARegisteredClient() throws {
-        let (keychain, registry) = fresh()
-        #expect(throws: ProviderTokenRegistry.RegistryError.notRegistered) { try registry.setRoles(["reviewer"], forClientId: "dev-1") }
-        #expect(registry.roles(forClientId: "dev-1").isEmpty)
-        // A grant left in the Keychain by an earlier registration is not inherited by a new one.
-        try keychain.updateSecretsOrThrow(service: KeychainManager.mcpProviderRolesService) { $0["dev-1"] = #"["reviewer"]"# }
-        let reloaded = ProviderTokenRegistry(keychain: keychain)
-        _ = try reloaded.issueToken(forClientId: "dev-1")
-        #expect(reloaded.roles(forClientId: "dev-1").isEmpty)
-        #expect(ProviderTokenRegistry(keychain: keychain).roles(forClientId: "dev-1").isEmpty)
+        let (keychain, paths, registry) = fresh(); defer { try? FileManager.default.removeItem(at: paths.root) }
+        #expect(throws: ProviderTokenRegistry.RegistryError.notRegistered) { try registry.setGrant(grant(["reviewer"]), forClientId: "dev-1") }
+        #expect(registry.guestRoles(forClientId: "dev-1").isEmpty)
+        let keychainOnly = ProviderTokenRegistry(keychain: keychain)
+        _ = try keychainOnly.issueToken(forClientId: "dev-1")
+        #expect(throws: ProviderTokenRegistry.RegistryError.accessStoreUnreadable) { try keychainOnly.setGrant(grant(["reviewer"]), forClientId: "dev-1") }
     }
 }

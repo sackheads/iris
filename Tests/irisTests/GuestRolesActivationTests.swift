@@ -3,7 +3,8 @@ import Foundation
 @testable import IrisKit
 
 /// #974 Task 16, slice 3: a provider guest's addressing reach (`role:<name>`) lives in the access-profile
-/// store (`AccessProfile.peerRoles`); the Keychain roles item is a read-only fallback. This slice ships
+/// store (`AccessProfile.peerRoles`). Since #1088 S0 it is the only source: the old Keychain roles item is
+/// copied in once and then deleted, and grants nothing by itself. Slice 3 shipped
 /// ACTIVATED: `AppState.guestRoleAllowlist` is wired in production for the first time (Brian, 2026-11-21).
 @MainActor
 @Suite("a guest's roles come from the access-profile store (#974 Task 16, slice 3)", .serialized, .timeLimit(.minutes(2)))
@@ -39,6 +40,18 @@ struct GuestRolesActivationTests {
         }
     }
 
+    /// The old roles item, written as an install from before #1088 S0 left it.
+    private func legacyKeychain(_ grants: [String: Set<String>]) throws -> KeychainManager {
+        let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
+        let legacy = ProviderTokenRegistry(keychain: keychain)
+        for (clientId, roles) in grants {
+            _ = try legacy.issueToken(forClientId: clientId)
+            let encoded = String(decoding: try JSONEncoder().encode(roles.sorted()), as: UTF8.self)
+            try keychain.updateSecretsOrThrow(service: KeychainManager.mcpProviderRolesService) { $0[clientId] = encoded }
+        }
+        return keychain
+    }
+
     private func mappingsData(_ r: Rig) -> Data? { try? Data(contentsOf: r.paths.profilesDir.appendingPathComponent("mappings.json")) }
 
     // MARK: the generated profile id
@@ -57,25 +70,22 @@ struct GuestRolesActivationTests {
 
     // MARK: which source serves (the store wins; the Keychain is a fallback only for an unmapped guest)
 
-    @Test("a guest with no mapping is served its Keychain roles; a mapped guest is served the store's, widened or narrowed; an unreadable store serves nothing")
+    @Test("a guest with no mapping has no roles, even with the old Keychain item; a mapped guest is served the store's, widened or narrowed; an unreadable store serves nothing")
     func sourceMatrix() throws {
         let r = try rig(); defer { r.tearDown() }
         #expect(roles(r).isEmpty, "registered, nothing granted anywhere")
-        // Keychain only: write the roles item without touching the store.
-        let keychainOnly = ProviderTokenRegistry(keychain: KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true))
-        _ = try keychainOnly.issueToken(forClientId: "dev-1")
-        try keychainOnly.setRoles(["reviewer", "builder"], forClientId: "dev-1")
-        #expect(ProviderGuestGrants.allowedRoles(clientId: "dev-1", registry: keychainOnly, store: r.store) == ["reviewer", "builder"],
-                "no mapping: the Keychain fallback serves")
+        let keychainOnly = ProviderTokenRegistry(keychain: try legacyKeychain(["dev-1": ["reviewer", "builder"]]))
+        #expect(keychainOnly.legacyRoles(forClientId: "dev-1") == ["reviewer", "builder"])
+        #expect(ProviderGuestGrants.allowedRoles(clientId: "dev-1", registry: keychainOnly, store: r.store).isEmpty,
+                "no mapping: the old Keychain item serves nothing (#1088 S0)")
         try put(r, profile: "ops", json: #"{"peerRoles":["reviewer"]}"#, mapping: "dev-1")
-        #expect(ProviderGuestGrants.allowedRoles(clientId: "dev-1", registry: keychainOnly, store: r.store) == ["reviewer"],
-                "mapped: the store wins and narrows the Keychain's grant")
+        #expect(ProviderGuestGrants.allowedRoles(clientId: "dev-1", registry: keychainOnly, store: r.store) == ["reviewer"], "mapped: the store serves")
         try put(r, profile: "ops", json: #"{"peerRoles":["reviewer","auditor"]}"#)
         #expect(ProviderGuestGrants.allowedRoles(clientId: "dev-1", registry: keychainOnly, store: r.store) == ["reviewer", "auditor"],
-                "mapped: the store wins and widens it")
+                "mapped: the store widens it")
         try put(r, profile: "ops", json: #"{"memoryRead":2}"#)
         #expect(ProviderGuestGrants.allowedRoles(clientId: "dev-1", registry: keychainOnly, store: r.store).isEmpty,
-                "mapped to a profile with no roles: no reach, the Keychain is not consulted")
+                "mapped to a profile with no roles: no reach")
         try put(r, profile: "ops", json: "{not json")
         #expect(ProviderGuestGrants.allowedRoles(clientId: "dev-1", registry: keychainOnly, store: r.store).isEmpty, "damaged profile: fail closed")
         try r.writer.removeProfile(id: "ops")
@@ -93,62 +103,63 @@ struct GuestRolesActivationTests {
 
     // MARK: migration: no silent widening or narrowing
 
-    @Test("migration copies a Keychain grant into the store once, and the guest's reach is the same before and after")
-    func migrationPreservesReach() throws {
+    @Test("migration copies an old Keychain grant into the store, then deletes the item, so the copy happens once; the guest's reach is that grant")
+    func migrationCopiesThenRetires() throws {
         let r = try rig(); defer { r.tearDown() }
-        // A pre-S3 install: roles in the Keychain item only.
-        let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
-        let legacy = ProviderTokenRegistry(keychain: keychain)
-        _ = try legacy.issueToken(forClientId: "dev-1")
-        try legacy.setRoles(["reviewer", "builder"], forClientId: "dev-1")
+        let keychain = try legacyKeychain(["dev-1": ["reviewer", "builder"]])
         let migrating = ProviderTokenRegistry(keychain: keychain, accessPaths: r.paths)
-        let before = ProviderGuestGrants.allowedRoles(clientId: "dev-1", registry: migrating, store: r.store)
-        #expect(before == ["reviewer", "builder"])
+        #expect(migrating.guestRoles(forClientId: "dev-1").isEmpty, "before the copy the old item grants nothing")
         #expect(migrating.migrateRolesToAccessStore().isEmpty)
-        let after = ProviderGuestGrants.allowedRoles(clientId: "dev-1", registry: migrating, store: r.store)
-        #expect(after == before, "reach is unchanged by migration")
+        #expect(migrating.guestRoles(forClientId: "dev-1") == ["reviewer", "builder"], "after it, the store grants exactly the old roles")
         let identity = try #require(IdentityKey.providerGuest(clientId: "dev-1"))
         guard case .found(let profile) = r.store.lookupMappedProfile(for: identity) else { Issue.record("not in the store"); return }
         #expect(profile == AccessProfile(peerRoles: ["reviewer", "builder"]), "the migrated profile grants the roles and nothing else")
+        #expect(try keychain.secretsOrThrow(service: KeychainManager.mcpProviderRolesService).isEmpty, "the old item is gone")
+        #expect(migrating.legacyRoles(forClientId: "dev-1").isEmpty)
         let bytes = mappingsData(r)
-        #expect(migrating.migrateRolesToAccessStore().isEmpty)
-        #expect(mappingsData(r) == bytes, "idempotent: a second run changes nothing")
-        #expect(migrating.roles(forClientId: "dev-1") == ["reviewer", "builder"], "the Keychain item is left as it was")
+        #expect(ProviderTokenRegistry(keychain: keychain, accessPaths: r.paths).migrateRolesToAccessStore().isEmpty)
+        #expect(mappingsData(r) == bytes, "a later start changes nothing")
     }
 
-    @Test("migration never overwrites an existing mapping, and a skipped guest's reach is unchanged")
+    @Test("migration never overwrites an existing mapping, which keeps serving, and the old item is then retired")
     func migrationSkipsMapped() throws {
         let r = try rig(); defer { r.tearDown() }
-        let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
-        let legacy = ProviderTokenRegistry(keychain: keychain)
-        _ = try legacy.issueToken(forClientId: "dev-1")
-        try legacy.setRoles(["reviewer", "builder"], forClientId: "dev-1")
+        let keychain = try legacyKeychain(["dev-1": ["reviewer", "builder"]])
         try put(r, profile: "ops", json: #"{"peerRoles":["reviewer"]}"#, mapping: "dev-1")
         let migrating = ProviderTokenRegistry(keychain: keychain, accessPaths: r.paths)
-        let before = ProviderGuestGrants.allowedRoles(clientId: "dev-1", registry: migrating, store: r.store)
         let bytes = mappingsData(r)
-        _ = migrating.migrateRolesToAccessStore()
+        #expect(migrating.migrateRolesToAccessStore().isEmpty, "an already-mapped guest isn't a skip")
         #expect(mappingsData(r) == bytes, "the existing mapping is untouched")
-        #expect(ProviderGuestGrants.allowedRoles(clientId: "dev-1", registry: migrating, store: r.store) == before, "the store entry keeps serving: reach unchanged")
-        #expect(before == ["reviewer"])
+        #expect(migrating.guestRoles(forClientId: "dev-1") == ["reviewer"], "the store entry keeps serving")
+        #expect(try keychain.secretsOrThrow(service: KeychainManager.mcpProviderRolesService).isEmpty)
     }
 
-    @Test("migration skips, without overwriting, when the generated profile file exists with other content; the Keychain keeps serving, reach unchanged")
-    func migrationSkipsDifferingGeneratedProfile() throws {
+    @Test("a guest the copy skips (its generated profile exists with other content) has no roles, fail closed; the old item stays for the next try")
+    func migrationSkipFailsClosed() throws {
         let r = try rig(); defer { r.tearDown() }
-        let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
-        let legacy = ProviderTokenRegistry(keychain: keychain)
-        _ = try legacy.issueToken(forClientId: "dev-1")
-        try legacy.setRoles(["reviewer"], forClientId: "dev-1")
+        let keychain = try legacyKeychain(["dev-1": ["reviewer"]])
         let ownId = try #require(ProviderGuestGrants.generatedProfileId(forClientId: "dev-1"))
         try put(r, profile: ownId, json: #"{"peerRoles":["auditor"]}"#)
         let migrating = ProviderTokenRegistry(keychain: keychain, accessPaths: r.paths)
-        let before = ProviderGuestGrants.allowedRoles(clientId: "dev-1", registry: migrating, store: r.store)
         #expect(migrating.migrateRolesToAccessStore() == ["dev-1"])
         #expect(mappingsData(r) == nil, "no mapping was written")
         #expect(try String(contentsOf: r.paths.profilesDir.appendingPathComponent("\(ownId).json"), encoding: .utf8) == #"{"peerRoles":["auditor"]}"#)
-        #expect(ProviderGuestGrants.allowedRoles(clientId: "dev-1", registry: migrating, store: r.store) == before)
-        #expect(before == ["reviewer"], "the Keychain fallback serves: the client's current reach is preserved")
+        #expect(migrating.guestRoles(forClientId: "dev-1").isEmpty, "skipped: no roles, neither the old item's nor the stray profile's")
+        #expect(migrating.legacyRoles(forClientId: "dev-1") == ["reviewer"], "the old item is kept, so a later start can copy it")
+        try r.writer.removeProfile(id: ownId)
+        #expect(migrating.migrateRolesToAccessStore().isEmpty)
+        #expect(migrating.guestRoles(forClientId: "dev-1") == ["reviewer"], "once the store is fixed the next copy restores it")
+    }
+
+    @Test("an old roles item that couldn't be read is never deleted")
+    func unreadableItemIsKept() throws {
+        let r = try rig(); defer { r.tearDown() }
+        let keychain = try legacyKeychain(["dev-1": ["reviewer"]])
+        keychain.simulateReadFailure(errSecIO)
+        let migrating = ProviderTokenRegistry(keychain: keychain, accessPaths: r.paths)
+        keychain.simulateReadFailure(nil)
+        #expect(migrating.migrateRolesToAccessStore().isEmpty)
+        #expect(try keychain.secretsOrThrow(service: KeychainManager.mcpProviderRolesService)["dev-1"] != nil)
     }
 
     // MARK: the registry writes and clears the store
@@ -215,48 +226,17 @@ struct GuestRolesActivationTests {
         try FileManager.default.createDirectory(at: r.paths.profilesDir, withIntermediateDirectories: true)
         try "{not json".write(to: r.paths.profilesDir.appendingPathComponent("mappings.json"), atomically: true, encoding: .utf8)
         #expect(throws: ProviderTokenRegistry.RegistryError.accessStoreUnreadable) { try r.registry.setRoles(["reviewer"], forClientId: "dev-1") }
-        #expect(r.registry.roles(forClientId: "dev-1").isEmpty, "the Keychain item was not changed either")
+        #expect(r.registry.guestRoles(forClientId: "dev-1").isEmpty)
     }
 
-    @Test("a setRoles whose Keychain write fails leaves the store, and so the guest's reach, as it was")
-    func failedSetRolesChangesNothing() throws {
-        let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("iris-t16s3-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let paths = IrisPaths(root: root)
-        let registry = ProviderTokenRegistry(keychain: keychain, accessPaths: paths)
-        let store = AccessProfileStore(paths: paths)
-        _ = try registry.issueToken(forClientId: "dev-1")
-        _ = try registry.issueToken(forClientId: "dev-2")
-        try registry.setRoles(["reviewer"], forClientId: "dev-1")
-        keychain.simulateReadFailure(errSecIO)
-        #expect(throws: (any Error).self) { try registry.setRoles(["reviewer", "builder"], forClientId: "dev-1") }
-        #expect(throws: (any Error).self) { try registry.setRoles(["builder"], forClientId: "dev-2") }
-        keychain.simulateReadFailure(nil)
-        #expect(ProviderGuestGrants.allowedRoles(clientId: "dev-1", registry: registry, store: store) == ["reviewer"], "a granted guest keeps exactly its old reach")
-        #expect(ProviderGuestGrants.allowedRoles(clientId: "dev-2", registry: registry, store: store).isEmpty, "an ungranted guest gains nothing")
-        let identity = try #require(IdentityKey.providerGuest(clientId: "dev-2"))
-        if case .found = store.lookupMapping(for: identity) { Issue.record("a mapping was left behind by a failed call") }
-    }
-
-    @Test("a setRoles that clears a grant, and whose Keychain write fails, puts the grant back")
-    func failedClearRestoresTheGrant() throws {
-        let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("iris-t16s3-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let paths = IrisPaths(root: root)
-        let registry = ProviderTokenRegistry(keychain: keychain, accessPaths: paths)
-        let store = AccessProfileStore(paths: paths)
-        _ = try registry.issueToken(forClientId: "dev-1")
-        try registry.setRoles(["reviewer"], forClientId: "dev-1")
-        keychain.simulateReadFailure(errSecIO)
-        #expect(throws: (any Error).self) { try registry.setRoles([], forClientId: "dev-1") }
-        keychain.simulateReadFailure(nil)
-        #expect(ProviderGuestGrants.allowedRoles(clientId: "dev-1", registry: registry, store: store) == ["reviewer"], "the failed clear did not take reach away")
-        // The Keychain fallback alone would keep that answer true, so look at the store itself.
-        let identity = try #require(IdentityKey.providerGuest(clientId: "dev-1"))
-        guard case .found(let profile) = store.lookupMappedProfile(for: identity) else { Issue.record("the grant was not put back in the store"); return }
-        #expect(profile.peerRoles == ["reviewer"])
+    @Test("a grant whose store write fails leaves the guest's reach as it was")
+    func failedGrantChangesNothing() throws {
+        let r = try rig(); defer { r.tearDown() }
+        try r.registry.setRoles(["reviewer"], forClientId: "dev-1")
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: r.paths.profilesDir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: r.paths.profilesDir.path) }
+        #expect(throws: (any Error).self) { try r.registry.setRoles(["reviewer", "builder"], forClientId: "dev-1") }
+        #expect(r.registry.guestRoles(forClientId: "dev-1") == ["reviewer"])
     }
 
     @Test("setRoles for a guest mapped to an operator's profile throws instead of reporting a success that changes nothing")
@@ -431,5 +411,12 @@ struct GuestRolesActivationTests {
         #expect(uses["iris.swift"] == 1 && uses["MCPProviderRuntime.swift"] == 1, "\(uses)")
         let runtime = try String(contentsOf: sources.appendingPathComponent("MCPProvider/MCPProviderRuntime.swift"), encoding: .utf8)
         #expect(runtime.contains("guests?.state.guestRoleAllowlist = { tokenRegistry.guestRoles(forClientId: $0) }"), "production is wired to the registry's one-store answer")
+    }
+}
+
+private extension ProviderTokenRegistry {
+    /// A roles-only grant, as these rows were written before #1088 S0 added accounts.
+    func setRoles(_ roles: Set<String>, forClientId clientId: String) throws {
+        try setGrant(ProviderGuestGrants.Grant(roles: roles), forClientId: clientId)
     }
 }
