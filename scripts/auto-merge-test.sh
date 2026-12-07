@@ -28,7 +28,10 @@ case "$1 $2" in
         case "$*" in
             *dequeuePullRequest*)
                 for a; do case "$a" in id=*) echo "dequeue ${a#id=}" >>"$STUB_DIR/log" ;; esac; done ;;
-            *--paginate*) cat "$fix/list.json" ;;
+            *--paginate*)
+                # With $STUB_DIR/page-fail, the first page arrives and the read then fails.
+                if [ -f "$STUB_DIR/page-fail" ]; then head -c "$(wc -c <"$fix/page1.json")" "$fix/list.json"; exit 1; fi
+                cat "$fix/list.json" ;;
             *)
                 n=; for a; do case "$a" in number=*) n="${a#number=}" ;; esac; done
                 [ -f "$fix/pr-$n.json" ] || { echo '{"data":{"repository":{"pullRequest":null}},"errors":[{"type":"NOT_FOUND"}]}'; exit 1; }
@@ -44,13 +47,13 @@ EOF
 chmod +x "$work/bin/gh"
 
 repo=sackheads/iris
-# pr <number> <draft> <labels json> <armed: no|auto|queued> [head repo, "" for a deleted fork] [state]
+# pr <number> <draft> <labels json> <armed: no|auto|queued> [head repo, "" for a deleted fork] [state] [more labels: true]
 pr() {
     jq -n --argjson n "$1" --argjson draft "$2" --argjson labels "$3" --arg armed "$4" \
-        --arg head "${5-$repo}" --arg state "${6:-OPEN}" --arg pwn "$work/pwned" '{
+        --arg head "${5-$repo}" --arg state "${6:-OPEN}" --argjson more "${7:-false}" --arg pwn "$work/pwned" '{
         number: $n, id: ("PR_kw" + ($n | tostring)), state: $state, isDraft: $draft,
         isInMergeQueue: ($armed == "queued"), autoMergeRequest: (if $armed == "auto" then {enabledAt: "2026-12-07T00:00:00Z"} else null end),
-        labels: {nodes: ($labels | map({name: .}))},
+        labels: {pageInfo: {hasNextPage: $more}, nodes: ($labels | map({name: .}))},
         title: ("$(touch " + $pwn + ") `touch " + $pwn + "`"), body: "x | y\n$(touch " + $pwn + ")",
         headRefName: ("feat/$(touch " + $pwn + ")"),
         headRepository: (if $head == "" then null else {nameWithOwner: $head} end),
@@ -66,9 +69,11 @@ pr 107 false '[]' no "" >"$work/fix/pr-107.json"           # its fork deleted: n
 pr 108 false '["enhancement"]' no >"$work/fix/pr-108.json"
 pr 109 false '[]' no "$repo" CLOSED >"$work/fix/pr-109.json"
 pr 110 false '[]' queued >"$work/fix/pr-110.json"          # in the queue, no auto-merge request: left alone
+pr 111 false '["a"]' no "$repo" OPEN true >"$work/fix/pr-111.json"  # labels past the first read: neither armed nor disarmed
 # Two pages, as --paginate prints them.
 page() { jq -s '{data: {repository: {pullRequests: {nodes: ., pageInfo: {hasNextPage: false, endCursor: null}}}}}' "$@"; }
-{ page "$work"/fix/pr-10[1-4].json; page "$work"/fix/pr-10[5-8].json "$work"/fix/pr-110.json; } >"$work/fix/list.json"
+page "$work"/fix/pr-10[1-4].json >"$work/fix/page1.json"
+{ cat "$work/fix/page1.json"; page "$work"/fix/pr-10[5-8].json "$work"/fix/pr-11[01].json; } >"$work/fix/list.json"
 
 go() { # go <event> <pr>: runs the script; prints its exit status, then its output
     : >"$work/log"
@@ -82,7 +87,8 @@ log() { tr '\n' ';' <"$work/log"; }
 check "sweep exits 0"                           "$(go schedule '')" 0
 check "sweep arms only the ready, unarmed, same-repo PRs, and disarms the held" "$(log)" \
     "merge 101 --auto;merge 104 --disable-auto;dequeue PR_kw104;merge 105 --disable-auto;dequeue PR_kw105;merge 108 --auto;"
-check "sweep logs a line per PR"               "$(grep -c '^#1[01][0-9]' "$work/out")" 9
+check "sweep logs a line per PR"               "$(grep -c '^#1[01][0-9]' "$work/out")" 10
+check "a PR whose labels don't fit one read is skipped" "$(grep -c '#111 has more labels than one read holds' "$work/out")" 1
 check "a queued PR is left alone"               "$(grep -c '#110: already armed or in the merge queue' "$work/out")" 1
 check "a fork's PR is skipped"                  "$(grep -c '#106 is from a fork' "$work/out")" 1
 check "a PR whose fork is gone is skipped"      "$(grep -c '#107 is from a fork' "$work/out")" 1
@@ -95,6 +101,12 @@ check "a failed arm fails the sweep"            "$(go schedule '')" 1
 check "and the sweep still arms the rest"       "$(log | grep -o 'merge 108 --auto')" "merge 108 --auto"
 rm "$work/fail-arm"
 
+# A read of the open PRs that fails partway acts on none of them.
+touch "$work/page-fail"
+check "a partial read fails the sweep"          "$(go schedule '')" 1
+check "  and acts on nothing"                   "$(log)" ""
+rm "$work/page-fail"
+
 # A dispatch: the same decision for one PR, and a refusal fails the run.
 check "dispatch arms a ready PR"                "$(go workflow_dispatch 101)" 0
 check "  with one merge"                        "$(log)" "merge 101 --auto;"
@@ -103,6 +115,7 @@ check "dispatch leaves a queued PR"             "$(go workflow_dispatch 110)/$(l
 check "dispatch refuses a draft"                "$(go workflow_dispatch 103)/$(log)" "1/"
 check "dispatch disarms a held draft"           "$(go workflow_dispatch 105)/$(log)" "0/merge 105 --disable-auto;dequeue PR_kw105;"
 check "dispatch refuses a fork's"               "$(go workflow_dispatch 106)/$(log)" "1/"
+check "dispatch skips a PR whose labels don't fit" "$(go workflow_dispatch 111)/$(log)" "1/"
 check "dispatch refuses a closed PR"            "$(go workflow_dispatch 109)/$(log)" "1/"
 check "dispatch refuses a PR it can't read"     "$(go workflow_dispatch 999)/$(log)" "1/"
 for bad in '' 0 012 '1;id' '$(id)' 1234567890; do

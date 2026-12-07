@@ -57,7 +57,7 @@ jobs:
           # GraphQL, not REST: a pull request in the merge queue has no auto-merge request left, and
           # only GraphQL says it's queued, so REST would have it armed again on every sweep.
           pr_fields='number id state isDraft isInMergeQueue autoMergeRequest { enabledAt }
-            headRepository { nameWithOwner } baseRepository { nameWithOwner } labels(first: 100) { nodes { name } }'
+            headRepository { nameWithOwner } baseRepository { nameWithOwner } labels(first: 100) { pageInfo { hasNextPage } nodes { name } }'
           # The fields one pull request's decision needs, joined by `|` (a tab is IFS whitespace, so
           # an empty field would shift the rest). Only these reach the shell: never a title, a
           # branch or a body.
@@ -68,6 +68,7 @@ jobs:
               and (.baseRepository.nameWithOwner // "" | ascii_downcase) == ($repo | ascii_downcase)),
             .isDraft,
             ([.labels.nodes[].name] | index("hold") != null),
+            (.labels.pageInfo.hasNextPage == false),
             (.autoMergeRequest != null or .isInMergeQueue == true),
             .id] | map(tostring) | join("|")'
           run() { if [ "${DRY_RUN:-}" = 1 ]; then echo "  would run: $*"; else "$@"; fi; }
@@ -75,13 +76,15 @@ jobs:
           # leave it. Returns 2 for one it must not arm (closed, a fork's, a draft), 1 when an
           # action failed.
           act() {
-            local NUM STATE SAME_REPO DRAFT HOLD ARMED PR_ID
-            IFS='|' read -r NUM STATE SAME_REPO DRAFT HOLD ARMED PR_ID <<< "$1"
+            local NUM STATE SAME_REPO DRAFT HOLD LABELS_READ ARMED PR_ID
+            IFS='|' read -r NUM STATE SAME_REPO DRAFT HOLD LABELS_READ ARMED PR_ID <<< "$1"
             case "$NUM" in ''|0*|*[!0-9]*) echo "a pull request with no readable number" >&2; return 2 ;; esac
             case "$PR_ID" in ''|*[!A-Za-z0-9_-]*) echo "#$NUM has no readable node id" >&2; return 2 ;; esac
             [ "$STATE" = open ] || { echo "#$NUM is not open (${STATE:-unreadable})" >&2; return 2; }
             # This repository's own pull requests only: a fork's head branch could be named anything.
             [ "$SAME_REPO" = true ] || { echo "#$NUM is from a fork; arm it by hand" >&2; return 2; }
+            # Over 100 labels, a `hold` could be on a page not read: neither arm nor disarm it.
+            [ "$LABELS_READ" = true ] || { echo "#$NUM has more labels than one read holds; arm or hold it by hand" >&2; return 2; }
             if [ "$HOLD" = true ]; then
               # A held draft still disarms. Either may fail when there is nothing to undo.
               echo "#$NUM: hold, disarming"
@@ -106,8 +109,9 @@ jobs:
             act "$line" || exit 1
             exit 0
           fi
-          # A sweep: every open pull request, one line each. One that can't be armed is logged and
-          # the sweep goes on; a failed action fails the run once the rest are done.
+          # A sweep: every open pull request, one line each, every page read before any is acted on:
+          # a read that fails partway acts on none. One that can't be armed is logged and the sweep
+          # goes on; a failed action fails the run once the rest are done.
           lines=$(gh api graphql --paginate -f owner="$owner" -f name="$name" \
             -f query="query(\$owner: String!, \$name: String!, \$endCursor: String) { repository(owner: \$owner, name: \$name) { pullRequests(states: OPEN, first: 50, after: \$endCursor) { nodes { $pr_fields } pageInfo { hasNextPage endCursor } } } }" \
             | jq -r --arg repo "$repo" ".data.repository.pullRequests.nodes[] | $fields") \
