@@ -383,7 +383,8 @@ def cmd_run(args, directory):
     timed_out = False
     try:
         try:
-            child = subprocess.Popen(command, env={**os.environ, "BUILD_SLOT_HELD": "1"}, process_group=0)
+            # A session of its own makes it a group of its own (`process_group=` needs 3.11, and /usr/bin/python3 is 3.9).
+            child = subprocess.Popen(command, env={**os.environ, "BUILD_SLOT_HELD": "1"}, start_new_session=True)
         except OSError as error:
             print(f"build-slot: {command[0]}: {error.strerror}", file=sys.stderr)
             return 127

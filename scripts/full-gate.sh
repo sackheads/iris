@@ -33,10 +33,10 @@ echo "full-gate: scripts/check-warnings.sh"
 warnings_status=$?
 grep -E '^check-warnings:|: warning:' "$log" | tail -n 20
 
-summary=$(grep -E 'Test run with [0-9]+ tests? in [0-9]+ suites? passed' "$log" | tail -n 1)
-xctest=$(grep -E 'Executed [0-9]+ tests?, with [0-9]+ failures?' "$log" | tail -n 1)
-if [ "$test_status" -eq 0 ] && [ "$warnings_status" -eq 0 ] && [[ "$summary" == ✔* ]] \
-    && [[ "$xctest" == *"with 0 failures"* ]]; then
+# The same two checks as CI's Tests step (.github/workflows/test.yml).
+if [ "$test_status" -eq 0 ] && [ "$warnings_status" -eq 0 ] \
+    && grep -qE '^✔ Test run with [0-9]+ tests? in [0-9]+ suites? passed' "$log" \
+    && grep -E 'Executed [0-9]+ tests?, with' "$log" | tail -n 1 | grep -qE 'Executed [1-9][0-9]* tests?, with 0 failures'; then
     echo "full-gate: green"
     exit 0
 fi

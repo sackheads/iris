@@ -111,6 +111,11 @@ jobs:
           restore-keys: |
             spm-v2-${{ runner.os }}-${{ steps.toolchain.outputs.key }}-
 
+      - name: The build slot's script
+        # #1528: macOS only (the user's temporary directory, ps, sandbox-exec), so here, not in `changes`.
+        timeout-minutes: 3
+        run: scripts/build-slot-test.sh
+
       - name: Build package and tests, no warnings in Sources/ or Tests/
         # check-warnings.sh runs `swift build --build-tests` itself, after touching our own Swift
         # files so every warning prints; a separate build step first would compile our modules
