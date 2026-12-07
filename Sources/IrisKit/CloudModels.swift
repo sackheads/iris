@@ -9,7 +9,8 @@ import Foundation
 ///
 /// IDs and dates from the providers' own pages, fetched 2026-11-23: https://aistudio.google.com/docs/pricing and
 /// https://aistudio.google.com/docs/models (Gemini), https://platform.claude.com/docs/en/about-claude/models/overview
-/// (Claude). A model the snapshot has no row for can't be listed here: `CloudModelsTests` pins that every row
+/// (Claude). #1592's two rows, fetched 2026-12-07: https://platform.claude.com/docs/en/about-claude/pricing,
+/// https://platform.claude.com/docs/en/about-claude/model-deprecations and the two Gemini pages above. A model the snapshot has no row for can't be listed here: `CloudModelsTests` pins that every row
 /// resolves a price.
 enum CloudModels {
     /// What `--bench --cloud-primary` makes of a model: its budget was calibrated on these (#916, bench854).
@@ -64,10 +65,16 @@ enum CloudModels {
         Row(provider: .gemini, id: "gemini-3.8-flash", priceValidUntil: "2026-12-31", bench: .allowed),
         Row(provider: .gemini, id: "gemini-3.6-flash", priceValidUntil: "2026-12-31"),
         Row(provider: .gemini, id: "gemini-3.5-flash-lite"),
+        // #1592: the easy tier's default, so a fresh install's cloud canary can be measured. "$0.25" input (text, image,
+        // video), "$1.50" output, Standard paid tier, no dated change announced.
+        Row(provider: .gemini, id: "gemini-3.1-flash-lite"),
         Row(provider: .anthropic, id: "claude-fable-5-2"),
         Row(provider: .anthropic, id: "claude-opus-5-5", bench: .primary),
         Row(provider: .anthropic, id: "claude-sonnet-5-5"),
         Row(provider: .anthropic, id: "claude-haiku-5-5"),
+        // #1592: the easy tier's default, as above. "$1 / MTok" input, "$5 / MTok" output, no dated change announced;
+        // Active, retirement "Not sooner than October 15, 2026" (a floor, not a date).
+        Row(provider: .anthropic, id: "claude-haiku-4-5-20251001"),
     ]
 
     /// A snapshot older than this refuses every paid run: prices move, and an old one may under-charge.
