@@ -37,7 +37,8 @@ struct CredentialBrokerTests {
         #expect(ToolClassTable.allows(name, binding: granted) && ToolClassTable.refusal(tool: name, binding: granted) == nil)
         #expect(!ToolClassTable.allows(name, binding: bare))
         let text = ToolClassTable.refusal(tool: name, binding: bare, profileId: "narrow")
-        #expect(text?.hasPrefix("Not run: `\(name)` acts as Iris's own GitHub account") == true, "\(text ?? "nil")")
+        #expect(text?.hasPrefix(ToolClassTable.spendsLead(tool: name)) == true, "\(text ?? "nil")")
+        #expect(text?.contains("in the tool class table") == true, "the ledger keeps the class first (#1309)")
         #expect(text?.contains("bound to profile `narrow`") == true)
         #expect(!ToolClassTable.isOwnerOnly(name) && ToolClassTable.isBindingGated(name))
     }
@@ -106,7 +107,7 @@ struct CredentialBrokerRouteTests {
     func dispatchGate(_ name: String) async throws {
         let bare = try world(profile: "narrow"); defer { bare.tearDown() }
         let refusal = await engine(bare).toolClassGate(tool: name, conversationId: bare.id)
-        #expect(refusal?.contains("acts as Iris's own GitHub account") == true, "\(refusal ?? "nil")")
+        #expect(refusal?.hasPrefix(ToolClassTable.spendsLead(tool: name)) == true, "\(refusal ?? "nil")")
         #expect(refusal?.contains("bound to profile `narrow`") == true)
         let granted = try world(profile: "granted"); defer { granted.tearDown() }
         #expect(await engine(granted).toolClassGate(tool: name, conversationId: granted.id) == nil)
@@ -137,6 +138,17 @@ struct CredentialBrokerRouteTests {
         let bareOffered = await offered(bare)
         #expect(!bareOffered.contains(VCSTool.name))
         #expect(bareOffered.contains("run_command"), "the turn did declare tools")
+    }
+
+    @Test("a subagent or evaluator of a granted session is refused vcs at dispatch: only the turn itself spends (dev-1's review)",
+          arguments: [Principal.subagent, .evaluator])
+    func delegatesNeverSpend(_ principal: Principal) async throws {
+        let w = try world(profile: "granted"); defer { w.tearDown() }
+        let e = IrisEngine(state: w.app, tier: .medium, principal: principal, client: FakeLLMClient(responses: []), retryDelays: [],
+                           protectionEnabled: false, sessionPeerCount: 1, memory: MemoryManager(paths: w.paths),
+                           accessProfileStore: AccessProfileStore(paths: w.paths))
+        let refusal = await e.toolClassGate(tool: VCSTool.name, conversationId: w.id)
+        #expect(refusal == ToolClassTable.spendsOffMainRefusal(tool: VCSTool.name), "\(refusal ?? "nil")")
     }
 
     @Test("approving stays the owner's: a granted, attended, non-guest profile turn calling github_approve is refused")

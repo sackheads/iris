@@ -7129,6 +7129,9 @@ actor IrisEngine {
               ToolClassTable.isBindingGated(tool) else { return nil }
         let binding = await bindingForCall(conversationId: conversationId)
         guard !binding.isOwner else { return nil }
+        // #1088 S1: only the granted turn itself spends the account, never a subagent or evaluator it delegated to
+        // (dev-1's review): the layer the owner-only class gave `vcs` before it could be granted.
+        if principal != .main, ToolClassTable.spentAccountType(tool) != nil { return ToolClassTable.spendsOffMainRefusal(tool: tool) }
         let localState = state
         // A subagent's conversation names its delegation root's profile (`persistedAccessProfileId` falls back to it).
         let profileId = await MainActor.run { localState?.persistedAccessProfileId(for: conversationId) }
