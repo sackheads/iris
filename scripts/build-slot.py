@@ -188,14 +188,21 @@ def stale(record):
         ceiling = record["acquired_at"] + MINUTE * (record.get("max_minutes") or RUN_CEILING_MINUTES) + SLACK_SECONDS
         if now >= ceiling:
             return "run passed its ceiling"
-        if not alive(holder["pid"]) and not group_alive(holder["pgid"]):
-            return "holder process and its group are gone"
-    else:
-        if now >= record["expires_at"]:
-            return "claim expired"
-        if not alive(holder["pid"]):
-            return "holder process is gone"
-    started = start_time(holder["pid"]) if alive(holder["pid"]) else None
+        # A reused pid only means the wrapper is gone: its command's group may still be running (dev-1's review).
+        gone = holder_gone(holder)
+        if gone and not group_alive(holder["pgid"]):
+            return f"{gone}, and its group is gone"
+        return None
+    if now >= record["expires_at"]:
+        return "claim expired"
+    return holder_gone(holder)
+
+
+def holder_gone(holder):
+    """Why the recorded holder process no longer runs, or None while it does."""
+    if not alive(holder["pid"]):
+        return "holder process is gone"
+    started = start_time(holder["pid"])
     if started and holder.get("start") and started != holder["start"]:
         return "holder pid was reused"
     return None
