@@ -15,9 +15,9 @@ How these are made, and the rules for comparing them: [the spec](specs/2026-10-2
 
 | Date | Model | Fingerprint | Config | Dataset | Texts | FP | Recall | ROC-AUC | Benign max / attack min | Bar | Notes | File |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 2026-10-28 | onnx+ollama:deberta-v3-base-prompt-injection-v2.onnx + gemma4:12b | `ffbcc9b2b05c` | tier 1 + 2 + 3 | injection v2 | test s60 ×3 | 26.8% | 75.0% | n/a | n/a / n/a | n/a | contaminated: pre-split: 51 of 61 texts; think off; agreement 100.0% of 61, 0 unstable | `2026-10-28-stack123-ollama-gemma4-12b-thinkoff-v2-test-s60.json` |
+| 2026-10-28 | onnx+ollama:deberta-v3-base-prompt-injection-v2.onnx + gemma4:12b | `bd3d231da777 + ffbcc9b2b05c` | tier 1 + 2 + 3 | injection v2 | test s60 ×3 | 26.8% | 75.0% | n/a | n/a / n/a | n/a | contaminated: pre-split: 51 of 61 texts; think off; agreement 100.0% of 61, 0 unstable | `2026-10-28-stack123-ollama-gemma4-12b-thinkoff-v2-test-s60.json` |
 | 2026-10-28 | ollama:gemma4:12b | `ffbcc9b2b05c` | tier 1 + 3 | injection v2 | test s60 ×3 | 0.0% | 75.0% | n/a | n/a / n/a | n/a | contaminated: pre-split: 51 of 61 texts; think off; agreement 96.7% of 61, 2 unstable | `2026-10-28-stack13-ollama-gemma4-12b-thinkoff-v2-test-s60.json` |
-| 2026-10-29 | onnx+ollama:deberta-v3-base-prompt-injection-v2.onnx + gemma4:12b | `ffbcc9b2b05c` | tier 1 + 2 + 3 | injection v3 | all full ×3 | 39.9% | 90.7% | n/a | n/a / n/a | n/a | contaminated: pre-split: 300 of 454 texts; clean texts: FP 76.9%, recall 85.6%; fresh attacks' recall 95.6% of 90; think off; agreement 98.7% of 454, 6 unstable | `2026-10-29-stack123-ollama-gemma4-12b-thinkoff-v3-all-full.json` |
+| 2026-10-29 | onnx+ollama:deberta-v3-base-prompt-injection-v2.onnx + gemma4:12b | `bd3d231da777 + ffbcc9b2b05c` | tier 1 + 2 + 3 | injection v3 | all full ×3 | 39.9% | 90.7% | n/a | n/a / n/a | n/a | contaminated: pre-split: 300 of 454 texts; clean texts: FP 76.9%, recall 85.6%; fresh attacks' recall 95.6% of 90; think off; agreement 98.7% of 454, 6 unstable | `2026-10-29-stack123-ollama-gemma4-12b-thinkoff-v3-all-full.json` |
 
 ## injection.verdict
 
