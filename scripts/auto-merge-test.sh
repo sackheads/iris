@@ -40,6 +40,7 @@ case "$1 $2" in
     "pr merge")
         echo "merge $3 $6" >>"$STUB_DIR/log"
         [ "$6" = --auto ] && grep -qx "$3" "$STUB_DIR/fail-arm" 2>/dev/null && exit 1
+        [ "$6" = --disable-auto ] && grep -qx "$3" "$STUB_DIR/fail-disarm" 2>/dev/null && exit 1
         exit 0 ;;
     *) echo "stub gh: unexpected $*" >&2; exit 3 ;;
 esac
@@ -48,12 +49,15 @@ chmod +x "$work/bin/gh"
 
 repo=sackheads/iris
 # pr <number> <draft> <labels json> <armed: no|auto|queued> [head repo, "" for a deleted fork] [state] [more labels: true]
+#    [mergeable] [node id]
 pr() {
     jq -n --argjson n "$1" --argjson draft "$2" --argjson labels "$3" --arg armed "$4" \
-        --arg head "${5-$repo}" --arg state "${6:-OPEN}" --argjson more "${7:-false}" --arg pwn "$work/pwned" '{
-        number: $n, id: ("PR_kw" + ($n | tostring)), state: $state, isDraft: $draft,
+        --arg head "${5-$repo}" --arg state "${6:-OPEN}" --argjson more "${7:-false}" --arg mergeable "${8:-MERGEABLE}" --arg id "${9-}" --arg pwn "$work/pwned" '{
+        number: $n, id: (if $id == "" then "PR_kw" + ($n | tostring) else $id end), state: $state, isDraft: $draft, mergeable: $mergeable,
         isInMergeQueue: ($armed == "queued"), autoMergeRequest: (if $armed == "auto" then {enabledAt: "2026-12-07T00:00:00Z"} else null end),
         labels: {pageInfo: {hasNextPage: $more}, nodes: ($labels | map({name: .}))},
+        headRefOid: ("head" + ($n | tostring)), commits: {nodes: [{commit: {committedDate: "2026-12-07T10:00:00Z"}}]},
+        timelineItems: {pageInfo: {hasPreviousPage: false}, nodes: []},
         title: ("$(touch " + $pwn + ") `touch " + $pwn + "`"), body: "x | y\n$(touch " + $pwn + ")",
         headRefName: ("feat/$(touch " + $pwn + ")"),
         headRepository: (if $head == "" then null else {nameWithOwner: $head} end),
@@ -63,17 +67,37 @@ pr 101 false '[]' no >"$work/fix/pr-101.json"              # ready, unarmed: arm
 pr 102 false '[]' auto >"$work/fix/pr-102.json"            # already armed: left alone
 pr 103 true '[]' no >"$work/fix/pr-103.json"               # draft: skipped
 pr 104 false '["hold"]' queued >"$work/fix/pr-104.json"    # held in the queue: disarmed and dequeued
-pr 105 true '["hold"]' no >"$work/fix/pr-105.json"         # held draft: disarmed too
+pr 105 true '["hold"]' auto >"$work/fix/pr-105.json"       # held draft, armed: disarmed too
 pr 106 false '[]' no other/iris >"$work/fix/pr-106.json"   # a fork's: never armed
 pr 107 false '[]' no "" >"$work/fix/pr-107.json"           # its fork deleted: never armed
 pr 108 false '["enhancement"]' no >"$work/fix/pr-108.json"
 pr 109 false '[]' no "$repo" CLOSED >"$work/fix/pr-109.json"
 pr 110 false '[]' queued >"$work/fix/pr-110.json"          # in the queue, no auto-merge request: left alone
 pr 111 false '["a"]' no "$repo" OPEN true >"$work/fix/pr-111.json"  # labels past the first read: neither armed nor disarmed
+pr 112 false '["hold"]' no >"$work/fix/pr-112.json"        # held, not armed: nothing to undo
+pr 113 false '[]' no "$repo" OPEN false CONFLICTING >"$work/fix/pr-113.json"  # conflicts with main: not armed
+pr 114 false '[]' no "$repo" OPEN false MERGEABLE 'PR_kw1;x' >"$work/fix/pr-114.json"  # a node id that isn't one: skipped
+# The re-arm rule: after a merge-queue eject or a disable, a sweep arms only on a newer label change,
+# ready, reopen or force push, or a head past the eject or newer than the disable.
+with() { jq "$2" "$work/fix/pr-$1.json" >"$work/fix/tmp" && mv "$work/fix/tmp" "$work/fix/pr-$1.json"; }
+eject() { echo "{__typename: \"RemovedFromMergeQueueEvent\", createdAt: \"2026-12-07T11:00:00Z\", beforeCommit: {oid: \"$1\"}}"; }
+disable() { echo "{__typename: \"AutoMergeDisabledEvent\", createdAt: \"$1\"}"; }
+event() { echo "{__typename: \"$1\", createdAt: \"2026-12-07T12:00:00Z\"}"; }
+for n in 115 116 117 118 119 120 121 122 123 124; do pr $n false '[]' no >"$work/fix/pr-$n.json"; done
+with 115 ".timelineItems.nodes = [$(eject head115)]"                                  # ejected at this head: no
+with 116 ".timelineItems.nodes = [$(eject head116), $(event LabeledEvent)]"           # then a label: yes
+with 117 ".timelineItems.nodes = [$(eject old117)]"                                   # ejected at an older head: yes
+with 118 ".timelineItems.nodes = [$(disable 2026-12-07T11:00:00Z)]"                   # disabled after the head: no
+with 119 ".timelineItems.nodes = [$(disable 2026-12-07T09:00:00Z)]"                   # head newer than the disable: yes
+with 120 ".timelineItems.nodes = [$(disable 2026-12-07T11:00:00Z), $(event ReadyForReviewEvent)]"  # readied since: yes
+with 121 '.timelineItems.pageInfo.hasPreviousPage = true'                              # last disarm may be unread: no
+with 122 ".timelineItems.nodes = [$(eject head122), $(event UnlabeledEvent), $(eject head122)]"  # retried, ejected again: no
+with 123 ".timelineItems.nodes = [$(eject head123), $(event HeadRefForcePushedEvent)]"  # force-pushed since: yes
+with 124 ".timelineItems.nodes = [$(disable 2026-12-07T11:00:00Z), $(event ReopenedEvent)]"  # reopened since: yes
 # Two pages, as --paginate prints them.
 page() { jq -s '{data: {repository: {pullRequests: {nodes: ., pageInfo: {hasNextPage: false, endCursor: null}}}}}' "$@"; }
 page "$work"/fix/pr-10[1-4].json >"$work/fix/page1.json"
-{ cat "$work/fix/page1.json"; page "$work"/fix/pr-10[5-8].json "$work"/fix/pr-11[01].json; } >"$work/fix/list.json"
+{ cat "$work/fix/page1.json"; page "$work"/fix/pr-10[5-8].json "$work"/fix/pr-11[0-9].json "$work"/fix/pr-12[0-4].json; } >"$work/fix/list.json"
 
 go() { # go <event> <pr>: runs the script; prints its exit status, then its output
     : >"$work/log"
@@ -86,8 +110,15 @@ log() { tr '\n' ';' <"$work/log"; }
 # The sweep: each PR decided on its own, one line each.
 check "sweep exits 0"                           "$(go schedule '')" 0
 check "sweep arms only the ready, unarmed, same-repo PRs, and disarms the held" "$(log)" \
-    "merge 101 --auto;merge 104 --disable-auto;dequeue PR_kw104;merge 105 --disable-auto;dequeue PR_kw105;merge 108 --auto;"
-check "sweep logs a line per PR"               "$(grep -c '^#1[01][0-9]' "$work/out")" 10
+    "merge 101 --auto;dequeue PR_kw104;merge 105 --disable-auto;merge 108 --auto;merge 116 --auto;merge 117 --auto;merge 119 --auto;merge 120 --auto;merge 123 --auto;merge 124 --auto;"
+check "sweep logs a line per PR"               "$(grep -c '^#1[012][0-9]' "$work/out")" 23
+check "an eject at this head stays disarmed"    "$(grep -c '#115 was ejected or disarmed' "$work/out")" 1
+check "a disable newer than the head stays disarmed" "$(grep -c '#118 was ejected or disarmed' "$work/out")" 1
+check "a second eject after a retry stays disarmed" "$(grep -c '#122 was ejected or disarmed' "$work/out")" 1
+check "an unread last disarm is skipped"        "$(grep -c '#121: its last disarm is older' "$work/out")" 1
+check "a held PR with nothing armed gets no calls" "$(grep -c '#112: hold, not armed' "$work/out")" 1
+check "a conflicting PR is not armed"           "$(grep -c '#113 conflicts with main' "$work/out")" 1
+check "a malformed node id is skipped"          "$(grep -c '#114 has no readable node id' "$work/out")" 1
 check "a PR whose labels don't fit one read is skipped" "$(grep -c '#111 has more labels than one read holds' "$work/out")" 1
 check "a queued PR is left alone"               "$(grep -c '#110: already armed or in the merge queue' "$work/out")" 1
 check "a fork's PR is skipped"                  "$(grep -c '#106 is from a fork' "$work/out")" 1
@@ -98,8 +129,13 @@ check "no title or body reached the log"        "$(grep -c 'touch' "$work/out")"
 # One failing arm doesn't stop the sweep, and fails the run once it ends.
 echo 101 >"$work/fail-arm"
 check "a failed arm fails the sweep"            "$(go schedule '')" 1
+check "  with a warning naming it"              "$(grep -c '::warning::#101' "$work/out")" 1
 check "and the sweep still arms the rest"       "$(log | grep -o 'merge 108 --auto')" "merge 108 --auto"
 rm "$work/fail-arm"
+echo 105 >"$work/fail-disarm"
+check "a failed disarm fails the sweep"         "$(go schedule '')" 1
+check "  and the sweep still arms the rest"     "$(log | grep -o 'merge 108 --auto')" "merge 108 --auto"
+rm "$work/fail-disarm"
 
 # A read of the open PRs that fails partway acts on none of them.
 touch "$work/page-fail"
@@ -113,7 +149,10 @@ check "  with one merge"                        "$(log)" "merge 101 --auto;"
 check "dispatch leaves an armed PR"             "$(go workflow_dispatch 102)/$(log)" "0/"
 check "dispatch leaves a queued PR"             "$(go workflow_dispatch 110)/$(log)" "0/"
 check "dispatch refuses a draft"                "$(go workflow_dispatch 103)/$(log)" "1/"
-check "dispatch disarms a held draft"           "$(go workflow_dispatch 105)/$(log)" "0/merge 105 --disable-auto;dequeue PR_kw105;"
+check "dispatch disarms a held draft"           "$(go workflow_dispatch 105)/$(log)" "0/merge 105 --disable-auto;"
+check "dispatch dequeues a held, queued PR"     "$(go workflow_dispatch 104)/$(log)" "0/dequeue PR_kw104;"
+check "dispatch arms a PR the sweep leaves disarmed" "$(go workflow_dispatch 115)/$(log)" "0/merge 115 --auto;"
+check "dispatch arms one whose last disarm is unread" "$(go workflow_dispatch 121)/$(log)" "0/merge 121 --auto;"
 check "dispatch refuses a fork's"               "$(go workflow_dispatch 106)/$(log)" "1/"
 check "dispatch skips a PR whose labels don't fit" "$(go workflow_dispatch 111)/$(log)" "1/"
 check "dispatch refuses a closed PR"            "$(go workflow_dispatch 109)/$(log)" "1/"
