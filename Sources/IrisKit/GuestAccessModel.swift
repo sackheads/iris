@@ -33,10 +33,9 @@ final class GuestAccessModel {
     private(set) var issued: IssuedToken?
     private(set) var message: String?
 
+    /// `heldRoles` is every role a session holds now; Settings passes its own state's.
     init(config: ConfigManager = .shared, runtime: MCPProviderRuntime = .shared, paths: IrisPaths = .default,
-         heldRoles: @escaping @MainActor () -> Set<String> = {
-             Set(AppState.shared.conversations.filter(SessionRoles.mayHoldRole).compactMap(\.role))
-         }) {
+         heldRoles: @escaping @MainActor () -> Set<String>) {
         self.config = config
         self.runtime = runtime
         self.store = AccessProfileStore(paths: paths)

@@ -5,8 +5,12 @@ import AppKit
 /// A guest is one of your own agents: it reaches Iris through the loopback MCP provider with a named token,
 /// steers the roles ticked here, and those roles may spend the Iris accounts ticked here for it.
 struct GuestAccessSection: View {
-    @State private var model = GuestAccessModel()
+    @State private var model: GuestAccessModel
     @State private var nameDraft = ""
+
+    init(heldRoles: @escaping @MainActor () -> Set<String>) {
+        _model = State(initialValue: GuestAccessModel(heldRoles: heldRoles))
+    }
 
     private var editable: Bool { model.editState == .editable }
 
