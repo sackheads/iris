@@ -5,7 +5,7 @@ name: Auto-merge
 # Arming happens on a sweep every 10 minutes, from main (#1567): GitHub blocks
 # `pull_request_target` by default on public repositories since 2026-12-02, and every run of the
 # event trigger this used ended in `startup_failure`. A sweep reads every open pull request and arms
-# each one that is from this repository, out of draft, unheld and not armed yet. So a readied PR is
+# each one that is from this repository, out of draft, unheld, and neither armed nor queued. So a readied PR is
 # armed within one sweep, about 10 minutes; GitHub runs `schedule` on a best-effort basis and can
 # start one later. A `hold` label disarms it (and takes it out of the queue) on the next sweep, not
 # at once; removing the label re-arms it on the one after. A queue eject (the PR ahead of it merged
@@ -53,18 +53,23 @@ jobs:
           # Not -e (the runner's default): one pull request that can't be armed must not end the sweep.
           set +e -uo pipefail
           repo="$GITHUB_REPOSITORY"
+          owner="${repo%%/*}" name="${repo#*/}"
+          # GraphQL, not REST: a pull request in the merge queue has no auto-merge request left, and
+          # only GraphQL says it's queued, so REST would have it armed again on every sweep.
+          pr_fields='number id state isDraft isInMergeQueue autoMergeRequest { enabledAt }
+            headRepository { nameWithOwner } baseRepository { nameWithOwner } labels(first: 100) { nodes { name } }'
           # The fields one pull request's decision needs, joined by `|` (a tab is IFS whitespace, so
           # an empty field would shift the rest). Only these reach the shell: never a title, a
           # branch or a body.
           fields='[
             .number,
-            .state,
-            ((.head.repo.full_name // "" | ascii_downcase) == ($repo | ascii_downcase)
-              and (.base.repo.full_name // "" | ascii_downcase) == ($repo | ascii_downcase)),
-            .draft,
-            ([.labels[].name] | index("hold") != null),
-            (.auto_merge != null),
-            .node_id] | map(tostring) | join("|")'
+            (.state // "" | ascii_downcase),
+            ((.headRepository.nameWithOwner // "" | ascii_downcase) == ($repo | ascii_downcase)
+              and (.baseRepository.nameWithOwner // "" | ascii_downcase) == ($repo | ascii_downcase)),
+            .isDraft,
+            ([.labels.nodes[].name] | index("hold") != null),
+            (.autoMergeRequest != null or .isInMergeQueue == true),
+            .id] | map(tostring) | join("|")'
           run() { if [ "${DRY_RUN:-}" = 1 ]; then echo "  would run: $*"; else "$@"; fi; }
           # One pull request, from its fields, for a dispatch and a sweep alike: arm it, disarm it, or
           # leave it. Returns 2 for one it must not arm (closed, a fork's, a draft), 1 when an
@@ -81,12 +86,12 @@ jobs:
               # A held draft still disarms. Either may fail when there is nothing to undo.
               echo "#$NUM: hold, disarming"
               run gh pr merge "$NUM" -R "$repo" --disable-auto || true
-              run gh api graphql -f id="$PR_ID" \
-                -f query='mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }' >/dev/null || true
+              run gh api graphql --silent -f id="$PR_ID" \
+                -f query='mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }' || true
               return 0
             fi
             [ "$DRAFT" = false ] || { echo "#$NUM is a draft; ready it first, which arms it" >&2; return 2; }
-            [ "$ARMED" = false ] || { echo "#$NUM: already armed"; return 0; }
+            [ "$ARMED" = false ] || { echo "#$NUM: already armed or in the merge queue"; return 0; }
             echo "#$NUM: arming"
             # The merge queue sets the method (rebase); no strategy flag here.
             run gh pr merge "$NUM" -R "$repo" --auto || return 1
@@ -95,13 +100,17 @@ jobs:
             # The input reaches the shell only through env, and only as a positive integer.
             case "$PR" in ''|0*|*[!0-9]*) echo "pr must be a positive integer, got: $PR" >&2; exit 1 ;; esac
             [ "${#PR}" -le 9 ] || { echo "pr is too long" >&2; exit 1; }
-            line=$(gh api "repos/$repo/pulls/$PR" | jq -r --arg repo "$repo" "$fields") || { echo "#$PR can't be read" >&2; exit 1; }
+            line=$(gh api graphql -f owner="$owner" -f name="$name" -F number="$PR" \
+              -f query="query(\$owner: String!, \$name: String!, \$number: Int!) { repository(owner: \$owner, name: \$name) { pullRequest(number: \$number) { $pr_fields } } }" \
+              | jq -r --arg repo "$repo" ".data.repository.pullRequest | $fields") || { echo "#$PR can't be read" >&2; exit 1; }
             act "$line" || exit 1
             exit 0
           fi
           # A sweep: every open pull request, one line each. One that can't be armed is logged and
           # the sweep goes on; a failed action fails the run once the rest are done.
-          lines=$(gh api --paginate "repos/$repo/pulls?state=open&per_page=100" | jq -r --arg repo "$repo" ".[] | $fields") \
+          lines=$(gh api graphql --paginate -f owner="$owner" -f name="$name" \
+            -f query="query(\$owner: String!, \$name: String!, \$endCursor: String) { repository(owner: \$owner, name: \$name) { pullRequests(states: OPEN, first: 50, after: \$endCursor) { nodes { $pr_fields } pageInfo { hasNextPage endCursor } } } }" \
+            | jq -r --arg repo "$repo" ".data.repository.pullRequests.nodes[] | $fields") \
             || { echo "the open pull requests can't be read" >&2; exit 1; }
           failed=0
           while IFS= read -r line; do
