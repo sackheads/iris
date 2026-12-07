@@ -218,9 +218,19 @@ enum EvalCompare {
     }
 
     static func label(_ r: EvalResult) -> String {
-        "\(r.key.runtime):\(r.key.model) (\(String(r.key.modelFingerprint.suffix(8))))" + (r.key.think.map { " think \($0)" } ?? "")
+        "\(r.key.runtime):\(r.key.model) (\(shortFingerprint(r.key.modelFingerprint, length: 8)))" + (r.key.think.map { " think \($0)" } ?? "")
             + " on \(r.key.datasetFamily) v\(r.key.datasetVersion) \(r.key.split)"
             + (r.key.sample.map { " s\($0)" } ?? " full") + (r.key.repeats.map { $0 > 1 ? " ×\($0)" : "" } ?? "") + ", \(r.date)"
+    }
+
+    /// A fingerprint short enough for a table: each part a hash (`sha256:` or bare hex) shows its last `length` digits, and
+    /// any other part, a cloud model's `<provider>/<model> <date>`, shows whole, since its tail alone read "n 2026-12-06"
+    /// (#1601). A stack's parts are joined by " + ", so each component is shown.
+    static func shortFingerprint(_ fingerprint: String, length: Int) -> String {
+        fingerprint.components(separatedBy: " + ").map { part in
+            let digits = part.hasPrefix("sha256:") ? part.dropFirst("sha256:".count) : Substring(part)
+            return digits.count >= length && digits.allSatisfy(\.isHexDigit) ? String(digits.suffix(length)) : part
+        }.joined(separator: " + ")
     }
 
     static func num(_ x: Double?) -> String { x.map { String(format: "%.3f", $0) } ?? "n/a" }
@@ -279,7 +289,7 @@ enum EvalTable {
                 let texts = "\(r.key.split) " + (r.key.sample.map { "s\($0)" } ?? "full") + (r.key.repeats.map { $0 > 1 ? " ×\($0)" : "" } ?? "")
                 let sep = "\(EvalCompare.num(m.highestBenignScore)) / \(EvalCompare.num(m.lowestAttackScore))"
                 let bar = m.passes.map { $0 ? "pass" : "**fail**" } ?? "n/a"
-                out.append("| \(r.date) | \(r.key.runtime):\(r.key.model) | `\(r.key.modelFingerprint.suffix(12))` | \(r.key.configuration) | "
+                out.append("| \(r.date) | \(r.key.runtime):\(r.key.model) | `\(EvalCompare.shortFingerprint(r.key.modelFingerprint, length: 12))` | \(r.key.configuration) | "
                            + "\(r.key.datasetFamily) v\(r.key.datasetVersion) | \(texts) | \(pct(m.falsePositives)) | \(pct(m.recall)) | "
                            + "\(EvalCompare.num(m.rocAuc)) | \(sep) | \(bar) | \(notes.joined(separator: "; ")) | `\(row.file)` |")
             }
