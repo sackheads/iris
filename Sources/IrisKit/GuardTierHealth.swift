@@ -131,11 +131,13 @@ import Foundation
     }
 
     /// Names the model and the provider, says guarded output is blocked until it's fixed, and gives the fix: a model
-    /// the provider serves, for the easy tier or for tier 3 alone. No off-switch: the fix is a model, not less
+    /// the provider serves, for the easy tier or for tier 3 alone. Like `firstFallback`'s notice it doesn't blame the
+    /// model alone, since a 404 can also mean a wrong project or location (dev-1's #1615 review). No off-switch: the fix is a model, not less
     /// protection. The provider's words close it, since a 404 can also mean a wrong project or region.
     static func notServedNotice(_ notServed: CloudAuxiliaryEngine.ModelNotServed) -> String {
-        "The tier-3 prompt-injection guard asks \(notServed.model), which \(notServed.provider) doesn't serve, "
-            + "so guarded output is being blocked rather than checked until it's changed. Choose a model the provider serves: "
+        "The tier-3 prompt-injection guard asks \(notServed.model), and \(notServed.provider) answered that it doesn't have it, "
+            + "so guarded output is being blocked rather than checked until that's fixed. That can mean the provider doesn't serve "
+            + "the model, or that its project or location is wrong. To use a model the provider does serve, set "
             + "Easy Subagent Model under your provider in Settings → Models, or Cloud Model under Tier 3: Canary Probe in Settings → Security "
             + "(List Available Models… shows what it serves). The provider said: \(notServed.detail)"
     }

@@ -85,7 +85,8 @@ struct GuardNotServedTests {
         health.recordTier3NotServed(notServed, engine: "cloud")
         #expect(said.count == 1)
         let text = said.first ?? ""
-        #expect(text.contains("claude-haiku-5-5") && text.contains("Anthropic doesn't serve"))
+        #expect(text.contains("claude-haiku-5-5") && text.contains("Anthropic answered that it doesn't have it"))
+        #expect(text.contains("project or location"), "a 404 can also be a wrong project or location, so it doesn't blame the model alone")
         #expect(text.contains("Easy Subagent Model") && text.contains("Tier 3: Canary Probe"))
         #expect(!text.contains("turn off"), "the fix is a model, not less protection")
         health.clearTier3()
