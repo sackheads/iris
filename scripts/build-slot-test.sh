@@ -36,22 +36,31 @@ group_recorded() { g=$("$slot" status | field record holder pgid 2>/dev/null) &&
 run_group() { wait_until group_recorded && printf -v "$1" %s "$g"; }
 # A command that leaves a zombie in its own group, with the zombie's parent alive outside it, and prints that
 # parent's pid; then it exits 5, or with "wait" first waits for a signal. macOS answers EPERM to a signal for such a
-# group (#1603).
+# group (#1603). It goes on only once ps shows the zombie in the group, and exits 99 if that never happens, so a slow
+# machine fails the rows rather than passing them without a zombie (dev-1's review).
 zombie_group="$work/zombie-group.py"
 cat >"$zombie_group" <<'EOF'
-import os, signal, sys, time
+import os, signal, subprocess, sys, time
 group, r_w = os.getpgrp(), os.pipe()
 keeper = os.fork()
 if keeper == 0:
     os.setpgid(0, 0)
-    if os.fork() == 0:
+    child = os.fork()
+    if child == 0:
         os.setpgid(0, group)
         os._exit(0)
-    time.sleep(0.3)
-    os.write(r_w[1], b"x")
+    seen = b"n"
+    for _ in range(100):
+        state = subprocess.run(["ps", "-o", "stat=,pgid=", "-p", str(child)], capture_output=True, text=True).stdout.split()
+        if len(state) == 2 and state[0].startswith("Z") and state[1] == str(group):
+            seen = b"x"
+            break
+        time.sleep(0.1)
+    os.write(r_w[1], seen)
     time.sleep(60)
     os._exit(0)
-os.read(r_w[0], 1)
+if os.read(r_w[0], 1) != b"x":
+    sys.exit(99)
 print(keeper, flush=True)
 if sys.argv[1:] == ["wait"]:
     signal.pause()
