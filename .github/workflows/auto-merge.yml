@@ -55,29 +55,58 @@ jobs:
           repo="$GITHUB_REPOSITORY"
           owner="${repo%%/*}" name="${repo#*/}"
           # GraphQL, not REST: a pull request in the merge queue has no auto-merge request left, and
-          # only GraphQL says it's queued, so REST would have it armed again on every sweep.
-          pr_fields='number id state isDraft isInMergeQueue autoMergeRequest { enabledAt }
-            headRepository { nameWithOwner } baseRepository { nameWithOwner } labels(first: 100) { pageInfo { hasNextPage } nodes { name } }'
+          # only GraphQL says it's queued, so REST would have it armed again on every sweep. Every
+          # decision comes from this read of GitHub's state; nothing is kept between runs.
+          pr_fields='number id state isDraft mergeable isInMergeQueue autoMergeRequest { enabledAt } headRefOid
+            headRepository { nameWithOwner } baseRepository { nameWithOwner }
+            labels(first: 100) { pageInfo { hasNextPage } nodes { name } }
+            commits(last: 1) { nodes { commit { committedDate } } }
+            timelineItems(last: 100, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_DISABLED_EVENT,
+              LABELED_EVENT, UNLABELED_EVENT, READY_FOR_REVIEW_EVENT, REOPENED_EVENT, HEAD_REF_FORCE_PUSHED_EVENT]) {
+              pageInfo { hasPreviousPage }
+              nodes { __typename
+                ... on RemovedFromMergeQueueEvent { createdAt beforeCommit { oid } }
+                ... on AutoMergeDisabledEvent { createdAt } } }'
+          # Whether a sweep may arm it, as the old event trigger would have (#1567). A merge-queue eject
+          # or a disable stays disarmed until a label is added or removed, the PR is readied or
+          # reopened, or its head moves: a force push, or a head that isn't the one ejected or is
+          # newer than the disable. "yes" if never disarmed, "unknown" when the last disarm may be
+          # older than the events read.
+          rearm='(.timelineItems.nodes // []) as $t
+            | ([$t | to_entries[] | select(.value.__typename == "RemovedFromMergeQueueEvent"
+                or .value.__typename == "AutoMergeDisabledEvent")] | last) as $d
+            | if $d == null then (if .timelineItems.pageInfo.hasPreviousPage then "unknown" else "yes" end)
+              elif ([$t[($d.key + 1):][] | select(.__typename != "RemovedFromMergeQueueEvent"
+                  and .__typename != "AutoMergeDisabledEvent")] | length) > 0 then "yes"
+              elif $d.value.__typename == "RemovedFromMergeQueueEvent"
+                and ($d.value.beforeCommit.oid // .headRefOid) != .headRefOid then "yes"
+              elif $d.value.__typename == "AutoMergeDisabledEvent"
+                and (.commits.nodes[0].commit.committedDate // "") > $d.value.createdAt then "yes"
+              else "no" end'
           # The fields one pull request's decision needs, joined by `|` (a tab is IFS whitespace, so
           # an empty field would shift the rest). Only these reach the shell: never a title, a
           # branch or a body.
-          fields='[
+          fields="[
             .number,
-            (.state // "" | ascii_downcase),
-            ((.headRepository.nameWithOwner // "" | ascii_downcase) == ($repo | ascii_downcase)
-              and (.baseRepository.nameWithOwner // "" | ascii_downcase) == ($repo | ascii_downcase)),
+            (.state // \"\" | ascii_downcase),
+            ((.headRepository.nameWithOwner // \"\" | ascii_downcase) == (\$repo | ascii_downcase)
+              and (.baseRepository.nameWithOwner // \"\" | ascii_downcase) == (\$repo | ascii_downcase)),
             .isDraft,
-            ([.labels.nodes[].name] | index("hold") != null),
+            ([.labels.nodes[].name] | index(\"hold\") != null),
             (.labels.pageInfo.hasNextPage == false),
-            (.autoMergeRequest != null or .isInMergeQueue == true),
-            .id] | map(tostring) | join("|")'
+            (.autoMergeRequest != null),
+            (.isInMergeQueue == true),
+            (.mergeable == \"CONFLICTING\"),
+            ($rearm),
+            .id] | map(tostring) | join(\"|\")"
           run() { if [ "${DRY_RUN:-}" = 1 ]; then echo "  would run: $*"; else "$@"; fi; }
           # One pull request, from its fields, for a dispatch and a sweep alike: arm it, disarm it, or
-          # leave it. Returns 2 for one it must not arm (closed, a fork's, a draft), 1 when an
-          # action failed.
+          # leave it. A dispatch ($2) is an explicit arm, so it ignores the sweep's re-arm rule.
+          # Returns 2 for one it must not arm (closed, a fork's, a draft, a conflicting or a disarmed
+          # one), which is expected and leaves the run green; 1 when a call failed.
           act() {
-            local NUM STATE SAME_REPO DRAFT HOLD LABELS_READ ARMED PR_ID
-            IFS='|' read -r NUM STATE SAME_REPO DRAFT HOLD LABELS_READ ARMED PR_ID <<< "$1"
+            local NUM STATE SAME_REPO DRAFT HOLD LABELS_READ AUTO QUEUED CONFLICTING REARM PR_ID
+            IFS='|' read -r NUM STATE SAME_REPO DRAFT HOLD LABELS_READ AUTO QUEUED CONFLICTING REARM PR_ID <<< "$1"
             case "$NUM" in ''|0*|*[!0-9]*) echo "a pull request with no readable number" >&2; return 2 ;; esac
             case "$PR_ID" in ''|*[!A-Za-z0-9_-]*) echo "#$NUM has no readable node id" >&2; return 2 ;; esac
             [ "$STATE" = open ] || { echo "#$NUM is not open (${STATE:-unreadable})" >&2; return 2; }
@@ -86,15 +115,27 @@ jobs:
             # Over 100 labels, a `hold` could be on a page not read: neither arm nor disarm it.
             [ "$LABELS_READ" = true ] || { echo "#$NUM has more labels than one read holds; arm or hold it by hand" >&2; return 2; }
             if [ "$HOLD" = true ]; then
-              # A held draft still disarms. Either may fail when there is nothing to undo.
+              # Undo only what is there, so a call that fails is a real failure. A held draft too.
+              [ "$AUTO" = true ] || [ "$QUEUED" = true ] || { echo "#$NUM: hold, not armed"; return 0; }
               echo "#$NUM: hold, disarming"
-              run gh pr merge "$NUM" -R "$repo" --disable-auto || true
-              run gh api graphql --silent -f id="$PR_ID" \
-                -f query='mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }' || true
+              if [ "$AUTO" = true ]; then run gh pr merge "$NUM" -R "$repo" --disable-auto || return 1; fi
+              if [ "$QUEUED" = true ]; then
+                run gh api graphql --silent -f id="$PR_ID" \
+                  -f query='mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }' || return 1
+              fi
               return 0
             fi
             [ "$DRAFT" = false ] || { echo "#$NUM is a draft; ready it first, which arms it" >&2; return 2; }
-            [ "$ARMED" = false ] || { echo "#$NUM: already armed or in the merge queue"; return 0; }
+            [ "$AUTO" = false ] && [ "$QUEUED" = false ] || { echo "#$NUM: already armed or in the merge queue"; return 0; }
+            # GitHub refuses to arm a PR that conflicts with main; a call would fail on it every sweep.
+            [ "$CONFLICTING" = false ] || { echo "#$NUM conflicts with main; rebase it, and the push re-arms it" >&2; return 2; }
+            if [ "${2:-}" != dispatch ]; then
+              case "$REARM" in
+                yes) ;;
+                no) echo "#$NUM was ejected or disarmed since its last push, label change, ready or reopen; toggle a label or dispatch to re-arm it" >&2; return 2 ;;
+                *) echo "#$NUM: its last disarm is older than the events read; dispatch to arm it" >&2; return 2 ;;
+              esac
+            fi
             echo "#$NUM: arming"
             # The merge queue sets the method (rebase); no strategy flag here.
             run gh pr merge "$NUM" -R "$repo" --auto || return 1
@@ -106,12 +147,13 @@ jobs:
             line=$(gh api graphql -f owner="$owner" -f name="$name" -F number="$PR" \
               -f query="query(\$owner: String!, \$name: String!, \$number: Int!) { repository(owner: \$owner, name: \$name) { pullRequest(number: \$number) { $pr_fields } } }" \
               | jq -r --arg repo "$repo" ".data.repository.pullRequest | $fields") || { echo "#$PR can't be read" >&2; exit 1; }
-            act "$line" || exit 1
+            act "$line" dispatch || exit 1
             exit 0
           fi
           # A sweep: every open pull request, one line each, every page read before any is acted on:
-          # a read that fails partway acts on none. One that can't be armed is logged and the sweep
-          # goes on; a failed action fails the run once the rest are done.
+          # a read that fails partway acts on none. An expected skip is logged and the run stays
+          # green; a call that fails is logged as a warning, the sweep goes on, and the run fails at
+          # the end, so a dead token never shows as green sweeps arming nothing.
           lines=$(gh api graphql --paginate -f owner="$owner" -f name="$name" \
             -f query="query(\$owner: String!, \$name: String!, \$endCursor: String) { repository(owner: \$owner, name: \$name) { pullRequests(states: OPEN, first: 50, after: \$endCursor) { nodes { $pr_fields } pageInfo { hasNextPage endCursor } } } }" \
             | jq -r --arg repo "$repo" ".data.repository.pullRequests.nodes[] | $fields") \
@@ -120,7 +162,7 @@ jobs:
           while IFS= read -r line; do
             [ -n "$line" ] || continue
             act "$line"
-            [ $? -ne 1 ] || failed=1
+            [ $? -ne 1 ] || { failed=1; echo "::warning::#${line%%|*}: a call failed; see the line above"; }
           done <<< "$lines"
           exit "$failed"
           # --- auto-merge: end ---
