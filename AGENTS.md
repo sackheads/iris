@@ -15,7 +15,16 @@ swift build                          # compile
 swift test                           # full suite
 scripts/test-filter.sh MyTestSuite   # focused run, guarded (see below)
 scripts/check-warnings.sh            # build + tests, fails on any warning in Sources/ or Tests/
+scripts/full-gate.sh                 # the PR gate: serial suite + check-warnings, in the build slot
 ```
+
+**The build slot (#1528).** A full-suite gate or a timing run holds the host-wide build slot, so
+two never share the machine: their deadlines and timings would both be wrong. `scripts/full-gate.sh`
+takes it for you (75 and the holder's name if someone has it: try later or ask them). To hold it
+across separate commands, `scripts/build-slot.py acquire --purpose "<you>: <what>" --minutes N`, then
+`release`; `status` shows who holds it, for what and for how long. Its exit code 3 means the slot
+can't be reached, never that it's free. It lives in `$(getconf DARWIN_USER_TEMP_DIR)build-slot/`, the
+same path from a plain shell and from a dev Iris hosts, whose sandbox may write there.
 
 **Zero warnings in our own code.** `scripts/check-warnings.sh` builds the package and the test
 target and fails on any compiler warning from `Sources/` or `Tests/`; dependency warnings are

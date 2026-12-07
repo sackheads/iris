@@ -228,6 +228,37 @@ struct JudgedSandboxTests {
         #expect(text(outside.stderr).contains("not permitted"), "refused by the sandbox: \(text(outside.stderr))")
     }
 
+    @Test("a judged run takes the build slot under the user's temporary directory, the path a plain shell resolves, and answers 3 where it can't write (#1528)")
+    func buildSlotIsReachable() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let script = PerfPaths.repoRoot().appendingPathComponent("scripts/build-slot.py").path
+        let userTemporary = try JudgedSandbox.realPath(NSTemporaryDirectory())
+        // A slot of its own beside the real one, under the same writable root, so the test never takes the real slot.
+        let slot = "\(userTemporary)/iris-build-slot-\(UUID().uuidString.prefix(8))"
+        defer { try? FileManager.default.removeItem(atPath: slot) }
+        // The real user-wide temporary directory as the writable root, as a role's run has it.
+        func judged(_ command: String) async throws -> ProcessGroupRunner.Output {
+            let spawn = try JudgedSandbox.spawn(command, workspace: fixture.workspace.path,
+                                                environment: ["PATH": "/usr/bin:/bin", "TMPDIR": fixture.tmp.path],
+                                                shims: fixture.shims, home: fixture.home.path, irisHome: fixture.irisHome)
+            return try await ProcessGroupRunner.capture(executable: spawn.executable, arguments: spawn.arguments,
+                                                        environment: spawn.environment, currentDirectory: fixture.workspace.path,
+                                                        timeoutSeconds: 20).get()
+        }
+        let resolved = try await judged("getconf DARWIN_USER_TEMP_DIR")
+        #expect(try JudgedSandbox.realPath(text(resolved.stdout).trimmingCharacters(in: .whitespacesAndNewlines)) == userTemporary)
+        let taken = try await judged("BUILD_SLOT_DIR=\(slot) \(script) run --purpose judged -- true")
+        #expect(taken.status == 0, "\(text(taken.stderr))")
+        #expect(!FileManager.default.fileExists(atPath: "\(slot)/slot.json"), "released when the command ended")
+        // The fixture lives under the user-wide root, so its own directories are writable here; the shared one isn't.
+        let denied = "/private/tmp/iris-build-slot-\(UUID().uuidString.prefix(8))"
+        let shut = try await judged("BUILD_SLOT_DIR=\(denied) \(script) run --purpose judged -- touch \(fixture.workspace.path)/ran")
+        #expect(shut.status == 3, "\(text(shut.stderr))")
+        #expect(!FileManager.default.fileExists(atPath: denied))
+        #expect(!FileManager.default.fileExists(atPath: fixture.workspace.appendingPathComponent("ran").path), "the command never ran")
+    }
+
     @Test("swift on the run's PATH is the shim, which adds --disable-sandbox and --force-resolved-versions to the subcommands that build, each once")
     func swiftShimAddsTheFlag() async throws {
         let fixture = try Fixture()
