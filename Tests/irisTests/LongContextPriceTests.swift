@@ -159,4 +159,28 @@ struct LongContextPriceTests {
                 == ["claude-haiku-5-5", "claude-haiku-5-5 (prompts over 100K)"])
         #expect(CostByTurn.make(usage: usage, cost: cost).rows.map(\.model) == ["claude-haiku-5-5", "claude-haiku-5-5 (prompts over 100K)"])
     }
+
+    @Test("a long-context bucket survives a save and reload through the store, its title intact")
+    @MainActor func longBucketSurvivesReload() throws {
+        let store = try ConversationStore.inMemory()
+        let app = AppState(store: store)
+        app.priceBook = .snapshotOnly
+        let id = app.createNewConversation(isBackground: false, select: false)
+        app.updateTokenUsage(for: id, usage: UsageMetadata(promptTokenCount: 150_000, candidatesTokenCount: 0, totalTokenCount: 150_000),
+                             model: (provider: "Anthropic", model: "claude-haiku-5-5"))
+        app.flushSave()
+        let reloaded = try #require(try store.loadAll().conversations.first { $0.id == id })
+        #expect(reloaded.tokenUsage.byModel.map(\.title) == ["claude-haiku-5-5 (prompts over 100K)"])
+        #expect(reloaded.tokenUsage.byModel.first?.longContextAbove == 100_000)
+    }
+
+    @Test("a bucket saved before #1607, with no longContextAbove key, decodes as an ordinary one (invariant 1)")
+    func oldBucketDecodes() throws {
+        let old = Data(#"""
+            {"provider":"Anthropic","model":"claude-haiku-5-5","usage":{"promptTokenCount":10,"candidatesTokenCount":1,"totalTokenCount":11},
+             "rates":{"input":1e-07,"output":5e-07,"cacheRead":1e-08,"cacheWrite":1.25e-07},"rateSource":"snapshot","rateEstimated":false}
+            """#.utf8)
+        let bucket = try JSONDecoder().decode(ModelUsageBucket.self, from: old)
+        #expect(bucket.longContextAbove == nil && bucket.title == "claude-haiku-5-5" && bucket.usage.promptTokenCount == 10)
+    }
 }
