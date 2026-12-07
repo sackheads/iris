@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# Tests scripts/build-slot.py (#1528) against a slot directory of its own (BUILD_SLOT_DIR), never the real one. Exits
+# non-zero on the first wrong answer. A "minute" is a second here (BUILD_SLOT_TEST_MINUTE_SECONDS).
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+slot="$here/build-slot.py"
+work=$(mktemp -d -t iris-build-slot-test)
+pids=()
+cleanup() {
+    for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null; done
+    chmod -R u+w "$work" 2>/dev/null
+    rm -rf "$work"
+}
+trap cleanup EXIT
+export BUILD_SLOT_DIR="$work/slot"
+export BUILD_SLOT_TEST_MINUTE_SECONDS=1
+fail=0
+
+check() { # check <name> <wanted> <got>
+    if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: wanted [$2], got [$3]"; fail=1; fi
+}
+# holder <var>: a live process to hold a claim, its pid in <var>; killed at the end.
+holder() { sleep 300 >/dev/null 2>&1 & pids+=($!); printf -v "$1" %s $!; }
+field() { python3 -I -c 'import json,sys; d=json.load(sys.stdin); [d:=d[k] for k in sys.argv[1:]]; print(d)' "$@"; }
+# write_record <json>: plants a record as another version or a crafted holder would leave it.
+write_record() { mkdir -p "$BUILD_SLOT_DIR"; chmod 700 "$BUILD_SLOT_DIR"; printf '%s\n' "$1" >"$BUILD_SLOT_DIR/slot.json"; }
+start_of() { LC_ALL=C ps -o lstart= -p "$1"; }
+reset() { rm -rf "$BUILD_SLOT_DIR"; }
+# wait_until <command...>: up to 10 s.
+wait_until() { for _ in $(seq 100); do "$@" && return 0; sleep 0.1; done; return 1; }
+is_held() { [ "$("$slot" status | field free)" = False ]; }
+
+# Free, then a claim, then a second claimant told who holds it.
+reset
+check "an empty directory is free" True "$("$slot" status | field free)"
+holder a; holder b
+"$slot" acquire --holder-pid "$a" --name dev-a --purpose "dev-a: gate" --minutes 5 >/dev/null
+check "a free slot is claimed" 0 $?
+out=$("$slot" acquire --holder-pid "$b" --purpose "dev-b: gate" --minutes 5 2>"$work/err")
+check "a held slot answers 75" 75 $?
+check "the answer names the holder" "dev-a: gate" "$(echo "$out" | field record purpose)"
+grep -q "held by dev-a for 0m0" "$work/err"; check "stderr says who and how long" 0 $?
+check "status names the purpose" "held by dev-a" "$("$slot" status | field summary | cut -c1-13)"
+check "the directory is the user's alone" 700 "$(stat -f %Lp "$BUILD_SLOT_DIR")"
+"$slot" release --holder-pid "$b" >/dev/null
+check "someone else can't release it" 1 $?
+"$slot" release --holder-pid "$a" >/dev/null
+check "the holder releases it" 0 $?
+check "released is free" True "$("$slot" status | field free)"
+
+# Stale holders are reclaimed, and the new record says why.
+reset
+holder c
+"$slot" acquire --holder-pid "$c" --purpose dead --minutes 5 >/dev/null
+kill "$c"; wait "$c" 2>/dev/null
+check "a dead holder is reclaimed" "holder process is gone" \
+    "$("$slot" acquire --holder-pid "$a" --purpose next --minutes 5 | field record reclaimed_from reason)"
+reset
+"$slot" acquire --holder-pid "$a" --purpose short --minutes 1 >/dev/null
+sleep 1.2
+check "an expired claim is reclaimed" "claim expired" \
+    "$("$slot" acquire --holder-pid "$b" --purpose next --minutes 5 | field record reclaimed_from reason)"
+reset
+now=$(date +%s)
+write_record "{\"v\":1,\"mode\":\"claim\",\"holder\":{\"pid\":$a,\"start\":\"Thu Jan  1 00:00:00 2026\"},\"purpose\":\"old\",\"acquired_at\":$now,\"expires_at\":$((now + 600))}"
+check "a reused pid is reclaimed" "holder pid was reused" \
+    "$("$slot" acquire --holder-pid "$b" --purpose next --minutes 5 | field record reclaimed_from reason)"
+
+# A record this version can't judge reads as held, never free, until it has sat untouched for hours.
+reset
+write_record '{"v":2,"whatever":true}'
+"$slot" acquire --holder-pid "$a" --purpose next --minutes 5 >/dev/null 2>&1
+check "a later version's record is held" 75 $?
+write_record 'not json'
+"$slot" acquire --holder-pid "$a" --purpose next --minutes 5 >/dev/null 2>&1
+check "a torn record is held" 75 $?
+touch -t "$(date -v-5H +%Y%m%d%H%M)" "$BUILD_SLOT_DIR/slot.json"
+"$slot" acquire --holder-pid "$a" --purpose next --minutes 5 >/dev/null 2>&1
+check "an unreadable record untouched for hours is reclaimed" 0 $?
+
+# run: holds the slot for the command's life, passes its status through, and refuses when held.
+reset
+"$slot" run --purpose r -- sh -c 'exit 7' 2>/dev/null
+check "run passes the command's status" 7 $?
+check "run releases on exit" True "$("$slot" status | field free)"
+check "the command sees BUILD_SLOT_HELD" 1 "$("$slot" run --purpose r -- sh -c 'printf %s "$BUILD_SLOT_HELD"' 2>/dev/null)"
+"$slot" acquire --holder-pid "$a" --purpose claimed --minutes 5 >/dev/null
+"$slot" run --purpose r -- touch "$work/ran" >/dev/null 2>&1
+check "run answers 75 while held" 75 $?
+check "and doesn't run the command" no "$([ -e "$work/ran" ] && echo yes || echo no)"
+"$slot" release --holder-pid "$a" >/dev/null
+
+# A stop reaches the command, which runs in its own group, and frees the slot.
+"$slot" run --purpose r -- sleep 30 2>/dev/null & w=$!
+wait_until is_held
+kill -TERM "$w"; wait "$w"
+check "SIGTERM to run is forwarded and answered" 143 $?
+check "a stopped run releases" True "$("$slot" status | field free)"
+"$slot" run --purpose r -- sleep 30 2>/dev/null & w=$!
+wait_until is_held
+group=$("$slot" status | field record holder pgid)
+kill -KILL "$w"; wait "$w" 2>/dev/null
+check "a SIGKILLed wrapper's command still holds the slot" False "$("$slot" status | field free)"
+kill -KILL -- "-$group"
+wait_until sh -c '! kill -0 -- -'"$group"' 2>/dev/null'
+check "once its group is gone the slot is reclaimable" "holder process and its group are gone" \
+    "$("$slot" status | field reclaimable_because)"
+
+# --max-minutes ends the command's group, not the caller's, and releases.
+reset
+"$slot" run --purpose r --max-minutes 1 -- sh -c 'trap "" TERM; sleep 30' 2>/dev/null
+check "a run past --max-minutes answers 124" 124 $?
+check "and releases" True "$("$slot" status | field free)"
+check "the caller survives it" alive "$(kill -0 $$ && echo alive)"
+
+# The lock file unlinked under a waiter: the waiter takes the new file's lock, never the old inode's.
+reset
+mkdir -p "$BUILD_SLOT_DIR"; chmod 700 "$BUILD_SLOT_DIR"
+hold() { # hold <name>: flocks slot.lock until $work/<name>.go exists
+    python3 -I -c '
+import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600); fcntl.flock(fd, fcntl.LOCK_EX)
+open(sys.argv[2] + ".locked", "w").close()
+while not os.path.exists(sys.argv[2] + ".go"): time.sleep(0.02)' "$BUILD_SLOT_DIR/slot.lock" "$work/$1" &
+    pids+=($!)
+    wait_until test -e "$work/$1.locked"
+}
+hold first
+"$slot" acquire --holder-pid "$a" --purpose waiter --minutes 5 >"$work/waiter.out" 2>&1 & waiter=$!
+sleep 0.5
+rm "$BUILD_SLOT_DIR/slot.lock"
+hold second  # a newcomer locks the new file
+touch "$work/first.go"
+sleep 0.7
+check "the waiter doesn't run on the unlinked inode's lock" running "$(kill -0 "$waiter" 2>/dev/null && echo running)"
+touch "$work/second.go"
+wait "$waiter"
+check "it takes the slot once the new lock is free" 0 $?
+
+# Unreachable is its own answer, never held or free.
+reset
+mkdir -p "$work/shut"; chmod 500 "$work/shut"
+BUILD_SLOT_DIR="$work/shut/slot" "$slot" acquire --holder-pid "$a" --purpose x --minutes 5 >/dev/null 2>"$work/err"
+check "a directory that can't be made answers 3" 3 $?
+grep -q "slot unreachable" "$work/err"; check "and says so" 0 $?
+BUILD_SLOT_DIR="$work/shut/slot" "$slot" run --purpose x -- touch "$work/ran2" 2>/dev/null
+check "run answers 3 too" 3 $?
+check "without running the command" no "$([ -e "$work/ran2" ] && echo yes || echo no)"
+ln -s "$work" "$work/link"
+BUILD_SLOT_DIR="$work/link" "$slot" acquire --holder-pid "$a" --purpose x --minutes 5 >/dev/null 2>&1
+check "a slot directory that is a link answers 3" 3 $?
+
+# A sandbox that confines writes the way a judged run's does (JudgedSandbox.profile) reaches the default slot and
+# resolves it to the same path as this shell. macOS only; Iris's own test runs it under the real profile.
+if [ -x /usr/bin/sandbox-exec ]; then
+    unset BUILD_SLOT_DIR
+    user_temp=$(cd "$(getconf DARWIN_USER_TEMP_DIR)" && pwd -P)
+    probe="$user_temp/iris-build-slot-test-$$"
+    mkdir -p "$work/ws"
+    profile='(version 1)(allow default)(deny file-write*)(allow file-write* (subpath (param "WS")) (subpath (param "TMP")) (regex #"^/dev/"))'
+    inside=$(sandbox-exec -p "$profile" -D WS="$(cd "$work/ws" && pwd -P)" -D TMP="$user_temp" \
+        /usr/bin/env TMPDIR="$work/ws" /bin/zsh -f -c 'getconf DARWIN_USER_TEMP_DIR')
+    check "inside the sandbox it resolves the same directory" "$(getconf DARWIN_USER_TEMP_DIR)" "$inside"
+    sandbox-exec -p "$profile" -D WS="$(cd "$work/ws" && pwd -P)" -D TMP="$user_temp" \
+        /usr/bin/env BUILD_SLOT_DIR="$probe" "$slot" run --purpose sandboxed -- true 2>/dev/null
+    check "a sandboxed run takes a slot under the user's temporary directory" 0 $?
+    sandbox-exec -p "$profile" -D WS="$(cd "$work/ws" && pwd -P)" -D TMP="$user_temp" \
+        /usr/bin/env BUILD_SLOT_DIR="$HOME/.local/state/iris-build-slot-test-$$" "$slot" run --purpose sandboxed -- true 2>/dev/null
+    check "and answers 3 where the sandbox denies writes" 3 $?
+    rm -rf "$probe"
+fi
+
+exit $fail
