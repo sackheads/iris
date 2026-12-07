@@ -1237,7 +1237,9 @@ class AppState {
     @ObservationIgnored private var delegatedPricing: [UUID: DelegatedPricing] = [:]
     /// #239 3b: what a run's routed subagents spent, by run, then by `providerId|model`. Kept as
     /// raw tokens and priced when read, so a rate refreshed mid-run applies to the whole run.
-    @ObservationIgnored private var backgroundRunOtherModels: [UUID: [String: (DelegatedPricing, UsageComponents)]] = [:]
+    /// Per run, per routed model and price tier: the summed usage and whether it was spent over the model's
+    /// long-context threshold (#1607), decided per call as it's added, so a total never crosses one.
+    @ObservationIgnored private var backgroundRunOtherModels: [UUID: [String: (DelegatedPricing, UsageComponents, Bool)]] = [:]
     /// Where a routed subagent's tokens are priced. Injectable for tests.
     @ObservationIgnored var priceBook: PriceBook = .shared
     /// #1355: where the OpenAI provider sends its calls, which decides the price family a round is charged at.
@@ -5013,13 +5015,15 @@ class AppState {
            let pricing = delegatedPricing[conversationId] {
             // #239 3b: a subagent on another model is priced at its own rate, per model, not at the
             // run's weights.
-            let key = pricing.providerId + "|" + pricing.model
-            var (_, spent) = backgroundRunOtherModels[run]?[key] ?? (pricing, UsageComponents())
+            // A call over the model's long-context threshold is summed apart and charged at that price (#1607).
+            let long = priceBook.routedRate(pricing).rates.longContext.map { (usage.promptTokenCount ?? 0) > $0.above } ?? false
+            let key = pricing.providerId + "|" + pricing.model + (long ? "|long" : "")
+            var (_, spent, _) = backgroundRunOtherModels[run]?[key] ?? (pricing, UsageComponents(), long)
             spent.prompt += usage.promptTokenCount ?? 0
             spent.output += max(usage.candidatesTokenCount ?? 0, (usage.totalTokenCount ?? 0) - (usage.promptTokenCount ?? 0))
             spent.cacheRead += usage.cacheReadTokens ?? 0
             spent.cacheWrite += usage.cacheWriteTokens ?? 0
-            backgroundRunOtherModels[run, default: [:]][key] = (pricing, spent)
+            backgroundRunOtherModels[run, default: [:]][key] = (pricing, spent, long)
         } else if let run = backgroundRunAncestor[conversationId], activeRuns[run] != nil {
             var delegated = backgroundRunDelegatedUsage[run] ?? TokenUsage()
             delegated.promptTokenCount += usage.promptTokenCount ?? 0
@@ -6790,7 +6794,8 @@ class AppState {
         if let others = backgroundRunOtherModels[runConversationId], !others.isEmpty {
             let budget = activeRuns[runConversationId]?.budget
             usage.delegatedCharges = others.keys.sorted().compactMap { key in
-                others[key].map { priceBook.charge($0.1, pricing: $0.0, primaryProvider: budget?.provider, primaryModel: budget?.model) }
+                others[key].map { priceBook.charge($0.1, pricing: $0.0, longContext: $0.2, primaryProvider: budget?.provider,
+                                                   primaryModel: budget?.model) }
             }
         }
         return usage

@@ -35,6 +35,22 @@ struct DelegatedChargeTests {
         #expect(usage.weighted(provider: fableBudget.provider, model: fableBudget.model) == 132_000)
     }
 
+    @Test("a subagent's calls are each priced by their own prompt: twelve small ones stay at the base price, and a long one pays the tier (#1607)")
+    func longContextPerCall() throws {
+        let (state, run, child) = try runWithChild(DelegatedPricing(providerId: "anthropic", model: "claude-haiku-5-5", family: "anthropic"))
+        for _ in 0..<12 {
+            state.updateTokenUsage(for: child, usage: UsageMetadata(promptTokenCount: 10_000, candidatesTokenCount: 0, totalTokenCount: 10_000))
+        }
+        var charges = state.runUsage(for: run).delegatedCharges
+        // 120K summed, never over Haiku's 100K per call: $0.012 at $0.10/MTok, 1,200 of Fable's $10/MTok input tokens.
+        #expect(charges.count == 1 && (1_200...1_201).contains(charges[0].weighted), "\(charges.map(\.weighted))")
+        state.updateTokenUsage(for: child, usage: UsageMetadata(promptTokenCount: 150_000, candidatesTokenCount: 0, totalTokenCount: 150_000))
+        charges = state.runUsage(for: run).delegatedCharges
+        // The long call is summed apart: 150K at $0.50/MTok is $0.075, 7,500 weighted.
+        #expect(charges.count == 2 && charges.map(\.weighted).contains { (7_500...7_501).contains($0) }, "\(charges.map(\.weighted))")
+        #expect(charges.contains { (1_200...1_201).contains($0.weighted) }, "the small calls' charge is unchanged")
+    }
+
     @Test("a subagent on the run's own family is charged at the run's weights, as before")
     func sameFamilyUnchanged() throws {
         let (state, run, child) = try runWithChild(nil)
