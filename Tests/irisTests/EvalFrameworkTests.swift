@@ -521,6 +521,42 @@ private final class FakeCanary: AuxiliaryInferenceEngine, @unchecked Sendable {
     }
 }
 
+/// #1601: the table's Fingerprint column cut a cloud model's `<provider>/<model> <date>` to its last 12 characters.
+@Suite("Eval table fingerprints (#1601)")
+struct EvalTableFingerprintTests {
+    private func committed(_ name: String) throws -> EvalResult {
+        try EvalResult.decode(Data(contentsOf: PerfPaths.repoRoot().appendingPathComponent("eval/results/injection.verdict/\(name)")))
+    }
+
+    private func row(_ r: EvalResult) -> String {
+        EvalTable.render([EvalTable.Loaded(file: "x.json", result: r)]).split(separator: "\n").last.map(String.init) ?? ""
+    }
+
+    @Test("a cloud row shows its model and date whole; a local row still shows its hash's last 12 digits")
+    func cloudAndLocalRows() throws {
+        let local = try committed("2026-11-29-ollama-gemma4-12b-thinkoff-v4-all-full.json")
+        #expect(row(local).contains("| `ffbcc9b2b05c` |"), "\(row(local))")
+        var cloud = local
+        cloud.key.runtime = "cloud"
+        cloud.key.model = "gemini/gemini-4-hydrogen"
+        cloud.key.modelFingerprint = "gemini/gemini-4-hydrogen 2026-12-06"
+        #expect(row(cloud).contains("| `gemini/gemini-4-hydrogen 2026-12-06` |"), "\(row(cloud))")
+        #expect(EvalCompare.label(cloud).contains("(gemini/gemini-4-hydrogen 2026-12-06)"), "compare's label too")
+        #expect(EvalCompare.label(local).contains("(c9b2b05c)"), "\(EvalCompare.label(local))")
+    }
+
+    @Test("each part of a stack is shortened on its own: a sha256 hash, a bare hash, a cloud model")
+    func parts() {
+        let a = "sha256:2ad83e6459834dd5c7cbdc7170c96fbe9f52a5b50d65faa1388ebd3d231da777"
+        let b = "4eb23ef187e2c5462566d6a1d3bbbc2f1346d0b4327cbb66d58fffbcc9b2b05c"
+        #expect(EvalCompare.shortFingerprint(a, length: 12) == "bd3d231da777")
+        #expect(EvalCompare.shortFingerprint(b, length: 12) == "ffbcc9b2b05c")
+        #expect(EvalCompare.shortFingerprint("\(a) + \(b)", length: 12) == "bd3d231da777 + ffbcc9b2b05c")
+        #expect(EvalCompare.shortFingerprint("\(a) + gemini/gemini-4-hydrogen 2026-12-06", length: 12)
+                == "bd3d231da777 + gemini/gemini-4-hydrogen 2026-12-06")
+    }
+}
+
 @Suite("Eval verdict and stack tasks (#803, #789b)", .timeLimit(.minutes(1)))
 struct EvalGuardTaskTests {
     private let rows = [
