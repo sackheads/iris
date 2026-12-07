@@ -162,13 +162,16 @@ struct TokenUsage: Codable, Equatable, Sendable {
     /// The call is priced at `rate` for its own prompt (#1607): one over a long-context threshold is charged, and
     /// bucketed, at the long-context rates, and a bucket's stored rate is always flat.
     mutating func record(_ usage: UsageMetadata, provider: String, model: String, rate: ResolvedRate, turn: Int? = nil) {
-        let rate = rate.forPrompt(usage.promptTokenCount ?? 0)
+        let prompt = usage.promptTokenCount ?? 0
+        let longAbove = rate.rates.longContext.flatMap { prompt > $0.above ? $0.above : nil }
+        let rate = rate.forPrompt(prompt)
         let index: Int
         if let i = byModel.firstIndex(where: { $0.matches(provider: provider, model: model, rate: rate) }) {
             byModel[i].usage.add(usage)
             index = i
         } else if byModel.count < Self.maxModelBuckets {
             var bucket = ModelUsageBucket(provider: provider, model: model, rate: rate)
+            bucket.longContextAbove = longAbove
             bucket.usage.add(usage)
             byModel.append(bucket)
             index = byModel.count - 1
@@ -241,6 +244,12 @@ struct ModelUsageBucket: Codable, Equatable, Sendable {
     var rateAsOf: String?
     var rateEstimated: Bool
     var rateNote: String?
+    /// The threshold this bucket's calls were each over, when they paid a long-context price (#1607); nil otherwise.
+    var longContextAbove: Int?
+
+    /// How the bucket is named wherever it's shown: a long-context one says so, so two rows for one model at two
+    /// prices don't read as a double charge.
+    var title: String { longContextAbove.map { "\(model) (prompts over \($0 / 1_000)K)" } ?? model }
 
     init(provider: String, model: String, rate: ResolvedRate) {
         self.provider = provider
@@ -271,6 +280,7 @@ struct ModelUsageBucket: Codable, Equatable, Sendable {
         rateAsOf = try c.decodeIfPresent(String.self, forKey: .rateAsOf)
         rateEstimated = try c.decodeIfPresent(Bool.self, forKey: .rateEstimated) ?? true
         rateNote = try c.decodeIfPresent(String.self, forKey: .rateNote)
+        longContextAbove = try c.decodeIfPresent(Int.self, forKey: .longContextAbove)
     }
 }
 
