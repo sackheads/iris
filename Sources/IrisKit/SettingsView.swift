@@ -1744,7 +1744,7 @@ private struct OpenAIReasoningEffortPicker: View {
             Text("Model default").tag("")
             ForEach(ConfigManager.openaiReasoningEfforts, id: \.self) { Text($0.capitalized).tag($0) }
         }
-        .help("How hard a reasoning model thinks before it answers (sent as reasoning_effort). Model default sends nothing. Not every model takes every word (minimal is gpt-5's, none and xhigh are newer, o-series stops at high, and a non-reasoning model or a local server takes none): a model that answers 400 is asked again without it, and the effort is dropped for that model until Iris restarts. Unattended jobs, goal loops and subagents use the same setting.")
+        .help("How hard a reasoning model thinks before it answers (sent as reasoning_effort). On api.openai.com a chat turn with an effort set also shows the model's reasoning summaries while it works. Model default sends nothing. Not every model takes every word (minimal is gpt-5's, none and xhigh are newer, o-series stops at high, and a non-reasoning model or a local server takes none): a model that answers 400 is asked again without it, and the effort is dropped for that model until Iris restarts. Unattended jobs, goal loops and subagents use the same setting.")
     }
 }
 
