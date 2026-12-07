@@ -40,10 +40,11 @@ struct CredentialBrokerTests {
         #expect(text?.hasPrefix(ToolClassTable.spendsLead(tool: name)) == true, "\(text ?? "nil")")
         #expect(text?.contains("in the tool class table") == true, "the ledger keeps the class first (#1309)")
         #expect(text?.contains("bound to profile `narrow`") == true)
-        #expect(text?.hasSuffix(#"To allow it, add {"type": "github", "id": "iris"} to `credentials` in `profiles/narrow.json` in Iris's folder."#) == true,
-                "the refusal says how to grant it (the minder's review): \(text ?? "nil")")
+        #expect(text?.hasSuffix("Ask Iris's owner to grant this profile the account if it should have it: it's a change to the profile's access, which no tool call or approval may make.") == true,
+                "the refusal points at the owner (the minder's, dev-1's and dev-3's reviews): \(text ?? "nil")")
+        #expect(text?.contains("credentials") == false && text?.contains(".json") == false, "no file or entry the model could act on")
         let guest = AccessBinding(profile: AccessProfile(), principal: .mcpGuest, isOwner: false)
-        #expect(ToolClassTable.refusal(tool: name, binding: guest)?.contains("To allow it") == false, "a guest can't apply the fix: not told it")
+        #expect(ToolClassTable.refusal(tool: name, binding: guest)?.contains("Ask Iris's owner") == false, "a guest can't ask the owner: not told to")
         #expect(!ToolClassTable.isOwnerOnly(name) && ToolClassTable.isBindingGated(name))
     }
 
