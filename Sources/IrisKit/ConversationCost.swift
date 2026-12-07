@@ -130,7 +130,7 @@ struct CostBreakdown: Equatable {
         var caveats = ["Subagents' tokens sit in their own conversations and are not included."]
         if !usage.byModel.isEmpty {
             // #1057: each model at the rate it was spent at; what was never attributed at the current model.
-            var sections = usage.byModel.map { section(title: $0.model, usage: $0.usage, rate: $0.rate) }
+            var sections = usage.byModel.map { section(title: $0.title, usage: $0.usage, rate: $0.rate) }
             let rest = usage.unattributed
             if rest.totalTokenCount > 0 || rest.promptTokenCount > 0 {
                 sections.append(section(title: "Not attributed to a model", usage: rest, rate: cost.rate,
@@ -217,7 +217,7 @@ struct CostByTurn: Equatable {
         let rows = usage.turns.compactMap { entry -> Row? in
             guard usage.byModel.indices.contains(entry.bucket) else { return nil }
             let bucket = usage.byModel[entry.bucket]
-            return Row(turn: entry.turn, at: entry.at, provider: bucket.provider, model: bucket.model, usage: entry.usage,
+            return Row(turn: entry.turn, at: entry.at, provider: bucket.provider, model: bucket.title, usage: entry.usage,
                        dollars: ModelPricing.dollars(entry.usage.components, bucket.rates))
         }
         let shown = rows.reduce(0) { $0 + $1.dollars }

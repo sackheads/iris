@@ -129,4 +129,34 @@ struct LongContextPriceTests {
         let flat = String(decoding: try JSONEncoder().encode(haiku.forPrompt(0)), as: UTF8.self)
         #expect(!flat.contains("longContext"))
     }
+
+    @Test("a loop tick's spend pairs each bucket with its own earlier self, so a long bucket isn't measured against the base one")
+    func loopTickPairsBuckets() {
+        var before = TokenUsage()
+        func call(_ prompt: Int) -> UsageMetadata { UsageMetadata(promptTokenCount: prompt, candidatesTokenCount: 0, totalTokenCount: prompt) }
+        func spend(_ u: inout TokenUsage, _ prompt: Int) {
+            u.add(call(prompt))
+            u.record(call(prompt), provider: "Anthropic", model: "claude-haiku-5-5", rate: rate(haiku))
+        }
+        spend(&before, 50_000)                         // the base bucket
+        spend(&before, 400_000)                        // the long bucket
+        var after = before
+        spend(&after, 150_000)                         // the tick: one more long call
+        #expect(after.byModel.count == 2)
+        let expected = CostWeights.weighted(UsageComponents(prompt: 150_000, output: 0), provider: "Anthropic", model: "claude-haiku-5-5")
+        #expect(LoopTickRecord.weightedSpent(from: before, to: after) == expected)
+    }
+
+    @Test("a long-context bucket says so wherever it's shown, so two rows for one model don't read as a double charge")
+    @MainActor func longBucketTitled() {
+        var usage = TokenUsage()
+        let short = UsageMetadata(promptTokenCount: 50_000, candidatesTokenCount: 0, totalTokenCount: 50_000)
+        let long = UsageMetadata(promptTokenCount: 150_000, candidatesTokenCount: 0, totalTokenCount: 150_000)
+        for c in [short, long] { usage.add(c); usage.record(c, provider: "Anthropic", model: "claude-haiku-5-5", rate: rate(haiku), turn: 1) }
+        #expect(usage.byModel.map(\.title) == ["claude-haiku-5-5", "claude-haiku-5-5 (prompts over 100K)"])
+        let cost = ConversationCost.estimate(usage: usage, provider: "Anthropic", model: "claude-haiku-5-5", book: .snapshotOnly)
+        #expect(ConversationCostReport.make(usage: usage, cost: cost).models.map(\.model)
+                == ["claude-haiku-5-5", "claude-haiku-5-5 (prompts over 100K)"])
+        #expect(CostByTurn.make(usage: usage, cost: cost).rows.map(\.model) == ["claude-haiku-5-5", "claude-haiku-5-5 (prompts over 100K)"])
+    }
 }

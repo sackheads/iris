@@ -93,7 +93,9 @@ struct LoopTickRecord: Codable, Equatable, Sendable {
         var total = 0
         var named = UsageComponents()
         for bucket in after.byModel {
-            let prior = before.byModel.first { $0.provider == bucket.provider && $0.model == bucket.model }?.usage.components
+            // Its own earlier self, by full identity: one model can hold two buckets, at a base and a long-context
+            // price (#1607) or across a price-list change, and each is measured against its own.
+            let prior = before.byModel.first { $0.matches(provider: bucket.provider, model: bucket.model, rate: bucket.rate) }?.usage.components
             let d = change(prior ?? UsageComponents(), bucket.usage.components)
             total += CostWeights.weighted(d, provider: bucket.provider, model: bucket.model)
             named = UsageComponents(prompt: named.prompt + d.prompt, output: named.output + d.output, cacheRead: named.cacheRead + d.cacheRead,
