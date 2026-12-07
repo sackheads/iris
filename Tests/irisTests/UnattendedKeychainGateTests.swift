@@ -57,7 +57,7 @@ struct UnattendedKeychainGateTests {
         #expect(declares(["run", "injection.classifier", "--model", "onnx:x", "--gemini-auth", "adc"]) == nil)
     }
 
-    /// #1591: #823's Claude arm on work. Anthropic on Vertex AI needs no secret, but only the command line may say so.
+    /// #1591, for #823's Claude arm: Anthropic on Vertex AI needs no secret, but only the command line may say so.
     @Test("an --eval Anthropic run declares no Keychain with --anthropic-auth vertex, and only with it")
     func evalDeclaresForAnthropicOnVertex() {
         func provider(_ args: [String]) -> LLMProvider?? {
@@ -96,6 +96,16 @@ struct UnattendedKeychainGateTests {
         #expect(EvalCLI.vertexProblem(project: "   ", location: "global")?.contains("needs a Vertex AI project") == true)
         #expect(EvalCLI.vertexProblem(project: "Not_A_Project", location: "global")?.contains("not a valid project id") == true)
         #expect(EvalCLI.vertexProblem(project: "my-project-1", location: "us-east5/../x")?.contains("location") == true)
+        // An estimate makes no call, so IrisMain skips the project check for it (dev-3's #1596 review).
+        func estimate(_ args: [String]) -> Bool? {
+            guard case .success(let command)? = EvalCLI.parse(["iris", "--eval"] + args) else { return nil }
+            return EvalCLI.isEstimate(command)
+        }
+        let sonnet = "cloud:anthropic/claude-sonnet-5-5"
+        #expect(estimate(["run", "vibecop.judge", "--model", sonnet, "--anthropic-auth", "vertex", "--estimate-only"]) == true)
+        #expect(estimate(["run", "injection.verdict", "--model", sonnet, "--anthropic-auth", "vertex", "--estimate-only"]) == true)
+        #expect(estimate(["run", "vibecop.judge", "--model", sonnet, "--anthropic-auth", "vertex", "--allow-paid", "--max-dollars", "1"]) == false)
+        #expect(estimate(["run", "injection.verdict", "--model", sonnet, "--anthropic-auth", "vertex", "--allow-paid", "--max-dollars", "1"]) == false)
     }
 
     @Test("--gemini-auth is carried to IrisMain: key for a Gemini key run, adc by default, nothing for another provider (dev-3)")
@@ -155,7 +165,7 @@ struct UnattendedKeychainGateTests {
         // #1591: the Anthropic arm sets Vertex mode on the volatile copy and refuses (78) without a valid project, before the run.
         let anthropic = try #require(block.range(of: "if provider == .anthropic {"))
         let rest = String(block[anthropic.upperBound...])
-        for step in ["AnthropicAuthMode.vertex.rawValue", "EvalCLI.vertexProblem(", "exit(78)"] {
+        for step in ["AnthropicAuthMode.vertex.rawValue", "!EvalCLI.isEstimate(command)", "EvalCLI.vertexProblem(", "exit(78)"] {
             #expect(rest.contains(step), "\(step) in the Anthropic arm")
         }
         #expect(block.range(of: "IrisDefaults.useVolatileCopyOfStandard()")!.lowerBound < anthropic.lowerBound, "Vertex mode is never saved")

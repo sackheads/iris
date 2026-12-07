@@ -38,7 +38,7 @@ enum EvalCLI {
     /// #1461 for `--eval` (planner): a run whose cloud model is Gemini on application-default credentials needs no
     /// secret, so `IrisMain` declares no Keychain, turns on the headless bypass and runs on volatile settings, as
     /// `--guard-probe --fixtures` does. A Keychain call after that stops the run (exit 78) instead of raising a dialog
-    /// an unattended work run would wait on for hours. #1591: so does an Anthropic model with `--anthropic-auth vertex`.
+    /// an unattended run would wait on for hours. #1591: so does an Anthropic model with `--anthropic-auth vertex`.
     /// Any other cloud provider, `--gemini-auth key`, or an Anthropic model without the flag reads the home's key and
     /// doesn't declare: the decision is the command line's, never the home's settings. Must not resolve
     /// `ConfigManager.shared`: it runs before the bypass.
@@ -59,6 +59,15 @@ enum EvalCLI {
         case .runGuard(let run), .estimate(let run): return keyless(run.canary, run.geminiAuth, run.anthropicVertex)
         case .runJudge(let run): return keyless(run.model, run.geminiAuth, run.anthropicVertex)
         case .run, .compare, .table: return nil
+        }
+    }
+
+    /// Whether the command only estimates (`--estimate-only`): it makes no model call, so it needs no Vertex project.
+    static func isEstimate(_ command: Command) -> Bool {
+        switch command {
+        case .estimate: return true
+        case .runJudge(let run): return run.estimateOnly
+        case .run, .runGuard, .compare, .table: return false
         }
     }
 
