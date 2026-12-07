@@ -1,11 +1,11 @@
 import Foundation
 import os
 
-/// The app's one composition root for the loopback MCP provider (#1067, Task 8). Reads
-/// `ConfigManager.shared.mcpProviderEnabled` once, at `start()`, not reactively: there is no
-/// existing `didSet`-driven start/stop pattern anywhere in `ConfigManager`/`GuardedSettings` to
-/// mirror (`enableSandboxing` only persists), so toggling the setting while Iris is running takes
-/// effect on the next launch. Flagged for the task reviewer, per the plan's own Step 14 allowance.
+/// The app's one composition root for the loopback MCP provider (#1067, Task 8). `start()` runs at
+/// launch, and Settings → Guest access calls `apply()` when either switch changes (#1088 S0), so turning
+/// the provider on starts it with no restart, and turning it off stops it and ends every guest session.
+/// Settings and the server share one `ProviderTokenRegistry` (`registry()`), so a token issued there works
+/// at once.
 @MainActor
 final class MCPProviderRuntime {
     static let shared = MCPProviderRuntime()
@@ -36,8 +36,13 @@ final class MCPProviderRuntime {
     private var isStarting = false
     /// How many starts got past the guards and built a server; a test reads it.
     private(set) var startsBegun = 0
+    /// The one token registry, shared by the server and Settings; rebuilt only while its Keychain load failed.
+    private var tokenRegistry: ProviderTokenRegistry?
+    /// The guests the last start couldn't copy into the access-profile store: they have no roles until it can.
+    private(set) var unmigratedGuests: [String] = []
 
     private let isEnabled: @MainActor () -> Bool
+    private let guestSessionsEnabled: @MainActor () -> Bool
     private let makeRegistry: @MainActor () -> ProviderTokenRegistry
     private let configuredPort: @MainActor () -> UInt16
     private let artifactRoot: URL
@@ -52,6 +57,7 @@ final class MCPProviderRuntime {
 
     /// Production defaults read the real settings, Keychain and home; a test injects its own.
     init(isEnabled: @escaping @MainActor () -> Bool = { ConfigManager.shared.mcpProviderEnabled },
+         guestSessionsEnabled: @escaping @MainActor () -> Bool = { ConfigManager.shared.mcpGuestSessionsEnabled },
          makeRegistry: @escaping @MainActor () -> ProviderTokenRegistry = { ProviderTokenRegistry(accessPaths: .default) },
          configuredPort: @escaping @MainActor () -> UInt16 = { UInt16(clamping: ConfigManager.shared.mcpProviderPort) },
          artifactRoot: URL = IrisPaths.default.root.appendingPathComponent("mcp-provider-artifacts", isDirectory: true),
@@ -60,6 +66,7 @@ final class MCPProviderRuntime {
              GuestSessionRegistry(state: AppState.shared, makeEngine: { IrisEngine.makeGuestEngine(state: $0, clientId: $1) })
          }) {
         self.isEnabled = isEnabled
+        self.guestSessionsEnabled = guestSessionsEnabled
         self.makeRegistry = makeRegistry
         self.configuredPort = configuredPort
         self.artifactRoot = artifactRoot
@@ -80,7 +87,7 @@ final class MCPProviderRuntime {
         startsBegun += 1
         defer { isStarting = false }
 
-        let tokenRegistry = makeRegistry()
+        let tokenRegistry = registry()
         // A registry that failed to load its durable token store can authenticate nobody
         // correctly (every `clientId(forToken:)` lookup runs against whatever partial/empty
         // state construction left behind) — fail closed rather than silently start broken.
@@ -97,11 +104,12 @@ final class MCPProviderRuntime {
         let mailboxGate = ProviderRequestGate(registry: tokenRegistry, capacity: Self.mailboxGateCapacity, refillInterval: Self.refillInterval(forCapacity: Self.mailboxGateCapacity))
         let port = configuredPort()
         let guests = makeGuestRegistry()
-        // #974 Task 16 S3: the guests' addressing reach comes from the access-profile store (the Keychain
-        // roles item is its fallback), read on every call; an old install's roles are copied in once here.
+        // #974 Task 16 S3: the guests' addressing reach comes from the access-profile store alone (#1088 S0),
+        // read on every call; an old install's Keychain roles are copied in here, and the item is then deleted.
         let skipped = tokenRegistry.migrateRolesToAccessStore()
+        unmigratedGuests = skipped
         if !skipped.isEmpty {
-            report("MCP provider: guest roles for \(skipped.joined(separator: ", ")) were not copied into the access-profile store; the Keychain roles keep serving them")
+            report("MCP provider: guest roles for \(skipped.joined(separator: ", ")) were not copied into the access-profile store, so those guests have no roles until it can be")
         }
         guests?.state.guestRoleAllowlist = { tokenRegistry.guestRoles(forClientId: $0) }
         let driver = guests.map { registry in
@@ -122,6 +130,11 @@ final class MCPProviderRuntime {
                                            guestDriver: driver)
         do {
             try await server.start()
+            // Switched off while it bound: it never serves (#1088 S0).
+            guard isEnabled() else {
+                await server.stop()
+                return
+            }
             self.server = server
             guestSessions = guests
             guestDriver = driver
@@ -161,9 +174,31 @@ final class MCPProviderRuntime {
         if case .running = status { status = .off }
     }
 
-    /// Revokes `clientId` through the server's one teardown path. A no-op when not running.
+    /// The registry the server uses, or will use at its next start. Settings issues and revokes tokens and
+    /// writes grants through this one, so the running server's cache sees them at once.
+    func registry() -> ProviderTokenRegistry {
+        if let tokenRegistry, tokenRegistry.keychainLoadError == nil { return tokenRegistry }
+        let made = makeRegistry()
+        tokenRegistry = made
+        return made
+    }
+
+    /// Brings the provider in line with its two switches (#1088 S0): on starts it, off stops it (no listener,
+    /// so no token works) and closes every guest session; guest sessions off closes them too.
+    func apply() async {
+        if isEnabled() {
+            await start()
+            if !guestSessionsEnabled() { guestSessions?.closeAll() }
+        } else {
+            if server != nil { await stop() }
+            status = .off
+        }
+    }
+
+    /// Revokes `clientId`: through the server's one teardown path when it runs (which also ends its session and
+    /// purges what it left), and in the registry alone when it doesn't.
     func revoke(clientId: String) async throws {
-        try await server?.revoke(clientId: clientId)
+        if let server { try await server.revoke(clientId: clientId) } else { try registry().revokeToken(forClientId: clientId) }
     }
 
     /// Mirrors `AppState.sweepArtifacts`'s own cadence (called beside it in

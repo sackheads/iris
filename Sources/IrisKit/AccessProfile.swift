@@ -9,6 +9,10 @@ public struct AccountRef: Codable, Hashable, Sendable {
         self.type = type
         self.id = id
     }
+
+    /// Iris's own GitHub account (#966's `iris.github` token): the one account a guest's grant may name in v1
+    /// (#1088 F4).
+    public static let irisGitHub = AccountRef(type: "github", id: "iris-main")
 }
 
 /// A coarse, ordered memory-tier lattice (spec F4). `.none` is the deny-all floor.

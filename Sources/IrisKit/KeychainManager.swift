@@ -21,7 +21,8 @@ public final class KeychainManager: @unchecked Sendable {
     /// Per-client role allowlists for MCP guests (#1066), keyed `[clientId: JSON array of role
     /// names]`. A second item beside `mcpProviderService`, so a token write never rewrites a grant
     /// and a grant write never rewrites a token; `revokeToken` removes both. Since #974 Task 16 S3 the
-    /// access-profile store holds the live grant and this item is its read-only fallback.
+    /// access-profile store holds the live grant; since #1088 S0 this item grants nothing: the provider
+    /// copies it into the store at start and then deletes it.
     public static let mcpProviderRolesService = "iris.mcp.provider.roles"
     /// Iris's own GitHub identity (#966): the configured GitHub account's fine-grained PAT, keyed
     /// `["token": <PAT>]`. It is Iris's own contributor credential (identity separation from

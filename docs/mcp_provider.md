@@ -18,16 +18,23 @@ hidden, never-persisted `Conversation` whose messages count toward the peer-casc
 
 ## Enabling it
 
-Off by default (`GuardedKey.mcpProviderEnabled`). Turning it on binds a loopback listener at
-launch, on `mcpProviderPort` (a dev build and the release build default to different ports, so
-both can run at once on one machine). Toggling the setting takes effect on the next launch, not
-immediately.
+**Settings → Integrations → Guest access** (#1088 S0) is where you turn it on and manage the clients
+("guests": your own agents). Both of its switches are off by default and guarded
+(`GuardedKey.mcpProviderEnabled`, `mcpGuestSessionsEnabled`): only Settings changes them, and a
+`"true"` written from outside the app doesn't count. They take effect at once:
 
-Each client authenticates with a per-token-registry bearer token (`ProviderTokenRegistry`). As of
-this build, nothing wires this setting or a token into anything a person can actually use: there is
-no Settings toggle for `mcpProviderEnabled`, `mcpProviderPort` or `mcpGuestSessionsEnabled`, and no
-UI or command issues a token or sets a client's role allowlist. The provider's code is complete and
-tested, but dormant end to end until that wiring lands — tracked separately, not an oversight here.
+- **Accept guests** binds a loopback listener on `mcpProviderPort` (a dev build and the release build
+  default to different ports, so both can run at once on one machine; the port has no Settings field).
+  Off stops the listener, so no token works, and ends every guest session.
+- **Let guests start their own sessions** is the second switch, below. Off ends every live guest
+  session. It does nothing while Accept guests is off, and the section says so.
+
+Each client authenticates with its own bearer token (`ProviderTokenRegistry`). **Add guest** takes a
+name (lowercase letters, digits, `.`, `_` and `-`, up to 64, not `iris`), which becomes the client id,
+and shows its token once, with Copy: Iris keeps it only in the Keychain and never shows it again.
+**Reissue token** replaces it (the old one stops working at once) and keeps the guest's grant.
+**Revoke** removes the token and the grant Iris wrote, and ends the guest's session. Settings and the
+running provider share one registry, so a token or grant changed there applies with no restart.
 
 ## The messaging surface
 
@@ -45,7 +52,7 @@ per message, swept after a 7-day TTL) and `artifact_put` stores bytes in a conte
 (8 MiB per object, 200 MiB per client per day, a 2 GiB total cap, also swept after 7 days), and
 nothing on the Iris side drains a sent message, so `iris_poll`/`iris_status` stay empty and a client
 never receives a reply. Turning on the guarded `MCP_GUEST_SESSIONS_ENABLED` setting (off by default,
-no Settings toggle yet, a `"true"` written from outside the app does not count, #678) changes that:
+the second switch in Guest access, a `"true"` written from outside the app does not count, #678) changes that:
 `iris_send` also starts one model turn in that client's own guest session, on the cheapest model
 tier with the guest's tool floor, and the final answer comes back through `iris_poll`. Only the message text reaches that session: file references are stored and granted as before, but are not shown to it. A client
 gets at most 12 such turns an hour (one more every 5 minutes), one turn at a time, and a turn that
@@ -109,17 +116,23 @@ it: a guest never gets an address a role session could message first.
   `update_skill`, `delete_skill`) are offered but refused by the turn's own access binding (a guest's memory
   tier is below what they need, #1224); the memory writers are also held for the person's approval (#813).
   The role session's own prompt (`SOUL.md`, `USER.md`, `memory.md`, skills) still carries what it carries.
-- **The per-client role allowlist.** A guest reaches only the roles its client was granted. The grant
-  lives in the access-profile store (`profiles/`): a guest is mapped, as `(mcp, iris-mcp-provider, <client
-  id>)`, to a profile whose `peerRoles` are the roles it may address, and the store wins. The Keychain
-  roles item that `ProviderTokenRegistry.setRoles` has always written is only a fallback, for a guest the
-  store has no mapping for; a store that cannot be read gives the guest no roles, never the fallback. At
-  launch an old install's roles are copied into the store once (a guest that already has a mapping is
-  left alone). The gate reads the grant on every call, so a narrowed or removed grant reaches a live
+- **The per-client role allowlist.** A guest reaches only the roles its client was granted: the role
+  checkboxes on its row in Guest access, which offer every role a session holds (and any the grant
+  already names). The grant lives in the access-profile store (`profiles/`) and nowhere else: a guest is
+  mapped, as `(mcp, iris-mcp-provider, <client id>)`, to a profile whose `peerRoles` are the roles it may
+  address. A guest with no mapping has no roles, and a store that cannot be read gives it none. The
+  Keychain roles item (`iris.mcp.provider.roles`) older builds read as a fallback is retired (#1088 S0):
+  when the provider starts it copies any roles there into the store (a guest that already has a mapping
+  is left alone) and then deletes the item. No build could write that item from the app, so in practice
+  it is empty. If a guest's roles can't be copied (the store can't be read, or a profile file is in the
+  way), that guest has no roles, Guest access names it, and the item is kept so the next start tries
+  again. The same row has a tick for **Iris's own GitHub account** (#966), offered once its token is set
+  up: it records that the roles this guest steers may spend that account for it
+  (`AccessProfile.credentials`, #1088 F1). Nothing reads that tick yet; the slice that does is #1088 S2. The gate reads the grant on every call, so a narrowed or removed grant reaches a live
   guest's next send; a guest's other limits (tools, credentials, memory writes) are fixed by the guest
   floor and cannot change for a live session. A mapping you wrote by hand is never changed or deleted
-  by the provider, and survives a revoke (the token is still required); one the provider wrote itself is
-  removed on revoke. The default is empty: a guest with no role can message nobody. It cannot name `iris`, a session id, a name, a topic or another guest. A role session
+  by the provider, and survives a revoke (the token is still required); Guest access shows it as
+  "managed elsewhere" and doesn't let you change it. One the provider wrote itself is removed on revoke. The default is empty: a guest with no role can message nobody. It cannot name `iris`, a session id, a name, a topic or another guest. A role session
   answers a guest only with `in_reply_to` (the guest is hidden and has no address); once the guest
   session is closed or reaped, that reply is refused as "no longer active".
 - **What a role session sees.** A guest's message arrives framed as a request from an external MCP
@@ -143,17 +156,15 @@ it: a guest never gets an address a role session could message first.
   by the next add, never summed. A row that does not read counts that client as spent for the day (never as zero), and a row whose client cannot be read refuses every client until the day turns. A store that cannot be read refuses the send in the moment, with the reason in the provider's log ("guest spend ledger could not be read (...)"), re-reads on the next send, and clears as soon as it reads again; it is not a lock until midnight, and it never refills a cap (every client counts as spent while it is unreadable, and spend tallied in the meantime is added to what the store has once it reads). A client with no row has simply spent nothing. The lifetime total beside it is memory only. Revoking a client does not
   clear its day's count, so re-issuing an id does not reset its cap. A2A peers' tasks keep their own rows in the same
   table, keyed `a2a:<peer>` (a client id can't contain `:`), so a row whose client can't be read refuses them too (#1575).
-- **The flag.** `MCP_GUEST_SESSIONS_ENABLED` is a guarded setting, off by default (off is its
-  protective value): a `"true"` written from outside the app is not carried across an upgrade and
-  an unreadable settings item loads it off. Off, `iris_send` is exactly the mailbox above. It is read
-  on every `iris_send`.
+- **The flag.** `MCP_GUEST_SESSIONS_ENABLED` is the second switch in Guest access, a guarded setting,
+  off by default (off is its protective value): a `"true"` written from outside the app is not carried
+  across an upgrade and an unreadable settings item loads it off. Off, `iris_send` is exactly the
+  mailbox above. It is read on every `iris_send`, and turning it off ends the live guest sessions.
 - **Revoking and stopping.** Revoking a client closes its session even if the token revoke fails
   and clears its turns bucket, so a re-issued id starts fresh. An idle reap deliberately keeps the
   bucket: clearing it there would let a client reset its hourly limit by waiting out the TTL.
   Stopping the provider closes every live guest session. A reply is never filed for a client that
   was revoked while its turn ran.
-- **Dormant for now.** Nothing issues a token or sets a role allowlist from the app, and there is
-  no Settings toggle for the flag, so this is code and tests until that wiring lands.
 
 See [docs/superpowers/plans/2026-11-11-mcp-provider-phase1.md](superpowers/plans/2026-11-11-mcp-provider-phase1.md)
 for the full design history and the invariants this surface is built against.
