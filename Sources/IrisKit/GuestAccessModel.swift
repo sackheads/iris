@@ -59,6 +59,8 @@ final class GuestAccessModel {
     var guestSessionsEnabled: Bool { config.mcpGuestSessionsEnabled }
     var status: MCPProviderRuntime.Status { runtime.status }
     var unmigratedGuests: [String] { runtime.unmigratedGuests }
+    /// The token store couldn't be read: no guest can be added or changed until a start reads it.
+    var tokenStoreUnreadable: Bool { runtime.registry().keychainLoadError != nil }
     /// Iris's own GitHub account can be ticked only once its token is configured (#966).
     var githubAccountAvailable: Bool { config.hasGitHubToken }
 
@@ -98,6 +100,10 @@ final class GuestAccessModel {
     func addGuest(_ raw: String) {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard editState == .editable else { return }
+        guard !tokenStoreUnreadable else {
+            message = "The guest token store couldn't be read. Turn Accept guests off and on to try again."
+            return
+        }
         guard ProviderTokenRegistry.isValidClientIdShape(name), !ProviderTokenRegistry.isReservedSpelling(name) else {
             message = "A guest's name is lowercase letters, digits, '.', '_' and '-', up to 64 characters, and not \"iris\"."
             return

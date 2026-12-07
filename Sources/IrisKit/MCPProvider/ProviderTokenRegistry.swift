@@ -173,12 +173,13 @@ final class ProviderTokenRegistry: @unchecked Sendable {
             // roles in this process because a Keychain write failed.
             lock.withLock { roleCache[clientId] = nil }
             if let accessStore, let accessWriter { try ProviderGuestGrants.clear(clientId: clientId, store: accessStore, writer: accessWriter) }
-            // The roles item first: a failed write after this point can leave a token that still
-            // authenticates, never a grant that outlives its token.
-            try keychain.updateSecretsOrThrow(service: KeychainManager.mcpProviderRolesService) { dict in
+            // The token item first: the retired roles item grants nothing (#1088 S0), so a failure on it
+            // must not leave a token to come back at the next launch. An entry left there is cleared when
+            // the id is next registered, before anything could copy it.
+            try keychain.updateSecretsOrThrow(service: KeychainManager.mcpProviderService) { dict in
                 dict[clientId] = nil
             }
-            try keychain.updateSecretsOrThrow(service: KeychainManager.mcpProviderService) { dict in
+            try keychain.updateSecretsOrThrow(service: KeychainManager.mcpProviderRolesService) { dict in
                 dict[clientId] = nil
             }
         }
@@ -200,7 +201,8 @@ final class ProviderTokenRegistry: @unchecked Sendable {
     func migrateRolesToAccessStore() -> [String] {
         guard let accessStore, let accessWriter else { return [] }
         let skipped = ProviderGuestGrants.migrate(registry: self, store: accessStore, writer: accessWriter)
-        guard skipped.isEmpty, !rolesLoadFailed else { return skipped }
+        // Nothing was copied from a registry whose tokens didn't load, so the item is kept then too.
+        guard skipped.isEmpty, !rolesLoadFailed, keychainLoadError == nil else { return skipped }
         writeLock.withLock {
             keychain.deleteSecrets(service: KeychainManager.mcpProviderRolesService)
             lock.withLock { roleCache = [:] }

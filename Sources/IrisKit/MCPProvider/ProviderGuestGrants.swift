@@ -125,9 +125,11 @@ enum ProviderGuestGrants {
             let roles = registry.legacyRoles(forClientId: clientId)
             guard !roles.isEmpty, let identity = IdentityKey.providerGuest(clientId: clientId),
                   let ownId = generatedProfileId(forClientId: clientId) else { continue }
-            guard case .absent = store.lookupMapping(for: identity) else {
-                if case .unreadable = store.lookupMapping(for: identity) { skipped.append(clientId) }
-                continue
+            // One read: an unreadable mapping is a skip, so the item that holds the only copy is kept.
+            switch store.lookupMapping(for: identity) {
+            case .absent: break
+            case .unreadable: skipped.append(clientId); continue
+            case .found: continue
             }
             let expected = AccessProfile(peerRoles: roles)
             do {

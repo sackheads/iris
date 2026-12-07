@@ -151,6 +151,18 @@ struct GuestRolesActivationTests {
         #expect(migrating.guestRoles(forClientId: "dev-1") == ["reviewer"], "once the store is fixed the next copy restores it")
     }
 
+    @Test("a mappings file that can't be read skips the guest and keeps the item: the only copy of its roles isn't deleted")
+    func unreadableMappingKeepsTheItem() throws {
+        let r = try rig(); defer { r.tearDown() }
+        let keychain = try legacyKeychain(["dev-1": ["reviewer"]])
+        try FileManager.default.createDirectory(at: r.paths.profilesDir, withIntermediateDirectories: true)
+        try "{not json".write(to: r.paths.profilesDir.appendingPathComponent("mappings.json"), atomically: true, encoding: .utf8)
+        let migrating = ProviderTokenRegistry(keychain: keychain, accessPaths: r.paths)
+        #expect(migrating.migrateRolesToAccessStore() == ["dev-1"])
+        #expect(try keychain.secretsOrThrow(service: KeychainManager.mcpProviderRolesService)["dev-1"] != nil)
+        #expect(migrating.guestRoles(forClientId: "dev-1").isEmpty, "fail closed until the store reads")
+    }
+
     @Test("an old roles item that couldn't be read is never deleted")
     func unreadableItemIsKept() throws {
         let r = try rig(); defer { r.tearDown() }

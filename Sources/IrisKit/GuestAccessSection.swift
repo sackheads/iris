@@ -37,6 +37,10 @@ struct GuestAccessSection: View {
                     .font(.caption).foregroundColor(.orange)
             }
 
+            if model.tokenStoreUnreadable {
+                Text("The guest token store couldn't be read, so guests can't be added or changed. Turn Accept guests off and on to try again.")
+                    .font(.caption).foregroundColor(.orange)
+            }
             if let issued = model.issued {
                 issuedTokenRow(issued)
             }
