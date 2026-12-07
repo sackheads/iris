@@ -104,12 +104,22 @@ public enum IrisMain {
             case .success(let command):
                 // #1461 for --eval: a Gemini run on ADC needs no secret, so it stops at a real Keychain call instead of
                 // waiting on a dialog, and never makes one: the bypass and volatile settings are set before anything
-                // loads ConfigManager.shared, as `--guard-probe --fixtures` does.
-                if EvalCLI.declaresNoKeychain(command) {
+                // loads ConfigManager.shared, as `--guard-probe --fixtures` does. #1591: Anthropic with
+                // `--anthropic-auth vertex` likewise, on the home's Vertex project, checked before any call.
+                if let provider = EvalCLI.keylessProvider(command) {
                     UnattendedKeychainGate.declareNoKeychain()
                     KeychainManager.requestHeadlessBypass()
                     IrisDefaults.useVolatileCopyOfStandard()
-                    ConfigManager.shared.geminiAuthMode = GeminiAuthMode.adc.rawValue
+                    if provider == .anthropic {
+                        let config = ConfigManager.shared
+                        config.anthropicAuthMode = AnthropicAuthMode.vertex.rawValue
+                        if let problem = EvalCLI.vertexProblem(project: config.anthropicVertexProject, location: config.effectiveVertexLocation) {
+                            FileHandle.standardError.write(Data("iris --eval: \(problem)\n".utf8))
+                            exit(78)   // EX_CONFIG, as the Keychain gate
+                        }
+                    } else {
+                        ConfigManager.shared.geminiAuthMode = GeminiAuthMode.adc.rawValue
+                    }
                 } else if EvalCLI.geminiAuth(command) == "key" {
                     // A key run reads the home's API key (so it's attended), on a volatile copy of the settings so the
                     // mode it sets isn't saved, as the probe's key arm does (dev-3).

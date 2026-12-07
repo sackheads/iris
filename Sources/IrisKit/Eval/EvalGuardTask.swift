@@ -388,6 +388,10 @@ extension EvalRunner {
         /// `--gemini-auth adc|key` for a Gemini cloud canary: "adc" (the default, as `--guard-probe --fixtures`) needs no
         /// secret, so the run never touches the Keychain; "key" reads the home's API key (#1461 for --eval).
         var geminiAuth = "adc"
+        /// `--anthropic-auth vertex` for an Anthropic cloud canary (#1591): the home's Anthropic is on Vertex AI, so the run
+        /// needs no secret and never touches the Keychain, as `--gemini-auth adc` for Gemini. Off by default: an Anthropic
+        /// run reads the home's API key unless it says so, and the home's own auth mode is never taken as the answer.
+        var anthropicVertex = false
         /// `--allow-paid`: without it a cloud run refuses before any call (spec, section 6).
         var allowPaid = false
         /// `--max-dollars`: the most a paid run may spend. Required with `--allow-paid` (#870).

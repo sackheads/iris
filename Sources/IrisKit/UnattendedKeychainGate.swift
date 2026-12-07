@@ -6,7 +6,7 @@ import os
 /// run, which promised to need none, waited 12 hours on one. Runs that need secrets never declare, so they read as
 /// before. Declared only by `IrisMain` after parsing, never in a test, since the flag is process-wide (Invariant 7).
 enum UnattendedKeychainGate {
-    static let message = "this run would read the Keychain; pass --gemini-auth adc or run attended"
+    static let message = "this run would read the Keychain; pass --gemini-auth adc (Gemini) or --anthropic-auth vertex (Anthropic, --eval) or run attended"
 
     private static let declared = OSAllocatedUnfairLock(initialState: false)
 

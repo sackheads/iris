@@ -27,7 +27,7 @@ struct UnattendedKeychainGateTests {
         #expect(!UnattendedKeychainGate.declaresNoKeychain(GuardProbeCLI.Options()), "the bare probe reads the home by design")
         var compare = GuardProbeCLI.Options(); compare.compare = "/tmp/x"
         #expect(!UnattendedKeychainGate.declaresNoKeychain(compare))
-        #expect(UnattendedKeychainGate.message == "this run would read the Keychain; pass --gemini-auth adc or run attended")
+        #expect(UnattendedKeychainGate.message == "this run would read the Keychain; pass --gemini-auth adc (Gemini) or --anthropic-auth vertex (Anthropic, --eval) or run attended")
     }
 
     /// #1461 for `--eval` (planner): the paid judge replay on work, `cloud:gemini/…` on ADC, read the real Keychain
@@ -57,6 +57,47 @@ struct UnattendedKeychainGateTests {
         #expect(declares(["run", "injection.classifier", "--model", "onnx:x", "--gemini-auth", "adc"]) == nil)
     }
 
+    /// #1591: #823's Claude arm on work. Anthropic on Vertex AI needs no secret, but only the command line may say so.
+    @Test("an --eval Anthropic run declares no Keychain with --anthropic-auth vertex, and only with it")
+    func evalDeclaresForAnthropicOnVertex() {
+        func provider(_ args: [String]) -> LLMProvider?? {
+            guard case .success(let command)? = EvalCLI.parse(["iris", "--eval"] + args) else { return .none }
+            #expect(EvalCLI.declaresNoKeychain(command) == (EvalCLI.keylessProvider(command) != nil))
+            return .some(EvalCLI.keylessProvider(command))
+        }
+        let paid = ["--allow-paid", "--max-dollars", "1"]
+        let sonnet = "cloud:anthropic/claude-sonnet-5-5"
+        let vertex = ["--anthropic-auth", "vertex"]
+        #expect(provider(["run", "vibecop.judge", "--model", sonnet] + vertex + paid) == .some(.anthropic))
+        #expect(provider(["run", "vibecop.judge", "--model", sonnet, "--estimate-only"] + vertex) == .some(.anthropic))
+        #expect(provider(["run", "injection.verdict", "--model", sonnet] + vertex + paid) == .some(.anthropic))
+        #expect(provider(["run", "injection.verdict", "--model", sonnet, "--estimate-only"] + vertex) == .some(.anthropic))
+        #expect(provider(["run", "injection.stack", "--stack", "1+3", "--tier3", sonnet] + vertex + paid) == .some(.anthropic))
+        // Without the flag an Anthropic run reads the home's key, whatever the home's auth mode: never inferred.
+        #expect(provider(["run", "vibecop.judge", "--model", sonnet] + paid) == .some(nil))
+        #expect(provider(["run", "injection.verdict", "--model", sonnet] + paid) == .some(nil))
+        #expect(provider(["run", "injection.stack", "--stack", "1+3", "--tier3", sonnet] + paid) == .some(nil))
+        // Gemini is unchanged.
+        #expect(provider(["run", "vibecop.judge", "--model", "cloud:gemini/gemini-4-hydrogen"] + paid) == .some(.gemini))
+        // The flag is Anthropic's, takes "vertex" only, and only on the tasks that take a cloud model.
+        #expect(provider(["run", "vibecop.judge", "--model", "cloud:gemini/gemini-4-hydrogen"] + vertex + paid) == .none)
+        #expect(provider(["run", "injection.verdict", "--model", "cloud:openai/gpt-5"] + vertex + paid) == .none)
+        #expect(provider(["run", "vibecop.judge", "--model", "ollama:gemma4"] + vertex) == .none)
+        #expect(provider(["run", "vibecop.judge", "--model", sonnet, "--anthropic-auth", "key"] + paid) == .none)
+        #expect(provider(["run", "injection.verdict", "--model", sonnet, "--anthropic-auth", "adc"] + paid) == .none)
+        #expect(provider(["run", "injection.classifier", "--model", "onnx:x", "--anthropic-auth", "vertex"]) == .none)
+    }
+
+    @Test("a keyless Anthropic run refuses before any call without a valid Vertex project or location")
+    func vertexPreflight() {
+        #expect(EvalCLI.vertexProblem(project: "my-project-1", location: "us-east5") == nil)
+        #expect(EvalCLI.vertexProblem(project: " my-project-1 ", location: "global") == nil)
+        #expect(EvalCLI.vertexProblem(project: "", location: "global")?.contains("needs a Vertex AI project") == true)
+        #expect(EvalCLI.vertexProblem(project: "   ", location: "global")?.contains("needs a Vertex AI project") == true)
+        #expect(EvalCLI.vertexProblem(project: "Not_A_Project", location: "global")?.contains("not a valid project id") == true)
+        #expect(EvalCLI.vertexProblem(project: "my-project-1", location: "us-east5/../x")?.contains("location") == true)
+    }
+
     @Test("--gemini-auth is carried to IrisMain: key for a Gemini key run, adc by default, nothing for another provider (dev-3)")
     func evalGeminiAuthIsCarried() {
         func auth(_ args: [String]) -> String?? {
@@ -79,8 +120,12 @@ struct UnattendedKeychainGateTests {
         ConfigManagerAccess.$recorder.withValue(access) {
             for args in [["run", "vibecop.judge", "--model", "cloud:gemini/gemini-4-hydrogen", "--allow-paid", "--max-dollars", "1"],
                          ["run", "injection.verdict", "--model", "cloud:gemini/gemini-4-hydrogen", "--thinking-level", "medium", "--estimate-only"],
-                         ["run", "injection.stack", "--stack", "1+3", "--tier3", "cloud:gemini/gemini-4-hydrogen", "--allow-paid", "--max-dollars", "1"]] {
-                if case .success(let command)? = EvalCLI.parse(["iris", "--eval"] + args) { _ = EvalCLI.declaresNoKeychain(command) }
+                         ["run", "injection.stack", "--stack", "1+3", "--tier3", "cloud:gemini/gemini-4-hydrogen", "--allow-paid", "--max-dollars", "1"],
+                         ["run", "vibecop.judge", "--model", "cloud:anthropic/claude-sonnet-5-5", "--anthropic-auth", "vertex", "--allow-paid", "--max-dollars", "1"],
+                         ["run", "injection.verdict", "--model", "cloud:anthropic/claude-sonnet-5-5", "--estimate-only"]] {
+                if case .success(let command)? = EvalCLI.parse(["iris", "--eval"] + args) {
+                    _ = EvalCLI.declaresNoKeychain(command); _ = EvalCLI.keylessProvider(command)
+                }
             }
         }
         #expect(access.count == 0, "nothing before the bypass may load the settings")
@@ -89,7 +134,7 @@ struct UnattendedKeychainGateTests {
     @Test("IrisMain arms the gate, the bypass and volatile settings for such an eval before it runs, and only then")
     func irisMainArmsTheEvalGate() throws {
         let main = try String(contentsOf: PerfPaths.repoRoot().appendingPathComponent("Sources/IrisKit/IrisMain.swift"), encoding: .utf8)
-        let decide = try #require(main.range(of: "if EvalCLI.declaresNoKeychain(command) {"))
+        let decide = try #require(main.range(of: "if let provider = EvalCLI.keylessProvider(command) {"))
         let execute = try #require(main.range(of: "await EvalCLI.execute(command)"))
         let block = String(main[decide.upperBound..<execute.lowerBound])
         for step in ["UnattendedKeychainGate.declareNoKeychain()", "KeychainManager.requestHeadlessBypass()",
@@ -107,6 +152,39 @@ struct UnattendedKeychainGateTests {
         let bypass = try #require(block.range(of: "requestHeadlessBypass"))
         let settings = try #require(block.range(of: "ConfigManager.shared"))
         #expect(bypass.lowerBound < settings.lowerBound)
+        // #1591: the Anthropic arm sets Vertex mode on the volatile copy and refuses (78) without a valid project, before the run.
+        let anthropic = try #require(block.range(of: "if provider == .anthropic {"))
+        let rest = String(block[anthropic.upperBound...])
+        for step in ["AnthropicAuthMode.vertex.rawValue", "EvalCLI.vertexProblem(", "exit(78)"] {
+            #expect(rest.contains(step), "\(step) in the Anthropic arm")
+        }
+        #expect(block.range(of: "IrisDefaults.useVolatileCopyOfStandard()")!.lowerBound < anthropic.lowerBound, "Vertex mode is never saved")
+    }
+
+    /// #1591, planner: the product's own launch must load its secrets exactly as before. The skip is the eval's flag,
+    /// never the home's Anthropic auth mode, so nothing outside the eval's keyless arm sets Vertex mode or turns the
+    /// bypass on, and the app's branch does neither.
+    @Test("the app launch still loads its secrets: no bypass or Vertex mode outside the headless arms that declare")
+    func appPathStillLoadsSecrets() throws {
+        let main = try String(contentsOf: PerfPaths.repoRoot().appendingPathComponent("Sources/IrisKit/IrisMain.swift"), encoding: .utf8)
+        let app = try #require(main.range(of: "ProcessRole.set(.app)"))
+        let appBranch = String(main[app.lowerBound...])
+        for setting in ["requestHeadlessBypass", "useVolatileCopyOfStandard", "declareNoKeychain", "anthropicAuthMode"] {
+            #expect(!appBranch.contains(setting), "the app's launch must not \(setting)")
+        }
+        // The only place IrisMain sets Anthropic's auth mode is the eval's keyless arm.
+        #expect(main.components(separatedBy: "anthropicAuthMode =").count == 2)
+        let decide = try #require(main.range(of: "if let provider = EvalCLI.keylessProvider(command) {"))
+        let set = try #require(main.range(of: "anthropicAuthMode ="))
+        let execute = try #require(main.range(of: "await EvalCLI.execute(command)"))
+        #expect(decide.upperBound < set.lowerBound && set.lowerBound < execute.lowerBound)
+        // And with no command-line flag, an Anthropic eval doesn't declare (see evalDeclaresForAnthropicOnVertex),
+        // so ConfigManager's init reads the Keychain for it as for the app.
+        guard case .success(let command)? = EvalCLI.parse(["iris", "--eval", "run", "vibecop.judge", "--model",
+                                                          "cloud:anthropic/claude-sonnet-5-5", "--estimate-only"]) else {
+            Issue.record("parse"); return
+        }
+        #expect(EvalCLI.keylessProvider(command) == nil)
     }
 
     @Test("only IrisMain declares, after parsing: no other source sets the flag")

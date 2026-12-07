@@ -23,11 +23,12 @@ enum EvalCLI {
     --fidelity kept|stripped (#952, measurement only; default stripped): judge and show the normalized-but-unstripped role-marker text instead of today's deletion, to measure whether it moves the canary's blocks.
            cloud canary: --model / --tier3 cloud:<provider>/<model> [--thinking-level low|medium] [--hedge-after S] needs --allow-paid --max-dollars N; --estimate-only prints calls and cost, makes none
     --gemini-auth adc|key (a cloud:gemini model, default adc): adc needs no secret, so the run never touches the Keychain and stops (exit 78) if anything tries; key reads the home's API key
+    --anthropic-auth vertex (a cloud:anthropic model): Claude on Vertex AI with gcloud's ADC and the home's Vertex project and location; no secret, so the run never touches the Keychain (exit 78 if anything tries, or if no valid Vertex project is set). Without it an Anthropic run reads the home's API key
     --resume (verdict and stack): each judgement is appended to a progress file beside the results as it lands; a stopped run of the same dataset, split, sample, model and settings goes on from there, and the result equals an unbroken run's.
            iris --eval compare <a.json> <b.json> [--vary model|runtime|dataset|split|sample|think|repeats|partial]
            iris --eval table [--results DIR] [--out FILE]
     --sample N: about N texts, stratified by label and category, and every category keeps at least one: N below the number of categories (19 in injection v2) still judges one text per category.
-           iris --eval run vibecop.judge --model ollama:<name>|cloud:<provider>/<model> [--arm vibecop|fleet|both|peer] [--thinking-level low|medium] [--gemini-auth adc|key] [--dataset DIR] [--out DIR] [--allow-paid --max-dollars N | --estimate-only]
+           iris --eval run vibecop.judge --model ollama:<name>|cloud:<provider>/<model> [--arm vibecop|fleet|both|peer] [--thinking-level low|medium] [--gemini-auth adc|key] [--anthropic-auth vertex] [--dataset DIR] [--out DIR] [--allow-paid --max-dollars N | --estimate-only]
     --arm (vibecop.judge, default vibecop): fleet replays the fleet judge's own prompt and strict parse (#1534 S2); both runs each arm over the dataset under one --max-dollars cap, one result per arm; peer is the fleet judge as it reads a call in an A2A peer's task (#931 B2b), on a dataset whose rows name their peer (vibecop-judge/peer-v1)
     tasks: injection.classifier (onnx:, coreml:), injection.verdict (ollama:, llamacpp:, mlx:, cloud:), injection.stack, vibecop.judge
     """
@@ -37,17 +38,40 @@ enum EvalCLI {
     /// #1461 for `--eval` (planner): a run whose cloud model is Gemini on application-default credentials needs no
     /// secret, so `IrisMain` declares no Keychain, turns on the headless bypass and runs on volatile settings, as
     /// `--guard-probe --fixtures` does. A Keychain call after that stops the run (exit 78) instead of raising a dialog
-    /// an unattended work run would wait on for hours. Any other cloud provider, or `--gemini-auth key`, reads the
-    /// home's key and doesn't declare. Must not resolve `ConfigManager.shared`: it runs before the bypass.
-    static func declaresNoKeychain(_ command: Command) -> Bool {
-        func keyless(_ model: EvalModelSpec, _ auth: String) -> Bool {
-            model.runtime == .cloud && model.cloudProvider == .gemini && auth != "key"
+    /// an unattended work run would wait on for hours. #1591: so does an Anthropic model with `--anthropic-auth vertex`.
+    /// Any other cloud provider, `--gemini-auth key`, or an Anthropic model without the flag reads the home's key and
+    /// doesn't declare: the decision is the command line's, never the home's settings. Must not resolve
+    /// `ConfigManager.shared`: it runs before the bypass.
+    static func declaresNoKeychain(_ command: Command) -> Bool { keylessProvider(command) != nil }
+
+    /// The provider a keyless run's cloud model is on (Gemini over ADC, or Anthropic on Vertex AI), or nil for a run that
+    /// may read the Keychain. `IrisMain` sets that provider's auth mode on the volatile settings copy.
+    static func keylessProvider(_ command: Command) -> LLMProvider? {
+        func keyless(_ model: EvalModelSpec, _ geminiAuth: String, _ anthropicVertex: Bool) -> LLMProvider? {
+            guard model.runtime == .cloud else { return nil }
+            switch model.cloudProvider {
+            case .gemini?: return geminiAuth != "key" ? .gemini : nil
+            case .anthropic?: return anthropicVertex ? .anthropic : nil
+            default: return nil
+            }
         }
         switch command {
-        case .runGuard(let run), .estimate(let run): return keyless(run.canary, run.geminiAuth)
-        case .runJudge(let run): return keyless(run.model, run.geminiAuth)
-        case .run, .compare, .table: return false
+        case .runGuard(let run), .estimate(let run): return keyless(run.canary, run.geminiAuth, run.anthropicVertex)
+        case .runJudge(let run): return keyless(run.model, run.geminiAuth, run.anthropicVertex)
+        case .run, .compare, .table: return nil
         }
+    }
+
+    /// #1591: why a keyless Anthropic run can't start on these Vertex settings, or nil when it can. The same checks
+    /// `AnthropicTransport.resolve` makes at the first call, made before any, so a run with no project says so at once.
+    static func vertexProblem(project: String, location: String) -> String? {
+        let project = project.trimmingCharacters(in: .whitespacesAndNewlines)
+        if project.isEmpty {
+            return "--anthropic-auth vertex needs a Vertex AI project in this home's settings (Settings → LLM Providers → Vertex AI Project)"
+        }
+        if !AnthropicTransport.isValidProject(project) { return "the Vertex AI project \"\(project)\" in this home's settings is not a valid project id" }
+        if !AnthropicTransport.isValidLocation(location) { return "the Vertex AI location \"\(location)\" in this home's settings is not valid" }
+        return nil
     }
 
     /// The `--gemini-auth` a run's Gemini cloud model takes, or nil when it has none: `IrisMain` applies "key" as
@@ -89,8 +113,8 @@ enum EvalCLI {
             if [EvalGuardTask.verdict, EvalGuardTask.stack].contains(positional[0]) { return parseGuard(positional[0], flags: flags, full: full, booleans: booleans) }
             if positional[0] == EvalJudgeTask.task { return parseJudge(flags: flags, full: full, booleans: booleans) }
             guard booleans.isEmpty, flags["--thinking-level"] == nil, flags["--max-dollars"] == nil, flags["--hedge-after"] == nil,
-                  flags["--gemini-auth"] == nil else {
-                return .failure(.usage("--allow-paid, --max-dollars, --estimate-only, --resume, --thinking-level, --hedge-after and --gemini-auth are for injection.verdict and injection.stack"))
+                  flags["--gemini-auth"] == nil, flags["--anthropic-auth"] == nil else {
+                return .failure(.usage("--allow-paid, --max-dollars, --estimate-only, --resume, --thinking-level, --hedge-after, --gemini-auth and --anthropic-auth are for injection.verdict and injection.stack"))
             }
             guard let m = flags["--model"], let model = EvalModelSpec.parse(m) else {
                 return .failure(.usage("--model runtime:name is required (runtimes: \(EvalModelSpec.Runtime.allCases.map(\.rawValue).joined(separator: ", ")))"))
@@ -121,7 +145,7 @@ enum EvalCLI {
     /// A verdict or stack run's flags. Every model is explicit: verdict's `--model`, a stack's
     /// `--tier3` and, for 1+2+3, `--tier2`.
     static func parseJudge(flags: [String: String], full: Bool, booleans: Set<String>) -> Result<Command, EvalError> {
-        let known: Set<String> = ["--model", "--arm", "--thinking-level", "--gemini-auth", "--max-dollars", "--dataset", "--out"]
+        let known: Set<String> = ["--model", "--arm", "--thinking-level", "--gemini-auth", "--anthropic-auth", "--max-dollars", "--dataset", "--out"]
         if let extra = flags.keys.sorted().first(where: { !known.contains($0) }) { return .failure(.usage("\(EvalJudgeTask.task) doesn't take \(extra)")) }
         guard !full, !booleans.contains("--resume") else { return .failure(.usage("\(EvalJudgeTask.task) judges the whole dataset once; it takes no --full or --resume")) }
         guard let m = flags["--model"], let model = EvalModelSpec.parse(m), [.ollama, .cloud].contains(model.runtime) else {
@@ -138,6 +162,12 @@ enum EvalCLI {
             guard model.runtime == .cloud, model.cloudProvider == .gemini else { return .failure(.usage("--gemini-auth is for a cloud:gemini model")) }
             run.geminiAuth = auth
         }
+        if let auth = flags["--anthropic-auth"] {
+            switch anthropicVertex(auth, model, "model") {
+            case .success(let vertex): run.anthropicVertex = vertex
+            case .failure(let error): return .failure(error)
+            }
+        }
         if let a = flags["--arm"] {
             switch a {
             case "vibecop": run.arms = [.vibecop]
@@ -148,6 +178,14 @@ enum EvalCLI {
             }
         }
         return .success(.runJudge(run))
+    }
+
+    /// `--anthropic-auth`: only "vertex", and only for a `cloud:anthropic` model. There's no "key": that's an
+    /// Anthropic run without the flag.
+    private static func anthropicVertex(_ auth: String, _ model: EvalModelSpec, _ noun: String) -> Result<Bool, EvalError> {
+        guard auth == "vertex" else { return .failure(.usage("--anthropic-auth takes vertex (an Anthropic run without it reads the home's API key)")) }
+        guard model.runtime == .cloud, model.cloudProvider == .anthropic else { return .failure(.usage("--anthropic-auth is for a cloud:anthropic \(noun)")) }
+        return .success(true)
     }
 
     static func parseGuard(_ task: String, flags: [String: String], full: Bool, booleans: Set<String> = []) -> Result<Command, EvalError> {
@@ -219,6 +257,12 @@ enum EvalCLI {
             guard auth == "adc" || auth == "key" else { return .failure(.usage("--gemini-auth is adc or key")) }
             guard run.canary.runtime == .cloud, run.canary.cloudProvider == .gemini else { return .failure(.usage("--gemini-auth is for a cloud:gemini canary")) }
             run.geminiAuth = auth
+        }
+        if let auth = flags["--anthropic-auth"] {
+            switch anthropicVertex(auth, run.canary, "canary") {
+            case .success(let vertex): run.anthropicVertex = vertex
+            case .failure(let error): return .failure(error)
+            }
         }
         if let h = flags["--hedge-after"] {
             guard run.canary.runtime == .cloud else { return .failure(.usage("--hedge-after is for a cloud: canary")) }
