@@ -330,6 +330,31 @@ struct OutsideInputEngineTests {
         #expect(app.conversations.first { $0.id == id }?.hasUntrustedToolOutput == true, "the staged notes read as first-party")
     }
 
+    /// #1515: the same through a real turn for the fetched price feed's cache.
+    @Test("a read of the fetched price feed's cache taints the conversation, never taking the first-party return")
+    func priceFeedCacheReadTaints() async throws {
+        let cache = ModelPriceFeed(paths: IrisPaths.default).cacheURL
+        try FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"asOf":"2026-12-07","rows":{}}"#.utf8).write(to: cache)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        var script: [[ScriptedStreamClient.Step]] = [[.event(.functionCall(FunctionCall(name: "read_file",
+                                                        args: ["path": .string(cache.path)], id: "c1"))),
+                                                      .event(.done(finishReason: "tool_use"))]]
+        script.append([.event(.textDelta("done")), .event(.done(finishReason: nil))])
+        script.append([.event(.textDelta("spare")), .event(.done(finishReason: nil))])
+        let app = AppState()
+        app.autoApproveTools = true
+        let id = UUID()
+        app.createNewConversation(id: id)
+        app.selectedConversationId = id
+        let engine = IrisEngine(state: app, tier: .medium, principal: .main, client: ScriptedStreamClient(script),
+                                retryDelays: [], streamResponses: true, protectionEnabled: false, sessionPeerCount: 0)
+        app.installEngine(engine)
+        app.sendMessage("go")
+        #expect(await eventually { (app.conversations.first { $0.id == id }?.history ?? []).contains { $0.role == "model" && $0.parts.contains { $0.text == "done" } } })
+        #expect(app.conversations.first { $0.id == id }?.hasUntrustedToolOutput == true, "the price cache read as first-party")
+    }
+
     @Test("a command and a file read taint as local; an artifact read as outside")
     func throughATurn() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("iris-925-\(UUID().uuidString).txt")

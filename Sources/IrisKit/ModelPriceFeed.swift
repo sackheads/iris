@@ -2,9 +2,11 @@ import Foundation
 import CryptoKit
 import os
 
-/// LiteLLM's public price map, fetched by the app at most daily and cached beside Iris's config
-/// (#239 3b). The cache is under `config/`, a protected write directory, so a model's `write_file`
-/// can't plant prices; an approved shell command still could, so the cache's sha256 is kept in
+/// LiteLLM's public price map, fetched by the app at most daily and cached in Iris's home (#239 3b).
+/// The cache is under `staging/`, not `config/`: its bytes come from the network, and a read of
+/// `config/` is first-party and never taints, while one of `staging/` does (#1515, as #1514 moved the
+/// staged notes). Both are protected write directories, so a model's `write_file` can't plant prices;
+/// an approved shell command still could, so the cache's sha256 is kept in
 /// the guarded secrets item, written only after a fetch, and a cache that doesn't match it is
 /// ignored (#705 review, planner): the snapshot applies until the next fetch. A headless run reads
 /// the cache or the bundled snapshot and never fetches.
@@ -38,7 +40,10 @@ struct ModelPriceFeed: Sendable {
     /// through it.
     var download: @Sendable (URL) async throws -> Data = ModelPriceFeed.boundedDownload
 
-    var cacheURL: URL { paths.configDir.appendingPathComponent("model-prices.json") }
+    var cacheURL: URL { paths.stagingDir.appendingPathComponent("model-prices.json") }
+    /// Where the cache lived before #1515. The first fetch after the move deletes it, so no fetched
+    /// bytes stay in `config/`; until then it is never read.
+    var legacyCacheURL: URL { paths.configDir.appendingPathComponent("model-prices.json") }
 
     /// The cache, only when its bytes match the fingerprint the last fetch stored. A missing,
     /// changed or unverifiable cache is nil, said once per process.
@@ -79,13 +84,14 @@ struct ModelPriceFeed: Sendable {
         let formatter = ISO8601DateFormatter(); formatter.formatOptions = [.withFullDate]; formatter.timeZone = .current
         let cached = Cached(asOf: formatter.string(from: now), fetchedAt: now, rows: rows)
         guard let keychain, !keychain.areWritesBlocked else { throw FetchError.cannotFingerprint }
-        try FileManager.default.createDirectory(at: paths.configDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: paths.stagingDir, withIntermediateDirectories: true)
         // The bytes written are the ones fingerprinted, never a second encode (#625).
         let bytes = try JSONEncoder().encode(cached)
         try bytes.write(to: cacheURL, options: .atomic)
         // Only after the file is in place, so a fingerprint never vouches for a file that isn't.
         let fingerprint = Self.fingerprint(bytes)
         try keychain.updateSecretsOrThrow { $0[Self.fingerprintKey] = fingerprint }
+        try? FileManager.default.removeItem(at: legacyCacheURL)
         return cached
     }
 

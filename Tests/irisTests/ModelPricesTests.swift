@@ -232,6 +232,20 @@ struct ModelPriceFeedTests {
         #expect(PermissionManager(paths: paths).isProtectedWrite(toolName: "write_file", path: feed.cacheURL.path))
     }
 
+    /// #1515: the feed is outside text, so it lives where a read of it taints, never in first-party `config/`.
+    @Test("the cache is outside text: a read of it isn't first-party, and the first fetch deletes the old one in config")
+    func cacheIsOutsideText() async throws {
+        let (paths, cleanup) = try home(); defer { cleanup() }
+        let feed = ModelPriceFeed(paths: paths, keychain: keychain(), download: { [sample] _ in sample })
+        #expect(!IrisEngine.isFirstPartyRead(feed.cacheURL.path, paths: paths))
+        #expect(HeldOutsideText.contains(feed.cacheURL.path, paths: paths))
+        try FileManager.default.createDirectory(at: paths.configDir, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: feed.legacyCacheURL)
+        _ = try #require(try await feed.refresh(role: .app))
+        #expect(FileManager.default.fileExists(atPath: feed.cacheURL.path))
+        #expect(!FileManager.default.fileExists(atPath: feed.legacyCacheURL.path), "no fetched bytes stay in config/")
+    }
+
     @Test("a cache changed after its fetch is never used: the snapshot applies, and the feed asks to fetch again")
     func plantedCacheIgnored() async throws {
         let (paths, cleanup) = try home(); defer { cleanup() }

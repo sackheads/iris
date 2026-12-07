@@ -5,11 +5,10 @@ import Foundation
 /// a conversation's (`ownerWritten`): `config/`, where an agent's write is a protected write a person decides, or a
 /// workspace, which #925 counts as local by design (`workspaces/`, the doc's named miss). `profiles/` is outside
 /// though protected: a bound profile's memory and staged notes live under `profiles/<id>/`, written from its turns
-/// (#1517 review). Not
-/// every byte in `config/` is the owner's: Iris itself writes the fetched price feed (`model-prices.json`) there (dev-2).
-/// A `read_file` of `config/` is first-party, though, and never taints at all (`isFirstPartyRead`), so listing it here
-/// would change nothing: that's #814's parked case (#1515 for the feed). The owner's staged compaction notes moved out
-/// of `config/` to `staging/` for exactly this reason (#1514). The rest (the exchange that `iris-artifact://` names,
+/// (#1517 review). A
+/// `read_file` of `config/` is first-party, though, and never taints at all (`isFirstPartyRead`), so anything Iris fills
+/// from outside must not live there: the owner's staged compaction notes (#1514) and the fetched price feed (#1515)
+/// moved out of `config/` to `staging/` for exactly this reason. The rest (the exchange that `iris-artifact://` names,
 /// memory, profiles, staging, rules, plugins, the vcs mirrors, any folder added later)
 /// is outside, so a new store can't be missed the way the exchange was. The release and dev homes both count. It
 /// names the folders only to compare a path; it never reads them, which is why `LibraryHoldTripwireTests` allows it.
