@@ -28,6 +28,8 @@ struct ToolClassTableTests {
         for name in ["set_workspace", "gmail_send_email", "list_sessions", "schedule_job", "list_jobs", "github_approve", "set_alarm"] {
             #expect(ToolClassTable.toolClass(of: name) == .ownerOnly, Comment(rawValue: name))
         }
+        // #1088 S1: Iris's own GitHub account under vcs's policy, spendable by a binding granted it.
+        #expect(ToolClassTable.toolClass(of: VCSTool.name) == .spends("github"))
         #expect(ToolClassTable.toolClass(of: "run_command") == .approvalGated, "Brian: run_command stays approval-gated")
         for name in ToolExecutor.memoryTools { #expect(ToolClassTable.toolClass(of: name) == .tierGated, Comment(rawValue: name)) }
     }

@@ -61,6 +61,10 @@ happens: a repo not on the list sends nothing.
       `agent/<role>/`.
     - Your own attended conversation, from any branch but `main`.
     - Never a subagent, evaluator, MCP guest, or a turn a guest's message started or steered.
+    - A session bound to an [access profile](agent_profiles.md) only when that profile grants Iris's GitHub account
+      (`"credentials": [{"type": "github", "id": "iris"}]`, #1088 S1). Without it the tool isn't offered and a call
+      is refused, as it was for every profile-bound session before. `github_approve` stays your own turn's alone,
+      whatever a profile grants.
   - **Through a mirror** (#1435 slice 2): `fetch` and `push` go through a bare mirror Iris owns under
     `~/.iris/vcs/`, a protected folder. The workspace never talks to the network. The mirror fetches the branch
     out of it, and `fetch` writes refs into it with a fetch that runs in it with Iris's settings forced.
