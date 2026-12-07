@@ -61,7 +61,7 @@ jobs:
           # GraphQL, not REST: a pull request in the merge queue has no auto-merge request left, and
           # only GraphQL says it's queued, so REST would have it armed again on every sweep. Every
           # decision comes from this read of GitHub's state; nothing is kept between runs.
-          pr_fields='number id state isDraft mergeable isInMergeQueue autoMergeRequest { enabledAt } headRefOid
+          pr_fields='number id state isDraft mergeable isInMergeQueue autoMergeRequest { enabledAt }
             headRepository { nameWithOwner } baseRepository { nameWithOwner }
             labels(first: 100) { pageInfo { hasNextPage } nodes { name } }
             commits(last: 1) { nodes { commit { committedDate } } }
@@ -69,23 +69,23 @@ jobs:
               LABELED_EVENT, UNLABELED_EVENT, READY_FOR_REVIEW_EVENT, REOPENED_EVENT, HEAD_REF_FORCE_PUSHED_EVENT]) {
               pageInfo { hasPreviousPage }
               nodes { __typename
-                ... on RemovedFromMergeQueueEvent { createdAt beforeCommit { oid } }
+                ... on RemovedFromMergeQueueEvent { createdAt }
                 ... on AutoMergeDisabledEvent { createdAt } } }'
           # Whether a sweep may arm it, as the old event trigger would have (#1567). A merge-queue eject
           # or a disable stays disarmed until a label is added or removed, the PR is readied or
-          # reopened, or its head moves: a force push, or a head that isn't the one ejected or is
-          # newer than the disable. "yes" if never disarmed, "unknown" when the last disarm may be
-          # older than the events read.
+          # reopened, or it's pushed: a force push, or a head commit dated after the disarm. An
+          # ordinary push leaves no timeline event, and an eject's beforeCommit is the queue's own
+          # commit, never the PR's head (#1530), so the commit's date stands in for the push. That
+          # date is the pusher's clock: a skewed one re-arms early or late, which is accepted, since
+          # merging still needs the code owner's approval. "yes" if never disarmed, "unknown" when
+          # the last disarm may be older than the events read.
           rearm='(.timelineItems.nodes // []) as $t
             | ([$t | to_entries[] | select(.value.__typename == "RemovedFromMergeQueueEvent"
                 or .value.__typename == "AutoMergeDisabledEvent")] | last) as $d
             | if $d == null then (if .timelineItems.pageInfo.hasPreviousPage then "unknown" else "yes" end)
               elif ([$t[($d.key + 1):][] | select(.__typename != "RemovedFromMergeQueueEvent"
                   and .__typename != "AutoMergeDisabledEvent")] | length) > 0 then "yes"
-              elif $d.value.__typename == "RemovedFromMergeQueueEvent"
-                and ($d.value.beforeCommit.oid // .headRefOid) != .headRefOid then "yes"
-              elif $d.value.__typename == "AutoMergeDisabledEvent"
-                and (.commits.nodes[0].commit.committedDate // "") > $d.value.createdAt then "yes"
+              elif (.commits.nodes[0].commit.committedDate // "") > $d.value.createdAt then "yes"
               else "no" end'
           # The fields one pull request's decision needs, joined by `|` (a tab is IFS whitespace, so
           # an empty field would shift the rest). Only these reach the shell: never a title, a

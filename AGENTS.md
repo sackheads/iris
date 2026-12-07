@@ -446,7 +446,9 @@ docs/                     # feature pages (features.md, jobs.md, …), install.m
   schedule runs late. To arm one now, run Actions → Auto-merge → Run workflow, from `main`, with the
   PR number. A PR the merge queue ejected, or whose auto-merge was disabled on its page, stays
   disarmed until a push, a label added or removed, ready or reopen: so a flake is retried by
-  toggling a label, and a real failure on top of main isn't queued again on its own. A PR that
+  toggling a label, and a real failure on top of main isn't queued again on its own. An ordinary
+  push is seen through the head commit's date, which is the pusher's clock, so a skewed clock can
+  re-arm a PR early or late; merging still needs Brian's approval. A PR that
   conflicts with main is skipped until it's rebased. A fork's PR is never armed by the workflow:
   Brian arms it by hand, with the PR page's Enable auto-merge or `gh pr merge <N> --auto`.
 - **`hold` stops it.** Label a PR `hold` to disarm auto-merge and take it out of the queue on the
