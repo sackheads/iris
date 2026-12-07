@@ -105,6 +105,8 @@ enum EvalJudgeTask {
         var thinkingLevel: String?
         /// `--gemini-auth adc|key`, as for a guard run's cloud canary (`EvalRunner.GuardRun.geminiAuth`).
         var geminiAuth = "adc"
+        /// `--anthropic-auth vertex` for a `cloud:anthropic` model (#1591), as for a guard run (`EvalRunner.GuardRun.anthropicVertex`).
+        var anthropicVertex = false
         var allowPaid = false
         var maxDollars: Double?
         var estimateOnly = false
