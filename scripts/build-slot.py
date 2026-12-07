@@ -369,11 +369,10 @@ def cmd_run(args, directory):
         return USAGE
     holder = {"pid": os.getpid(), "pgid": os.getpgrp(), "start": start_time(os.getpid()), "name": args.name,
               "cwd": os.getcwd()}
-    taken, current = take(directory, new_record("run", holder, args.purpose, args.max_minutes), args.wait)
-    if not taken:
-        return held(current)
-    print(f"build-slot: taken for: {args.purpose}", file=sys.stderr)
     group = {"pgid": None}
+    # A stop that arrives before the command's group exists is kept, not dropped: it ends the run before it starts,
+    # or reaches the group the moment there is one. Dropped, the command ran to its end and answered 0 (main, 12-07).
+    pending = []
 
     def signal_group(signum):
         if group["pgid"] is not None:
@@ -384,12 +383,25 @@ def cmd_run(args, directory):
                 pass
 
     def forward(signum, _frame):
-        signal_group(signum)
+        if group["pgid"] is None:
+            pending.append(signum)
+        else:
+            signal_group(signum)
 
+    taken, current = take(directory, new_record("run", holder, args.purpose, args.max_minutes), args.wait)
+    if not taken:
+        return held(current)
+    print(f"build-slot: taken for: {args.purpose}", file=sys.stderr)
+    # After the slot is taken, so a ^C while --wait waits still ends the wait at once.
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, forward)
     timed_out = False
     try:
+        # Tests only: widens the gap between taking the slot and starting the command.
+        time.sleep(float(os.environ.get("BUILD_SLOT_TEST_SPAWN_DELAY", "0")))
+        if pending:
+            print("build-slot: stopped before the command started", file=sys.stderr)
+            return 128 + pending[0]
         try:
             # A session of its own makes it a group of its own (`process_group=` needs 3.11, and /usr/bin/python3 is 3.9).
             child = subprocess.Popen(command, env={**os.environ, "BUILD_SLOT_HELD": "1"}, start_new_session=True)
@@ -397,6 +409,9 @@ def cmd_run(args, directory):
             print(f"build-slot: {command[0]}: {error.strerror}", file=sys.stderr)
             return 127
         group["pgid"] = child.pid
+        # A stop that landed while the command was being started reaches its group now.
+        for signum in pending:
+            signal_group(signum)
         name_group(directory, holder, child.pid)
         bound = None if args.max_minutes is None else time.monotonic() + MINUTE * args.max_minutes
         try:
