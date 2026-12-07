@@ -358,6 +358,15 @@ def cmd_release(args, directory):
     return 0
 
 
+def test_spawn_delay():
+    """`BUILD_SLOT_TEST_SPAWN_DELAY`, the tests' gap before the command starts: seconds, and nothing when unset,
+    negative or not a number (#1614), never a traceback."""
+    try:
+        return max(0.0, float(os.environ.get("BUILD_SLOT_TEST_SPAWN_DELAY", "0")))
+    except ValueError:
+        return 0.0
+
+
 def cmd_run(args, directory):
     """Holds the slot for exactly the life of the command, which runs in a process group of its own: a stop that
     signals this process (Iris's Stop signals its run's group, a terminal's ^C its foreground group) is forwarded to
@@ -398,7 +407,7 @@ def cmd_run(args, directory):
     timed_out = False
     try:
         # Tests only: widens the gap between taking the slot and starting the command.
-        time.sleep(float(os.environ.get("BUILD_SLOT_TEST_SPAWN_DELAY", "0")))
+        time.sleep(test_spawn_delay())
         if pending:
             print("build-slot: stopped before the command started", file=sys.stderr)
             return 128 + pending[0]
