@@ -421,7 +421,8 @@ class ConfigManager: @unchecked Sendable {
         didSet { store.set(openaiModelHard, forKey: "OPENAI_MODEL_HARD") }
     }
     
-    /// #1020: the reasoning effort each OpenAI tier asks for (Chat Completions `reasoning_effort`).
+    /// #1020: the reasoning effort each OpenAI tier asks for (Chat Completions `reasoning_effort`, or, #1043,
+    /// the Responses API's `reasoning.effort` on a main conversation's streamed turn to api.openai.com).
     /// Empty, the default, sends none, so the model keeps its own. The word is checked against
     /// `openaiReasoningEfforts` only; which model takes which is the API's answer (`minimal` is
     /// gpt-5's, `none` and `xhigh` are newer, the o-series stops at high), and a 400 drops the
