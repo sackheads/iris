@@ -60,6 +60,22 @@ struct CloudModelsTests {
         #expect(r.input == 1.5e-06 && r.output == 7.5e-06 && r.cacheRead == 7.5e-08, "\(r)")
     }
 
+    /// #1592: the easy tier's default canaries have rows, so a paid run of either is allowed, and the snapshot carries
+    /// the providers' listed prices (Anthropic's pricing page, "$1 / MTok" and "$5 / MTok"; Google's Standard paid tier,
+    /// "$0.25" and "$1.50" per 1M tokens, fetched 2026-12-07). Checked on the snapshot's own day, never the calendar.
+    @Test("the shipped easy-tier defaults, the cloud canary's fallback, are listed at the providers' prices (#1592)")
+    func easyTierDefaultsListed() throws {
+        let day = Self.day(ModelPriceSnapshot.asOf)
+        for (provider, id) in [(LLMProvider.anthropic, "claude-haiku-4-5-20251001"), (.gemini, "gemini-3.1-flash-lite")] {
+            #expect(CloudModels.row(provider: provider, id: id) != nil, "\(id)")
+            #expect(CloudModels.paidRefusal(provider: provider, id: id, now: day) == nil, "\(id)")
+        }
+        let haiku = try #require(EvalCost.rates(provider: .anthropic, model: "claude-haiku-4-5-20251001"))
+        #expect(haiku.input == 1e-06 && haiku.output == 5e-06, "\(haiku)")
+        let lite = try #require(EvalCost.rates(provider: .gemini, model: "gemini-3.1-flash-lite"))
+        #expect(lite.input == 2.5e-07 && lite.output == 1.5e-06, "\(lite)")
+    }
+
     /// #1350: Google's list price for gemini-4-carbon and -argon doubled on 2026-12-01, "$4.00" input and "$20.00" output
     /// per 1M tokens (https://aistudio.google.com/docs/pricing, Standard paid tier, as quoted in #1350), and the snapshot
     /// pinned at LiteLLM 5dc614df5a14 carries it, cache reads included. Neither row is dated any more, so a paid run on
