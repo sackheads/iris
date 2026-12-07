@@ -5,13 +5,17 @@ name: Auto-merge
 # Arming happens on a sweep every 10 minutes, from main (#1567): GitHub blocks
 # `pull_request_target` by default on public repositories since 2026-12-02, and every run of the
 # event trigger this used ended in `startup_failure`. A sweep reads every open pull request and arms
-# each one that is from this repository, out of draft, unheld, and neither armed nor queued. So a readied PR is
-# armed within one sweep, about 10 minutes; GitHub runs `schedule` on a best-effort basis and can
-# start one later. A `hold` label disarms it (and takes it out of the queue) on the next sweep, not
-# at once; removing the label re-arms it on the one after. A queue eject (the PR ahead of it merged
-# and left this one conflicting) strips the standing auto-merge request, so the next sweep re-arms
-# it. A fork's pull request is never armed here: arm it by hand.
-# `workflow_dispatch` runs the same check for one PR now: Actions → Auto-merge → Run workflow, from
+# each one that is from this repository, out of draft, unheld, not conflicting with main, and
+# neither armed nor queued. So a readied PR is armed within one sweep, about 10 minutes; GitHub runs
+# `schedule` on a best-effort basis and can start one later. A `hold` label disarms it (and takes it
+# out of the queue) on the next sweep, not at once; removing the label re-arms it on the one after.
+# A PR the merge queue ejected, or whose auto-merge was disabled on its page, stays disarmed until
+# something the old event trigger re-armed on happens after it: a push, a label added or removed,
+# ready for review, or reopen. So a PR that fails on top of main isn't sent round the queue again
+# and again, and a flake is retried by toggling a label, as before. A fork's pull request is never
+# armed here: arm it by hand.
+# `workflow_dispatch` runs the same check for one PR now, and arms it even when the sweep would
+# leave it disarmed: Actions → Auto-merge → Run workflow, from
 # `main`, → the PR number. A dispatch runs this file as it is on the ref it is run from, with
 # secrets, so only a run from main is this file. A pushed branch can already run its own YAML with
 # this repository's secrets (`test.yml`'s `pull_request` and `workflow_dispatch`); keeping
