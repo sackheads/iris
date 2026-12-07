@@ -133,6 +133,14 @@ wait_until is_held
 kill -TERM "$w"; wait "$w"
 check "SIGTERM to run is forwarded and answered" 143 $?
 check "a stopped run releases" True "$("$slot" status | field free)"
+# A stop that lands after the slot is taken but before the command has started is kept, not dropped: dropped, the
+# command ran to its end and answered 0 (main went red on 12-07). The delay holds that gap open.
+BUILD_SLOT_TEST_SPAWN_DELAY=2 "$slot" run --purpose r -- touch "$work/ran-late" 2>/dev/null & w=$!
+wait_until is_held
+kill -TERM "$w"; wait "$w"
+check "a stop before the command starts is answered, not dropped" 143 $?
+check "and the command never ran" no "$([ -e "$work/ran-late" ] && echo yes || echo no)"
+check "and the slot is released" True "$("$slot" status | field free)"
 "$slot" run --purpose r -- sleep 30 2>/dev/null & w=$!
 run_group group
 kill -KILL "$w"; wait "$w" 2>/dev/null
