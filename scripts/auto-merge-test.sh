@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Tests the Auto-merge workflow's arming script (#1567): the lines between its markers in
+# .github/workflows/auto-merge.yml, run against a stub `gh` over fixture pull requests. Exits
+# non-zero on any wrong answer.
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+workflow="$here/../.github/workflows/auto-merge.yml"
+work=$(mktemp -d -t iris-auto-merge-test.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+fail=0
+check() {
+    if [[ "$2" == "$3" ]]; then echo "ok   $1"; else printf 'FAIL %s\n  want: %s\n  got:  %s\n' "$1" "$3" "$2"; fail=1; fi
+}
+
+# The script as the runner gets it: the block between the markers, its YAML indent removed.
+script="$work/arm.sh"
+sed -n '/# --- auto-merge: begin ---/,/# --- auto-merge: end ---/p' "$workflow" | sed 's/^          //' >"$script"
+[ -s "$script" ] || { echo "FAIL no script between the markers"; exit 1; }
+
+# A stub gh: answers reads from fixtures and logs every action, one line each. A PR listed in
+# $work/fail-arm fails its arm.
+mkdir -p "$work/bin" "$work/fix"
+cat >"$work/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+fix="$STUB_DIR/fix"
+case "$1 $2" in
+    "api --paginate") cat "$fix/list.json" ;;
+    "api graphql") echo "dequeue ${4#id=}" >>"$STUB_DIR/log" ;;
+    "pr merge")
+        echo "merge $3 $6" >>"$STUB_DIR/log"
+        [ "$6" = --auto ] && grep -qx "$3" "$STUB_DIR/fail-arm" 2>/dev/null && exit 1
+        exit 0 ;;
+    api*) n="${2##*/}"; [ -f "$fix/pr-$n.json" ] || { echo "HTTP 404" >&2; exit 1; }; cat "$fix/pr-$n.json" ;;
+    *) echo "stub gh: unexpected $*" >&2; exit 3 ;;
+esac
+EOF
+chmod +x "$work/bin/gh"
+
+repo=sackheads/iris
+# pr <number> <draft> <labels json> <armed> [head repo] [state]
+pr() {
+    jq -n --argjson n "$1" --argjson draft "$2" --argjson labels "$3" --argjson armed "$4" \
+        --arg head "${5-$repo}" --arg state "${6:-open}" --arg pwn "$work/pwned" '{
+        number: $n, state: $state, draft: $draft, node_id: ("PR_kw" + ($n | tostring)),
+        labels: ($labels | map({name: .})), auto_merge: (if $armed then {merge_method: "rebase"} else null end),
+        title: ("$(touch " + $pwn + ") `touch " + $pwn + "`"), body: "x | y\n$(touch " + $pwn + ")",
+        head: {ref: ("feat/$(touch " + $pwn + ")"), repo: (if $head == "" then null else {full_name: $head} end)},
+        base: {repo: {full_name: "SackHeads/Iris"}}}'
+}
+pr 101 false '[]' false >"$work/fix/pr-101.json"            # ready, unarmed: armed
+pr 102 false '[]' true >"$work/fix/pr-102.json"             # already armed: left alone
+pr 103 true '[]' false >"$work/fix/pr-103.json"             # draft: skipped
+pr 104 false '["hold"]' true >"$work/fix/pr-104.json"       # held: disarmed and dequeued
+pr 105 true '["hold"]' false >"$work/fix/pr-105.json"       # held draft: disarmed too
+pr 106 false '[]' false other/iris >"$work/fix/pr-106.json" # a fork's: never armed
+pr 107 false '[]' false "" >"$work/fix/pr-107.json"         # its fork deleted: never armed
+pr 108 false '["enhancement"]' false >"$work/fix/pr-108.json"
+pr 109 false '[]' false "$repo" closed >"$work/fix/pr-109.json"
+# Two pages, as --paginate prints them.
+{ jq -s '.' "$work"/fix/pr-10[1-4].json; jq -s '.' "$work"/fix/pr-10[5-8].json; } >"$work/fix/list.json"
+
+go() { # go <event> <pr>: runs the script; prints its exit status, then its output
+    : >"$work/log"
+    PATH="$work/bin:$PATH" STUB_DIR="$work" GITHUB_REPOSITORY=$repo EVENT="$1" PR="$2" \
+        bash "$script" >"$work/out" 2>&1
+    echo $?
+}
+log() { tr '\n' ';' <"$work/log"; }
+
+# The sweep: each PR decided on its own, one line each.
+check "sweep exits 0"                           "$(go schedule '')" 0
+check "sweep arms only the ready, unarmed, same-repo PRs, and disarms the held" "$(log)" \
+    "merge 101 --auto;merge 104 --disable-auto;dequeue PR_kw104;merge 105 --disable-auto;dequeue PR_kw105;merge 108 --auto;"
+check "sweep logs a line per PR"               "$(grep -c '^#10[1-8]' "$work/out")" 8
+check "a fork's PR is skipped"                  "$(grep -c '#106 is from a fork' "$work/out")" 1
+check "a PR whose fork is gone is skipped"      "$(grep -c '#107 is from a fork' "$work/out")" 1
+check "no title, branch or body ran"            "$(ls "$work/pwned" 2>/dev/null)" ""
+check "no title or body reached the log"        "$(grep -c 'touch' "$work/out")" 0
+
+# One failing arm doesn't stop the sweep, and fails the run once it ends.
+echo 101 >"$work/fail-arm"
+check "a failed arm fails the sweep"            "$(go schedule '')" 1
+check "and the sweep still arms the rest"       "$(log | grep -o 'merge 108 --auto')" "merge 108 --auto"
+rm "$work/fail-arm"
+
+# A dispatch: the same decision for one PR, and a refusal fails the run.
+check "dispatch arms a ready PR"                "$(go workflow_dispatch 101)" 0
+check "  with one merge"                        "$(log)" "merge 101 --auto;"
+check "dispatch leaves an armed PR"             "$(go workflow_dispatch 102)/$(log)" "0/"
+check "dispatch refuses a draft"                "$(go workflow_dispatch 103)/$(log)" "1/"
+check "dispatch disarms a held draft"           "$(go workflow_dispatch 105)/$(log)" "0/merge 105 --disable-auto;dequeue PR_kw105;"
+check "dispatch refuses a fork's"               "$(go workflow_dispatch 106)/$(log)" "1/"
+check "dispatch refuses a closed PR"            "$(go workflow_dispatch 109)/$(log)" "1/"
+check "dispatch refuses a PR it can't read"     "$(go workflow_dispatch 999)/$(log)" "1/"
+for bad in '' 0 012 '1;id' '$(id)' 1234567890; do
+    check "dispatch refuses pr '$bad' before any call" "$(go workflow_dispatch "$bad")/$(log)" "1/"
+done
+check "nothing ran from a fixture"              "$(ls "$work/pwned" 2>/dev/null)" ""
+
+exit $fail
