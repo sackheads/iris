@@ -29,6 +29,34 @@ reset() { rm -rf "$BUILD_SLOT_DIR"; }
 # wait_until <command...>: up to 10 s.
 wait_until() { for _ in $(seq 100); do "$@" && return 0; sleep 0.1; done; return 1; }
 is_held() { [ "$("$slot" status | field free)" = False ]; }
+# run_group <var>: the held run's command group, once recorded. Until then the record names run's own group, which is
+# this shell's, and signalling that would stop the test itself.
+own_group=$(ps -o pgid= -p $$ | tr -d ' ')
+group_recorded() { g=$("$slot" status | field record holder pgid 2>/dev/null) && [ -n "$g" ] && [ "$g" != "$own_group" ]; }
+run_group() { wait_until group_recorded && printf -v "$1" %s "$g"; }
+# A command that leaves a zombie in its own group, with the zombie's parent alive outside it, and prints that
+# parent's pid; then it exits 5, or with "wait" first waits for a signal. macOS answers EPERM to a signal for such a
+# group (#1603).
+zombie_group="$work/zombie-group.py"
+cat >"$zombie_group" <<'EOF'
+import os, signal, sys, time
+group, r_w = os.getpgrp(), os.pipe()
+keeper = os.fork()
+if keeper == 0:
+    os.setpgid(0, 0)
+    if os.fork() == 0:
+        os.setpgid(0, group)
+        os._exit(0)
+    time.sleep(0.3)
+    os.write(r_w[1], b"x")
+    time.sleep(60)
+    os._exit(0)
+os.read(r_w[0], 1)
+print(keeper, flush=True)
+if sys.argv[1:] == ["wait"]:
+    signal.pause()
+sys.exit(5)
+EOF
 
 # Free, then a claim, then a second claimant told who holds it.
 reset
@@ -97,14 +125,30 @@ kill -TERM "$w"; wait "$w"
 check "SIGTERM to run is forwarded and answered" 143 $?
 check "a stopped run releases" True "$("$slot" status | field free)"
 "$slot" run --purpose r -- sleep 30 2>/dev/null & w=$!
-wait_until is_held
-group=$("$slot" status | field record holder pgid)
+run_group group
 kill -KILL "$w"; wait "$w" 2>/dev/null
 check "a SIGKILLed wrapper's command still holds the slot" False "$("$slot" status | field free)"
 kill -KILL -- "-$group"
 wait_until sh -c '! kill -0 -- -'"$group"' 2>/dev/null'
 check "once its group is gone the slot is reclaimable" "holder process is gone, and its group is gone" \
     "$("$slot" status | field reclaimable_because)"
+
+# A group left holding only a zombie answers EPERM to the cleanup's signal: run still answers with the command's own
+# status, says nothing, and releases (#1603).
+reset
+"$slot" run --purpose r -- python3 -I "$zombie_group" >"$work/keeper" 2>"$work/err"
+check "a command that leaves a zombie in its group answers with its own status" 5 $?
+pids+=($(cat "$work/keeper"))
+check "and run prints no traceback" 0 "$(grep -c Traceback "$work/err")"
+check "and releases" True "$("$slot" status | field free)"
+"$slot" run --purpose r -- python3 -I "$zombie_group" wait >"$work/keeper" 2>"$work/err" & w=$!
+run_group group
+wait_until test -s "$work/keeper"
+kill -TERM -- "-$group"; wait "$w"
+check "a stop sent to the command's group from outside answers with its status" 143 $?
+pids+=($(cat "$work/keeper"))
+check "and run prints no traceback" 0 "$(grep -c Traceback "$work/err")"
+check "and releases" True "$("$slot" status | field free)"
 
 # A run whose wrapper pid was reused still holds while its command's group lives (dev-1's review).
 reset

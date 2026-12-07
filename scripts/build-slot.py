@@ -379,7 +379,8 @@ def cmd_run(args, directory):
         if group["pgid"] is not None:
             try:
                 os.killpg(group["pgid"], signum)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
+                # macOS answers EPERM, not ESRCH, for a group left holding only a zombie: nothing to stop (#1603).
                 pass
 
     def forward(signum, _frame):
