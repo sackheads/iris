@@ -111,9 +111,13 @@ enum ToolClassTable {
         } else {
             origin = "bound to a non-owner profile"
         }
-        if spentAccountType(tool) != nil {
+        if let type = spentAccountType(tool) {
+            // The ledger keeps the lead (#1309); the fix goes last. A guest-steered turn gets none: it can't apply it.
+            let fix = binding.principal == .mcpGuest || type != AccountRef.irisGitHub.type ? "" : " To allow it, add "
+                + #"{"type": "github", "id": "iris"}"# + " to `credentials` in " + (profileId.map { "`profiles/\($0).json`" } ?? "that profile's file")
+                + " in Iris's folder."
             return spendsLead(tool: tool) + ", and this turn is \(origin), whose access doesn't include that account. "
-                + "Only the owner, or a profile granted the account, may use it."
+                + "Only the owner, or a profile granted the account, may use it." + fix
         }
         return refusalLead(tool: tool) + ", and this turn is \(origin), not the owner's. Owner-only tools act as the user "
             + "(their Google and GitHub accounts, jobs, sessions, workspace, added MCP and plugin tools) with no approval step."
