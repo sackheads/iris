@@ -64,15 +64,17 @@ struct LongContextPriceTests {
         #expect(usage.byModel[1].rates == haiku.forPrompt(150_000))
     }
 
-    @Test("a delegated call is converted at the price for its own prompt")
-    func delegatedPerCall() {
-        let primary = rate(TokenRates(input: 1e-6, output: 5e-6, cacheRead: 1e-7, cacheWrite: nil))
-        func weighted(_ prompt: Int) -> Int {
-            ModelPricing.primaryEquivalent(UsageComponents(prompt: prompt, output: 0), delegated: rate(haiku), primary: primary,
-                                           primaryProvider: nil, primaryModel: nil)
+    @Test("a delegated charge prices a summed usage flat: the tier comes from how its calls were summed, never from the total")
+    func delegatedChargeFlat() {
+        let book = PriceBook.snapshotOnly
+        let haikuRoute = DelegatedPricing(providerId: "anthropic", model: "claude-haiku-5-5", family: "anthropic")
+        func weighted(_ prompt: Int, long: Bool) -> Int {
+            book.charge(UsageComponents(prompt: prompt, output: 0), pricing: haikuRoute, longContext: long,
+                        primaryProvider: "Anthropic", primaryModel: "claude-fable-5-1").weighted
         }
-        #expect(weighted(100_000) == 10_000, "100K at $0.10 is $0.01: 10,000 primary input tokens at $1")
-        #expect(weighted(100_001) == 50_001, "over the threshold at $0.50")
+        // Fable's input is $10/MTok: 120K at Haiku's $0.10 is $0.012, 1,200 weighted; at $0.50, 6,000.
+        #expect((1_200...1_201).contains(weighted(120_000, long: false)), "a 120K total of small calls stays at the base price")
+        #expect((6_000...6_001).contains(weighted(120_000, long: true)))
     }
 
     @Test("an old six-field row parses as before; an eleven-field row carries its tier")

@@ -211,7 +211,7 @@ enum ModelPricing {
         if delegated.source == .loopback || primary.rates.input <= 0 {
             return CostWeights.weighted(usage, provider: primaryProvider, model: primaryModel)
         }
-        return Int((dollars(usage, delegated.rates.forPrompt(usage.prompt)) / primary.rates.input).rounded(.up))
+        return Int((dollars(usage, delegated.rates) / primary.rates.input).rounded(.up))
     }
 }
 
@@ -400,8 +400,11 @@ final class PriceBook: Sendable {
                 typedKey: TypedRates.key(providerId: pricing.providerId, model: pricing.model))
     }
 
-    func charge(_ usage: UsageComponents, pricing: DelegatedPricing, primaryProvider: String?, primaryModel: String?) -> DelegatedCharge {
-        let delegated = routedRate(pricing)
+    /// `usage` is summed over many calls, so it never picks a price tier itself: `longContext` says whether its calls
+    /// were each over the model's long-context threshold (#1607), decided per call where they were added.
+    func charge(_ usage: UsageComponents, pricing: DelegatedPricing, longContext: Bool = false, primaryProvider: String?,
+                primaryModel: String?) -> DelegatedCharge {
+        let delegated = routedRate(pricing).forPrompt(longContext ? Int.max : 0)
         let primaryFamily = primaryProvider.flatMap(LLMProvider.init(rawValue:)).map(PriceFamily.of)
         let primary = resolve(family: primaryFamily, model: primaryModel ?? "", side: .primary,
                               typedKey: TypedRates.primaryKey(model: primaryModel ?? ""))
