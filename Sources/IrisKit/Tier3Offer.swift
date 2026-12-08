@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 /// #1625 (Brian: "Setup Wizard offers gemma4:12b via Ollama where memory allows; E2B fallback"): whether the wizard's
 /// Security step offers the stronger tier-3 guard, and in what form. On #1467's peer-message set gemma4:12b through
@@ -107,5 +108,16 @@ enum Tier3Offer: Equatable {
         guard unofferedLlamaGuardModels.contains(current) else { return nil }
         return "Iris no longer offers this model as the guard: on this engine it blocks most ordinary text. It keeps "
             + "working as set. For a stronger guard, Gemma 4 12B through Ollama is the one to use."
+    }
+}
+
+/// I-100's line under the tier-3 model, shown only for a model no longer offered. Its own view, so the Settings and wizard
+/// bodies it sits in stay within what the type checker manages.
+struct UnofferedGuardNote: View {
+    let model: String
+    var body: some View {
+        if let note = Tier3Offer.unofferedNote(current: model) {
+            Text(note).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

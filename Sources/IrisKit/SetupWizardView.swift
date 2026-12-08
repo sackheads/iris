@@ -537,9 +537,7 @@ struct SecurityStepView: View {
                                          : "Gemma 4 12B (~\(downloader.approximateSize(for: name)))").tag(name)
                                 }
                             }
-                            if let note = Tier3Offer.unofferedNote(current: config.promptGuardModel) {
-                                Text(note).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-                            }
+                            UnofferedGuardNote(model: config.promptGuardModel)
                             
                             let isTier3Downloaded = downloader.isModelDownloaded(name: config.promptGuardModel)
                             
