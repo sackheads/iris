@@ -115,8 +115,10 @@ struct UnofferedGuardModelTests {
         #expect(Tier3Offer.llamaGuardChoices(current: "") == [ConfigManager.defaultLocalModel])
         #expect(Tier3Offer.llamaGuardChoices(current: gguf12B) == [ConfigManager.defaultLocalModel, gguf12B],
                 "an existing setting stays selectable, never migrated")
-        #expect(Tier3Offer.unofferedNote(current: gguf12B)?.contains("keeps working as set") == true)
-        #expect(Tier3Offer.unofferedNote(current: gguf12B)?.contains("through Ollama") == true)
+        let note = Tier3Offer.unofferedNote(current: gguf12B) ?? ""
+        #expect(note.contains("blocks some ordinary tool output") && note.contains("#1633"), "why it isn't offered")
+        #expect(note.contains("keeps working as set") && note.contains("nothing switches it"), "no migration, no auto-switch")
+        #expect(note.contains("Gemma 4 12B through Ollama replaces it"), "the replacement")
         #expect(Tier3Offer.unofferedNote(current: ConfigManager.defaultLocalModel) == nil)
     }
 
