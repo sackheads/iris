@@ -127,10 +127,12 @@ struct GuestWriteLiftTests {
         let w = try world(); defer { w.tearDown() }
         #expect(await w.engine.vcsDispatchRefusal(push("agent/builder/fix"), conversationId: w.id) == nil, "control: guest-only taint")
         w.app.markConversationReadUntrusted(w.id, source: other)
-        #expect(await w.engine.vcsDispatchRefusal(push("agent/builder/fix"), conversationId: w.id) == taint(.push), "\(other)")
-        #expect(await w.engine.vcsDispatchRefusal(prCreate(draft: .bool(true)), conversationId: w.id) == taint(.prCreate), "\(other)")
+        #expect(await w.engine.vcsDispatchRefusal(push("agent/builder/fix"), conversationId: w.id) == VCSTool.guestLatchedRefusal(.push), "\(other)")
+        #expect(await w.engine.vcsDispatchRefusal(prCreate(draft: .bool(true)), conversationId: w.id) == VCSTool.guestLatchedRefusal(.prCreate), "\(other)")
+        #expect(await w.engine.vcsDispatchRefusal(push("main"), conversationId: w.id) == taint(.push),
+                "a push the lift wouldn't allow anyway keeps the plain taint refusal: a fresh session wouldn't help it")
         w.app.markConversationReadUntrusted(w.id, source: .guest)
-        #expect(await w.engine.vcsDispatchRefusal(push("agent/builder/fix"), conversationId: w.id) == taint(.push),
+        #expect(await w.engine.vcsDispatchRefusal(push("agent/builder/fix"), conversationId: w.id) == VCSTool.guestLatchedRefusal(.push),
                 "sticky: a later guest message doesn't clear it")
     }
 
@@ -142,7 +144,9 @@ struct GuestWriteLiftTests {
         #expect(await offline.engine.vcsDispatchRefusal(push("agent/builder/fix"), conversationId: offline.id) == nil)
         let networked = try world(); defer { networked.tearDown() }
         networked.app.markConversationReadUntrusted(networked.id, source: .local)
-        #expect(await networked.engine.vcsDispatchRefusal(push("agent/builder/fix"), conversationId: networked.id) == taint(.push))
+        let refusal = await networked.engine.vcsDispatchRefusal(push("agent/builder/fix"), conversationId: networked.id)
+        #expect(refusal == VCSTool.guestLatchedRefusal(.push), "says why, and that a fresh session can: \(refusal ?? "nil")")
+        #expect(refusal?.contains("fresh session") == true)
     }
 
     @Test("control: a tainted role turn no guest steered keeps the taint refusal too")
