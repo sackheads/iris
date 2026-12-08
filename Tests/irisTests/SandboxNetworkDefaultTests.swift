@@ -68,5 +68,13 @@ struct SandboxNetworkEngineTests {
         #expect(await seam(owner))
         #expect(await !seam(steered))
         #expect(await !seam(bound))
+        // dev-1's review: a subagent of a steered turn carries its root's stamp (bindingForCall reads the delegation root).
+        let delegate = app.createNewConversation(title: "delegate", select: false)
+        app.linkDelegate(delegate, of: steered)
+        let subagent = IrisEngine(state: app, tier: .medium, principal: .subagent, client: FakeLLMClient(responses: []), retryDelays: [],
+                                  protectionEnabled: false, sessionPeerCount: 1, memory: MemoryManager(paths: paths),
+                                  accessProfileStore: AccessProfileStore(paths: paths))
+        let subSeam = try #require(await subagent.executor.isOwnerTurn)
+        #expect(await !subSeam(delegate), "a subagent of a guest-steered turn isn't the owner's either")
     }
 }
