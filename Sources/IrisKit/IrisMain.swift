@@ -121,6 +121,12 @@ public enum IrisMain {
                     } else {
                         ConfigManager.shared.geminiAuthMode = GeminiAuthMode.adc.rawValue
                     }
+                } else if EvalCLI.isLocalJudge(command) {
+                    // #1637: a vibecop.judge run on a llama.cpp file needs no secret at all, so it stops at a real
+                    // Keychain call rather than raising a dialog an unattended run would wait on.
+                    UnattendedKeychainGate.declareNoKeychain()
+                    KeychainManager.requestHeadlessBypass()
+                    IrisDefaults.useVolatileCopyOfStandard()
                 } else if EvalCLI.geminiAuth(command) == "key" {
                     // A key run reads the home's API key (so it's attended), on a volatile copy of the settings so the
                     // mode it sets isn't saved, as the probe's key arm does (dev-3).

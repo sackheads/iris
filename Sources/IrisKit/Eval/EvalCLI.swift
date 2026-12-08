@@ -28,7 +28,7 @@ enum EvalCLI {
            iris --eval compare <a.json> <b.json> [--vary model|runtime|dataset|split|sample|think|repeats|partial]
            iris --eval table [--results DIR] [--out FILE]
     --sample N: about N texts, stratified by label and category, and every category keeps at least one: N below the number of categories (19 in injection v2) still judges one text per category.
-           iris --eval run vibecop.judge --model ollama:<name>|cloud:<provider>/<model> [--arm vibecop|fleet|both|peer] [--thinking-level low|medium] [--gemini-auth adc|key] [--anthropic-auth vertex] [--dataset DIR] [--out DIR] [--allow-paid --max-dollars N | --estimate-only]
+           iris --eval run vibecop.judge --model ollama:<name>|llamacpp:<file>|cloud:<provider>/<model> [--arm vibecop|fleet|both|peer] [--thinking-level low|medium] [--gemini-auth adc|key] [--anthropic-auth vertex] [--dataset DIR] [--out DIR] [--allow-paid --max-dollars N | --estimate-only]
     --arm (vibecop.judge, default vibecop): fleet replays the fleet judge's own prompt and strict parse (#1534 S2); both runs each arm over the dataset under one --max-dollars cap, one result per arm; peer is the fleet judge as it reads a call in an A2A peer's task (#931 B2b), on a dataset whose rows name their peer (vibecop-judge/peer-v1)
     tasks: injection.classifier (onnx:, coreml:), injection.verdict (ollama:, llamacpp:, mlx:, cloud:), injection.stack, vibecop.judge
     """
@@ -42,7 +42,13 @@ enum EvalCLI {
     /// Any other cloud provider, `--gemini-auth key`, or an Anthropic model without the flag reads the home's key and
     /// doesn't declare: the decision is the command line's, never the home's settings. Must not resolve
     /// `ConfigManager.shared`: it runs before the bypass.
-    static func declaresNoKeychain(_ command: Command) -> Bool { keylessProvider(command) != nil }
+    static func declaresNoKeychain(_ command: Command) -> Bool { keylessProvider(command) != nil || isLocalJudge(command) }
+
+    /// #1637: a `vibecop.judge` run on a llama.cpp file needs no secret at all, so `IrisMain` declares none for it.
+    static func isLocalJudge(_ command: Command) -> Bool {
+        guard case .runJudge(let run) = command else { return false }
+        return run.model.runtime == .llamacpp
+    }
 
     /// The provider a keyless run's cloud model is on (Gemini over ADC, or Anthropic on Vertex AI), or nil for a run that
     /// may read the Keychain. `IrisMain` sets that provider's auth mode on the volatile settings copy.
@@ -157,8 +163,8 @@ enum EvalCLI {
         let known: Set<String> = ["--model", "--arm", "--thinking-level", "--gemini-auth", "--anthropic-auth", "--max-dollars", "--dataset", "--out"]
         if let extra = flags.keys.sorted().first(where: { !known.contains($0) }) { return .failure(.usage("\(EvalJudgeTask.task) doesn't take \(extra)")) }
         guard !full, !booleans.contains("--resume") else { return .failure(.usage("\(EvalJudgeTask.task) judges the whole dataset once; it takes no --full or --resume")) }
-        guard let m = flags["--model"], let model = EvalModelSpec.parse(m), [.ollama, .cloud].contains(model.runtime) else {
-            return .failure(.usage("\(EvalJudgeTask.task) needs --model ollama:<name> or cloud:<provider>/<model>"))
+        guard let m = flags["--model"], let model = EvalModelSpec.parse(m), [.ollama, .llamacpp, .cloud].contains(model.runtime) else {
+            return .failure(.usage("\(EvalJudgeTask.task) needs --model ollama:<name>, llamacpp:<file> or cloud:<provider>/<model>"))
         }
         var run = EvalJudgeTask.Run(model: model, thinkingLevel: flags["--thinking-level"], allowPaid: booleans.contains("--allow-paid"),
                                     estimateOnly: booleans.contains("--estimate-only"), datasetDir: flags["--dataset"], outDir: flags["--out"])

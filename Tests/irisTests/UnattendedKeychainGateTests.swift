@@ -50,6 +50,9 @@ struct UnattendedKeychainGateTests {
         #expect(declares(["run", "vibecop.judge", "--model", "cloud:anthropic/claude-sonnet-5-5"] + paid) == false)
         #expect(declares(["run", "injection.verdict", "--model", "cloud:openai/gpt-5"] + paid) == false)
         #expect(declares(["run", "vibecop.judge", "--model", "ollama:gemma4"]) == false, "local: nothing to declare for")
+        // #1637: the judge on the shipped Vibecop model, a llama.cpp file, needs no secret and declares none.
+        #expect(declares(["run", "vibecop.judge", "--model", "llamacpp:/m/gemma-4-E2B-it-Q4_K_M.gguf"]) == true)
+        #expect(declares(["run", "injection.verdict", "--model", "llamacpp:/m/gemma-4-E2B-it-Q4_K_M.gguf"]) == false, "only the judge's arm")
         #expect(declares(["table"]) == false)
         // The flag is Gemini's, and takes two words only.
         #expect(declares(["run", "vibecop.judge", "--model", "cloud:anthropic/claude-sonnet-5-5", "--gemini-auth", "adc"] + paid) == nil)
@@ -150,6 +153,13 @@ struct UnattendedKeychainGateTests {
         for step in ["UnattendedKeychainGate.declareNoKeychain()", "KeychainManager.requestHeadlessBypass()",
                      "IrisDefaults.useVolatileCopyOfStandard()", "GeminiAuthMode.adc.rawValue"] {
             #expect(block.contains(step), "\(step) before the run")
+        }
+        // #1637: a llama.cpp judge run arms the same three, in its own branch, before the run.
+        let local = try #require(main.range(of: "} else if EvalCLI.isLocalJudge(command) {"))
+        let localEnd = try #require(main.range(of: "} else if EvalCLI.geminiAuth(command) == \"key\" {"))
+        let localBlock = String(main[local.upperBound..<localEnd.lowerBound])
+        for step in ["UnattendedKeychainGate.declareNoKeychain()", "KeychainManager.requestHeadlessBypass()", "IrisDefaults.useVolatileCopyOfStandard()"] {
+            #expect(localBlock.contains(step), "\(step) for a local judge run")
         }
         // A key run sets the key mode, on volatile settings, so `--gemini-auth key` isn't parsed and dropped (dev-3).
         let keyRun = try #require(main.range(of: "} else if EvalCLI.geminiAuth(command) == \"key\" {"))
