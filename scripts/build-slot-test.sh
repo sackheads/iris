@@ -143,9 +143,11 @@ check "and the command never ran" no "$([ -e "$work/ran-late" ] && echo yes || e
 # Only the early return says this: a command spawned and then killed at once would leave no file either (#1614).
 grep -q "stopped before the command started" "$work/err"; check "and run says it stopped before starting it" 0 $?
 # The delay is test-only and never a traceback: a value that isn't a number is no delay (#1614).
-BUILD_SLOT_TEST_SPAWN_DELAY=soon "$slot" run --purpose r -- true 2>"$work/err"
-check "a delay that isn't a number is ignored" 0 $?
-check "and prints no traceback" 0 "$(grep -c Traceback "$work/err")"
+for bad in soon inf nan; do
+    BUILD_SLOT_TEST_SPAWN_DELAY=$bad "$slot" run --purpose r -- true 2>"$work/err"
+    check "a delay of '$bad' is ignored" 0 $?
+    check "and prints no traceback ($bad)" 0 "$(grep -c Traceback "$work/err")"
+done
 check "and the slot is released" True "$("$slot" status | field free)"
 "$slot" run --purpose r -- sleep 30 2>/dev/null & w=$!
 run_group group
