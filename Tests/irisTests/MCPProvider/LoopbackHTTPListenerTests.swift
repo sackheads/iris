@@ -489,23 +489,6 @@ private final class RawConnection: @unchecked Sendable {
     func cancel() { connection.cancel() }
 }
 
-private final class OneShotThrowingResumer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Void, Error>?
-
-    init(_ continuation: CheckedContinuation<Void, Error>) { self.continuation = continuation }
-
-    func resume() {
-        lock.lock(); let c = continuation; continuation = nil; lock.unlock()
-        c?.resume()
-    }
-
-    func resume(throwing error: Error) {
-        lock.lock(); let c = continuation; continuation = nil; lock.unlock()
-        c?.resume(throwing: error)
-    }
-}
-
 /// The machine's own first up, non-loopback IPv4 address (e.g. the Wi-Fi/Ethernet interface's
 /// LAN address), or `nil` if none is up — a sandboxed or offline runner may have none.
 private func firstNonLoopbackIPv4Address() -> String? {
@@ -529,28 +512,8 @@ private func firstNonLoopbackIPv4Address() -> String? {
     return nil
 }
 
-private func rawConnect(port: UInt16) async throws -> RawConnection {
-    let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
-    let raw = RawConnection(connection)
-    // #1340: bounded, since a connection that never gets past `.waiting` would park a bare continuation
-    // that `.timeLimit` cannot end (#428). Cancelling it on the way out resumes the continuation.
-    let ready = Task<Void, any Error> {
-        // hang-ok: [bounded] inside a Task awaited with value(of:within: 10)
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let resumer = OneShotThrowingResumer(continuation)
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready: resumer.resume()
-                case .failed(let error): resumer.resume(throwing: error)
-                case .cancelled: resumer.resume(throwing: CancellationError())
-                default: break   // `.waiting` may still retry into `.ready`; the bound ends one that never does
-                }
-            }
-            connection.start(queue: .global())
-        }
-    }
-    do { try await value(of: ready, within: 10) } catch { connection.cancel(); throw error }
-    return raw
+private func rawConnect(port: UInt16, sourceLocation: SourceLocation = #_sourceLocation) async throws -> RawConnection {
+    RawConnection(try await connectLoopback(port: port, sourceLocation: sourceLocation))
 }
 
 /// Starts a listener on a fixed port, the port `freeLoopbackPort` found free. Between that probe's close and the
