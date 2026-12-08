@@ -144,6 +144,13 @@ struct EvalJudgeTaskTests {
         if case .success? = EvalCLI.parse(["iris", "--eval", "run", "vibecop.judge", "--model", "ollama:x", "--repeats", "3"]) {
             Issue.record("--repeats is a guard flag")
         }
+        // #1637: Vibecop's shipped model is a llama.cpp file.
+        if case .success(.runJudge(let local))? = EvalCLI.parse(["iris", "--eval", "run", "vibecop.judge", "--model", "llamacpp:/m/gemma-4-E2B-it-Q4_K_M.gguf"]) {
+            #expect(local.model.runtime == .llamacpp && !local.allowPaid)
+        } else { Issue.record("llamacpp: is the shipped Vibecop model") }
+        if case .success? = EvalCLI.parse(["iris", "--eval", "run", "vibecop.judge", "--model", "mlx:org/x"]) {
+            Issue.record("mlx: isn't offered for the judge")
+        }
         if case .success? = EvalCLI.parse(["iris", "--eval", "run", "vibecop.judge", "--model", "onnx:x"]) {
             Issue.record("a classifier can't judge")
         }
