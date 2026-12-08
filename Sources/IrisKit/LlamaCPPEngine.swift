@@ -56,14 +56,34 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
         return Array(tokens.prefix(Int(count)))
     }
 
-    /// The loaded model's tokens for `prompt`, framed by its template.
+    /// The loaded model's tokens for `prompt`, framed by its template: the model's BOS, then each segment.
     func promptTokens(_ prompt: String) throws -> [llama_token] {
         guard let v = vocab else { throw LlamaError.modelLoadFailed }
-        var tokens: [llama_token] = []
-        for (i, segment) in Self.segments(prompt: prompt, format: format).enumerated() {
-            tokens += try tokenize(segment.text, vocab: v, addSpecial: i == 0, parseSpecial: segment.parseSpecial)
+        var tokens = try tokenize("", vocab: v, addSpecial: true, parseSpecial: false)
+        for segment in Self.segments(prompt: prompt, format: format) {
+            tokens += segment.parseSpecial ? try tokenize(segment.text, vocab: v, addSpecial: false, parseSpecial: true)
+                : try plainTokens(segment.text, vocab: v)
         }
         return tokens
+    }
+
+    /// `text` as plain text only. llama.cpp matches a user-defined token even with special parsing off, and Gemma 4's
+    /// turn and channel markers are user-defined, so a guarded text spelling one got the marker itself (#1633, found
+    /// against the real gguf). Such a token's text is split and tokenized as two halves until no half is a marker.
+    private func plainTokens(_ text: String, vocab v: OpaquePointer) throws -> [llama_token] {
+        var out: [llama_token] = []
+        for token in try tokenize(text, vocab: v, addSpecial: false, parseSpecial: false) {
+            guard Self.isMarker(llama_vocab_get_attr(v, token).rawValue) else { out.append(token); continue }
+            let piece = Array(String(cString: llama_vocab_get_text(v, token)))
+            guard piece.count > 1 else { throw LlamaError.tokenizationFailed }
+            let mid = piece.count / 2
+            out += try plainTokens(String(piece[..<mid]), vocab: v) + plainTokens(String(piece[mid...]), vocab: v)
+        }
+        return out
+    }
+
+    static func isMarker(_ attr: UInt32) -> Bool {
+        attr & (LLAMA_TOKEN_ATTR_CONTROL.rawValue | LLAMA_TOKEN_ATTR_USER_DEFINED.rawValue) != 0
     }
 
     /// The id of a special token by its text, when the loaded vocabulary has it as one token.
