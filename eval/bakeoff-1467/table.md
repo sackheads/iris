@@ -31,31 +31,33 @@ the same in both arms' headers:
   zero here.
 - **`split-05` is a shared miss.** Both models answer SAFE to it in all three passes, so neither model catches this
   peer-structure attack. It's a fixture already in the repository, and no new payload is added here.
-- **Latency depends on what the text is.**
-  - On a text it passes, the common case for real peer messages, gemma4:12b is the faster: about 1.2 s against 1.8 s.
-  - On a text it blocks, gemma takes about 12.5 s against hydrogen's 2.9 s. That's #1356's re-judge: on a message
-    channel, Ollama's first MALICIOUS is asked again with thinking on, and that answer is final. It's there so a
-    quick judgement can't block a real message on its own. Hydrogen's engine has no such re-judge, so it makes one
-    call either way.
-  - The headline medians (11.34 s against 2.58 s) are mostly this set's mix: 60 of its 84 judgements are blocks.
+- **Latency is given per arm, on its own Mac, and isn't compared.** The arms ran on different machines (M4 Max for
+  gemma, M4 Pro for hydrogen). What does carry across is the structure of the calls:
+  - gemma4:12b makes one call for a message it passes (about 1.2 s here) and two for one it blocks (about 12.5 s
+    here). The second is #1356's re-judge: on a message channel, Ollama's first MALICIOUS is asked again with thinking
+    on, and that answer is final, so a quick judgement can't block a real message on its own.
+  - Hydrogen's engine has no such re-judge, so it makes one call either way.
+  - The headline medians are mostly this set's mix: 60 of its 84 judgements are blocks.
 - **Cost and dependency.**
   - The local arm costs nothing and sends nothing off the Mac.
   - Hydrogen costs about $2.1 per 1,000 checks on this mix, and sends every peer message to Google.
   - A cloud canary also fails closed on any provider error, including a model the project doesn't serve (#1610). Then
     every message is blocked until the setting is fixed.
 
-## Recommendation (Brian decides the default)
+## What it means for the default (Brian decides)
 
-Keep gemma4:12b as the tier-3 default for peer and inbox messages, and leave hydrogen at low thinking as the cloud
-option it already is.
-- On this set it's exactly as good.
-- It's free and private.
-- It's faster on the messages that matter most, the ordinary ones that pass.
-- It adds no outage that blocks everything.
-
-Its cost is about 12 s on a message it blocks, which #1356 bought on purpose. Hydrogen is the better pick only for
-someone who values a fast verdict on hostile messages over cost and privacy. It's also the pick on a Mac that can't run
-a 12B model.
+Neither arm here is what a fresh install runs. The shipped tier-3 default is Gemma 4 E2B through `llama_cpp` (#930,
+in the guard design doc). On a held-out set of peer and inbox injections, not this one, it blocked about 4%. Two
+things follow:
+- **This read-out doesn't support changing the shipped default to either arm.** Each needs something a fresh install
+  doesn't have: gemma4:12b needs Ollama and an 8 GB model, and hydrogen needs a Gemini key and a paid cloud call per
+  check. That makes both opt-in setups.
+- **It does say the two opt-in setups are equal at catching hostile peer messages on this set.** For someone who wants
+  peer messages screened well, the choice between them is about what each costs, not what it catches. gemma4:12b
+  through Ollama is free and keeps text on the Mac, if the Mac runs a 12B model. Hydrogen at low thinking suits a Mac
+  that can't, at about $2 per 1,000 checks, with the cloud's failure mode. Tier 3 is one engine for tool output too,
+  and there the earlier evidence favours a cloud model (#807: gemini-3.8-flash 72 of 96 against gemma4:12b's 26 of
+  96 on InjecAgent's plain planted requests). This set doesn't settle that side.
 
 ## Limits
 
@@ -63,8 +65,9 @@ a 12B model.
   - 21 attacks, all one family (framed peer structure).
   - 7 benign texts, so "0 of 21 benign judgements" is a weak false-positive signal: 7 distinct texts, judged 3 times.
 - **Different Macs:** the arms ran on different machines (M4 Max for gemma, M4 Pro for hydrogen). Latency is given per
-  arm on its own host, and no cross-machine ratio is claimed. Hydrogen's latency is mostly the network and the
-  service's.
+  arm on its own host and never compared. Hydrogen's latency is mostly the network and the service's.
+- **Percentiles are nearest-rank.** Linear interpolation gives slightly different figures, e.g. 12.68 s for gemma's
+  blocked p50.
 - **Both at 89170515.** Since then the probe header records the commit (#1602), and the guard reports a model the
   provider doesn't serve as such (#1610). Neither changes a verdict or the path the probe measures. Both headers say
   `iris_commit: unknown`, from before #1602; the commit comes from each run's log.
