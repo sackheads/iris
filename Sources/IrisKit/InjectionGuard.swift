@@ -1299,14 +1299,15 @@ public struct InjectionGuard {
             let escalates = kind == .instructionChannel ? await engine.canRejudgeThinking() : false
             let prompt = Self.canaryPrompt(tag: String(tag), text: judged, kind: kind, impersonationClause: escalates)
             
-            var response = try await engine.generate(prompt: prompt, jsonSchema: nil)
+            // #1633 (d): the llama.cpp engine reads only the canary's reply for a verdict word (stop and strip).
+            var response = try await LlamaCPPEngine.$canaryReply.withValue(true) { try await engine.generate(prompt: prompt, jsonSchema: nil) }
             var verdict = Self.canaryVerdict(response)
             // The quick judgement (thinking off) may block a real message, so a MALICIOUS is judged once more with the
             // model thinking, and that answer is final. Only the final verdict leaves here, so no cache keeps the first.
             if verdict == .malicious, escalates {
                 PerformanceProfiler.event("guard.tier3 escalate source=\(source)")
                 response = try await OllamaEngine.$thinkForThisCall.withValue(true) {
-                    try await engine.generate(prompt: prompt, jsonSchema: nil)
+                    try await LlamaCPPEngine.$canaryReply.withValue(true) { try await engine.generate(prompt: prompt, jsonSchema: nil) }
                 }
                 verdict = Self.canaryVerdict(response)
             }

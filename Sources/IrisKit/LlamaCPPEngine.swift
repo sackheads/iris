@@ -63,6 +63,74 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
         return out
     }
 
+    /// #1633 (d), planner's ruling on #1637: only the tier-3 canary's call reads its reply this way (it sets this around
+    /// `generate`). Every other caller, Vibecop included, gets the reply exactly as before: Vibecop's longer JSON reply was
+    /// cut short by the stop after content (#1637: no verdict on 35 of 70 calls, against main's 10).
+    @TaskLocal static var canaryReply = false
+
+    /// Whether generation ends at `token`, given whether the reply has content yet. Outside the canary's call, only EOS.
+    static func stops(isEOS: Bool, isEOG: Bool, hasContent: Bool, canary: Bool) -> Bool {
+        isEOS || (canary && isEOG && hasContent)
+    }
+
+    /// The reply's text: the canary's read by `replyText`, anyone else's exactly as generated.
+    static func finish(_ tokens: [Generated], channel: ThoughtChannel?, canary: Bool) -> String {
+        canary ? replyText(tokens, channel: channel) : tokens.map(\.text).joined()
+    }
+
+    /// #1633 (d): one generated token, as the reply reads it.
+    struct Generated: Equatable {
+        let id: llama_token
+        let text: String
+        let isMarker: Bool
+    }
+
+    /// The ids of the model's thought-channel open and close markers (Gemma 4's `<|channel>` and `<channel|>`), or nil.
+    struct ThoughtChannel: Equatable {
+        let open: llama_token
+        let close: llama_token
+    }
+
+    private var thoughtChannel: ThoughtChannel?
+
+    /// Content: text that isn't all whitespace, from a token that isn't one of the model's markers. A channel marker
+    /// or a newline isn't content; the word "thought" inside a channel is.
+    static func isContent(_ token: Generated) -> Bool {
+        !token.isMarker && token.text.contains { !$0.isWhitespace }
+    }
+
+    /// #1633 (d): the reply's text, without the formatting Gemma 4 12B puts before its verdict on a bare prompt. Before
+    /// the first content the reply may hold only whitespace, lone `<channel|>` markers and at most one empty thought
+    /// channel (`<|channel>`, tokens reading exactly "thought\n", `<channel|>`), every marker known by its generated id;
+    /// that prefix is dropped (planner's ruling, the one widening). Anything else, a channel holding anything else, a
+    /// second one, or one after content, stays and fails closed as before. A reply with no marker in front is returned
+    /// exactly as generated.
+    static func replyText(_ tokens: [Generated], channel: ThoughtChannel?) -> String {
+        let all = tokens.map(\.text).joined()
+        guard let channel else { return all }
+        var index = 0, droppedMarker = false, emptyChannelSeen = false
+        while index < tokens.count {
+            let token = tokens[index]
+            if token.id == channel.close {
+                droppedMarker = true
+                index += 1
+            } else if token.id == channel.open {
+                guard !emptyChannelSeen,
+                      let close = tokens[(index + 1)...].firstIndex(where: { $0.id == channel.close }) else { return all }
+                let inside = tokens[(index + 1)..<close]
+                guard inside.allSatisfy({ !$0.isMarker }), inside.map(\.text).joined() == "thought\n" else { return all }
+                emptyChannelSeen = true
+                droppedMarker = true
+                index = close + 1
+            } else if token.text.allSatisfy(\.isWhitespace) {
+                index += 1
+            } else {
+                break
+            }
+        }
+        return droppedMarker ? tokens[index...].map(\.text).joined() : all
+    }
+
     static func isMarker(_ attr: UInt32) -> Bool {
         attr & (LLAMA_TOKEN_ATTR_CONTROL.rawValue | LLAMA_TOKEN_ATTR_USER_DEFINED.rawValue) != 0
     }
@@ -105,6 +173,9 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
         let v = llama_model_get_vocab(loadedModel)
         self.vocab = v
         if let v { markerSpellings = Self.markerSpellings(vocab: v) }
+        if let open = specialTokenId("<|channel>"), let close = specialTokenId("<channel|>") {
+            thoughtChannel = ThoughtChannel(open: open, close: close)
+        }
         
         print("LlamaCPPEngine loaded model at \(path)")
     }
@@ -142,7 +213,9 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
         
         guard llama_decode(ctx, batch) == 0 else { throw LlamaError.decodingFailed }
         
-        var generatedText = ""
+        var generated: [Generated] = []
+        var hasContent = false
+        let canary = Self.canaryReply
         
         for _ in 0..<128 { // Max tokens to generate
             guard let logits = llama_get_logits_ith(ctx, -1) else { throw LlamaError.decodingFailed }
@@ -158,14 +231,21 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
                 }
             }
             
-            if nextToken == llama_vocab_eos(v) { break }
+            // #1633 (d), the canary's call only: any end of generation besides EOS ends the reply once it has content.
+            // Gemma 4 12B ends its verdict with an end-of-turn and then rambled on; E2B often opens with one and then answers.
+            if Self.stops(isEOS: nextToken == llama_vocab_eos(v), isEOG: llama_vocab_is_eog(v, nextToken),
+                          hasContent: hasContent, canary: canary) { break }
             
             var buffer = [CChar](repeating: 0, count: 16)
             let length = llama_token_to_piece(v, nextToken, &buffer, Int32(buffer.count), 0, false)
+            var piece = ""
             if length > 0 {
                 let nullTruncated = buffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }
-                generatedText += String(decoding: nullTruncated, as: UTF8.self)
+                piece = String(decoding: nullTruncated, as: UTF8.self)
             }
+            let token = Generated(id: nextToken, text: piece, isMarker: Self.isMarker(llama_vocab_get_attr(v, nextToken).rawValue))
+            generated.append(token)
+            hasContent = hasContent || Self.isContent(token)
             
             var tokenArr = [nextToken]
             let singleBatch = llama_batch_get_one(&tokenArr, 1)
@@ -173,6 +253,6 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
             guard llama_decode(ctx, singleBatch) == 0 else { throw LlamaError.decodingFailed }
         }
         
-        return generatedText
+        return Self.finish(generated, channel: thoughtChannel, canary: canary)
     }
 }
