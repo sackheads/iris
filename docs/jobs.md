@@ -258,7 +258,7 @@ job-creating tools, so no job writes a grant for itself.
 An explicit `network: false` on a `mutating` job is itself a grant, mounts or not — the job reads
 `Grant: no mounts · network off.` and its container is isolated, because you said off. Only a call
 that names neither `mounts` nor `network` leaves a job ungranted, on today's default-network
-container, exactly as before this deliverable. The exception is a job whose runs aren't yours: one made in a
+container if its runs are yours, exactly as before this deliverable. The exception is a job whose runs aren't yours: one made in a
 conversation bound to an access profile carries that profile, and an ungranted run that isn't the owner's gets the
 isolated network instead (#1088 S3).
 
@@ -390,7 +390,7 @@ never wider.
 a name. So `network: false` attaches the container to an Iris-owned internal network,
 `iris-isolated`, created on demand with `container network create --internal` (a create that
 reports `already exists` is a success; two racing fires cannot fail each other), and starts it with
-`--no-dns`; `network: true` uses the default network, as every ungranted job's container does. If
+`--no-dns`; `network: true` uses the default network, as every ungranted job of yours does (an ungranted run that isn't yours is isolated, #1088 S3). If
 the isolated network cannot be listed or created, the fire fails closed with `isolated network
 unavailable: <detail>` on the row rather than running with a network it was not granted. Measured
 from a container on that network (`container` 1.1.0): the internet and the default network's
