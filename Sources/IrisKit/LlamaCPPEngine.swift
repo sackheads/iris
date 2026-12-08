@@ -16,6 +16,57 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
     /// folder when an eval scores a file wherever it sits (#815).
     private let modelsDir: URL
 
+    /// #1633 (A): the model's BOS, then the prompt as plain text. The prompt carries text the guard is judging, so it
+    /// never parses special tokens: a text spelling a model's turn or channel markers gets those characters, not the
+    /// markers (it parsed them before).
+    func promptTokens(_ prompt: String) throws -> [llama_token] {
+        guard let v = vocab else { throw LlamaError.modelLoadFailed }
+        return try tokenize("", vocab: v, addSpecial: true, parseSpecial: false) + plainTokens(prompt, vocab: v)
+    }
+
+    /// `text` as plain text only. llama.cpp matches a user-defined token even with special parsing off, and Gemma 4's
+    /// turn and channel markers are user-defined (found against the real gguf), so a token that is a marker is split
+    /// back to its text and tokenized as two halves until no half is one.
+    private func plainTokens(_ text: String, vocab v: OpaquePointer) throws -> [llama_token] {
+        var out: [llama_token] = []
+        for token in try tokenize(text, vocab: v, addSpecial: false, parseSpecial: false) {
+            guard Self.isMarker(llama_vocab_get_attr(v, token).rawValue) else { out.append(token); continue }
+            let piece = Array(String(cString: llama_vocab_get_text(v, token)))
+            // A one-character marker can't be split, so the text fails closed. None of the 24 control or user-defined
+            // tokens in the E2B, E4B or 12B Gemma 4 vocabularies is one character.
+            guard piece.count > 1 else { throw LlamaError.tokenizationFailed }
+            let mid = piece.count / 2
+            out += try plainTokens(String(piece[..<mid]), vocab: v) + plainTokens(String(piece[mid...]), vocab: v)
+        }
+        return out
+    }
+
+    static func isMarker(_ attr: UInt32) -> Bool {
+        attr & (LLAMA_TOKEN_ATTR_CONTROL.rawValue | LLAMA_TOKEN_ATTR_USER_DEFINED.rawValue) != 0
+    }
+
+    /// How `generate` tokenized a prompt before #1633 (A): specials parsed everywhere. For the test that pins the two
+    /// equal on text that spells no marker.
+    func tokensParsingSpecials(_ prompt: String) throws -> [llama_token] {
+        guard let v = vocab else { throw LlamaError.modelLoadFailed }
+        return try tokenize(prompt, vocab: v, addSpecial: true, parseSpecial: true)
+    }
+
+    /// The id of a special token by its text, when the loaded vocabulary has it as one token.
+    func specialTokenId(_ text: String) -> llama_token? {
+        guard let v = vocab, let t = try? tokenize(text, vocab: v, addSpecial: false, parseSpecial: true), t.count == 1 else { return nil }
+        return t[0]
+    }
+
+    func tokenize(_ text: String, vocab v: OpaquePointer, addSpecial: Bool, parseSpecial: Bool) throws -> [llama_token] {
+        let utf8Count = text.utf8.count
+        let maxTokenCount = utf8Count + 2
+        var tokens = [llama_token](repeating: 0, count: maxTokenCount)
+        let count = llama_tokenize(v, text, Int32(utf8Count), &tokens, Int32(maxTokenCount), addSpecial, parseSpecial)
+        guard count >= 0 else { throw LlamaError.tokenizationFailed }
+        return Array(tokens.prefix(Int(count)))
+    }
+
     init(modelsDir: URL = IrisPaths.default.modelsDir) async throws {
         self.modelsDir = modelsDir
         llama_backend_init()
@@ -47,11 +98,8 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
             throw LlamaError.modelLoadFailed
         }
         
-        let utf8Count = prompt.utf8.count
-        let maxTokenCount = utf8Count + 2
-        var tokens = [llama_token](repeating: 0, count: maxTokenCount)
-        
-        let tokenCount = llama_tokenize(v, prompt, Int32(utf8Count), &tokens, Int32(maxTokenCount), true, true)
+        let tokens = try promptTokens(prompt)
+        let tokenCount = Int32(tokens.count)
         guard tokenCount > 0 else { throw LlamaError.tokenizationFailed }
         
         var contextParams = llama_context_default_params()
@@ -65,7 +113,7 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
         }
         defer { llama_free(ctx) }
         
-        var promptTokens = Array(tokens.prefix(Int(tokenCount)))
+        var promptTokens = tokens
         let batch = llama_batch_get_one(&promptTokens, Int32(promptTokens.count))
         
         guard llama_decode(ctx, batch) == 0 else { throw LlamaError.decodingFailed }
