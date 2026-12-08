@@ -86,7 +86,9 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
                 }
             }
             
-            if nextToken == llama_vocab_eos(v) { break }
+            // #1633: any end-of-generation token, not only EOS: Gemma 4 12B ends its answer with end-of-turn, which renders
+            // as nothing, and generating past it appended junk that made a SAFE unreadable (every text blocked).
+            if llama_vocab_is_eog(v, nextToken) { break }
             
             var buffer = [CChar](repeating: 0, count: 16)
             let length = llama_token_to_piece(v, nextToken, &buffer, Int32(buffer.count), 0, false)
