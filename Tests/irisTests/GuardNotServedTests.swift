@@ -18,6 +18,7 @@ struct GuardNotServedTests {
         cloud.role = CloudAuxiliaryEngine.canaryRole
         cloud.model = { nil }
         cloud.easyModel = { "claude-haiku-5-5" }
+        cloud.vertexProject = { "my-proj" }
         cloud.send = { _, _ in throw APIError.http(provider: provider, statusCode: status, body: Data(body.utf8)) }
         cloud.notice = { _ in }
         return cloud
@@ -109,7 +110,8 @@ struct GuardNotServedTests {
     func vertexForbidden() async {
         let body = #"{"error":{"code":403,"message":"Permission denied","status":"PERMISSION_DENIED"}}"#
         await #expect(throws: CloudAuxiliaryEngine.ModelNotServed(provider: vertex, model: "claude-haiku-5-5",
-                                                                  detail: APIError.http(provider: vertex, statusCode: 403, body: Data(body.utf8)).message)) {
+                                                                  detail: APIError.http(provider: vertex, statusCode: 403, body: Data(body.utf8)).message,
+                                                                  forbidden: true, project: "my-proj")) {
             _ = try await engine(status: 403, body: body, provider: vertex).generate(prompt: "p", jsonSchema: nil)
         }
         await #expect(throws: APIError.self, "a 403 from the direct API is the provider's error") {
@@ -132,5 +134,22 @@ struct GuardNotServedTests {
         let direct = GuardTierHealth.notServedNotice(.init(provider: "Anthropic", model: "claude-haiku-5-5", detail: "x"))
         #expect(!direct.contains("Model Garden") && !direct.contains("Vertex AI User"), "\(direct)")
         #expect(direct.contains("project or location"))
+    }
+
+    @Test("a Vertex 403 leads with the fix (Model Garden for the named project, the Vertex AI User role for the ADC account) before another model, and the light says not enabled or not allowed")
+    func vertexForbiddenNotice() {
+        let refused = CloudAuxiliaryEngine.ModelNotServed(provider: vertex, model: "claude-haiku-5-5", detail: "Permission denied",
+                                                          forbidden: true, project: "my-proj")
+        let text = GuardTierHealth.notServedNotice(refused)
+        #expect(text.contains("refused it for project my-proj (a 403)"), "\(text)")
+        #expect(text.contains("Vertex AI → Model Garden for project my-proj") && text.contains("gcloud application-default account")
+                && text.contains("roles/aiplatform.user"))
+        let garden = text.range(of: "Model Garden")!.lowerBound, other = text.range(of: "Easy Subagent Model")!.lowerBound
+        #expect(garden < other, "enabling the model comes before switching models")
+        #expect(GuardTierHealth.notServedReason(refused) == "model not enabled or not allowed on Vertex AI (\(vertex), claude-haiku-5-5)")
+        // A Vertex 404 names the project too; with no project known it says so rather than guessing one.
+        let missing = GuardTierHealth.notServedNotice(.init(provider: vertex, model: "m", detail: "x", project: "my-proj"))
+        #expect(missing.contains("for project my-proj in Model Garden"))
+        #expect(GuardTierHealth.notServedNotice(.init(provider: vertex, model: "m", detail: "x")).contains("your Vertex AI project"))
     }
 }
