@@ -77,7 +77,7 @@ struct Tier3OfferTests {
 
     @Test("the words say what it costs and that Iris installs nothing")
     func words() {
-        #expect(Tier3Offer.offerText(needsPull: true).contains("about 12 seconds"))
+        #expect(Tier3Offer.offerText(needsPull: true).contains("20 seconds or more") && Tier3Offer.offerText(needsPull: true).contains("about 12 seconds"))
         #expect(Tier3Offer.offerText(needsPull: true).contains("downloads about 8 GB"))
         #expect(!Tier3Offer.offerText(needsPull: false).contains("downloads"))
         #expect(Tier3Offer.installStepsText.contains("ollama.com/download") && Tier3Offer.installStepsText.contains("doesn't install Ollama"))

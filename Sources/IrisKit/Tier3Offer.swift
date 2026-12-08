@@ -62,8 +62,10 @@ enum Tier3Offer: Equatable {
 
     /// The offer's own words: what it catches, and the cost, stated as measured on this kind of Mac (#1621).
     static func offerText(needsPull: Bool) -> String {
-        "Catches far more hostile messages from other sessions than the built-in Gemma 4 E2B: 60 of 63 test attacks "
-            + "against none. Ordinary checks take about a second; one it blocks takes about 12 seconds while it checks again. "
+        "Catches far more attacks than the built-in Gemma 4 E2B: in Iris's tests, 193 of 225 hidden in tool output against "
+            + "67, and 60 of 63 in messages from other sessions against none, while blocking about 1 in 300 ordinary results. "
+            + "It's slower: a typical check takes about 1.5 seconds, but a long result (a build log, a big file) can take 20 "
+            + "seconds or more, and a message it blocks about 12 seconds while it checks again. "
             + (needsPull ? "Ollama downloads about 8 GB first. " : "")
             + "It runs on this Mac, so nothing leaves it."
     }
