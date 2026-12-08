@@ -59,6 +59,44 @@ struct GuestOnlyTaintTests {
         for id in [guestTarget, peerTarget, relayTarget] { app.releasePeerDelivery(for: id) }
     }
 
+    /// Brian, I-116: "Networked only: Only commands that could reach the network count as outside text; file reads still count".
+    @Test("a command run offline doesn't mark non-guest; a networked or host run, or any file read, does; a fetch before stays")
+    func networkedOnly() {
+        let app = AppState(store: try! ConversationStore.inMemory(), createIfEmpty: false, emitLaunchNotices: false)
+        func fresh(_ sources: [TaintSource]) -> Bool {
+            let id = app.createNewConversation(select: false)
+            for s in sources { app.markConversationReadUntrusted(id, source: s) }
+            return flags(app, id)!.nonGuest
+        }
+        #expect(!fresh([.guest, .offlineCommand]), "an offline sandbox run")
+        #expect(fresh([.guest, .local]), "a networked sandbox run or a host run (its taint stays .local)")
+        #expect(fresh([.guest, .outside, .offlineCommand]), "a fetch earlier keeps it after a later offline run")
+        #expect(!fresh([.offlineCommand]) && flags(app, app.conversations.last!.id)!.tainted, "it still taints, as local")
+        // A command's taint: offline only when the probe said so, and only a command's local taint is changed.
+        #expect(IrisEngine.commandTaint(.local, offline: true) == .offlineCommand)
+        #expect(IrisEngine.commandTaint(.local, offline: false) == .local, "networked or host")
+        #expect(IrisEngine.commandTaint(.outside, offline: true) == .outside)
+        #expect(IrisEngine.taintSource("read_file", args: ["path": .string("/ws/a.txt")], fleetCode: false, cwd: "/ws") == .local,
+                "a file read stays .local, which marks non-guest")
+    }
+
+    @Test("the probe: a sandboxed command on the isolated network is offline; one with the network isn't")
+    func probe() async {
+        func offline(isOwner: Bool) async -> Bool {
+            var executor = ToolExecutor()
+            executor.sandboxSession = { _, _, _, _, _, _ in "Success" }
+            executor.isOwnerTurn = { _ in isOwner }
+            let probe = ToolExecutor.CommandNetworkProbe()
+            _ = await ToolExecutor.$commandNetworkProbe.withValue(probe) {
+                await executor.execute(name: "run_command", args: ["command": .string("swift test")], cwd: "/ws",
+                                       conversationId: UUID(), useSandbox: true)
+            }
+            return probe.offline
+        }
+        #expect(await offline(isOwner: false), "a non-owner's ungranted run is isolated (S3)")
+        #expect(await !offline(isOwner: true), "the owner's run has the network")
+    }
+
     @Test("the store keeps it; an older or garbled row reads as non-guest when tainted")
     func store() throws {
         let store = try ConversationStore.inMemory()

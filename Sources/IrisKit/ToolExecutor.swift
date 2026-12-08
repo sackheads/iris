@@ -89,6 +89,17 @@ struct ToolExecutor {
     /// engine wired it, or no conversation) fails closed: not the owner's, so no network.
     var isOwnerTurn: (@Sendable (UUID) async -> Bool)?
 
+    /// #1088 S2b (Brian, I-116: "Only commands that could reach the network count as outside text"): whether the one
+    /// `run_command` it was bound around ran offline, in the sandbox on the isolated network. Set only there; a host run,
+    /// a networked sandbox or a call that never got that far leaves it unset, which counts as could-reach-the-network.
+    final class CommandNetworkProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _offline = false
+        var offline: Bool { lock.withLock { _offline } }
+        func markOffline() { lock.withLock { _offline = true } }
+    }
+    @TaskLocal static var commandNetworkProbe: CommandNetworkProbe?
+
     /// Planner, after dev-2's #1545 finding: whether `conversationId` (or the conversation that delegated to it) holds a
     /// `/role`. Every host command there runs git with `WorkspaceGit`'s overrides and no hooks, whatever approved it, so
     /// a planted hook or fsmonitor doesn't run. Defence in depth: a per-remote or per-driver key (`uploadpack`) can't be
@@ -800,6 +811,7 @@ struct ToolExecutor {
             let network = NetworkMode.forRun(grant: grant, isOwner: ownerTurn)
             // #1635: only where S3 took the network away; a grant's off network is the owner's own choice.
             let policyOff = grant == nil && !ownerTurn
+            if network == .isolated { Self.commandNetworkProbe?.markOffline() }
             if let sandboxSession {
                 return Self.withNetworkPolicyHint(await sandboxSession(command, conversationId, workspace, extraMounts, network, deadline),
                                                   policyOff: policyOff)

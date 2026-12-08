@@ -134,6 +134,17 @@ struct GuestWriteLiftTests {
                 "sticky: a later guest message doesn't clear it")
     }
 
+    /// Brian, I-116: a test run in the role's offline sandbox doesn't close the lift; one that could reach the network does.
+    @Test("after an offline sandbox run the guest's push still passes; after a networked or host run it's refused")
+    func offlineRunKeepsTheLift() async throws {
+        let offline = try world(); defer { offline.tearDown() }
+        offline.app.markConversationReadUntrusted(offline.id, source: .offlineCommand)
+        #expect(await offline.engine.vcsDispatchRefusal(push("agent/builder/fix"), conversationId: offline.id) == nil)
+        let networked = try world(); defer { networked.tearDown() }
+        networked.app.markConversationReadUntrusted(networked.id, source: .local)
+        #expect(await networked.engine.vcsDispatchRefusal(push("agent/builder/fix"), conversationId: networked.id) == taint(.push))
+    }
+
     @Test("control: a tainted role turn no guest steered keeps the taint refusal too")
     func unsteeredKeepsTheTaint() async throws {
         let w = try world(steered: false); defer { w.tearDown() }
