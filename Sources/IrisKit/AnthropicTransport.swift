@@ -21,9 +21,14 @@ enum AnthropicTransport: Equatable, Sendable {
     var providerLabel: String {
         switch self {
         case .direct: return "Anthropic"
-        case .vertex(_, let location, _): return "Anthropic (Vertex AI, \(location))"
+        case .vertex(_, let location, _): return "\(Self.vertexLabelPrefix), \(location))"
         }
     }
+
+    /// How every Anthropic-on-Vertex label starts, so an error can be told apart from the direct API's (#1622).
+    static let vertexLabelPrefix = "Anthropic (Vertex AI"
+
+    static func isVertexLabel(_ provider: String?) -> Bool { provider?.hasPrefix(vertexLabelPrefix) == true }
 
     /// A location is one DNS label (`global`, `us`, `us-east5`). Anything else is refused before
     /// a request is built, because the location becomes part of the HOST the bearer token is sent

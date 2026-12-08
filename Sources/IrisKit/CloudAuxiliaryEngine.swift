@@ -23,6 +23,8 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         /// The provider's own words, which may name a project or region instead.
         let detail: String
         var errorDescription: String? { "model not served by this provider (\(provider), \(model)): \(detail)" }
+        /// Claude through Vertex AI, where a model also has to be enabled for the project in Model Garden (#1622).
+        var onAnthropicVertex: Bool { AnthropicTransport.isVertexLabel(provider) }
     }
 
     /// The role tier 3's canary engine is built for.
@@ -180,9 +182,16 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
     private func sendEasy(_ request: GeminiRequest) async throws -> GeminiResponse {
         do {
             return try await sendAsking(request, nil)
-        } catch let error as APIError where Self.isModelUnavailable(error) {
+        } catch let error as APIError where Self.isModelUnavailable(error) || Self.isVertexForbidden(error) {
             throw ModelNotServed(provider: error.provider ?? "the primary provider", model: easyModel(), detail: error.message)
         }
+    }
+
+    /// A 403 from Claude on Vertex AI (#1622): Google's docs say to check that the base model is enabled in Model Garden
+    /// and that the caller has the Vertex AI User role. Either way the easy tier's model can't be used as set, so it's
+    /// told as not served, with both fixes named. Only there: a 403 elsewhere stays the provider's error.
+    static func isVertexForbidden(_ error: APIError) -> Bool {
+        error.statusCode == 403 && AnthropicTransport.isVertexLabel(error.provider)
     }
 
     /// Sends `request`. A model that answers 400 to a request carrying a thinking level (Gemini 2.5 takes
