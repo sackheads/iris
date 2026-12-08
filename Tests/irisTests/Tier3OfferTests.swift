@@ -54,13 +54,16 @@ struct Tier3OfferTests {
             let before = (config.promptGuardEngine, config.promptGuardModel)
             #expect(before.0 == "llama_cpp" && before.1 == ConfigManager.defaultLocalModel, "a fresh install's guard is E2B")
             var pulled: [String] = []
-            try await Tier3Offer.accept(needsPull: true, config: config, pull: { name, _ in pulled.append(name) }, onProgress: { _ in })
+            var unloaded: [String] = []
+            try await Tier3Offer.accept(needsPull: true, config: config, pull: { name, _ in pulled.append(name) },
+                                        unload: { unloaded.append($0) }, onProgress: { _ in })
+            #expect(unloaded == [CloudAuxiliaryEngine.canaryRole], "the canary loaded this launch is let go, so the next check uses the new model")
             #expect(pulled == ["gemma4:12b"])
             #expect(config.promptGuardEngine == "ollama" && config.promptGuardModel == "gemma4:12b")
         }
         try await withConfig { config in
             try await Tier3Offer.accept(needsPull: false, config: config, pull: { _, _ in Issue.record("no pull when installed") },
-                                        onProgress: { _ in })
+                                        unload: { _ in }, onProgress: { _ in })
             #expect(config.promptGuardEngine == "ollama" && config.promptGuardModel == "gemma4:12b")
         }
     }
@@ -69,7 +72,8 @@ struct Tier3OfferTests {
     func failedPullKeepsE2B() async {
         await withConfig { config in
             await #expect(throws: PullFailed.self) {
-                try await Tier3Offer.accept(needsPull: true, config: config, pull: { _, _ in throw PullFailed() }, onProgress: { _ in })
+                try await Tier3Offer.accept(needsPull: true, config: config, pull: { _, _ in throw PullFailed() },
+                                            unload: { _ in Issue.record("nothing is unloaded when the pull fails") }, onProgress: { _ in })
             }
             #expect(config.promptGuardEngine == "llama_cpp" && config.promptGuardModel == ConfigManager.defaultLocalModel)
         }
@@ -77,10 +81,11 @@ struct Tier3OfferTests {
 
     @Test("the words say what it costs and that Iris installs nothing")
     func words() {
-        #expect(Tier3Offer.offerText(needsPull: true).contains("20 seconds or more") && Tier3Offer.offerText(needsPull: true).contains("about 12 seconds"))
+        #expect(Tier3Offer.offerText(needsPull: true).contains("20 seconds or more") && Tier3Offer.offerText(needsPull: true).contains("about 15 seconds"))
         #expect(Tier3Offer.offerText(needsPull: true).contains("downloads about 8 GB"))
         #expect(!Tier3Offer.offerText(needsPull: false).contains("downloads"))
+        #expect(Tier3Offer.offerText(needsPull: false).contains("8 GB of memory") && Tier3Offer.offerText(needsPull: false).contains("Settings → Security"))
         #expect(Tier3Offer.installStepsText.contains("ollama.com/download") && Tier3Offer.installStepsText.contains("doesn't install Ollama"))
-        #expect(Tier3Offer.installStepsText.contains("Gemma 4 E2B below stays"))
+        #expect(Tier3Offer.installStepsText.contains("your current guard stays"), "a rerun may have another guard set")
     }
 }
