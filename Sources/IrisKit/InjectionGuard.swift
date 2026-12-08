@@ -36,6 +36,9 @@ public struct InjectionGuard {
     /// site treats it exactly like `safe` for wrapping and caching (earlier tiers already ran).
     enum TierVerdict: Equatable {
         case safe, malicious, error, skipped
+        /// #1639: tier 3 withheld the text without a MALICIOUS verdict, for `reason`. Blocked like `.malicious`; the
+        /// block's marker says why, so neither the model nor the person takes it for a judgement of the content.
+        case withheld(WithheldReason)
         /// Tier 2 flagged some lines, not all (#725 ruling (d)): the text with those withheld,
         /// which the later tiers judge in place of the original.
         /// Some lines withheld; `unjudged` names (1-based, "a-b") those withheld without being judged
@@ -50,8 +53,35 @@ public struct InjectionGuard {
             case .error: return "error"
             case .skipped: return "skipped"
             case .partial: return "partial"
+            case .withheld: return "withheld"
             }
         }
+    }
+
+    /// #1639: why tier 3 withheld a text it didn't judge MALICIOUS. Iris's own words only, never the text's: what reaches
+    /// the tool result names no setting the model could act on.
+    enum WithheldReason: Equatable, Sendable {
+        /// The canary answered, but not with one clear verdict (#821).
+        case unreadable
+        /// The canary couldn't be asked: its engine failed, timed out, or isn't served.
+        case unavailable
+
+        var text: String {
+            switch self {
+            case .unreadable:
+                return "the guard model gave no clear verdict, so it was withheld to be safe. This is not a finding that it contains an injection"
+            case .unavailable:
+                return "the guard model couldn't check it, so it was withheld to be safe. This is not a finding about the content"
+            }
+        }
+    }
+
+    /// The tier-3 block marker. A MALICIOUS verdict's is the bare marker it always was; a text withheld without one
+    /// carries the reason inside the brackets (#1639).
+    static let tier3Marker = "[CONTENT BLOCKED BY TIER 3 CANARY GUARD]"
+    static func tier3Marker(_ reason: WithheldReason?) -> String {
+        guard let reason else { return tier3Marker }
+        return "[CONTENT BLOCKED BY TIER 3 CANARY GUARD: \(reason.text).]"
     }
 
     /// The tier verdict for one payload, *before* the `<untrusted_context>` wrapper is applied
@@ -821,7 +851,7 @@ public struct InjectionGuard {
         case .error:
             if let kept, let keptKey { kept.forget(keptKey) }
             return Verdict(outcome: .blocked(marker: "[CONTENT BLOCKED BY TIER 2 INJECTION GUARD]"), cacheable: false, unjudged: unjudged, tier2: tier2.logName)
-        case .malicious:
+        case .malicious, .withheld:   // tier 2 never withholds without a verdict; blocked the same if it did
             if let kept, let keptKey { kept.forget(keptKey) }
             let blocked = GuardOutcome.blocked(marker: "[CONTENT BLOCKED BY TIER 2 INJECTION GUARD]")
             cache?.set(key, blocked, unjudged: unjudged)
@@ -871,15 +901,17 @@ public struct InjectionGuard {
             // #1390: a block or error between a sampling canary's two SAFEs keeps nothing.
             if let kept, let keptKey { kept.forget(keptKey) }
             guard fingerprint.onDeviceOnly else {
-                return Verdict(outcome: .blocked(marker: "[CONTENT BLOCKED BY TIER 3 CANARY GUARD]"), cacheable: false,
+                return Verdict(outcome: .blocked(marker: tier3Marker(.unavailable)), cacheable: false,
                                unjudged: unjudged, tier2: tier2.logName)
             }
             let cause = await onDeviceCause(fingerprint)
             return Verdict(outcome: .blocked(marker: onDeviceBlockMarker(fingerprint, cause: cause)), cacheable: false,
                            unjudged: unjudged, tier2: tier2.logName, onDeviceUnavailable: cause ?? "")
-        case .malicious:
+        case .malicious, .withheld:
             if let kept, let keptKey { kept.forget(keptKey) }
-            let blocked = GuardOutcome.blocked(marker: "[CONTENT BLOCKED BY TIER 3 CANARY GUARD]")
+            var reason: WithheldReason?
+            if case .withheld(let why) = tier3 { reason = why }
+            let blocked = GuardOutcome.blocked(marker: tier3Marker(reason))
             cache?.set(key, blocked, unjudged: unjudged)
             return Verdict(outcome: blocked, cacheable: true, unjudged: unjudged, tier2: tier2.logName)
         case .safe, .skipped, .partial:   // tier 3 never withholds part; it judges the whole
@@ -1120,7 +1152,11 @@ public struct InjectionGuard {
     /// Whether `wrapped` is a whole-content block by tier 2 or 3: the marker alone in the wrapper. A
     /// passed text is wrapped with a newline either side, so one that merely quotes a marker is not (#874).
     static func isWholeBlock(_ wrapped: String) -> Bool {
-        ["TIER 2 INJECTION GUARD", "TIER 3 CANARY GUARD"].contains { wrapped.hasSuffix("[CONTENT BLOCKED BY \($0)]</untrusted_context>") }
+        if wrapped.hasSuffix("[CONTENT BLOCKED BY TIER 2 INJECTION GUARD]</untrusted_context>") { return true }
+        // #1639: a tier-3 marker may carry its reason inside the brackets. A passed text always ends in a newline
+        // before the closing tag, so only a block ends `]</untrusted_context>` straight after a marker.
+        guard wrapped.hasSuffix("]</untrusted_context>"), let start = wrapped.range(of: ">[CONTENT BLOCKED BY TIER 3 CANARY GUARD") else { return false }
+        return !wrapped[start.upperBound...].contains("\n")
     }
 
     private static func wrapBlocked(_ marker: String, source: String) -> String {
@@ -1323,7 +1359,7 @@ public struct InjectionGuard {
                 // into anything kept: it can echo the untrusted text.
                 print("[InjectionGuard] Canary reply had no clear verdict; failing closed. Reply: \(Self.canaryReplyForLog(response))")
                 await MainActor.run { GuardTierHealth.current.recordTier3Unreadable(role: role) }
-                return .malicious
+                return .withheld(.unreadable)
             }
             // As tier 2 above: the canary answered with a verdict, so the model is fine — what it
             // answered is a statement about the content, not about the model (#218).
