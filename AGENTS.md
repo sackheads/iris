@@ -442,10 +442,11 @@ docs/                     # feature pages (features.md, jobs.md, …), install.m
   queue, which tests it on top of everything ahead of it and rebase-merges it. Nobody runs
   `gh pr merge`. Every review thread must be resolved first; an open one blocks the merge. A sweep
   runs from `main` when the PR signal workflow finishes, which runs on the pull request's own events
-  (ready, a push, a label added or removed, opened, reopened), so arming should take about a minute
-  once that trigger is confirmed to fire here (#1567); until then, arm it by dispatch. It also has a
-  10-minute schedule, which has never fired in this repository (#1567: GitHub blocks the
-  `pull_request_target` event the workflow used on public repositories). To arm one now, run
+  (ready, a push, a label added or removed, opened, reopened), so arming takes seconds after the
+  signal finishes: the first such run armed three PRs 12 seconds after its signal (#1567, run
+  47987639787). It also has a 10-minute schedule, which has never fired in this repository and is
+  kept as a fallback (#1567: GitHub blocks the `pull_request_target` event the workflow used on
+  public repositories). To arm one at once, run
   Actions → Auto-merge → Run workflow, from `main`, with the PR number. A PR the merge queue ejected, or whose auto-merge was disabled on its page, stays
   disarmed until a push, a label added or removed, ready or reopen: so a flake is retried by
   toggling a label, and a real failure on top of main isn't queued again on its own. An ordinary
@@ -453,10 +454,9 @@ docs/                     # feature pages (features.md, jobs.md, …), install.m
   re-arm a PR early or late; merging still needs Brian's approval. A PR that
   conflicts with main is skipped until it's rebased. A fork's PR is never armed by the workflow:
   Brian arms it by hand, with the PR page's Enable auto-merge or `gh pr merge <N> --auto`.
-- **`hold` stops it.** Label a PR `hold` to disarm auto-merge and take it out of the queue. A dispatch
-  for that PR does it now (Actions → Auto-merge → Run workflow, from `main`), and is the way known to
-  work; the sweep the label starts should do it about a minute later once that trigger is confirmed
-  (#1567). Remove the label to re-arm, the same way. Approving a PR without `hold` merges it as soon as CI is green.
+- **`hold` stops it.** Label a PR `hold` to disarm auto-merge and take it out of the queue: the sweep
+  the label starts does it within about a minute. A dispatch for that PR (Actions → Auto-merge → Run
+  workflow, from `main`) does it at once. Remove the label to re-arm, the same way. Approving a PR without `hold` merges it as soon as CI is green.
 
 ## House style
 
