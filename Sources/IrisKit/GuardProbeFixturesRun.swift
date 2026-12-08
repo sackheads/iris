@@ -55,12 +55,54 @@ extension GuardProbeFixtures {
         return nil
     }
 
-    /// The canary engine for Claude on Vertex AI, built from the product's own pieces: `CloudAuxiliaryEngine` (the
-    /// arm's model, the easy-tier fallback, hedging off as the probe runs it) sending through `AnthropicTransport` and
-    /// `AnthropicClient.generateContent`, the call the app makes with its Anthropic on Vertex. Its token comes from
-    /// gcloud's ADC, so nothing here reads the Keychain. `session` is a test's.
-    static func anthropicVertexEngine(id: String, project: String, location: String, session: URLSession = .shared,
-                                      accessToken: @escaping @Sendable () async throws -> String) -> CloudAuxiliaryEngine {
+    /// The environment variable the API route reads its key from, and the only place it reads one.
+    static let anthropicKeyVariable = "ANTHROPIC_API_KEY"
+
+    /// The API route's key from `environment` (this process's), or nil when it's unset or blank.
+    static func anthropicEnvKey(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
+        guard let key = environment[anthropicKeyVariable]?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { return nil }
+        return key
+    }
+
+    /// Which way a `cloud:anthropic` arm reaches Claude: what the header may say about it, and nothing secret.
+    enum AnthropicRoute: Equatable {
+        case vertex(location: String)
+        case envKey
+    }
+
+    /// The header fields for an Anthropic arm: provider, model id, location and auth. Never the key and never the project.
+    static func anthropicHeader(id: String, route: AnthropicRoute) -> [String: Any] {
+        var header: [String: Any] = ["runtime": "cloud:anthropic", "model_id": id,
+                                     "model_fingerprint": "\(id) \(ISO8601DateFormatter().string(from: Date()))",
+                                     "thinking_level": "n/a (as the product sends Claude: its capability row, none for most)"]
+        switch route {
+        case .vertex(let location):
+            header["provider"] = AnthropicTransport.vertex(project: "", location: location, accessToken: "").providerLabel
+            header["location"] = location
+            header["auth"] = "adc"
+        case .envKey:
+            header["provider"] = AnthropicTransport.direct(apiKey: "", baseURL: "").providerLabel
+            header["location"] = "api.anthropic.com"
+            header["auth"] = "env-key"
+        }
+        return header
+    }
+
+    /// The Vertex route's transport: the project and location checked by `AnthropicTransport.resolve`, then a token from
+    /// `accessToken` (gcloud's ADC in a run), asked for on each call as the app does.
+    static func vertexTransport(project: String, location: String,
+                                accessToken: @escaping @Sendable () async throws -> String) -> @Sendable () async throws -> AnthropicTransport {
+        {
+            try await AnthropicTransport.resolve(authMode: AnthropicAuthMode.vertex.rawValue, apiKey: "", baseURL: "",
+                                                 project: project, location: location, accessToken: accessToken)
+        }
+    }
+
+    /// The canary engine for Claude, built from the product's own pieces: `CloudAuxiliaryEngine` (the arm's model, the
+    /// easy-tier fallback named the same, unhedged as the probe runs it) sending through `AnthropicClient.generateContent`,
+    /// the call the app makes, on `transport`'s route. `session` is a test's.
+    static func anthropicEngine(id: String, session: URLSession = .shared,
+                                transport: @escaping @Sendable () async throws -> AnthropicTransport) -> CloudAuxiliaryEngine {
         var cloud = CloudAuxiliaryEngine()
         cloud.role = "canary"
         cloud.model = { id }
@@ -69,9 +111,8 @@ extension GuardProbeFixtures {
             // The arm's model, named on every call: the product's default would be the easy tier's.
             let used = model ?? id
             GuardProbeFixtures.call?.sent(model: used)
-            let transport = try await AnthropicTransport.resolve(authMode: AnthropicAuthMode.vertex.rawValue, apiKey: "", baseURL: "",
-                                                                 project: project, location: location, accessToken: accessToken)
-            let response = try await AnthropicClient.generateContent(request: request, model: used, transport: transport, session: session)
+            let response = try await AnthropicClient.generateContent(request: request, model: used, transport: try await transport(),
+                                                                     session: session)
             // Claude's thinking is billed as output, so it's in `candidatesTokenCount`; there's no separate count.
             GuardProbeFixtures.call?.used(input: response.usageMetadata?.promptTokenCount ?? 0,
                                           output: response.usageMetadata?.candidatesTokenCount ?? 0, thought: 0)
@@ -188,28 +229,35 @@ extension GuardProbeFixtures {
             header["thinking_level"] = level ?? "provider default"
             header["auth"] = o.geminiAuth
         case .anthropic(let id):
-            // The flags, else the home's own Vertex project and location (on the volatile copy), checked before any
-            // token is asked for. The project is the quota project: it reaches the request, never the header.
-            let config = ConfigManager.shared
-            let project = (o.vertexProject ?? config.anthropicVertexProject).trimmingCharacters(in: .whitespacesAndNewlines)
-            let location = (o.vertexLocation ?? config.effectiveVertexLocation).trimmingCharacters(in: .whitespacesAndNewlines)
-            if let problem = vertexProblem(project: project, location: location) {
-                FileHandle.standardError.write(Data("iris --guard-probe: \(problem)\n".utf8))
-                return 78   // EX_CONFIG, as --eval's Vertex check
+            let transport: @Sendable () async throws -> AnthropicTransport
+            let route: AnthropicRoute
+            if o.anthropicAuth == "env-key" {
+                // The key from this process's environment only: never the Keychain, the settings or a file. It reaches
+                // the request's header and nothing else; no line, row or error here names it.
+                guard let key = anthropicEnvKey() else {
+                    FileHandle.standardError.write(Data("iris --guard-probe: --anthropic-auth env-key needs \(anthropicKeyVariable) set in this process's environment\n".utf8))
+                    return 78   // EX_CONFIG
+                }
+                transport = { .direct(apiKey: key, baseURL: "") }
+                route = .envKey
+            } else {
+                // The flags, else the home's own Vertex project and location (on the volatile copy), checked before any
+                // token is asked for. The project is the quota project: it reaches the request, never the header.
+                let config = ConfigManager.shared
+                let project = (o.vertexProject ?? config.anthropicVertexProject).trimmingCharacters(in: .whitespacesAndNewlines)
+                let location = (o.vertexLocation ?? config.effectiveVertexLocation).trimmingCharacters(in: .whitespacesAndNewlines)
+                if let problem = vertexProblem(project: project, location: location) {
+                    FileHandle.standardError.write(Data("iris --guard-probe: \(problem)\n".utf8))
+                    return 78   // EX_CONFIG, as --eval's Vertex check
+                }
+                transport = vertexTransport(project: project, location: location) { try await ADCCredentialManager.shared.getAccessToken() }
+                route = .vertex(location: location)
             }
-            var cloud = anthropicVertexEngine(id: id, project: project, location: location) {
-                try await ADCCredentialManager.shared.getAccessToken()
-            }
+            var cloud = anthropicEngine(id: id, transport: transport)
             cloud.notice = { say($0) }
             engine = cloud
             rates = EvalCost.rates(provider: .anthropic, model: id)
-            header["runtime"] = "cloud:anthropic"
-            header["provider"] = AnthropicTransport.vertex(project: project, location: location, accessToken: "").providerLabel
-            header["model_id"] = id
-            header["location"] = location
-            header["model_fingerprint"] = "\(id) \(ISO8601DateFormatter().string(from: Date()))"
-            header["thinking_level"] = "n/a (as the product sends Claude: its capability row, none for most)"
-            header["auth"] = "adc"
+            header.merge(anthropicHeader(id: id, route: route)) { _, new in new }
         }
 
         // A paid run says what it expects to spend before its first call, and stops at the cap.

@@ -33,7 +33,10 @@ enum GuardProbeFixtures {
         var maxDollars = 5.0
         /// "adc" keeps the run off the Keychain (gcloud's ADC needs no secret); "key" reads it.
         var geminiAuth = "adc"
-        /// A `cloud:anthropic/<id>` arm's Vertex AI project and location; unset, the home's own (as `--eval` reads them).
+        /// A `cloud:anthropic/<id>` arm's route: "vertex" (Vertex AI over gcloud's ADC) or "env-key" (Anthropic's API, its key
+        /// read from `ANTHROPIC_API_KEY` in this process's environment and nowhere else). Neither reads the Keychain.
+        var anthropicAuth = "vertex"
+        /// The Vertex route's project and location; unset, the home's own (as `--eval` reads them).
         var vertexProject: String?
         var vertexLocation: String?
         /// A file holding the dollars spent so far by every arm that shares it, so one
