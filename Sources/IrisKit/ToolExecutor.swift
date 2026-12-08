@@ -1200,9 +1200,11 @@ struct ToolExecutor {
     /// installed — not by ordinary command output.
     /// #1635: what a sandboxed run that isn't the owner's is told when a command failed on the network. Since S3 (#1629)
     /// such a run has no internet, so a fetch that fails is policy, not an outage, and retrying or trying a mirror won't
-    /// help. Names nothing the model could change itself.
+    /// help. Names nothing the model could change itself, and no one to ask: outside a job nothing grants the network yet
+    /// (#1634), so the step is reported as needing it (the review-minder's review).
     static let networkPolicyHint = "[Iris: this run isn't the owner's, so its sandbox has no internet access. That's why the "
-        + "network call above failed; it isn't an outage. Ask the owner if this needs the network.]"
+        + "network call above failed. It isn't an outage, and retrying or another host or mirror won't help. Carry on without "
+        + "it if you can (what's in the workspace, or services on this Mac), or say that this step needs the internet and stop.]"
 
     /// What a failed internet fetch prints, from curl, git, pip, npm, go and the C resolver. "Connection refused" isn't one:
     /// the isolated network still reaches services on the Mac, so a refusal there isn't the policy. Nor are Go's
@@ -1211,6 +1213,8 @@ struct ToolExecutor {
         "could not resolve host", "temporary failure in name resolution", "name or service not known",
         "nodename nor servname", "eai_again", "enotfound", "network is unreachable", "no route to host",
         "failed to establish a new connection", "could not resolve proxy", "no such host", "unable to access 'http",
+        // apt and wget, the first fetches in a fresh Ubuntu sandbox (the review-minder's review).
+        "temporary failure resolving", "unable to resolve host address",
     ]
 
     /// `output` with `networkPolicyHint` after it, when the network is off by policy and `output` reads as a failed fetch.

@@ -23,6 +23,8 @@ struct SandboxNetworkHintTests {
         "npm ERR! code EAI_AGAIN",
         "go: example.com/m: dial tcp: lookup proxy.golang.org: no such host",
         "ping: connect: Network is unreachable",
+        "Err:1 http://archive.ubuntu.com/ubuntu noble InRelease\n  Temporary failure resolving 'archive.ubuntu.com'",
+        "--2026-12-08--  https://example.com/\nResolving example.com... failed: Name or service not known.\nwget: unable to resolve host address 'example.com'",
     ]
 
     @Test("a non-owner run's failed fetch gets the hint", arguments: failures)
@@ -47,7 +49,10 @@ struct SandboxNetworkHintTests {
     @Test("the hint names no setting or file and says to ask the owner")
     func wording() {
         let hint = ToolExecutor.networkPolicyHint
-        #expect(hint.contains("isn't the owner's") && hint.contains("no internet") && hint.contains("Ask the owner"))
+        #expect(hint.contains("isn't the owner's") && hint.contains("no internet") && hint.contains("isn't an outage"))
+        // The review-minder's review: what won't help, what to do instead, and no one to ask (nothing grants it yet, #1634).
+        #expect(hint.contains("won't help") && hint.contains("this step needs the internet and stop"))
+        #expect(!hint.lowercased().contains("ask the owner"))
         #expect(!hint.contains("Settings") && !hint.contains(".json") && !hint.contains("grant"))
     }
 }
