@@ -135,12 +135,13 @@ struct ReasoningEffortTests {
     /// (platform.claude.com/docs/en/build-with-claude/effort, fetched 2026-12-07): Opus 5.5 medium, Fable 5.1 and
     /// Sonnet 5.5 high; Opus 5.5 and Fable 5.1 always think, Sonnet 5.5 can stop thinking up front.
     @Test("the effort help states the model's own default and whether its thinking can be turned off, and names no model (#923)",
-          arguments: [("claude-opus-5-5", "medium", true), ("claude-fable-5-1@20261001", "high", true), ("claude-sonnet-5-5", "high", false)])
+          arguments: [("claude-opus-5-5", "medium", true), ("claude-fable-5-1@20261001", "high", true), ("claude-sonnet-5-5", "high", false),
+                      ("claude-haiku-5-5", "medium", false), ("claude-fable-5-2", "high", true)])
     func helpFollowsTheRow(model: String, defaultEffort: String, alwaysThinks: Bool) throws {
         let help = try #require(AnthropicCapabilities.effortHelp(model: model))
         #expect(help.contains("keeps its own, which is \(defaultEffort) on this model"), "\(help)")
         #expect(help.contains("can't be turned off") == alwaysThinks, "\(help)")
-        for name in ["Opus", "Fable", "Sonnet", "Haiku", "5.5", "5.1"] { #expect(!help.contains(name), "\(name) in \(help)") }
+        for name in ["Opus", "Fable", "Sonnet", "Haiku", "5.5", "5.1", "5.2"] { #expect(!help.contains(name), "\(name) in \(help)") }
     }
 
     @Test("a model the table doesn't know has no effort help (#923)")
