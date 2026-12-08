@@ -189,10 +189,19 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
 
     /// A 403 from Claude on Vertex AI (#1622): Google's docs say to check that the base model is enabled in Model Garden
     /// and that the caller has the Vertex AI User role. Either way the easy tier's model can't be used as set, so it's
-    /// told as not served, with both fixes named. Only there: a 403 elsewhere stays the provider's error.
+    /// told as not served, with both fixes named. Only there: a 403 elsewhere stays the provider's error. So does a
+    /// Vertex 403 whose reason is about the project, not the model (the API off, billing, an org policy or a service
+    /// perimeter, dev-3's review): Google names the reason in the body, which `detail` keeps.
     static func isVertexForbidden(_ error: APIError) -> Bool {
-        error.statusCode == 403 && AnthropicTransport.isVertexLabel(error.provider)
+        guard error.statusCode == 403, AnthropicTransport.isVertexLabel(error.provider) else { return false }
+        let text = error.message + " " + (error.detail ?? "")
+        return !vertexForbiddenNotModel.contains { text.contains($0) }
     }
+
+    /// Google's 403 reasons that aren't about the model, so a Vertex 403 carrying one stays the provider's own error.
+    static let vertexForbiddenNotModel = ["SERVICE_DISABLED", "BILLING_DISABLED", "ORG_POLICY", "VPC_SERVICE_CONTROLS",
+                                          "SECURITY_POLICY_VIOLATED", "RESOURCES_NOT_IN_SAME_SERVICE_PERIMETER",
+                                          "USER_PROJECT_DENIED", "CONSUMER_INVALID"]
 
     /// Sends `request`. A model that answers 400 to a request carrying a thinking level (Gemini 2.5 takes
     /// a budget, not a level) is remembered for the process and asked without it from then on, so the

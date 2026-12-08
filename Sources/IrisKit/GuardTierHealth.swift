@@ -140,8 +140,8 @@ import Foundation
             + "the model, or that its project or location is wrong. "
             + (notServed.onAnthropicVertex
                 ? "On Vertex AI a Claude model must also be enabled for that project in Model Garden (its model card shows "
-                    + "Enable until it is), and the account Iris signs in as needs the Vertex AI User role there; a 403 means one "
-                    + "of those. "
+                    + "Enable until it is), and the account Iris signs in as needs the Vertex AI User role there. A 403 usually means "
+                    + "one of those; the provider's words below say if it was something else. "
                 : "")
             + "To use a model the provider does serve, set "
             + "Easy Subagent Model under your provider in Settings → Models, or Cloud Model under Tier 3: Canary Probe in Settings → Security "
