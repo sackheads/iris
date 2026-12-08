@@ -220,6 +220,8 @@ actor IrisEngine {
             guard let state else { return true }
             return await MainActor.run { state.isGuestOriginTurn(id) || state.isGuestOriginTurn(state.delegationRoot(of: id)) }
         }
+        // #1088 S3: the turn's own binding decides a sandboxed command's default network: off unless it's the owner's.
+        executor.isOwnerTurn = { [weak self] id in await self?.callIsOwner(id) ?? false }
         // Fails closed like `isGuestOriginTurn` (dev-1's review): no state, no proof it isn't a role, so no hooks.
         executor.roleWorkspace = { [weak state] id in
             guard let state else { return nil }
