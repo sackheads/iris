@@ -238,9 +238,14 @@ after. `--spend-ledger FILE` makes one cap for every arm naming that file, even 
 the file is append-only (a line per reserve and per settled call, with its tokens and dollars) and
 locked while read and appended, and one that exists but won't read or parse stops the run.
 `--estimate-only` makes three real calls (counted in the ledger) and prints an estimate calibrated
-on their tokens, thinking included; a full run prints its estimate with the assumption it uses. It
-uses gcloud's ADC on Vertex (project from `GOOGLE_CLOUD_QUOTA_PROJECT` or gcloud's config) and
-never reads the Keychain; `--gemini-auth key` uses the Keychain's API key instead.
+on their tokens, thinking included; a full run prints its estimate with the assumption it uses. A
+`cloud:gemini/…` arm uses gcloud's ADC on Vertex (project from `GOOGLE_CLOUD_QUOTA_PROJECT` or gcloud's
+config) and never reads the Keychain; `--gemini-auth key` uses the Keychain's API key instead. A
+`cloud:anthropic/<id>` arm (#1609) is Claude, sent through the product's own Anthropic client: by default on
+Vertex AI with the same ADC (`--vertex-project` and `--vertex-location`, else the home's settings), or with
+`--anthropic-auth env-key` on Anthropic's API, its key read from `ANTHROPIC_API_KEY` in the run's own
+environment and nowhere else. Neither route reads the Keychain, and the header records `auth=adc` or
+`auth=env-key`, never the key or the project.
 `--thinking-level` is added to the probe's own request body only; the product sends none. The
 table also counts each arm's calls slower than the product's 60 s request timeout (#797).
 
