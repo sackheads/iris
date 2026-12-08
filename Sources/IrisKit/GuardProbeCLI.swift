@@ -55,7 +55,9 @@ enum GuardProbeCLI {
                     [--think on|off] [--thinking-level LEVEL] [--repeats N] [--agreement-sample N]
                     [--baseline ROWS.jsonl] [--flip-repeats N] [--joins] [--latency] [--frame-peer]
                     [--latency-only] [--allow-paid --max-dollars N [--spend-ledger FILE] [--estimate-only]] [--gemini-auth adc|key]
-                    [--vertex-project ID] [--vertex-location LOC]   (cloud:anthropic: Claude on Vertex AI over ADC, no key)
+                    [--anthropic-auth vertex|env-key] [--vertex-project ID] [--vertex-location LOC]
+                    (cloud:anthropic: vertex is Vertex AI over gcloud's ADC; env-key is Anthropic's API with the key
+                     from ANTHROPIC_API_KEY in this process's environment. Neither reads the Keychain or the home's key.)
                iris --guard-probe --compare DIR [--baseline-arm LABEL]
         """
 
@@ -98,7 +100,7 @@ enum GuardProbeCLI {
                 options.fixtures = f
             case "--fixtures", "--arm", "--out", "--think", "--thinking-level", "--repeats", "--agreement-sample",
                  "--baseline", "--flip-repeats", "--max-dollars", "--gemini-auth", "--spend-ledger", "--vertex-project",
-                 "--vertex-location":
+                 "--vertex-location", "--anthropic-auth":
                 guard let value = rest.next(), !value.isEmpty else { return .failure(.badValue(flag)) }
                 var f = options.fixtures ?? GuardProbeFixtures.Options()
                 switch flag {
@@ -116,6 +118,9 @@ enum GuardProbeCLI {
                 case "--spend-ledger": f.spendLedger = value
                 case "--vertex-project": f.vertexProject = value
                 case "--vertex-location": f.vertexLocation = value
+                case "--anthropic-auth":
+                    guard value == "vertex" || value == "env-key" else { return .failure(.badValue(flag)) }
+                    f.anthropicAuth = value
                 case "--max-dollars":
                     guard let d = Double(value), d > 0 else { return .failure(.badValue(flag)) }
                     f.maxDollars = d
@@ -139,8 +144,13 @@ enum GuardProbeCLI {
                 // level is Gemini's (Claude's effort is its capability row's, as the product sends it).
                 guard f.geminiAuth == "adc" else { return .failure(.badValue("--gemini-auth")) }
                 guard f.thinkingLevel == nil else { return .failure(.badValue("--thinking-level")) }
-            } else if f.vertexProject != nil || f.vertexLocation != nil {
-                return .failure(.badValue(f.vertexProject != nil ? "--vertex-project" : "--vertex-location"))
+                // The Vertex flags mean nothing to the API route, and a run that names both is asking two things.
+                if f.anthropicAuth == "env-key", f.vertexProject != nil || f.vertexLocation != nil {
+                    return .failure(.badValue(f.vertexProject != nil ? "--vertex-project" : "--vertex-location"))
+                }
+            } else if f.vertexProject != nil || f.vertexLocation != nil || f.anthropicAuth != "vertex" {
+                return .failure(.badValue(f.vertexProject != nil ? "--vertex-project"
+                                          : f.vertexLocation != nil ? "--vertex-location" : "--anthropic-auth"))
             }
             f.model = model
             options.fixtures = f

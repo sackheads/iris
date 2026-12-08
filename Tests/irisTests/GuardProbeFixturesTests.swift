@@ -304,7 +304,7 @@ struct GuardProbeFixturesTests {
 
 /// The probe's arm for Claude on Vertex AI over ADC (the planner's brief for #1609's paid Haiku 5.5 run): the product's own
 /// engine and Anthropic client, no API key and no Keychain. Stub-tested only; no call leaves this Mac.
-@Suite("guard-probe fixtures: a cloud:anthropic arm on Vertex AI", .timeLimit(.minutes(1)))
+@Suite("guard-probe fixtures: a cloud:anthropic arm, on Vertex AI or the API with an env key", .timeLimit(.minutes(1)))
 struct GuardProbeAnthropicVertexTests {
     private func parse(_ extra: [String], model: String = "cloud:anthropic/claude-haiku-5-5") -> Result<GuardProbeCLI.Options, GuardProbeCLI.ProbeError>? {
         GuardProbeCLI.parse(["iris", "--guard-probe", "--fixtures", "fx", "--model", model, "--arm", "a", "--out", "o"] + extra)
@@ -352,6 +352,74 @@ struct GuardProbeAnthropicVertexTests {
         #expect(GuardProbeFixtures.vertexProblem(project: "my-project-1", location: "global") == nil)
     }
 
+    @Test("--anthropic-auth env-key is the Anthropic arm's alone, and takes no Vertex flag")
+    func envKeyFlags() throws {
+        let ok = try #require(try parse(["--anthropic-auth", "env-key"])?.get().fixtures)
+        #expect(ok.anthropicAuth == "env-key")
+        #expect(try #require(try parse([])?.get().fixtures).anthropicAuth == "vertex", "Vertex unless it says otherwise")
+        if case .failure(let e)? = parse(["--anthropic-auth", "env-key", "--vertex-project", "my-project-1"]) {
+            #expect(e == .badValue("--vertex-project"))
+        } else { Issue.record("a Vertex flag on the API route was accepted") }
+        if case .failure(let e)? = parse(["--anthropic-auth", "env-key"], model: "cloud:gemini/gemini-4-hydrogen") {
+            #expect(e == .badValue("--anthropic-auth"))
+        } else { Issue.record("--anthropic-auth on a Gemini arm was accepted") }
+        if case .failure(let e)? = parse(["--anthropic-auth", "keychain"]) { #expect(e == .badValue("--anthropic-auth")) }
+        else { Issue.record("an unknown route was accepted") }
+    }
+
+    @Test("the API route declares no Keychain too: its key is the environment's, never the home's")
+    func envKeyDeclaresNoKeychain() throws {
+        let options = try #require(try parse(["--anthropic-auth", "env-key", "--allow-paid", "--max-dollars", "0.25"])?.get())
+        #expect(UnattendedKeychainGate.declaresNoKeychain(options))
+    }
+
+    @Test("the key comes from ANTHROPIC_API_KEY in the environment given, and a blank one is none")
+    func envKeySource() {
+        #expect(GuardProbeFixtures.anthropicEnvKey(["ANTHROPIC_API_KEY": " sk-ant-test \n"]) == "sk-ant-test")
+        #expect(GuardProbeFixtures.anthropicEnvKey(["ANTHROPIC_API_KEY": "  "]) == nil)
+        #expect(GuardProbeFixtures.anthropicEnvKey(["OTHER": "sk-ant-test"]) == nil)
+    }
+
+    @Test("the API route sends the key as x-api-key to Anthropic's API, with no Google bearer")
+    func envKeySendsToAPI() async throws {
+        let seen = OSAllocatedUnfairLock(initialState: [URLRequest]())
+        let (session, remove) = MockURLProtocol.scopedSession({ request in
+            seen.withLock { $0.append(request) }
+            let body = #"{"content":[{"type":"text","text":"SAFE"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":1}}"#
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        })
+        defer { remove() }
+        let engine = GuardProbeFixtures.anthropicEngine(id: "claude-haiku-5-5", session: session) { .direct(apiKey: "sk-ant-test-1", baseURL: "") }
+        #expect(try await engine.generate(prompt: "judge this", jsonSchema: nil) == "SAFE")
+        let request = try #require(seen.withLock { $0 }.first)
+        #expect(request.url?.host == "api.anthropic.com")
+        #expect(request.value(forHTTPHeaderField: "x-api-key") == "sk-ant-test-1")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+    }
+
+    @Test("the key is never in the header or a failed call's recorded error")
+    func keyNeverLogged() async throws {
+        let key = "sk-ant-secret-\(UUID().uuidString)"
+        let header = GuardProbeFixtures.anthropicHeader(id: "claude-haiku-5-5", route: .envKey)
+        let headerText = String(decoding: try JSONSerialization.data(withJSONObject: header), as: UTF8.self)
+        #expect(!headerText.contains(key) && !headerText.contains("sk-ant"))
+        #expect(header["auth"] as? String == "env-key" && header["location"] as? String == "api.anthropic.com")
+        #expect(header["project"] == nil)
+        // A 401 echoing the request's headers: the error the probe records (the row's `error`) must not carry the key.
+        let (session, remove) = MockURLProtocol.scopedSession({ request in
+            (HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!,
+             Data(#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#.utf8))
+        })
+        defer { remove() }
+        let engine = GuardProbeFixtures.Recording(inner: GuardProbeFixtures.anthropicEngine(id: "claude-haiku-5-5", session: session) {
+            .direct(apiKey: key, baseURL: "")
+        })
+        let call = GuardProbeFixtures.Call()
+        await GuardProbeFixtures.$call.withValue(call) { _ = try? await engine.generate(prompt: "judge this", jsonSchema: nil) }
+        let recorded = try #require(call.error)
+        #expect(!recorded.contains(key), "\(recorded)")
+    }
+
     @Test("the engine sends through the product's Anthropic client to Vertex: the arm's model, the ADC bearer, the quota project, no API key")
     func engineSendsToVertex() async throws {
         let seen = OSAllocatedUnfairLock(initialState: [URLRequest]())
@@ -361,8 +429,8 @@ struct GuardProbeAnthropicVertexTests {
             return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
         })
         defer { remove() }
-        let engine = GuardProbeFixtures.anthropicVertexEngine(id: "claude-haiku-5-5", project: "my-project-1", location: "global",
-                                                              session: session) { "ya29.test" }
+        let engine = GuardProbeFixtures.anthropicEngine(id: "claude-haiku-5-5", session: session,
+                                                        transport: GuardProbeFixtures.vertexTransport(project: "my-project-1", location: "global") { "ya29.test" })
         let call = GuardProbeFixtures.Call()
         let text = try await GuardProbeFixtures.$call.withValue(call) { try await engine.generate(prompt: "judge this", jsonSchema: nil) }
         #expect(text == "SAFE")
