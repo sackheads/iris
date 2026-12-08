@@ -66,8 +66,8 @@ struct Tier3OfferTests {
     }
 
     @Test("a failed pull leaves E2B the guard")
-    func failedPullKeepsE2B() async throws {
-        try await withConfig { config in
+    func failedPullKeepsE2B() async {
+        await withConfig { config in
             await #expect(throws: PullFailed.self) {
                 try await Tier3Offer.accept(needsPull: true, config: config, pull: { _, _ in throw PullFailed() }, onProgress: { _ in })
             }
