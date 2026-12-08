@@ -69,8 +69,8 @@ struct Tier3OfferTests {
     }
 
     @Test("a pull that returns without the model leaves the guard as it was (dev-3's review)")
-    func pullWithoutModelKeepsGuard() async throws {
-        try await withConfig { config in
+    func pullWithoutModelKeepsGuard() async {
+        await withConfig { config in
             await #expect(throws: Tier3Offer.NotInstalled.self) {
                 try await Tier3Offer.accept(needsPull: true, config: config, pull: { _, _ in },
                                             unload: { _ in Issue.record("nothing is unloaded") },
