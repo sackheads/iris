@@ -115,9 +115,11 @@ enum ToolClassTable {
             // The ledger keeps the lead (#1309); what to do goes last, and points at the owner without a step the model
             // could take itself: the exact grant is in docs/github-identity.md, which the owner reads (dev-1's and dev-3's
             // reviews, the Overseer). A guest-steered turn gets none: it can't ask the owner for anything.
+            // Not "no approval may make it": an attended host command writing `profiles/` is the owner's call and asks
+            // (`writesPolicyStore`), so say whose change it is, not that it's impossible (the review-minder's review).
             let fix = binding.principal == .mcpGuest || type != AccountRef.irisGitHub.type ? "" : " Ask Iris's owner to grant "
-                + "this profile the account if it should have it: it's a change to the profile's access, which no tool call "
-                + "or approval may make."
+                + "this profile the account if it should have it. It's a change to the profile's access, the owner's to "
+                + "make, not yours to attempt."
             return spendsLead(tool: tool) + ", and this turn is \(origin), whose access doesn't include that account. "
                 + "Only the owner, or a profile granted the account, may use it." + fix
         }
