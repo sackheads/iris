@@ -75,20 +75,6 @@ private final class OneShotResumer<T: Sendable>: @unchecked Sendable {
     }
 }
 
-private final class OneShotThrowingResumer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Void, Error>?
-    init(_ continuation: CheckedContinuation<Void, Error>) { self.continuation = continuation }
-    func resume() {
-        lock.lock(); let c = continuation; continuation = nil; lock.unlock()
-        c?.resume()
-    }
-    func resume(throwing error: Error) {
-        lock.lock(); let c = continuation; continuation = nil; lock.unlock()
-        c?.resume(throwing: error)
-    }
-}
-
 private final class RawConnection: @unchecked Sendable {
     let connection: NWConnection
     init(_ connection: NWConnection) { self.connection = connection }
@@ -116,28 +102,8 @@ private final class RawConnection: @unchecked Sendable {
     func cancel() { connection.cancel() }
 }
 
-private func rawConnect(port: UInt16) async throws -> RawConnection {
-    let connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
-    let raw = RawConnection(connection)
-    // #1340: bounded, as `LoopbackHTTPListenerTests.rawConnect` is: `.waiting` forever would otherwise park
-    // a bare continuation that `.timeLimit` cannot end (#428).
-    let ready = Task<Void, any Error> {
-        // hang-ok: [bounded] inside a Task awaited with value(of:within: 10)
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let resumer = OneShotThrowingResumer(continuation)
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready: resumer.resume()
-                case .failed(let error): resumer.resume(throwing: error)
-                case .cancelled: resumer.resume(throwing: CancellationError())
-                default: break
-                }
-            }
-            connection.start(queue: .global())
-        }
-    }
-    do { try await value(of: ready, within: 10) } catch { connection.cancel(); throw error }
-    return raw
+private func rawConnect(port: UInt16, sourceLocation: SourceLocation = #_sourceLocation) async throws -> RawConnection {
+    RawConnection(try await connectLoopback(port: port, sourceLocation: sourceLocation))
 }
 
 /// A teardown that never returns until the test releases it (#1490).
