@@ -946,6 +946,11 @@ final class ConversationStore: Sendable {
         m.registerMigration("v53_a2a_peer") { db in
             try db.alter(table: "conversations") { t in t.add(column: "a2aPeer", .text) }
         }
+        // #1088 S2b: whether any taint came from something other than a guest's own message. NULL for older rows, which
+        // load as true when tainted: a taint of unknown source isn't a guest's.
+        m.registerMigration("v54_taint_has_non_guest_input") { db in
+            try db.alter(table: "conversations") { t in t.add(column: "taintHasNonGuestInput", .boolean) }
+        }
         return m
     }
 
@@ -1184,14 +1189,14 @@ final class ConversationStore: Sendable {
                     isBackground = ?, isPinned = ?, sessionCard = ?, jobProfile = ?, sandboxGrant = ?,
                     hasUnattendedInput = ?, hasUntrustedToolOutput = ?, outboundAllowedTools = ?, jobOutboundExemptions = ?, prefixMismatchBehavior = ?, role = ?, homeWritableOptIn = ?,
                     agentProfile = ?, agentProfileSnapshot = ?,
-                    loop = ?, modelTier = ?, lastTouchedAt = ?, archivedAutomaticallyAt = ?, inSessions = ?, additionalRoots = ?, vibecopGuidance = ?, accessProfileId = ?, hasGuestInput = ?, hasPeerInput = ?, sidebarGroupId = ?, taintIsFleetCodeOnly = ?, taintHasOutsideInput = ?, outsideInputOptOut = ?, fleetJudgeDenied = ?, a2aPeer = ?
+                    loop = ?, modelTier = ?, lastTouchedAt = ?, archivedAutomaticallyAt = ?, inSessions = ?, additionalRoots = ?, vibecopGuidance = ?, accessProfileId = ?, hasGuestInput = ?, hasPeerInput = ?, sidebarGroupId = ?, taintIsFleetCodeOnly = ?, taintHasOutsideInput = ?, taintHasNonGuestInput = ?, outsideInputOptOut = ?, fleetJudgeDenied = ?, a2aPeer = ?
                 WHERE id = ?
                 """, arguments: [c.title, touched, c.workspacePath, c.activeGoal, c.messageCountSinceReflection,
                                  c.goalIterationCount, c.mainAgentSandbox?.rawValue, tokenUsage, contract, result,
                                  evaluation, report, c.isArchived, c.isBackground, c.isPinned, card,
                                  c.jobProfile?.rawValue, grant, c.hasUnattendedInput, c.hasUntrustedToolOutput, outboundAllowed, jobExemptions, c.prefixMismatchBehavior?.rawValue,
                                  c.role, c.homeWritableOptIn, c.agentProfile, profileSnapshot, loop, c.modelTier?.rawValue,
-                                 c.lastTouchedAt, c.archivedAutomaticallyAt, c.inSessions, additionalRoots, c.vibecopGuidance, c.accessProfileId, c.hasGuestInput, c.hasPeerInput, c.sidebarGroupId?.uuidString, c.taintIsFleetCodeOnly, c.taintHasOutsideInput, c.outsideInputOptOut, c.fleetJudgeDenied, c.a2aPeer, c.id.uuidString])
+                                 c.lastTouchedAt, c.archivedAutomaticallyAt, c.inSessions, additionalRoots, c.vibecopGuidance, c.accessProfileId, c.hasGuestInput, c.hasPeerInput, c.sidebarGroupId?.uuidString, c.taintIsFleetCodeOnly, c.taintHasOutsideInput, c.taintHasNonGuestInput, c.outsideInputOptOut, c.fleetJudgeDenied, c.a2aPeer, c.id.uuidString])
         } else {
             let position = (try Int.fetchOne(db, sql: "SELECT COALESCE(MAX(position), 0) FROM conversations") ?? 0) + 1
             try db.execute(sql: """
@@ -1200,14 +1205,14 @@ final class ConversationStore: Sendable {
                     subagentResult, checkpointHistory, lastGoalEvaluation, lastGoalCompletionReport, isArchived,
                     isBackground, isPinned, sessionCard, jobProfile, sandboxGrant, hasUnattendedInput,
                     hasUntrustedToolOutput, outboundAllowedTools, jobOutboundExemptions, prefixMismatchBehavior, role, homeWritableOptIn, agentProfile, agentProfileSnapshot, loop, modelTier,
-                    lastTouchedAt, archivedAutomaticallyAt, inSessions, additionalRoots, vibecopGuidance, accessProfileId, hasGuestInput, hasPeerInput, sidebarGroupId, taintIsFleetCodeOnly, taintHasOutsideInput, outsideInputOptOut, fleetJudgeDenied, a2aPeer)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    lastTouchedAt, archivedAutomaticallyAt, inSessions, additionalRoots, vibecopGuidance, accessProfileId, hasGuestInput, hasPeerInput, sidebarGroupId, taintIsFleetCodeOnly, taintHasOutsideInput, taintHasNonGuestInput, outsideInputOptOut, fleetJudgeDenied, a2aPeer)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, arguments: [c.id.uuidString, position, c.title, now, touched, c.workspacePath, c.activeGoal,
                                  c.messageCountSinceReflection, c.goalIterationCount, c.mainAgentSandbox?.rawValue,
                                  tokenUsage, contract, result, history, evaluation, report, c.isArchived,
                                  c.isBackground, c.isPinned, card, c.jobProfile?.rawValue, grant, c.hasUnattendedInput,
                                  c.hasUntrustedToolOutput, outboundAllowed, jobExemptions, c.prefixMismatchBehavior?.rawValue, c.role, c.homeWritableOptIn, c.agentProfile, profileSnapshot, loop, c.modelTier?.rawValue,
-                                 c.lastTouchedAt, c.archivedAutomaticallyAt, c.inSessions, additionalRoots, c.vibecopGuidance, c.accessProfileId, c.hasGuestInput, c.hasPeerInput, c.sidebarGroupId?.uuidString, c.taintIsFleetCodeOnly, c.taintHasOutsideInput, c.outsideInputOptOut, c.fleetJudgeDenied, c.a2aPeer])
+                                 c.lastTouchedAt, c.archivedAutomaticallyAt, c.inSessions, additionalRoots, c.vibecopGuidance, c.accessProfileId, c.hasGuestInput, c.hasPeerInput, c.sidebarGroupId?.uuidString, c.taintIsFleetCodeOnly, c.taintHasOutsideInput, c.taintHasNonGuestInput, c.outsideInputOptOut, c.fleetJudgeDenied, c.a2aPeer])
         }
     }
 
@@ -1578,6 +1583,13 @@ final class ConversationStore: Sendable {
                 case (.value, .value(let v)): c.taintHasOutsideInput = v
                 case (.value, .null): c.taintHasOutsideInput = c.hasUntrustedToolOutput && !c.taintIsFleetCodeOnly
                 default: c.taintHasOutsideInput = true
+                }
+                // #1088 S2b: true, a taint that isn't only a guest's, is the cautious side. A garbled or NULL taint loads
+                // tainted and so not a guest's; an older row (NULL) back-fills from its taint, whose source is unknown.
+                switch (Self.readBool(row, "hasUntrustedToolOutput"), Self.readBool(row, "taintHasNonGuestInput")) {
+                case (.value, .value(let v)): c.taintHasNonGuestInput = v
+                case (.value, .null): c.taintHasNonGuestInput = c.hasUntrustedToolOutput
+                default: c.taintHasNonGuestInput = true
                 }
                 // #925 F3: only a clean true is the owner's opt-out; NULL and garbled read as off, the cautious side.
                 if case .value(let v) = Self.readBool(row, "outsideInputOptOut") { c.outsideInputOptOut = v }

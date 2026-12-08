@@ -36,8 +36,8 @@ struct GuestWriteLiftTests {
             app.markGuestOriginTurn(id)
             app.markGuestSteeredBinding(AccessBinding(profile: profile, principal: .mcpGuest, isOwner: false), for: id)
         }
-        // A guest's message is outside text (#925); the unsteered control reads outside text some other way.
-        app.markConversationReadUntrusted(id)
+        // A guest's own message taints as the guest's (#925, #1088 S2b); the unsteered control reads outside text some other way.
+        app.markConversationReadUntrusted(id, source: steered ? .guest : .outside)
         return World(app: app, id: id, root: root, engine: engine)
     }
 
@@ -103,6 +103,20 @@ struct GuestWriteLiftTests {
         let w = try world(accounts: []); defer { w.tearDown() }
         #expect(await w.engine.vcsDispatchRefusal(push("agent/builder/fix"), conversationId: w.id) == taint(.push))
         #expect(await w.engine.vcsDispatchRefusal(prCreate(draft: .bool(true)), conversationId: w.id) == taint(.prCreate))
+    }
+
+    /// Planner's ruling (dev-3's review): the lift holds only while the guest is the conversation's only untrusted source.
+    @Test("anything else read on the conversation keeps the taint refusal: a fetched tool output, fleet code, a peer",
+          arguments: [TaintSource.outside, .fleetCode, .local])
+    func otherTaintKeepsTheRefusal(_ other: TaintSource) async throws {
+        let w = try world(); defer { w.tearDown() }
+        #expect(await w.engine.vcsDispatchRefusal(push("agent/builder/fix"), conversationId: w.id) == nil, "control: guest-only taint")
+        w.app.markConversationReadUntrusted(w.id, source: other)
+        #expect(await w.engine.vcsDispatchRefusal(push("agent/builder/fix"), conversationId: w.id) == taint(.push), "\(other)")
+        #expect(await w.engine.vcsDispatchRefusal(prCreate(draft: .bool(true)), conversationId: w.id) == taint(.prCreate), "\(other)")
+        w.app.markConversationReadUntrusted(w.id, source: .guest)
+        #expect(await w.engine.vcsDispatchRefusal(push("agent/builder/fix"), conversationId: w.id) == taint(.push),
+                "sticky: a later guest message doesn't clear it")
     }
 
     @Test("control: a tainted role turn no guest steered keeps the taint refusal too")

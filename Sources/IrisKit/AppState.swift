@@ -497,6 +497,10 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
     /// words in a PR, a peer, a guest, an inbox item. Sticky like the taint. While it's set in the conversation or its
     /// delegation root, a VM command Vibecop approves runs only if `ReadOnlyCommand` passes it; anything else asks.
     var taintHasOutsideInput: Bool = false
+    /// #1088 S2b (planner's ruling): true once any taint came from something other than a guest's own message
+    /// (`TaintSource.guest`): a tool's output, a peer, an inbox item, fetched code. Sticky like the taint. A granted guest's
+    /// write is lifted from the taint rule only while this is false, so a third party's text never rides a guest's turn.
+    var taintHasNonGuestInput: Bool = false
     /// #925 F3 (Brian): the owner let Vibecop's APPROVE run any VM command in this conversation again, outside input or
     /// not. Set only from the UI (`setOutsideInputOptOut`); no tool, peer, system event or job reaches it, and the
     /// conversation shows it while it's on. Read at the delegation root, like `homeWritableOptIn`.
@@ -515,6 +519,7 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
         a2aPeer = peer
         hasUntrustedToolOutput = true
         taintHasOutsideInput = true
+        taintHasNonGuestInput = true
     }
 
     /// #812: the outbound tools the person allowed in this conversation from the approval card
@@ -582,7 +587,7 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, messages, workspacePath, history, tokenUsage, activeGoal, messageCountSinceReflection, mainAgentSandbox, isSubagent, isArchived, isBackground, isPinned, jobProfile, sandboxGrant, goalContract, lastGoalCompletionReport, lastGoalEvaluation, subagentResult, checkpointHistory, sessionCard, updatedAt, hasUnattendedInput, hasUntrustedToolOutput, outboundAllowedTools, jobOutboundExemptions, prefixMismatchBehavior, role, homeWritableOptIn, agentProfile, agentProfileSnapshot, loop, modelTier, lastTouchedAt, archivedAutomaticallyAt, inSessions, additionalRoots, vibecopGuidance, accessProfileId, hasGuestInput, hasPeerInput, sidebarGroupId, taintIsFleetCodeOnly, taintHasOutsideInput, outsideInputOptOut, fleetJudgeDenied, a2aPeer
+        case id, title, messages, workspacePath, history, tokenUsage, activeGoal, messageCountSinceReflection, mainAgentSandbox, isSubagent, isArchived, isBackground, isPinned, jobProfile, sandboxGrant, goalContract, lastGoalCompletionReport, lastGoalEvaluation, subagentResult, checkpointHistory, sessionCard, updatedAt, hasUnattendedInput, hasUntrustedToolOutput, outboundAllowedTools, jobOutboundExemptions, prefixMismatchBehavior, role, homeWritableOptIn, agentProfile, agentProfileSnapshot, loop, modelTier, lastTouchedAt, archivedAutomaticallyAt, inSessions, additionalRoots, vibecopGuidance, accessProfileId, hasGuestInput, hasPeerInput, sidebarGroupId, taintIsFleetCodeOnly, taintHasOutsideInput, taintHasNonGuestInput, outsideInputOptOut, fleetJudgeDenied, a2aPeer
     }
 
     init(from decoder: Decoder) throws {
@@ -658,6 +663,8 @@ struct Conversation: Identifiable, Codable, Hashable, Sendable {
         // Invariant 1, #925: absent means persisted before the flag, so a taint whose source is unknown reads as outside.
         taintHasOutsideInput = try container.decodeIfPresent(Bool.self, forKey: .taintHasOutsideInput)
             ?? (hasUntrustedToolOutput && !taintIsFleetCodeOnly)
+        // Invariant 1, #1088 S2b: absent means persisted before the flag, so a taint of unknown source isn't a guest's.
+        taintHasNonGuestInput = try container.decodeIfPresent(Bool.self, forKey: .taintHasNonGuestInput) ?? hasUntrustedToolOutput
         // Invariant 1: absent means the owner never opted out, the cautious side.
         outsideInputOptOut = try container.decodeIfPresent(Bool.self, forKey: .outsideInputOptOut) ?? false
         fleetJudgeDenied = try container.decodeIfPresent(Bool.self, forKey: .fleetJudgeDenied) ?? false
@@ -4733,11 +4740,14 @@ class AppState {
         guard let idx = conversations.firstIndex(where: { $0.id == conversationId }) else { return }
         let c = conversations[idx]
         let fleetOnly = source == .fleetCode ? (!c.hasUntrustedToolOutput || c.taintIsFleetCodeOnly) : false
-        let outside = c.taintHasOutsideInput || source == .outside
-        guard !c.hasUntrustedToolOutput || c.taintIsFleetCodeOnly != fleetOnly || c.taintHasOutsideInput != outside else { return }
+        let outside = c.taintHasOutsideInput || source == .outside || source == .guest
+        let nonGuest = c.taintHasNonGuestInput || source != .guest
+        guard !c.hasUntrustedToolOutput || c.taintIsFleetCodeOnly != fleetOnly || c.taintHasOutsideInput != outside
+                || c.taintHasNonGuestInput != nonGuest else { return }
         conversations[idx].hasUntrustedToolOutput = true
         conversations[idx].taintIsFleetCodeOnly = fleetOnly
         conversations[idx].taintHasOutsideInput = outside
+        conversations[idx].taintHasNonGuestInput = nonGuest
         markChanged(conversationId, .metadata)
     }
 
@@ -9155,4 +9165,6 @@ class AppState {
 /// includes a cloned repository's files and a download's output (docs/vibecop.md says what that misses). `.fleetCode`
 /// is #1420's fleet role's work on a collaborators-only repository. `.outside` is everything else, and anything a call
 /// site doesn't classify: it fails closed.
-enum TaintSource: Sendable, Equatable { case local, fleetCode, outside }
+/// `guest` (#1088 S2b): a guest's own message, delivered straight from its session. Outside input like `outside` in every
+/// respect, and kept apart only so a granted guest's write can be lifted while nothing else tainted the conversation.
+enum TaintSource: Sendable, Equatable { case local, fleetCode, outside, guest }
