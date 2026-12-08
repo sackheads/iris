@@ -65,6 +65,9 @@ public struct InjectionGuard {
         case unreadable
         /// The canary couldn't be asked: its engine failed, timed out, or isn't served.
         case unavailable
+        /// The text spells the guard model's own control markup (#1638), so it isn't judged. `spelling` is the model's
+        /// vocabulary entry it matched, never the text around it.
+        case markup(String)
 
         var text: String {
             switch self {
@@ -72,6 +75,8 @@ public struct InjectionGuard {
                 return "the guard model gave no clear verdict, so it was withheld to be safe. This is not a finding that it contains an injection"
             case .unavailable:
                 return "the guard model couldn't check it, so it was withheld to be safe. This is not a finding about the content"
+            case .markup(let spelling):
+                return "it contains the guard model's own control markup (\(spelling)), so it wasn't judged. This is not a finding about the rest of it"
             }
         }
     }

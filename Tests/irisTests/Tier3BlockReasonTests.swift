@@ -51,8 +51,11 @@ struct Tier3BlockReasonTests {
 
     @Test("the three markers differ, none echoes the text, and none names a setting")
     func reasonsAreIrisOwn() async {
-        let markers = [InjectionGuard.tier3Marker(nil), InjectionGuard.tier3Marker(.unreadable), InjectionGuard.tier3Marker(.unavailable)]
-        #expect(Set(markers).count == 3)
+        let markers = [InjectionGuard.tier3Marker(nil), InjectionGuard.tier3Marker(.unreadable), InjectionGuard.tier3Marker(.unavailable),
+                       InjectionGuard.tier3Marker(.markup("<turn|>"))]
+        #expect(Set(markers).count == 4)
+        #expect(InjectionGuard.tier3Marker(.markup("<turn|>")).contains("control markup (<turn|>)"))
+        #expect(InjectionGuard.isWholeBlock("<untrusted_context>\(InjectionGuard.tier3Marker(.markup("<turn|>")))</untrusted_context>"))
         let unique = "zq-\(UUID().uuidString)"
         let out = await sanitized("file \(unique)", canary: { "Not sure." })
         #expect(!out.contains(unique), "the reason is Iris's own words, never the text's")
