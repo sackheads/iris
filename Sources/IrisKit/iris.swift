@@ -1425,8 +1425,11 @@ actor IrisEngine {
         // system's highest trust label. The `isPeer` flag on the queued entry is what stops that.
         // #696: a topic message's body was judged once at publish, so each subscriber's copy takes
         // the structural pass only, not one more tier-2/3 check per subscriber.
+        // #1088 S2b: a guest's own words, straight from its session, taint as the guest's; anything else, a forward
+        // included, is someone else's text.
         let safe = await sanitizeArrival(attributed, source: Self.peerSource, chargeTo: targetId,
-                                         maxTier: bodyAlreadyGuarded ? .tier1_structural : .tier3_canary)
+                                         maxTier: bodyAlreadyGuarded ? .tier1_structural : .tier3_canary,
+                                         taint: guestClientId != nil ? .guest : .outside)
         // §5.2: a second turn on one history produces empty or rejected provider responses, so a
         // busy target takes the same #172 inbox a user message would. Peer messaging must not make
         // that hazard agent-triggerable.
@@ -7176,7 +7179,7 @@ actor IrisEngine {
     /// read outside text, and whether the owner is attending the turn: one they typed (`VCSTool.ownerTypedTurn`, so
     /// never a loop tick, an alarm or an event), in a conversation `AppState.isOwnerAttended` says is theirs (never
     /// peer- or guest-started, never a background run).
-    func vcsTurn(_ conversationId: UUID) async -> (caller: VCSTool.Caller?, tainted: Bool, ownerAttended: Bool) {
+    func vcsTurn(_ conversationId: UUID) async -> (caller: VCSTool.Caller?, tainted: Bool, ownerAttended: Bool, guestOnlyTaint: Bool) {
         let guestOrigin = await isGuestOriginConversation(conversationId)
         let localState = state
         let principal = self.principal
@@ -7187,7 +7190,8 @@ actor IrisEngine {
                 && localState?.isOwnerAttended(conversationId) == true
             let caller = VCSTool.caller(principal: principal, guestOrigin: guestOrigin, role: conversation?.role,
                                         ownerAttended: ownerAttended)
-            return (caller, conversation?.hasUntrustedToolOutput == true, ownerAttended)
+            let tainted = conversation?.hasUntrustedToolOutput == true
+            return (caller, tainted, ownerAttended, tainted && conversation?.taintHasNonGuestInput == false)
         }
     }
 
@@ -7199,7 +7203,9 @@ actor IrisEngine {
         let turn = await vcsTurn(conversationId)
         guard let caller = turn.caller else { return VCSTool.noCallerRefusal }
         guard let action = (call.args["action"]?.stringValue).flatMap(VCSTool.Action.init(rawValue:)) else { return nil }
-        if action.writes, turn.tainted, !turn.ownerAttended, await isGrantedGuestTurn(conversationId) {
+        // Planner's ruling (dev-3's review): only while the guest is the conversation's only untrusted source. Anything
+        // else it read keeps the taint refusal, as it would on the owner's own unattended turn.
+        if action.writes, turn.tainted, !turn.ownerAttended, turn.guestOnlyTaint, await isGrantedGuestTurn(conversationId) {
             return VCSTool.grantedGuestWriteRefusal(action, args: call.args, caller: caller)
         }
         return VCSTool.taintRefusal(action, tainted: turn.tainted, ownerAttended: turn.ownerAttended)
