@@ -57,6 +57,11 @@ struct GuardProbeFixturesTests {
         let f = try #require(o.fixtures)
         #expect(f.model == "ollama:gemma4:12b-32k")
         #expect(GuardProbeFixtures.Runtime(f.model) == .ollama("gemma4:12b-32k"), "split on the first colon only")
+        // #1625: a fresh install's canary, a model file run by llama.cpp; a bare name only, never a path out of the models folder.
+        #expect(GuardProbeFixtures.Runtime("llama_cpp:gemma-4-E2B-it-Q4_K_M.gguf") == .llamaCPP("gemma-4-E2B-it-Q4_K_M.gguf"))
+        for bad in ["llama_cpp:", "llama_cpp:../x.gguf", "llama_cpp:/tmp/x.gguf", "llama_cpp:..", "llama:x.gguf"] {
+            #expect(GuardProbeFixtures.Runtime(bad) == nil, "\(bad)")
+        }
         #expect(f.think == .off && f.repeats == 3 && f.agreementSample == 40 && f.joins && f.latency)
         #expect(!f.allowPaid && f.maxDollars == 5 && f.geminiAuth == "adc")
     }

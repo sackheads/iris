@@ -18,7 +18,7 @@ enum GuardProbeCLI {
         var tier2: String?
 
         /// `--fixtures DIR`: #783's bake-off, one arm per run (`GuardProbeFixtures`); `--model`
-        /// is then the arm's spec, `ollama:<name>` or `cloud:gemini/<id>`.
+        /// is then the arm's spec, `ollama:<name>`, `cloud:gemini/<id>` or `llama_cpp:<file>` (#1625).
         var fixtures: GuardProbeFixtures.Options?
         /// `--compare DIR`: the table from a folder of arms' rows.
         var compare: String?
@@ -51,7 +51,7 @@ enum GuardProbeCLI {
 
     static let usage = """
         usage: iris --guard-probe [--text TEXT] [--reps N] [--prebuild SECONDS] [--engine E --model M --tier2 URL]
-               iris --guard-probe --fixtures DIR --model ollama:NAME|cloud:gemini/ID --arm LABEL --out DIR
+               iris --guard-probe --fixtures DIR --model ollama:NAME|cloud:gemini/ID|llama_cpp:FILE --arm LABEL --out DIR
                     [--think on|off] [--thinking-level LEVEL] [--repeats N] [--agreement-sample N]
                     [--baseline ROWS.jsonl] [--flip-repeats N] [--joins] [--latency] [--frame-peer]
                     [--latency-only] [--allow-paid --max-dollars N [--spend-ledger FILE] [--estimate-only]] [--gemini-auth adc|key]

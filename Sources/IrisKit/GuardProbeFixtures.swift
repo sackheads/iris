@@ -66,13 +66,18 @@ enum GuardProbeFixtures {
     enum Runtime: Equatable {
         case ollama(String)
         case gemini(String)
+        /// A model file in the home's models folder, run by llama.cpp as a fresh install's canary is (#1625).
+        case llamaCPP(String)
 
-        /// `ollama:<name>` or `cloud:gemini/<id>`, split on the first colon (Ollama names have them).
+        /// `ollama:<name>`, `cloud:gemini/<id>` or `llama_cpp:<file>`, split on the first colon (Ollama names have them).
         init?(_ spec: String) {
             guard let colon = spec.firstIndex(of: ":") else { return nil }
             let rest = String(spec[spec.index(after: colon)...])
             switch spec[..<colon] {
             case "ollama" where !rest.isEmpty: self = .ollama(rest)
+            // A bare file name only: the engine reads it from the models folder, never a path elsewhere.
+            case "llama_cpp" where !rest.isEmpty && !rest.contains("/") && rest != ".." && rest != ".":
+                self = .llamaCPP(rest)
             case "cloud" where rest.hasPrefix("gemini/") && rest.count > "gemini/".count:
                 self = .gemini(String(rest.dropFirst("gemini/".count)))
             default: return nil
