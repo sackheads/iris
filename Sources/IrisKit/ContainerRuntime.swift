@@ -177,6 +177,15 @@ enum NetworkMode: Equatable, Sendable {
         guard let grant, !grant.network else { return .default }
         return .isolated
     }
+
+    /// #1088 S3 (#974 §E, Brian on #1599: "Spec stands"): a sandboxed run with no grant keeps the default network only
+    /// on the owner's own binding. A turn that isn't the owner's (a guest-steered one, or a session bound to a
+    /// profile) defaults to isolated. A grant, which the owner wrote, decides as before. Nothing grants a non-owner
+    /// the network by itself yet: no transport names it.
+    static func forRun(grant: JobGrant?, isOwner: Bool) -> NetworkMode {
+        if grant != nil { return forGrant(grant) }
+        return isOwner ? .default : .isolated
+    }
 }
 
 /// Seam over the `container` CLI so `SandboxSessionManager` is unit-testable without a real VM.

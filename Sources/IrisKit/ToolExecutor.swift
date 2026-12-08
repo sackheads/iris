@@ -83,6 +83,10 @@ struct ToolExecutor {
     /// fails closed: `runCommand` treats that as guest-origin and suppresses the git identity,
     /// rather than an unwired seam silently granting it everywhere.
     var isGuestOriginTurn: (@Sendable (UUID) async -> Bool)?
+    /// #1088 S3: whether `conversationId`'s current turn runs on the owner's binding (`IrisEngine.callIsOwner`, which
+    /// reads the guest-steered stamp and a bound profile). It decides a sandboxed command's default network. nil (no
+    /// engine wired it, or no conversation) fails closed: not the owner's, so no network.
+    var isOwnerTurn: (@Sendable (UUID) async -> Bool)?
 
     /// Planner, after dev-2's #1545 finding: whether `conversationId` (or the conversation that delegated to it) holds a
     /// `/role`. Every host command there runs git with `WorkspaceGit`'s overrides and no hooks, whatever approved it, so
@@ -790,7 +794,9 @@ struct ToolExecutor {
                     .filter { IrisPaths.canonicalPath($0) != canonicalWorkspace }
                     .filter { !$0.contains(":") && !$0.contains(",") }
                     .map { ContainerMount(source: $0).entry }
-            let network = NetworkMode.forGrant(grant)
+            let ownerTurn: Bool
+            if let isOwnerTurn { ownerTurn = await isOwnerTurn(conversationId) } else { ownerTurn = false }
+            let network = NetworkMode.forRun(grant: grant, isOwner: ownerTurn)
             if let sandboxSession {
                 return await sandboxSession(command, conversationId, workspace, extraMounts, network, deadline)
             }

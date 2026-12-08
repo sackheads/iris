@@ -258,7 +258,9 @@ job-creating tools, so no job writes a grant for itself.
 An explicit `network: false` on a `mutating` job is itself a grant, mounts or not — the job reads
 `Grant: no mounts · network off.` and its container is isolated, because you said off. Only a call
 that names neither `mounts` nor `network` leaves a job ungranted, on today's default-network
-container, exactly as before this deliverable.
+container, exactly as before this deliverable. The exception is a job whose runs aren't yours: one made in a
+conversation bound to an access profile carries that profile, and an ungranted run that isn't the owner's gets the
+isolated network instead (#1088 S3).
 
 **What is refused**, at creation, in this order, each with its own sentence: a grant on a read-only
 job; a malformed entry (wrong number of parts, an empty part, a relative path, a comma); a source
