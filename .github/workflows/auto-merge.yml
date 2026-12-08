@@ -8,10 +8,10 @@ name: Auto-merge
 # trigger listened to (`workflow_run`: main's file and secret, whatever the PR changed), and on a
 # 10-minute schedule, which has never fired in this repository (#1567). A sweep reads every open pull request and arms
 # each one that is from this repository, out of draft, unheld, not conflicting with main, and
-# neither armed nor queued. So a readied PR should be armed within about a minute of the event, the time the
-# signal and the sweep take to start, once `workflow_run` is seen to fire here (#1567). A `hold` label disarms
-# it (and takes it out of the queue) the same way, and removing the label re-arms it; a dispatch for the PR does
-# either at once, and is the way known to work until then.
+# neither armed nor queued. So a readied PR is armed within about a minute of the event: run 47987639787 on
+# 2026-12-08 started from a signal that began at 04:34:34Z and finished arming at 04:34:59Z (#1628). A `hold` label
+# disarms it (and takes it out of the queue) the same way, and removing the label re-arms it; a dispatch for the PR
+# does either at once.
 # A PR the merge queue ejected, or whose auto-merge was disabled on its page, stays disarmed until
 # something the old event trigger re-armed on happens after it: a push, a label added or removed,
 # ready for review, or reopen. So a PR that fails on top of main isn't sent round the queue again
