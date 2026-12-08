@@ -7192,14 +7192,24 @@ actor IrisEngine {
     }
 
     /// #1435: a `vcs` call this turn may not make: no caller, or a write on a tainted conversation nobody is watching.
-    /// #1088 S2: a guest-steered turn's writes are refused here too, since a guest's message taints it. If Brian lifts
-    /// that for a granted guest (pending), this taint check is the one place it changes, keyed on the turn's grant
-    /// and the action's write class.
+    /// #1088 S2b: on a turn a guest steered whose grant gives it Iris's GitHub account, a push to the role's own branches
+    /// and a draft pull request are lifted from the taint rule (`VCSTool.grantedGuestWriteRefusal`); every other write
+    /// still meets it.
     func vcsDispatchRefusal(_ call: FunctionCall, conversationId: UUID) async -> String? {
         let turn = await vcsTurn(conversationId)
-        guard turn.caller != nil else { return VCSTool.noCallerRefusal }
+        guard let caller = turn.caller else { return VCSTool.noCallerRefusal }
         guard let action = (call.args["action"]?.stringValue).flatMap(VCSTool.Action.init(rawValue:)) else { return nil }
+        if action.writes, turn.tainted, !turn.ownerAttended, await isGrantedGuestTurn(conversationId) {
+            return VCSTool.grantedGuestWriteRefusal(action, args: call.args, caller: caller)
+        }
         return VCSTool.taintRefusal(action, tainted: turn.tainted, ownerAttended: turn.ownerAttended)
+    }
+
+    /// #1088 S2b: a guest steered this turn, and its stamped grant gives the turn's binding Iris's GitHub account.
+    func isGrantedGuestTurn(_ conversationId: UUID) async -> Bool {
+        guard await isGuestOriginConversation(conversationId) else { return false }
+        let binding = await bindingForCall(conversationId: conversationId)
+        return CredentialBroker.account(type: AccountRef.irisGitHub.type, binding: binding) == .irisGitHub
     }
 
     /// What the dispatcher tells a background run that reached for one anyway.

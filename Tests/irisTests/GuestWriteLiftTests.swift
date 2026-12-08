@@ -1,0 +1,114 @@
+import Testing
+import Foundation
+@testable import IrisKit
+
+/// #1088 S2b, Brian: "Lift the taint refusal for push to agent/<role>/ and draft PRs on granted guest turns; never
+/// approve/merge/ready". On a role turn a guest steered with Iris's GitHub account in its grant, a push to the role's own
+/// branches and a draft pull request from one pass the dispatch gate; every other write, a push or head elsewhere, a
+/// non-draft request and an ungranted guest's turn still meet the taint rule.
+@MainActor
+@Suite("a granted guest's turn may push the role's own branches and open a draft PR, nothing more (#1088 S2b)", .serialized, .timeLimit(.minutes(1)))
+struct GuestWriteLiftTests {
+    private struct World {
+        let app: AppState
+        let id: UUID
+        let root: URL
+        let engine: IrisEngine
+        func tearDown() { try? FileManager.default.removeItem(at: root) }
+    }
+
+    private func world(steered: Bool = true, accounts: Set<AccountRef> = [.irisGitHub]) throws -> World {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("iris-s2b-\(UUID().uuidString)")
+        let paths = IrisPaths(root: root)
+        try FileManager.default.createDirectory(at: paths.profilesDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: paths.memoryDir, withIntermediateDirectories: true)
+        let app = AppState(store: try ConversationStore.inMemory(), createIfEmpty: false, emitLaunchNotices: false)
+        let id = app.createNewConversation(title: "role session", select: false)
+        app.conversations[app.conversations.firstIndex { $0.id == id }!].role = "builder"
+        let engine = IrisEngine(state: app, tier: .medium, principal: .main, client: FakeLLMClient(responses: []), retryDelays: [],
+                                protectionEnabled: false, sessionPeerCount: 1, memory: MemoryManager(paths: paths),
+                                accessProfileStore: AccessProfileStore(paths: paths))
+        app.installEngine(engine)
+        if steered {
+            var profile = AccessBinding(profile: AccessProfile(peerRoles: ["builder"]), principal: .mcpGuest, isOwner: false)
+                .capped(by: PrincipalFloor.floor(for: .mcpGuest)).profile
+            profile.credentials = accounts
+            app.markGuestOriginTurn(id)
+            app.markGuestSteeredBinding(AccessBinding(profile: profile, principal: .mcpGuest, isOwner: false), for: id)
+        }
+        // A guest's message is outside text (#925); the unsteered control reads outside text some other way.
+        app.markConversationReadUntrusted(id)
+        return World(app: app, id: id, root: root, engine: engine)
+    }
+
+    private func call(_ action: VCSTool.Action, _ extra: [String: JSONValue] = [:]) -> FunctionCall {
+        FunctionCall(name: VCSTool.name, args: ["action": .string(action.rawValue), "repo": .string("o/r")].merging(extra) { $1 }, id: "c1")
+    }
+    private func push(_ branch: String) -> FunctionCall { call(.push, ["branch": .string(branch)]) }
+    private func prCreate(head: String = "agent/builder/fix", draft: JSONValue? = nil) -> FunctionCall {
+        var extra: [String: JSONValue] = ["head": .string(head), "title": .string("t"), "body": .string("b")]
+        if let draft { extra["draft"] = draft }
+        return call(.prCreate, extra)
+    }
+    private var taint: (VCSTool.Action) -> String? { { VCSTool.taintRefusal($0, tainted: true, ownerAttended: false) } }
+
+    @Test("lifted: a push to the role's own branch and a pull request that is a draft, asked for or by default")
+    func lifted() async throws {
+        let w = try world(); defer { w.tearDown() }
+        #expect(await w.engine.vcsDispatchRefusal(push("agent/builder/fix"), conversationId: w.id) == nil)
+        #expect(await w.engine.vcsDispatchRefusal(prCreate(draft: .bool(true)), conversationId: w.id) == nil)
+        #expect(await w.engine.vcsDispatchRefusal(prCreate(), conversationId: w.id) == nil, "vcs's draft default is true")
+    }
+
+    @Test("a comment and a ready stay refused by the taint rule")
+    func commentAndReadyRefused() async throws {
+        let w = try world(); defer { w.tearDown() }
+        let pr: [String: JSONValue] = ["pr": .int(7), "body": .string("lgtm")]
+        #expect(await w.engine.vcsDispatchRefusal(call(.prComment, pr), conversationId: w.id) == taint(.prComment))
+        #expect(await w.engine.vcsDispatchRefusal(call(.prReady, pr), conversationId: w.id) == taint(.prReady))
+    }
+
+    @Test("github_approve stays refused on the granted turn")
+    func approveRefused() async throws {
+        let w = try world(); defer { w.tearDown() }
+        let approve = await w.engine.toolClassGate(tool: "github_approve", conversationId: w.id)
+        #expect(approve?.hasPrefix(ToolClassTable.refusalLead(tool: "github_approve")) == true, "\(approve ?? "nil")")
+    }
+
+    @Test("a push or a head outside agent/<role>/ is refused, look-alike prefixes included",
+          arguments: ["main", "agent/builderx/fix", "agent/reviewer/fix", "agent/builder", "agent/builder/", "feature/agent/builder/x"])
+    func outsideTheRoleRefused(_ branch: String) async throws {
+        let w = try world(); defer { w.tearDown() }
+        let pushed = await w.engine.vcsDispatchRefusal(push(branch), conversationId: w.id)
+        #expect(pushed?.contains("only to this session's own branches, under agent/builder/") == true, "\(pushed ?? "nil")")
+        let opened = await w.engine.vcsDispatchRefusal(prCreate(head: branch), conversationId: w.id)
+        #expect(opened?.hasPrefix("Refused:") == true, "\(opened ?? "nil")")
+    }
+
+    @Test("a push with no branch is refused")
+    func pushWithoutBranch() async throws {
+        let w = try world(); defer { w.tearDown() }
+        #expect(await w.engine.vcsDispatchRefusal(call(.push), conversationId: w.id)?.hasPrefix("Refused:") == true)
+    }
+
+    @Test("a non-draft pull request is refused, not opened as a draft")
+    func nonDraftRefused() async throws {
+        let w = try world(); defer { w.tearDown() }
+        let refusal = await w.engine.vcsDispatchRefusal(prCreate(draft: .bool(false)), conversationId: w.id)
+        #expect(refusal?.contains("opens only a draft pull request") == true, "\(refusal ?? "nil")")
+    }
+
+    @Test("an ungranted guest's turn keeps the taint refusal for every write")
+    func ungrantedRefused() async throws {
+        let w = try world(accounts: []); defer { w.tearDown() }
+        #expect(await w.engine.vcsDispatchRefusal(push("agent/builder/fix"), conversationId: w.id) == taint(.push))
+        #expect(await w.engine.vcsDispatchRefusal(prCreate(draft: .bool(true)), conversationId: w.id) == taint(.prCreate))
+    }
+
+    @Test("control: a tainted role turn no guest steered keeps the taint refusal too")
+    func unsteeredKeepsTheTaint() async throws {
+        let w = try world(steered: false); defer { w.tearDown() }
+        #expect(await w.engine.vcsDispatchRefusal(push("agent/builder/fix"), conversationId: w.id) == taint(.push))
+        #expect(await w.engine.vcsDispatchRefusal(prCreate(draft: .bool(true)), conversationId: w.id) == taint(.prCreate))
+    }
+}

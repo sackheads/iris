@@ -62,8 +62,11 @@ happens: a repo not on the list sends nothing.
     - Your own attended conversation, from any branch but `main`.
     - Never a subagent, evaluator or MCP guest. A turn a guest's message started or steered gets it only as the role
       it steered, and only when that guest's grant (Settings → Integrations → Guest access) ticks Iris's GitHub
-      account (#1088 S2). For now that means the reads alone: a guest's message is outside text, so a write (`push`,
-      `pr_create`, `pr_comment`, `pr_ready`) meets the taint rule below and is refused.
+      account (#1088 S2). That gives it the reads, plus two writes (#1088 S2b): a `push` to the role's own
+      `agent/<role>/` branches and a `pr_create` from one that is a draft. A request for a non-draft pull request is
+      refused, not opened as a draft, and both still meet the role's own branch rules and protected paths. A guest's
+      message is outside text, so every other write (`pr_comment`, `pr_ready`) meets the taint rule below and is
+      refused, and `github_approve` is never offered.
     - A session bound to an access profile only when that profile grants Iris's GitHub account (#1088 S1). An access
       profile is a JSON file in Iris's protected `profiles/` folder, `~/.iris/profiles/<id>.json` (`~/.iris-dev/` in a
       dev build; #974): not an [agent profile](agent_profiles.md), which grants nothing. The grant is one entry in its
@@ -102,7 +105,8 @@ happens: a repo not on the list sends nothing.
     the call would send; only its exact APPROVE runs the call, under the branch rules above, and anything else is held
     as here, with its reason.
     In a job run, or on a turn a peer started in a conversation that isn't an unattended loop, they're refused and the
-    result says it needs you. `fetch`, `resolve`, `pr_view`, `pr_checks`, `issue_view`
+    result says it needs you. The one exception is a role turn a guest steered under a grant of Iris's GitHub account,
+    which may push its own branches and open a draft pull request (above, #1088 S2b). `fetch`, `resolve`, `pr_view`, `pr_checks`, `issue_view`
     and `issue_list` are reads and always run. What `pr_view`, `pr_checks` and the issue actions return taints the conversation, and so does a `fetch` of
     someone else's code (above).
   - **Fleet code (#1420):** on a repository marked collaborators-only, another fleet role's work is a milder

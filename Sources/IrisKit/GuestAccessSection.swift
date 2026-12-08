@@ -128,7 +128,7 @@ struct GuestAccessSection: View {
                                                                        set: { model.setGitHubAccount($0, for: guest.clientId) }))
             .disabled(!editable || !(model.githubAccountAvailable || grant.accounts.contains(.irisGitHub)))
         if grant.accounts.contains(.irisGitHub) {
-            Text("Reads only for now: the roles it steers may fetch and read pull requests, checks and issues in the repositories listed under GitHub above, private ones included, and what they read can reach this guest. Pushing, opening pull requests and commenting stay off for guests.")
+            Text("The roles it steers may fetch and read pull requests, checks and issues in the repositories listed under GitHub above, private ones included, and what they read can reach this guest. They may also push to their own agent/<role>/ branches and open draft pull requests from them. Commenting, readying, approving and merging stay off for guests.")
                 .font(.caption).foregroundColor(.secondary)
         }
         if !model.githubAccountAvailable {
