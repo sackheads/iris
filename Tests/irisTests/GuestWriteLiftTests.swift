@@ -85,15 +85,18 @@ struct GuestWriteLiftTests {
         #expect(opened?.hasPrefix("Refused:") == true, "\(opened ?? "nil")")
     }
 
-    /// Planner's ruling on dev-1's review: kept and documented, since Iris's flow rebases a PR, which needs a force push.
-    @Test("a force push (with lease) to the role's own branch passes the gate; to anything else it's refused")
-    func forcePush() async throws {
+    /// The planner's conservative default, pending Brian: a granted guest's turn doesn't force-push, even to the role's own
+    /// branch, so it can't rewrite the role's own commits there.
+    @Test("a force push is refused on a granted guest's turn, the role's own branch included; a plain push there still passes")
+    func forcePushRefused() async throws {
         let w = try world(); defer { w.tearDown() }
         let forced: (String) -> FunctionCall = { call(.push, ["branch": .string($0), "force": .bool(true)]) }
-        #expect(await w.engine.vcsDispatchRefusal(forced("agent/builder/fix"), conversationId: w.id) == nil)
-        for other in ["main", "agent/reviewer/fix", "agent/builderx/fix"] {
-            let refusal = await w.engine.vcsDispatchRefusal(forced(other), conversationId: w.id)
-            #expect(refusal?.contains("only to this session's own branches") == true, "\(other): \(refusal ?? "nil")")
+        let own = await w.engine.vcsDispatchRefusal(forced("agent/builder/fix"), conversationId: w.id)
+        #expect(own?.contains("doesn't force-push") == true, "\(own ?? "nil")")
+        #expect(await w.engine.vcsDispatchRefusal(call(.push, ["branch": .string("agent/builder/fix"), "force": .bool(false)]),
+                                                  conversationId: w.id) == nil, "force false is a plain push")
+        for other in ["main", "agent/reviewer/fix"] {
+            #expect(await w.engine.vcsDispatchRefusal(forced(other), conversationId: w.id)?.hasPrefix("Refused:") == true, "\(other)")
         }
     }
 
