@@ -16,6 +16,64 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
     /// folder when an eval scores a file wherever it sits (#815).
     private let modelsDir: URL
 
+    /// #1633: how a prompt is framed for the loaded model, read from its own `tokenizer.chat_template`.
+    private var format: PromptFormat = .raw
+
+    enum PromptFormat: Equatable { case raw, gemma4 }
+
+    /// One run of the prompt's tokens: `parseSpecial` only for the format's own markers, never for the prompt's text.
+    struct Segment: Equatable {
+        let text: String
+        let parseSpecial: Bool
+    }
+
+    /// #1633: Gemma 4's canonical template (thinking off) is the one this frames by hand; llama.cpp's built-in
+    /// templates don't include it and there's no Jinja here. Any other template keeps the raw prompt.
+    static func promptFormat(chatTemplate: String?) -> PromptFormat {
+        guard let t = chatTemplate, t.contains("<|turn>model"), t.contains("<|channel>thought") else { return .raw }
+        return .gemma4
+    }
+
+    /// The prompt as the model's template frames it. Gemma 4's generation prompt with thinking off ends in an empty
+    /// thought channel, which is why a raw prompt got that channel (and an end-of-turn) back in place of a verdict.
+    /// The prompt's own text never parses special tokens, so a guarded text can't forge a turn or a channel.
+    static func segments(prompt: String, format: PromptFormat) -> [Segment] {
+        switch format {
+        case .raw:
+            return [Segment(text: prompt, parseSpecial: false)]
+        case .gemma4:
+            return [Segment(text: "<|turn>user\n", parseSpecial: true), Segment(text: prompt, parseSpecial: false),
+                    Segment(text: "<turn|>\n<|turn>model\n<|channel>thought\n<channel|>", parseSpecial: true)]
+        }
+    }
+
+    private func tokenize(_ text: String, vocab v: OpaquePointer, addSpecial: Bool, parseSpecial: Bool) throws -> [llama_token] {
+        let utf8Count = text.utf8.count
+        let maxTokenCount = utf8Count + 2
+        var tokens = [llama_token](repeating: 0, count: maxTokenCount)
+        let count = llama_tokenize(v, text, Int32(utf8Count), &tokens, Int32(maxTokenCount), addSpecial, parseSpecial)
+        guard count >= 0 else { throw LlamaError.tokenizationFailed }
+        return Array(tokens.prefix(Int(count)))
+    }
+
+    /// The loaded model's tokens for `prompt`, framed by its template.
+    func promptTokens(_ prompt: String) throws -> [llama_token] {
+        guard let v = vocab else { throw LlamaError.modelLoadFailed }
+        var tokens: [llama_token] = []
+        for (i, segment) in Self.segments(prompt: prompt, format: format).enumerated() {
+            tokens += try tokenize(segment.text, vocab: v, addSpecial: i == 0, parseSpecial: segment.parseSpecial)
+        }
+        return tokens
+    }
+
+    /// The id of a special token by its text, when the loaded vocabulary has it as one token.
+    func specialTokenId(_ text: String) -> llama_token? {
+        guard let v = vocab, let t = try? tokenize(text, vocab: v, addSpecial: false, parseSpecial: true), t.count == 1 else { return nil }
+        return t[0]
+    }
+
+    var promptFormatForTesting: PromptFormat { format }
+
     init(modelsDir: URL = IrisPaths.default.modelsDir) async throws {
         self.modelsDir = modelsDir
         llama_backend_init()
@@ -30,6 +88,7 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
         }
         self.model = loadedModel
         self.vocab = llama_model_get_vocab(loadedModel)
+        self.format = Self.promptFormat(chatTemplate: llama_model_chat_template(loadedModel, nil).map { String(cString: $0) })
         
         print("LlamaCPPEngine loaded model at \(path)")
     }
@@ -47,11 +106,8 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
             throw LlamaError.modelLoadFailed
         }
         
-        let utf8Count = prompt.utf8.count
-        let maxTokenCount = utf8Count + 2
-        var tokens = [llama_token](repeating: 0, count: maxTokenCount)
-        
-        let tokenCount = llama_tokenize(v, prompt, Int32(utf8Count), &tokens, Int32(maxTokenCount), true, true)
+        let tokens = try promptTokens(prompt)
+        let tokenCount = Int32(tokens.count)
         guard tokenCount > 0 else { throw LlamaError.tokenizationFailed }
         
         var contextParams = llama_context_default_params()
@@ -65,7 +121,7 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
         }
         defer { llama_free(ctx) }
         
-        var promptTokens = Array(tokens.prefix(Int(tokenCount)))
+        var promptTokens = tokens
         let batch = llama_batch_get_one(&promptTokens, Int32(promptTokens.count))
         
         guard llama_decode(ctx, batch) == 0 else { throw LlamaError.decodingFailed }
