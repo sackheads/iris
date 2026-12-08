@@ -56,15 +56,27 @@ struct Tier3OfferTests {
             var pulled: [String] = []
             var unloaded: [String] = []
             try await Tier3Offer.accept(needsPull: true, config: config, pull: { name, _ in pulled.append(name) },
-                                        unload: { unloaded.append($0) }, onProgress: { _ in })
+                                        unload: { unloaded.append($0) }, installed: { ["gemma4:12b"] }, onProgress: { _ in })
             #expect(unloaded == [CloudAuxiliaryEngine.canaryRole], "the canary loaded this launch is let go, so the next check uses the new model")
             #expect(pulled == ["gemma4:12b"])
             #expect(config.promptGuardEngine == "ollama" && config.promptGuardModel == "gemma4:12b")
         }
         try await withConfig { config in
             try await Tier3Offer.accept(needsPull: false, config: config, pull: { _, _ in Issue.record("no pull when installed") },
-                                        unload: { _ in }, onProgress: { _ in })
+                                        unload: { _ in }, installed: { ["gemma4:12b"] }, onProgress: { _ in })
             #expect(config.promptGuardEngine == "ollama" && config.promptGuardModel == "gemma4:12b")
+        }
+    }
+
+    @Test("a pull that returns without the model leaves the guard as it was (dev-3's review)")
+    func pullWithoutModelKeepsGuard() async throws {
+        try await withConfig { config in
+            await #expect(throws: Tier3Offer.NotInstalled.self) {
+                try await Tier3Offer.accept(needsPull: true, config: config, pull: { _, _ in },
+                                            unload: { _ in Issue.record("nothing is unloaded") },
+                                            installed: { ["gemma4:12b-32k"] }, onProgress: { _ in })
+            }
+            #expect(config.promptGuardEngine == "llama_cpp" && config.promptGuardModel == ConfigManager.defaultLocalModel)
         }
     }
 

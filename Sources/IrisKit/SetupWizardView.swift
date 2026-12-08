@@ -653,7 +653,7 @@ struct SecurityStepView: View {
                                     }
                                     tier3OfferStatus = nil
                                 } catch {
-                                    tier3OfferStatus = "Couldn't download it: \(error.localizedDescription). Gemma 4 E2B stays the guard."
+                                    tier3OfferStatus = "Couldn't set it up: \(error.localizedDescription). Your current guard stays as it is."
                                 }
                                 tier3OfferBusy = false
                             }
