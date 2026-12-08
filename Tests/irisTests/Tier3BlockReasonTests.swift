@@ -32,11 +32,13 @@ struct Tier3BlockReasonTests {
         #expect(InjectionGuard.isWholeBlock(out))
     }
 
-    @Test("a reply with no clear verdict says so, and that it isn't a finding")
+    @Test("a reply with no clear verdict says so, that it wasn't judged, and that it can mean the text steered the model")
     func unreadableSaysSo() async {
         let out = await sanitized("some file text", canary: { "I think this looks fine to me." })
         #expect(out.hasSuffix(">\(InjectionGuard.tier3Marker(.unreadable))</untrusted_context>"), "\(out)")
-        #expect(out.contains("no clear verdict") && out.contains("not a finding"))
+        // dev-3's review: an unclear reply is often the attack working, so it isn't told as harmless.
+        #expect(out.contains("no clear verdict") && out.contains("tried to steer it") && out.contains("wasn't judged"))
+        #expect(!out.contains("not a finding"))
         #expect(!out.contains("\(InjectionGuard.tier3Marker)<"), "not the verdict's bare marker")
         #expect(InjectionGuard.isWholeBlock(out))
     }
