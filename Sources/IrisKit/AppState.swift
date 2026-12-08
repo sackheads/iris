@@ -4741,7 +4741,7 @@ class AppState {
         let c = conversations[idx]
         let fleetOnly = source == .fleetCode ? (!c.hasUntrustedToolOutput || c.taintIsFleetCodeOnly) : false
         let outside = c.taintHasOutsideInput || source == .outside || source == .guest
-        let nonGuest = c.taintHasNonGuestInput || source != .guest
+        let nonGuest = c.taintHasNonGuestInput || !(source == .guest || source == .offlineCommand)
         guard !c.hasUntrustedToolOutput || c.taintIsFleetCodeOnly != fleetOnly || c.taintHasOutsideInput != outside
                 || c.taintHasNonGuestInput != nonGuest else { return }
         conversations[idx].hasUntrustedToolOutput = true
@@ -9167,4 +9167,6 @@ class AppState {
 /// site doesn't classify: it fails closed.
 /// `guest` (#1088 S2b): a guest's own message, delivered straight from its session. Outside input like `outside` in every
 /// respect, and kept apart only so a granted guest's write can be lifted while nothing else tainted the conversation.
-enum TaintSource: Sendable, Equatable { case local, fleetCode, outside, guest }
+/// `offlineCommand` (#1088 S2b, Brian's I-116): a `run_command` that ran in the sandbox on the isolated network, so it
+/// could reach no outside text. Local in every respect, except that it doesn't mark the conversation non-guest.
+enum TaintSource: Sendable, Equatable { case local, fleetCode, outside, guest, offlineCommand }

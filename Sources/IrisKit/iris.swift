@@ -5616,9 +5616,11 @@ actor IrisEngine {
                                     let fleetProbe = call.name == VCSTool.name ? VCSTool.FleetProbe() : nil
                                     // #925 (planner): a foreground subagent's result takes the subagent's own outside-input flag.
                                     let subagentProbe = Self.subagentTools.contains(call.name) ? SubagentManager.OutsideProbe() : nil
+                                    // #1088 S2b (Brian, I-116): whether a command could reach the network decides its taint's kind.
+                                    let networkProbe = call.name == "run_command" ? ToolExecutor.CommandNetworkProbe() : nil
                                     let rawResult = await VCSTool.$fleetProbe.withValue(fleetProbe) {
-                                        await SubagentManager.$outsideProbe.withValue(subagentProbe) {
-                                            await self.executeFunctionCall(call, conversationId: conversationId, workspacePath: workspacePath, restrictToGoalComplete: restrictToGoalComplete, offeredTools: offeredTools, pillId: pillId)
+                                        await SubagentManager.$outsideProbe.withValue(subagentProbe) { await ToolExecutor.$commandNetworkProbe.withValue(networkProbe) {
+                                            await self.executeFunctionCall(call, conversationId: conversationId, workspacePath: workspacePath, restrictToGoalComplete: restrictToGoalComplete, offeredTools: offeredTools, pillId: pillId) }
                                         }
                                     }
                                     if let repo = fleetProbe?.lapsedRepo { await self.noteCollaboratorsOnlyLapsed(repo, conversationId: conversationId) }
@@ -5626,8 +5628,9 @@ actor IrisEngine {
                                     let result = await self.scrubbedForBinding(rawResult, conversationId: conversationId)
                                     // #813: before the model reads it, so a write later in this turn sees the taint.
                                     if Self.resultCarriesOutsideContent(call.name, args: call.args) {
-                                        await self.markReadUntrusted(conversationId, source: Self.taintSource(call.name, args: call.args, fleetCode: fleetProbe?.fleetCode == true,
-                                                                                                              subagentOutside: subagentProbe?.outside))
+                                        await self.markReadUntrusted(conversationId, source: Self.commandTaint(
+                                            Self.taintSource(call.name, args: call.args, fleetCode: fleetProbe?.fleetCode == true,
+                                                             subagentOutside: subagentProbe?.outside), offline: networkProbe?.offline == true))
                                     }
                                     let elapsed = UptimeClock.live.seconds(since: cmdStart)
                                     if let id = timingId {
@@ -6686,6 +6689,12 @@ actor IrisEngine {
             return HeldOutsideText.contains(read) ? .outside : .local
         default: return .outside
         }
+    }
+
+    /// #1088 S2b (Brian, I-116): a command's local taint is `.offlineCommand` when it ran offline, so it doesn't mark the
+    /// conversation non-guest; any other taint is as `taintSource` said.
+    nonisolated static func commandTaint(_ source: TaintSource, offline: Bool) -> TaintSource {
+        source == .local && offline ? .offlineCommand : source
     }
 
     nonisolated static let subagentTools: Set<String> = ["invoke_subagent", "delegate_milestone"]
