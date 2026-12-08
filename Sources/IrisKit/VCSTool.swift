@@ -106,6 +106,14 @@ enum VCSTool {
     /// a push to the role's own `agent/<role>/` branches and a draft pull request from one go on to the role's own checks
     /// (`push`'s policy, `pr_create`'s head and protected paths), which this never widens; every other write is refused
     /// as before. A request for a non-draft pull request is refused, not opened as a draft.
+    /// #1088 S2b: a granted guest's push or draft pull request that the lift would have allowed, refused because this session
+    /// has read other outside text too: a networked command, a file, a peer's message, fetched code (Brian's I-116).
+    static func guestLatchedRefusal(_ action: Action) -> String {
+        "Refused: this session has read outside text besides the guest's own messages (a command that could reach the "
+            + "network, a file, another session's message or fetched code), so vcs \(action.rawValue) runs only from the "
+            + "owner's attended turn here. A fresh session the guest steers, that only runs commands in its offline sandbox, can."
+    }
+
     /// Whether a granted guest's turn may not force-push (#1088 S2b). The conservative default; Brian decides.
     static let guestForcePushRefused = true
 

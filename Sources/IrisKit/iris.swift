@@ -7214,8 +7214,11 @@ actor IrisEngine {
         guard let action = (call.args["action"]?.stringValue).flatMap(VCSTool.Action.init(rawValue:)) else { return nil }
         // Planner's ruling (dev-3's review): only while the guest is the conversation's only untrusted source. Anything
         // else it read keeps the taint refusal, as it would on the owner's own unattended turn.
-        if action.writes, turn.tainted, !turn.ownerAttended, turn.guestOnlyTaint, await isGrantedGuestTurn(conversationId) {
-            return VCSTool.grantedGuestWriteRefusal(action, args: call.args, caller: caller)
+        if action.writes, turn.tainted, !turn.ownerAttended, await isGrantedGuestTurn(conversationId) {
+            let lifted = VCSTool.grantedGuestWriteRefusal(action, args: call.args, caller: caller)
+            if turn.guestOnlyTaint { return lifted }
+            // The minder's review: a write the lift would have allowed says why it didn't, and what would.
+            if lifted == nil { return VCSTool.guestLatchedRefusal(action) }
         }
         return VCSTool.taintRefusal(action, tainted: turn.tainted, ownerAttended: turn.ownerAttended)
     }
