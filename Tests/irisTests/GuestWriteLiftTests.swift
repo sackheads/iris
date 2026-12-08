@@ -85,6 +85,18 @@ struct GuestWriteLiftTests {
         #expect(opened?.hasPrefix("Refused:") == true, "\(opened ?? "nil")")
     }
 
+    /// Planner's ruling on dev-1's review: kept and documented, since Iris's flow rebases a PR, which needs a force push.
+    @Test("a force push (with lease) to the role's own branch passes the gate; to anything else it's refused")
+    func forcePush() async throws {
+        let w = try world(); defer { w.tearDown() }
+        let forced: (String) -> FunctionCall = { call(.push, ["branch": .string($0), "force": .bool(true)]) }
+        #expect(await w.engine.vcsDispatchRefusal(forced("agent/builder/fix"), conversationId: w.id) == nil)
+        for other in ["main", "agent/reviewer/fix", "agent/builderx/fix"] {
+            let refusal = await w.engine.vcsDispatchRefusal(forced(other), conversationId: w.id)
+            #expect(refusal?.contains("only to this session's own branches") == true, "\(other): \(refusal ?? "nil")")
+        }
+    }
+
     @Test("a push with no branch is refused")
     func pushWithoutBranch() async throws {
         let w = try world(); defer { w.tearDown() }
