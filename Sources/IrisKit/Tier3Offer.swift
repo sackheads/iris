@@ -107,9 +107,10 @@ enum Tier3Offer: Equatable {
     /// why it isn't offered, that it isn't switched (E2B would be a silent downgrade on attacks), and what replaces it.
     static func unofferedNote(current: String) -> String? {
         guard unofferedLlamaGuardModels.contains(current) else { return nil }
-        return "Iris no longer offers this model as the guard, because on this engine it blocks some ordinary tool output "
-            + "(#1633). It keeps working as set, and nothing switches it for you. Gemma 4 12B through Ollama replaces it: "
-            + "the Setup Wizard offers it on a Mac with the memory."
+        return "Iris no longer offers this model as the guard. On the Llama.cpp engine it holds back a lot of ordinary text: "
+            + "some tool output, and messages from other sessions. It does catch more attacks than Gemma 4 E2B, so Iris leaves "
+            + "it as you set it. Gemma 4 12B through Ollama catches as many with almost no ordinary text held back, and the "
+            + "Setup Wizard offers it on a Mac with 24 GB or more."
     }
 }
 
