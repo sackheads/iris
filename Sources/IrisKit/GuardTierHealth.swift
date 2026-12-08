@@ -137,7 +137,13 @@ import Foundation
     static func notServedNotice(_ notServed: CloudAuxiliaryEngine.ModelNotServed) -> String {
         "The tier-3 prompt-injection guard asks \(notServed.model), and \(notServed.provider) answered that it doesn't have it, "
             + "so guarded output is being blocked rather than checked until that's fixed. That can mean the provider doesn't serve "
-            + "the model, or that its project or location is wrong. To use a model the provider does serve, set "
+            + "the model, or that its project or location is wrong. "
+            + (notServed.onAnthropicVertex
+                ? "On Vertex AI a Claude model must also be enabled for that project in Model Garden (its model card shows "
+                    + "Enable until it is), and the account Iris signs in as needs the Vertex AI User role there; a 403 means one "
+                    + "of those. "
+                : "")
+            + "To use a model the provider does serve, set "
             + "Easy Subagent Model under your provider in Settings → Models, or Cloud Model under Tier 3: Canary Probe in Settings → Security "
             + "(List Available Models… shows what it serves). The provider said: \(notServed.detail)"
     }

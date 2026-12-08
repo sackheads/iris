@@ -13,12 +13,12 @@ struct GuardNotServedTests {
     }
 
     /// The easy tier on Anthropic, answering `status` with `body`, and no model of the canary's own.
-    private func engine(status: Int, body: String) -> CloudAuxiliaryEngine {
+    private func engine(status: Int, body: String, provider: String = "Anthropic") -> CloudAuxiliaryEngine {
         var cloud = CloudAuxiliaryEngine()
         cloud.role = CloudAuxiliaryEngine.canaryRole
         cloud.model = { nil }
         cloud.easyModel = { "claude-haiku-5-5" }
-        cloud.send = { _, _ in throw APIError.http(provider: "Anthropic", statusCode: status, body: Data(body.utf8)) }
+        cloud.send = { _, _ in throw APIError.http(provider: provider, statusCode: status, body: Data(body.utf8)) }
         cloud.notice = { _ in }
         return cloud
     }
@@ -99,5 +99,31 @@ struct GuardNotServedTests {
         health.recordTier3NotServed(.init(provider: "Anthropic", model: "claude-haiku-5-5", detail: "x"), engine: "cloud", role: "library")
         #expect(health.libraryCanaryFailure == "model not served by this provider (Anthropic, claude-haiku-5-5)")
         #expect(health.tier3Failure == nil)
+    }
+
+    // MARK: #1622, Claude on Vertex AI
+
+    private let vertex = AnthropicTransport.vertex(project: "p", location: "global", accessToken: "t").providerLabel
+
+    @Test("on Vertex AI a 403 is a model not served too, since a Claude model not enabled in Model Garden answers 403; on the direct API it stays the provider's error")
+    func vertexForbidden() async {
+        let body = #"{"error":{"code":403,"message":"Permission denied","status":"PERMISSION_DENIED"}}"#
+        await #expect(throws: CloudAuxiliaryEngine.ModelNotServed(provider: vertex, model: "claude-haiku-5-5",
+                                                                  detail: APIError.http(provider: vertex, statusCode: 403, body: Data(body.utf8)).message)) {
+            _ = try await engine(status: 403, body: body, provider: vertex).generate(prompt: "p", jsonSchema: nil)
+        }
+        await #expect(throws: APIError.self, "a 403 from the direct API is the provider's error") {
+            _ = try await engine(status: 403, body: body).generate(prompt: "p", jsonSchema: nil)
+        }
+    }
+
+    @Test("the notice on Vertex AI names Model Garden and the Vertex AI User role, keeping the project-or-location hedge; the direct API's names neither")
+    func vertexNotice() {
+        let onVertex = GuardTierHealth.notServedNotice(.init(provider: vertex, model: "claude-haiku-5-5", detail: "x"))
+        #expect(onVertex.contains("Model Garden") && onVertex.contains("Vertex AI User role"), "\(onVertex)")
+        #expect(onVertex.contains("project or location"))
+        let direct = GuardTierHealth.notServedNotice(.init(provider: "Anthropic", model: "claude-haiku-5-5", detail: "x"))
+        #expect(!direct.contains("Model Garden") && !direct.contains("Vertex AI User"), "\(direct)")
+        #expect(direct.contains("project or location"))
     }
 }
