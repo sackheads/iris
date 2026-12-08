@@ -365,6 +365,22 @@ struct SandboxSessionManagerTests {
         #expect(rt.createdNetworks == [.isolated, .default])
     }
 
+    /// #1630 (the planner's check): a role session switching between the owner's turns (network on) and a guest-steered
+    /// one (network off, #1088 S3) never reuses the other's container, either way, so nothing a guest's turn installed
+    /// runs with the network on, and nothing runs networked on a guest's turn.
+    @Test("an owner's networked container is never reused by an isolated turn, nor the reverse (#1630)")
+    func networkSwitchNeverReuses() async {
+        let rt = MockRuntime()
+        let m = mgr(rt)
+        let id = UUID()
+        _ = await m.run(command: "owner", conversationId: id, workspace: "/ws", network: .default)
+        _ = await m.run(command: "guest", conversationId: id, workspace: "/ws", network: .isolated)
+        #expect(rt.createdCount == 2 && rt.removedNames.count == 1, "the owner's container is removed, not lent to the guest's turn")
+        _ = await m.run(command: "owner again", conversationId: id, workspace: "/ws", network: .default)
+        #expect(rt.createdCount == 3 && rt.removedNames.count == 2, "the guest's container is removed, not lent back")
+        #expect(rt.createdNetworks == [.default, .isolated, .default])
+    }
+
     @Test("a network that cannot be created runs nothing and says why")
     func networkFailureRunsNothing() async {
         let rt = MockRuntime()

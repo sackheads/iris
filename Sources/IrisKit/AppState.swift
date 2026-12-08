@@ -3188,7 +3188,9 @@ class AppState {
     /// (F3), and the VM has a network (F4: with none, the egress path isn't there; docs/vibecop.md says what's left).
     /// The whole delegation chain is read, as the outbound gate reads it (dev-3), so a middle delegate that reads outside
     /// text after its own delegate spawned counts too.
-    func outsideInputAsks(_ conversationId: UUID?) -> Bool {
+    /// #1630: the VM's network is decided as the executor decides it (`NetworkMode.forRun`), so a run that isn't the
+    /// owner's, which has the isolated network without a grant since #1088 S3, approves as a VM with its network off does.
+    func outsideInputAsks(_ conversationId: UUID?, isOwner: Bool) -> Bool {
         guard let conversationId else { return true }
         var outside = false
         var current: UUID? = conversationId
@@ -3202,7 +3204,7 @@ class AppState {
         let root = delegationRoot(of: conversationId)
         if conversations.first(where: { $0.id == root })?.outsideInputOptOut == true { return false }
         let grant = conversations.first { $0.id == conversationId }?.sandboxGrant
-        return NetworkMode.forGrant(grant) == .default
+        return NetworkMode.forRun(grant: grant, isOwner: isOwner) == .default
     }
 
     /// #611: whether this call's sandbox writes a folder `HomeMount` guards, by its delegation
@@ -6026,7 +6028,7 @@ class AppState {
                 // semantics apply the "absent means owner" rule to `.main` alone).
                 switch ReadOnlyCommand.vibecopGate(toolName: toolName, details: details, inSandbox: inSandbox,
                                                    homeWritable: homeWritable(conversationId, workspace: workspace),
-                                                   outsideInput: outsideInputAsks(conversationId),
+                                                   outsideInput: outsideInputAsks(conversationId, isOwner: isOwner),
                                                    isOwner: isOwner, cwd: workspace, workspace: workspace, lookup: hostLookup()) {
                 case .run: return .vibecop(reason: decision.reason)
                 case .runRestricted(let path):

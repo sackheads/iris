@@ -174,22 +174,35 @@ struct OutsideInputFlagTests {
     func asks() {
         let state = app()
         let root = state.createNewConversation(isBackground: false, select: false)
-        #expect(!state.outsideInputAsks(root), "clean")
+        #expect(!state.outsideInputAsks(root, isOwner: true), "clean")
         state.markConversationReadUntrusted(root, source: .local)
-        #expect(!state.outsideInputAsks(root), "a command's output alone doesn't")
+        #expect(!state.outsideInputAsks(root, isOwner: true), "a command's output alone doesn't")
         state.markConversationReadUntrusted(root, source: .outside)
-        #expect(state.outsideInputAsks(root))
+        #expect(state.outsideInputAsks(root, isOwner: true))
         let child = state.createNewConversation(isSubagent: true, isBackground: false, select: false)
         state.linkDelegate(child, of: root)
-        #expect(state.outsideInputAsks(child), "a clean delegate of an outside-input root asks too")
+        #expect(state.outsideInputAsks(child, isOwner: true), "a clean delegate of an outside-input root asks too")
         state.setOutsideInputOptOut(for: root, true)
-        #expect(!state.outsideInputAsks(root) && !state.outsideInputAsks(child), "F3: the root's opt-out covers its delegates")
+        #expect(!state.outsideInputAsks(root, isOwner: true) && !state.outsideInputAsks(child, isOwner: true), "F3: the root's opt-out covers its delegates")
         state.setOutsideInputOptOut(for: root, false)
         state.setSandboxGrant(for: root, JobGrant(network: false))
-        #expect(!state.outsideInputAsks(root), "F4: no network, no egress path")
+        #expect(!state.outsideInputAsks(root, isOwner: true), "F4: no network, no egress path")
         state.setSandboxGrant(for: root, JobGrant(network: true))
-        #expect(state.outsideInputAsks(root))
-        #expect(state.outsideInputAsks(UUID()), "a conversation the app doesn't know asks")
+        #expect(state.outsideInputAsks(root, isOwner: true))
+        #expect(state.outsideInputAsks(UUID(), isOwner: true), "a conversation the app doesn't know asks")
+    }
+
+    /// #1630: since #1088 S3 a run that isn't the owner's has the isolated network without a grant, so it approves as a VM
+    /// with its network off does; a grant still decides for it, as the executor's `NetworkMode.forRun` does.
+    @Test("a run that isn't the owner's has no network without a grant, so outside input doesn't ask there")
+    func nonOwnerNoNetwork() {
+        let state = app()
+        let root = state.createNewConversation(isBackground: false, select: false)
+        state.markConversationReadUntrusted(root, source: .outside)
+        #expect(state.outsideInputAsks(root, isOwner: true), "the owner's ungranted run has the network")
+        #expect(!state.outsideInputAsks(root, isOwner: false), "not the owner's: the isolated network, no egress path")
+        state.setSandboxGrant(for: root, JobGrant(network: true))
+        #expect(state.outsideInputAsks(root, isOwner: false), "a grant that gives it the network decides")
     }
 
     @Test("the whole delegation chain counts: a middle delegate's outside input reaches its own delegate (dev-3)")
@@ -200,10 +213,10 @@ struct OutsideInputFlagTests {
         let leaf = state.createNewConversation(isSubagent: true, isBackground: false, select: false)
         state.linkDelegate(middle, of: root)
         state.linkDelegate(leaf, of: middle)
-        #expect(!state.outsideInputAsks(leaf))
+        #expect(!state.outsideInputAsks(leaf, isOwner: true))
         state.markConversationReadUntrusted(middle, source: .outside)   // after the leaf spawned
-        #expect(state.outsideInputAsks(leaf))
-        #expect(!state.outsideInputAsks(root), "the chain is read upward only")
+        #expect(state.outsideInputAsks(leaf, isOwner: true))
+        #expect(!state.outsideInputAsks(root, isOwner: true), "the chain is read upward only")
     }
 
     private final class Approver: AuxiliaryInferenceEngine, @unchecked Sendable {
