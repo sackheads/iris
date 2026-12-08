@@ -3207,6 +3207,29 @@ class AppState {
 
     /// #611: whether this call's sandbox writes a folder `HomeMount` guards, by its delegation
     /// root's opt-in. Only then is the VM treated like the host for Vibecop's APPROVE.
+    /// #1088 S4 (F2 (a), Brian: "judged like the role's own turns: by its saved rules and Vibecop, in the sandbox, with
+    /// network off. Host and other paths still ask, and Vibecop DENY stays"). True only for a `run_command` in the sandbox
+    /// whose working directory, symlinks resolved, is inside the role's own worktree (the delegation root's workspace),
+    /// with nothing else in the VM's reach (no additional roots, no grant mounts, no home mount) and the network off as
+    /// the executor decides it, for the conversation and its root alike. Anything unknown fails closed: it asks.
+    func guestSandboxCommandJudged(toolName: String, inSandbox: Bool, workspace: String?, conversationId: UUID?,
+                                   isOwner: Bool) -> Bool {
+        guard toolName == "run_command", inSandbox, let conversationId, let workspace else { return false }
+        let chain = [conversationId, delegationRoot(of: conversationId)].compactMap { id in conversations.first { $0.id == id } }
+        guard chain.count == 2, let worktree = chain[1].workspacePath, Self.resolvedPath(workspace, isInside: worktree) else { return false }
+        guard chain.allSatisfy({ $0.additionalRoots.isEmpty && ($0.sandboxGrant?.mounts.isEmpty ?? true) }),
+              !homeWritable(conversationId, workspace: workspace),
+              chain.allSatisfy({ NetworkMode.forRun(grant: $0.sandboxGrant, isOwner: isOwner) == .isolated }) else { return false }
+        return true
+    }
+
+    /// Whether `path` is `root` or inside it once both have their symlinks resolved.
+    static func resolvedPath(_ path: String, isInside root: String) -> Bool {
+        let resolved = { (p: String) in URL(fileURLWithPath: p).resolvingSymlinksInPath().standardizedFileURL.path }
+        let (p, r) = (resolved(path), resolved(root))
+        return p == r || p.hasPrefix(r.hasSuffix("/") ? r : r + "/")
+    }
+
     func homeWritable(_ conversationId: UUID?, workspace: String?) -> Bool {
         guard let conversationId, let workspace, HomeMount.reason(for: workspace) != nil else { return false }
         let root = delegationRoot(of: conversationId)
@@ -5978,6 +6001,12 @@ class AppState {
         }
         // Fast path: deterministic permissions.
         let guestOrigin = conversationId.map { isGuestOriginTurn($0) || isGuestOriginTurn(delegationRoot(of: $0)) } ?? false
+        // #1088 S4 (F2 (a), Brian): a guest-steered command in the role's own worktree, in the sandbox with nothing else
+        // mounted and the network off, is judged like the role's own turn: its saved rules, Vibecop's APPROVE and the
+        // role's guidance all count. Anywhere else a guest's turn asks, as #1141/#1151 made it.
+        let guestJudged = guestOrigin && guestSandboxCommandJudged(toolName: toolName, inSandbox: inSandbox, workspace: workspace,
+                                                                  conversationId: conversationId, isOwner: isOwner)
+        let guestAsks = guestOrigin && !guestJudged
         // #1425 fork 2: on an unattended loop's turn, Always-allow prefixes and directory rules count only while the
         // conversation hasn't read outside text; once it has, only exact rules do, as for a job run.
         // A delegate counts as tainted when it or the turn's root conversation has read outside text.
@@ -5987,7 +6016,7 @@ class AppState {
         // repository still uses its saved build and test prefixes, and nothing else.
         let fleetCodeOnly = chain.allSatisfy { c in c.map { !$0.hasUntrustedToolOutput || $0.taintIsFleetCodeOnly } ?? false }
         if let match = permissions.match(toolName: toolName, details: details, workspace: workspace, isBackground: exactRulesOnly,
-                                         isGuestOrigin: guestOrigin, isOwner: isOwner,
+                                         isGuestOrigin: guestAsks, isOwner: isOwner,
                                          backgroundPrefixes: exactRulesOnly && fleetCodeOnly ? IrisEngine.fleetBuildPrefixes : []) {
             return .allowlist(match)
         }
@@ -6011,13 +6040,14 @@ class AppState {
 
         if let decision = await consultVibecop(toolName: toolName, details: details, workspace: workspace, inSandbox: inSandbox,
                                                callerRole: callerRole, allowedCommands: allowedCommands, vibecopEnabled: vibecopEnabled,
-                                               profileGuidance: agentProfileVibecopGuidance(for: conversationId, guestOrigin: guestOrigin),
-                                               conversationGuidance: vibecopGuidance(for: conversationId, guestOrigin: guestOrigin)) {
+                                               profileGuidance: agentProfileVibecopGuidance(for: conversationId, guestOrigin: guestAsks),
+                                               conversationGuidance: vibecopGuidance(for: conversationId, guestOrigin: guestAsks)) {
             // On the host, an APPROVE stands in for the person only on a read (#600), and not at all
             // for a command once the person has denied one in this conversation.
             // #1151: and never on a guest-origin turn: Vibecop may still DENY there, but a read-only
-            // call is not harmless (cat takes any path), so a guest-steered one asks the person.
-            if decision.decision == "APPROVE", !guestOrigin, !(toolName == "run_command" && commandDenied(in: conversationId)) {
+            // call is not harmless (cat takes any path), so a guest-steered one asks the person. #1088 S4: except a
+            // command `guestSandboxCommandJudged` keeps to the role's worktree in the sandbox.
+            if decision.decision == "APPROVE", !guestAsks, !(toolName == "run_command" && commandDenied(in: conversationId)) {
                 // #974 Task 8 (C5): `read_file`'s APPROVE-stands-in-for-the-person carve-out does
                 // not extend to a non-owner binding. dev-2/planner review: the caller's own
                 // resolved binding is the source of truth, not a persisted `accessProfileId` read
@@ -6370,7 +6400,8 @@ class AppState {
 
     /// The guidance the person typed for exactly this conversation (#1005). Not the delegation
     /// root's: a subagent or job run is its own conversation and inherits nothing silently. A
-    /// guest-origin turn gets none, as it gets no Vibecop APPROVE either (#1151).
+    /// guest-origin turn gets none, as it gets no Vibecop APPROVE either (#1151), unless the caller judges it like the
+    /// role's own turn (#1088 S4) and passes false.
     func vibecopGuidance(for conversationId: UUID?, guestOrigin: Bool) -> String? {
         guard !guestOrigin, let id = conversationId else { return nil }
         return conversations.first(where: { $0.id == id })?.vibecopGuidance
@@ -6380,7 +6411,8 @@ class AppState {
     /// only, as with `vibecopGuidance` (a delegate inherits nothing silently), and only while the file
     /// reads. Guidance adds allowances, so a missing or broken file gives none: the kept copy that stands
     /// in for a narrowing profile (`resolveAgentProfile`) does not stand in here. A guest-origin turn
-    /// gets none, as it gets no Vibecop APPROVE either (#1151).
+    /// gets none, as it gets no Vibecop APPROVE either (#1151), unless the caller judges it like the role's own turn
+    /// (#1088 S4) and passes false.
     func agentProfileVibecopGuidance(for conversationId: UUID?, guestOrigin: Bool) -> String? {
         guard !guestOrigin, let id = conversationId,
               let conv = conversations.first(where: { $0.id == id }), !conv.isPinned,

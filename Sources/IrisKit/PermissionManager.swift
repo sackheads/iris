@@ -149,7 +149,8 @@ struct PermissionManager: Sendable {
 
         // #1141: a turn a guest's message started or steered re-asks for every call a saved rule
         // would have waved through, exact or prefix. A standing "yes" is the person's answer to
-        // their own request, not to one a guest steered the session toward (#1119's class).
+        // their own request, not to one a guest steered the session toward (#1119's class). #1088 S4: the approval ladder
+        // passes false for a guest's command it keeps to the role's worktree in the sandbox (`guestSandboxCommandJudged`).
         if isGuestOrigin { return nil }
 
         let globalRules = loadRules(from: globalPermissionsURL) ?? []
