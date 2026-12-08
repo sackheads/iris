@@ -105,7 +105,7 @@ struct GuardNotServedTests {
 
     private let vertex = AnthropicTransport.vertex(project: "p", location: "global", accessToken: "t").providerLabel
 
-    @Test("on Vertex AI a 403 is a model not served too, since a Claude model not enabled in Model Garden answers 403; on the direct API it stays the provider's error")
+    @Test("on Vertex AI a 403 is a model not served too, since a Claude model not enabled in Model Garden answers 403, unless its reason is the project's; on the direct API it stays the provider's error")
     func vertexForbidden() async {
         let body = #"{"error":{"code":403,"message":"Permission denied","status":"PERMISSION_DENIED"}}"#
         await #expect(throws: CloudAuxiliaryEngine.ModelNotServed(provider: vertex, model: "claude-haiku-5-5",
@@ -114,6 +114,13 @@ struct GuardNotServedTests {
         }
         await #expect(throws: APIError.self, "a 403 from the direct API is the provider's error") {
             _ = try await engine(status: 403, body: body).generate(prompt: "p", jsonSchema: nil)
+        }
+        // A Vertex 403 whose reason is the project's, not the model's, stays the provider's error (dev-3's review).
+        for reason in ["SERVICE_DISABLED", "BILLING_DISABLED"] {
+            let project = #"{"error":{"code":403,"message":"Vertex AI API has not been used in project p before or it is disabled.","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":""# + reason + #""}]}}"#
+            await #expect(throws: APIError.self, "\(reason) is about the project, not the model") {
+                _ = try await engine(status: 403, body: project, provider: vertex).generate(prompt: "p", jsonSchema: nil)
+            }
         }
     }
 
