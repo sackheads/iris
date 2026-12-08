@@ -29,9 +29,13 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
         return found.sorted { $0.count != $1.count ? $0.count > $1.count : $0 < $1 }
     }
 
-    /// The first of `spellings` that `text` contains exactly, if any.
+    /// The first of `spellings` whose bytes `text` contains, if any, read in canonically decomposed form. Bytes, not
+    /// characters: `String.contains` misses `<turn|>` followed by a combining mark, which joins its `>` into one
+    /// character. Decomposed: tier 1's normalizing composes `>` + U+0338 into `≯`, which no byte search finds until it
+    /// is split back (dev-3's and dev-1's review).
     static func firstMarker(in text: String, spellings: [String]) -> String? {
-        spellings.first { text.contains($0) }
+        let bytes = Array(text.decomposedStringWithCanonicalMapping.utf8)
+        return spellings.first { bytes.firstRange(of: Array($0.utf8)) != nil }
     }
 
     /// #1633 (A): the model's BOS, then the prompt as plain text. The prompt carries text the guard is judging, so it
