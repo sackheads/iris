@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 extension GuardProbeFixtures {
     /// Writes one JSON object per line to the arm's rows file, flushed as it goes, so a run cut
@@ -18,6 +19,15 @@ extension GuardProbeFixtures {
     }
 
     static func say(_ text: String) { print("guard-probe: \(text)") }
+
+    /// The model file's own hash, read in chunks (a gguf is gigabytes), so the header names exactly what ran.
+    static func fileSHA256(_ url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try? handle.read(upToCount: 8 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
 
     /// #1346: a paid arm runs only on a `CloudModels` row with a current listed price, as `--eval` and `--bench` do,
     /// or `--max-dollars` caps nothing real: a missing or stale price under-charges the ledger. Nil for an Ollama arm.
@@ -92,6 +102,20 @@ extension GuardProbeFixtures {
             // Quantisation, size and the parent build: a pre-release tag shows here (#783's e4b).
             header["model_details"] = await ollamaJSON("show", body: ["model": name])?["details"] ?? "unknown"
             header["think_sent"] = thinkSent(o.think)
+        case .llamaCPP(let file):
+            // The product's own factory, so the engine, its context, sampling and load are a fresh install's canary
+            // (#1625). A manager of the probe's own, so nothing is cached in the shared one.
+            do {
+                engine = try await AuxiliaryModelManager(tracker: ModelLoadTracker(log: { _ in })).getEngine(
+                    for: CloudAuxiliaryEngine.canaryRole,
+                    config: AuxiliaryModelConfig(role: CloudAuxiliaryEngine.canaryRole, engineType: .llamaCPP, modelPathOrName: file))
+            } catch {
+                say("\(file) didn't load from \(IrisPaths.default.modelsDir.path): \(error.localizedDescription)")
+                return 1
+            }
+            header["runtime"] = "llama_cpp"
+            header["model_fingerprint"] = fileSHA256(IrisPaths.default.modelsDir.appendingPathComponent(file)) ?? "unknown"
+            header["think_sent"] = "n/a (llama.cpp)"
         case .gemini(let id):
             let config = ConfigManager.shared
             config.primaryProvider = LLMProvider.gemini.rawValue
