@@ -798,17 +798,21 @@ struct ToolExecutor {
             let ownerTurn: Bool
             if let isOwnerTurn { ownerTurn = await isOwnerTurn(conversationId) } else { ownerTurn = false }
             let network = NetworkMode.forRun(grant: grant, isOwner: ownerTurn)
+            // #1635: only where S3 took the network away; a grant's off network is the owner's own choice.
+            let policyOff = grant == nil && !ownerTurn
             if let sandboxSession {
-                return await sandboxSession(command, conversationId, workspace, extraMounts, network, deadline)
+                return Self.withNetworkPolicyHint(await sandboxSession(command, conversationId, workspace, extraMounts, network, deadline),
+                                                  policyOff: policyOff)
             }
             guard SandboxingManager.shared.isContainerInstalled else {
                 return "Error: sandboxing is on but the container runtime isn't installed. Open Iris Settings → Sandboxing to install it, or turn sandboxing off."
             }
             let post = postSandboxNote
-            return await SandboxSessionManager.shared.run(command: command, conversationId: conversationId,
-                                                          workspace: workspace, extraMounts: extraMounts,
-                                                          network: network, timeoutSeconds: deadline,
-                                                          onNote: { await post?(conversationId, $0) })
+            return Self.withNetworkPolicyHint(await SandboxSessionManager.shared.run(command: command, conversationId: conversationId,
+                                                                                    workspace: workspace, extraMounts: extraMounts,
+                                                                                    network: network, timeoutSeconds: deadline,
+                                                                                    onNote: { await post?(conversationId, $0) }),
+                                              policyOff: policyOff)
         }
         let executable: String
         let arguments: [String]
@@ -1194,6 +1198,28 @@ struct ToolExecutor {
     /// the output does not look like a container-runtime-not-ready error. The matched phrases are
     /// emitted by Apple's `container` CLI when its services aren't started or no VM kernel is
     /// installed — not by ordinary command output.
+    /// #1635: what a sandboxed run that isn't the owner's is told when a command failed on the network. Since S3 (#1629)
+    /// such a run has no internet, so a fetch that fails is policy, not an outage, and retrying or trying a mirror won't
+    /// help. Names nothing the model could change itself.
+    static let networkPolicyHint = "[Iris: this run isn't the owner's, so its sandbox has no internet access. That's why the "
+        + "network call above failed; it isn't an outage. Ask the owner if this needs the network.]"
+
+    /// What a failed internet fetch prints, from curl, git, pip, npm, go and the C resolver. "Connection refused" isn't one:
+    /// the isolated network still reaches services on the Mac, so a refusal there isn't the policy.
+    static let networkFailureSignatures = [
+        "could not resolve host", "temporary failure in name resolution", "name or service not known",
+        "nodename nor servname", "eai_again", "enotfound", "getaddrinfo", "network is unreachable", "no route to host",
+        "failed to establish a new connection", "could not resolve proxy", "dial tcp", "no such host", "unable to access 'http",
+    ]
+
+    /// `output` with `networkPolicyHint` after it, when the network is off by policy and `output` reads as a failed fetch.
+    static func withNetworkPolicyHint(_ output: String, policyOff: Bool) -> String {
+        guard policyOff else { return output }
+        let lower = output.lowercased()
+        guard networkFailureSignatures.contains(where: { lower.contains($0) }) else { return output }
+        return output + "\n" + networkPolicyHint
+    }
+
     static func sandboxSetupHint(for output: String) -> String? {
         let lower = output.lowercased()
         let notReadySignatures = [
