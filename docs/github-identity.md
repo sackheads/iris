@@ -65,7 +65,7 @@ happens: a repo not on the list sends nothing.
       account (#1088 S2). That gives it the reads, plus two writes (#1088 S2b): a `push` to the role's own
       `agent/<role>/` branches (not a force push, so the role's own commits there can't be rewritten; the owner or the role
       rebases) and a `pr_create` from one that is a draft. Both hold only while the guest's own message is the conversation's
-      only untrusted text: anything else it read (a tool's output, a peer, fetched code) keeps the taint rule. A request for a non-draft pull request is
+      only untrusted text: anything else it read (a peer, fetched code, any file read, or a command that could reach the network: on the host or in a sandbox with network) keeps the taint rule. A command run in the role's offline sandbox doesn't count (Brian: "Only commands that could reach the network count as outside text; file reads still count"), so testing in the sandbox before a push leaves the lift open. A request for a non-draft pull request is
       refused, not opened as a draft, and both still meet the role's own branch rules and protected paths. A guest's
       message is outside text, so every other write (`pr_comment`, `pr_ready`) meets the taint rule below and is
       refused, and `github_approve` is never offered.
