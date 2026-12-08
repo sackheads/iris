@@ -440,11 +440,12 @@ docs/                     # feature pages (features.md, jobs.md, …), install.m
 - **Out of draft means armed to merge.** `gh pr ready <N>` is the reviewer's lgtm. The Auto-merge
   workflow arms the PR on its next sweep, and Brian's approval (CODEOWNERS) sends it to the merge
   queue, which tests it on top of everything ahead of it and rebase-merges it. Nobody runs
-  `gh pr merge`. Every review thread must be resolved first; an open one blocks the merge. The sweep runs
-  from `main` every 10 minutes (#1567: GitHub blocks the `pull_request_target` event it used on
-  public repositories), so arming takes up to one sweep, and longer when GitHub's best-effort
-  schedule runs late. To arm one now, run Actions → Auto-merge → Run workflow, from `main`, with the
-  PR number. A PR the merge queue ejected, or whose auto-merge was disabled on its page, stays
+  `gh pr merge`. Every review thread must be resolved first; an open one blocks the merge. A sweep
+  runs from `main` when the PR signal workflow finishes, which runs on the pull request's own events
+  (ready, a push, a label added or removed, opened, reopened), so arming takes about a minute. It also
+  has a 10-minute schedule, which has never fired in this repository (#1567: GitHub blocks the
+  `pull_request_target` event the workflow used on public repositories). To arm one now, run
+  Actions → Auto-merge → Run workflow, from `main`, with the PR number. A PR the merge queue ejected, or whose auto-merge was disabled on its page, stays
   disarmed until a push, a label added or removed, ready or reopen: so a flake is retried by
   toggling a label, and a real failure on top of main isn't queued again on its own. An ordinary
   push is seen through the head commit's date, which is the pusher's clock, so a skewed clock can
@@ -452,8 +453,7 @@ docs/                     # feature pages (features.md, jobs.md, …), install.m
   conflicts with main is skipped until it's rebased. A fork's PR is never armed by the workflow:
   Brian arms it by hand, with the PR page's Enable auto-merge or `gh pr merge <N> --auto`.
 - **`hold` stops it.** Label a PR `hold` to disarm auto-merge and take it out of the queue on the
-  next sweep (not at once; a dispatch for that PR does it now); remove the label to re-arm on the one
-  after. Approving a PR without `hold` merges it as soon as CI is green.
+  sweep the label starts, about a minute later; remove the label to re-arm the same way. Approving a PR without `hold` merges it as soon as CI is green.
 
 ## House style
 
