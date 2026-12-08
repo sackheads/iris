@@ -22,6 +22,11 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         let model: String
         /// The provider's own words, which may name a project or region instead.
         let detail: String
+        /// A Vertex 403 rather than a not-found (#1622): the model is there, but not enabled for the project or not
+        /// allowed to the account, so the fix is in Model Garden and IAM before it's another model.
+        var forbidden = false
+        /// The Vertex AI project the call went to, so the notice can name it (#1622). Nil off Vertex.
+        var project: String? = nil
         var errorDescription: String? { "model not served by this provider (\(provider), \(model)): \(detail)" }
         /// Claude through Vertex AI, where a model also has to be enabled for the project in Model Garden (#1622).
         var onAnthropicVertex: Bool { AnthropicTransport.isVertexLabel(provider) }
@@ -63,6 +68,8 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
 
     /// The easy tier's model, for naming it when its provider doesn't serve it (#1610). Read at each call.
     var easyModel: @Sendable () -> String = { ConfigManager.shared.getModel(for: .easy) }
+    /// The Vertex AI project Claude is called in, for naming it when Vertex refuses the easy tier's model (#1622).
+    var vertexProject: @Sendable () -> String = { ConfigManager.shared.anthropicVertexProject }
     /// The configured model, read at each call so a change in Settings applies at once; nil or
     /// blank is the easy tier. The default is Vibecop's; `AuxiliaryModelManager` sets the role's.
     var model: @Sendable () -> String? = { ConfigManager.shared.vibecopCloudModel }
@@ -96,6 +103,7 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         cloud.role = role
         cloud.model = { configuredModel(role: role, config: config) }
         cloud.easyModel = { config.getModel(for: .easy) }
+        cloud.vertexProject = { config.anthropicVertexProject }
         cloud.thinkingLevel = { thinkingLevel(role: role, config: config) }
         if isTier3(role) {
             cloud.hedgeAfter = canaryHedgeSeconds
@@ -183,7 +191,10 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         do {
             return try await sendAsking(request, nil)
         } catch let error as APIError where Self.isModelUnavailable(error) || Self.isVertexForbidden(error) {
-            throw ModelNotServed(provider: error.provider ?? "the primary provider", model: easyModel(), detail: error.message)
+            let project = AnthropicTransport.isVertexLabel(error.provider)
+                ? vertexProject().trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            throw ModelNotServed(provider: error.provider ?? "the primary provider", model: easyModel(), detail: error.message,
+                                 forbidden: Self.isVertexForbidden(error), project: project.isEmpty ? nil : project)
         }
     }
 

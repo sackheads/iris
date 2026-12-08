@@ -127,7 +127,9 @@ import Foundation
     }
 
     static func notServedReason(_ notServed: CloudAuxiliaryEngine.ModelNotServed) -> String {
-        "model not served by this provider (\(notServed.provider), \(notServed.model))"
+        notServed.forbidden
+            ? "model not enabled or not allowed on Vertex AI (\(notServed.provider), \(notServed.model))"
+            : "model not served by this provider (\(notServed.provider), \(notServed.model))"
     }
 
     /// Names the model and the provider, says guarded output is blocked until it's fixed, and gives the fix: a model
@@ -135,17 +137,30 @@ import Foundation
     /// model alone, since a 404 can also mean a wrong project or location (dev-1's #1615 review). No off-switch: the fix is a model, not less
     /// protection. The provider's words close it, since a 404 can also mean a wrong project or region.
     static func notServedNotice(_ notServed: CloudAuxiliaryEngine.ModelNotServed) -> String {
-        "The tier-3 prompt-injection guard asks \(notServed.model), and \(notServed.provider) answered that it doesn't have it, "
+        let project = notServed.project.map { "project \($0)" } ?? "your Vertex AI project"
+        // #1622: in the Google Cloud console, Vertex AI → Model Garden → the model's card → Enable; and the gcloud ADC
+        // account Iris signs in with needs roles/aiplatform.user. Both named with the project, never a guess at it.
+        let enable = "in the Google Cloud console, open Vertex AI → Model Garden for \(project), find \(notServed.model)'s card and "
+            + "choose Enable; and give your gcloud application-default account the Vertex AI User role (roles/aiplatform.user) "
+            + "on \(project). "
+        let switchModel = "Easy Subagent Model under your provider in Settings → Models, or Cloud Model under Tier 3: Canary Probe "
+            + "in Settings → Security (List Available Models… shows what it serves). The provider said: \(notServed.detail)"
+        if notServed.forbidden {
+            // A 403 on Vertex: the model is there but not usable by this project or account, so the fix leads, and another
+            // model comes second, since an unenabled one would be refused the same way.
+            return "The tier-3 prompt-injection guard asks \(notServed.model), and \(notServed.provider) refused it for \(project) "
+                + "(a 403), so guarded output is being blocked rather than checked until that's fixed. That usually means the model "
+                + "isn't enabled for that project or the account isn't allowed to call it. To fix it, " + enable
+                + "If the provider's words below say something else, that's the cause. Or, to use another model the project has "
+                + "enabled, set " + switchModel
+        }
+        return "The tier-3 prompt-injection guard asks \(notServed.model), and \(notServed.provider) answered that it doesn't have it, "
             + "so guarded output is being blocked rather than checked until that's fixed. That can mean the provider doesn't serve "
             + "the model, or that its project or location is wrong. "
             + (notServed.onAnthropicVertex
-                ? "On Vertex AI a Claude model must also be enabled for that project in Model Garden (its model card shows "
-                    + "Enable until it is), and the account Iris signs in as needs the Vertex AI User role there. A 403 usually means "
-                    + "one of those; the provider's words below say if it was something else. "
+                ? "On Vertex AI a Claude model must also be enabled for \(project) in Model Garden: " + enable
                 : "")
-            + "To use a model the provider does serve, set "
-            + "Easy Subagent Model under your provider in Settings → Models, or Cloud Model under Tier 3: Canary Probe in Settings → Security "
-            + "(List Available Models… shows what it serves). The provider said: \(notServed.detail)"
+            + "To use a model the provider does serve, set " + switchModel
     }
 
     /// What the light and the notice say when the canary answers without a clear verdict.
