@@ -647,6 +647,9 @@ struct SandboxTimeoutTests {
         executor.sandboxSession = { _, _, workspace, extraMounts, network, _ in
             captured.set(workspace, extraMounts, network); return "Success"
         }
+        // The owner's own turn: since #1088 S3 an unwired seam is not the owner's, and its ungranted run is isolated
+        // (`SandboxNetworkDefaultTests` pins that).
+        executor.isOwnerTurn = { _ in true }
         return (executor, captured)
     }
 
