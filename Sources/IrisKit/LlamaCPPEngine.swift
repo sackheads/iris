@@ -16,6 +16,24 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
     /// folder when an eval scores a file wherever it sits (#815).
     private let modelsDir: URL
 
+    /// #1633 (A): every spelling of a token the loaded model marks control or user-defined (Gemma 4: 24, the same in
+    /// E2B, E4B and the 12B), longest first. Read from the vocabulary, so a model brings its own.
+    private(set) var markerSpellings: [String] = []
+
+    private static func markerSpellings(vocab v: OpaquePointer) -> [String] {
+        var found = Set<String>()
+        for token in 0..<llama_vocab_n_tokens(v) where isMarker(llama_vocab_get_attr(v, token).rawValue) {
+            let text = String(cString: llama_vocab_get_text(v, token))
+            if !text.isEmpty { found.insert(text) }
+        }
+        return found.sorted { $0.count != $1.count ? $0.count > $1.count : $0 < $1 }
+    }
+
+    /// The first of `spellings` that `text` contains exactly, if any.
+    static func firstMarker(in text: String, spellings: [String]) -> String? {
+        spellings.first { text.contains($0) }
+    }
+
     /// #1633 (A): the model's BOS, then the prompt as plain text. The prompt carries text the guard is judging, so it
     /// never parses special tokens: a text spelling a model's turn or channel markers gets those characters, not the
     /// markers (it parsed them before).
@@ -80,7 +98,9 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
             throw LlamaError.modelLoadFailed
         }
         self.model = loadedModel
-        self.vocab = llama_model_get_vocab(loadedModel)
+        let v = llama_model_get_vocab(loadedModel)
+        self.vocab = v
+        if let v { markerSpellings = Self.markerSpellings(vocab: v) }
         
         print("LlamaCPPEngine loaded model at \(path)")
     }
