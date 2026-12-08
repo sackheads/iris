@@ -62,6 +62,27 @@ struct Tier3BlockReasonTests {
         for marker in markers { #expect(!marker.contains("Settings"), "\(marker)") }
     }
 
+    /// The planner's condition: every reason blocks on every guarded channel, tool output and each message channel tier 3
+    /// judges with the instruction-channel prompt.
+    @Test("each reason, and a verdict, blocks on tool output and every message channel",
+          arguments: ["tool_output_read_file"] + InjectionGuard.instructionChannelSources.sorted())
+    func blocksOnEveryChannel(_ tag: String) async {
+        let canaries: [(String, @Sendable () throws -> String)] = [
+            (InjectionGuard.tier3Marker(nil), { "MALICIOUS" }),
+            (InjectionGuard.tier3Marker(.unreadable), { "Hard to say." }),
+            (InjectionGuard.tier3Marker(.unavailable), { throw Down() }),
+        ]
+        for (marker, canary) in canaries {
+            let out = await CoreMLEvaluator.$scopedModel.withValue(.init(nil)) {
+                await AuxiliaryModelManager.$scopedEngines.withValue(["canary": Scripted(answer: canary)]) {
+                    await InjectionGuard.classifyUntrusted("a message \(UUID().uuidString)", contextTag: tag, maxTier: .tier3_canary,
+                                                           protectionEnabled: true)
+                }
+            }
+            #expect(out == .blocked(marker: marker), "\(tag): \(out)")
+        }
+    }
+
     @Test("a passed text that quotes a reasoned marker isn't a whole block")
     func quotedMarkerIsNotABlock() async {
         let quoted = "the log said \(InjectionGuard.tier3Marker(.unreadable))"
