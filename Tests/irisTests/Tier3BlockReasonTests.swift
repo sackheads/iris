@@ -49,7 +49,7 @@ struct Tier3BlockReasonTests {
         #expect(InjectionGuard.isWholeBlock(out))
     }
 
-    @Test("the three markers differ, none echoes the text, and none names a setting")
+    @Test("the four markers differ, none echoes the text, and none names a setting")
     func reasonsAreIrisOwn() async {
         let markers = [InjectionGuard.tier3Marker(nil), InjectionGuard.tier3Marker(.unreadable), InjectionGuard.tier3Marker(.unavailable),
                        InjectionGuard.tier3Marker(.markup("<turn|>"))]
