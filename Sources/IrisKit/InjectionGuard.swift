@@ -72,7 +72,7 @@ public struct InjectionGuard {
         var text: String {
             switch self {
             case .unreadable:
-                return "the guard model gave no clear verdict, so it was withheld to be safe. This is not a finding that it contains an injection"
+                return "the guard model gave no clear verdict, which can mean the text tried to steer it, so it was withheld. It wasn't judged either way"
             case .unavailable:
                 return "the guard model couldn't check it, so it was withheld to be safe. This is not a finding about the content"
             case .markup(let spelling):
