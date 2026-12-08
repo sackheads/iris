@@ -75,6 +75,8 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
         for token in try tokenize(text, vocab: v, addSpecial: false, parseSpecial: false) {
             guard Self.isMarker(llama_vocab_get_attr(v, token).rawValue) else { out.append(token); continue }
             let piece = Array(String(cString: llama_vocab_get_text(v, token)))
+            // A one-character marker can't be split, so the text fails closed. None of the 24 control or user-defined
+            // tokens in the E2B, E4B or 12B Gemma 4 vocabularies is one character (dev-3's review).
             guard piece.count > 1 else { throw LlamaError.tokenizationFailed }
             let mid = piece.count / 2
             out += try plainTokens(String(piece[..<mid]), vocab: v) + plainTokens(String(piece[mid...]), vocab: v)
