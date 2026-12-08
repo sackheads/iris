@@ -101,3 +101,27 @@ struct Tier3OfferTests {
         #expect(Tier3Offer.installStepsText.contains("your current guard stays"), "a rerun may have another guard set")
     }
 }
+
+/// I-100: the Gemma 4 12B file isn't offered as the tier-3 guard on llama.cpp while #1633 stands; an install already set to
+/// it keeps it, and the Ollama offer is unchanged.
+@Suite("the 12B gguf isn't offered as the llama.cpp guard (I-100)")
+struct UnofferedGuardModelTests {
+    private let gguf12B = "gemma-4-12B-it-Q4_K_M.gguf"
+
+    @Test("a fresh or E2B install sees only E2B; an install set to the 12B file still sees it, with the note")
+    func choices() {
+        #expect(Tier3Offer.llamaGuardChoices(current: ConfigManager.defaultLocalModel) == [ConfigManager.defaultLocalModel])
+        #expect(Tier3Offer.llamaGuardChoices(current: "") == [ConfigManager.defaultLocalModel])
+        #expect(Tier3Offer.llamaGuardChoices(current: gguf12B) == [ConfigManager.defaultLocalModel, gguf12B],
+                "an existing setting stays selectable, never migrated")
+        #expect(Tier3Offer.unofferedNote(current: gguf12B)?.contains("keeps working as set") == true)
+        #expect(Tier3Offer.unofferedNote(current: gguf12B)?.contains("through Ollama") == true)
+        #expect(Tier3Offer.unofferedNote(current: ConfigManager.defaultLocalModel) == nil)
+    }
+
+    @Test("the download list still knows the file (Vibecop offers it) and the Ollama offer's model is unchanged")
+    func elsewhereUnchanged() {
+        #expect(ModelDownloader.shared.knownModels[gguf12B] != nil)
+        #expect(Tier3Offer.model == "gemma4:12b")
+    }
+}

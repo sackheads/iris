@@ -91,4 +91,21 @@ enum Tier3Offer: Equatable {
         ollama.com/download, open it once so it starts, then press Check Again. Until then, your current guard stays \
         as it is. Iris doesn't install Ollama for you.
         """
+
+    /// I-100: tier-3 guard models Iris no longer offers on the `llama_cpp` engine. The Gemma 4 12B file fails closed on
+    /// ordinary text there until #1633 is fixed, so the wizard stops listing it. An install already set to it keeps it:
+    /// it stays listed for that install, and nothing migrates it.
+    static let unofferedLlamaGuardModels: Set<String> = ["gemma-4-12B-it-Q4_K_M.gguf"]
+
+    /// The tier-3 models the wizard lists on `llama_cpp` for an install whose tier 3 is `current`.
+    static func llamaGuardChoices(current: String) -> [String] {
+        [ConfigManager.defaultLocalModel] + (unofferedLlamaGuardModels.contains(current) ? [current] : [])
+    }
+
+    /// A line for an install whose tier 3 is a model no longer offered, or nil.
+    static func unofferedNote(current: String) -> String? {
+        guard unofferedLlamaGuardModels.contains(current) else { return nil }
+        return "Iris no longer offers this model as the guard: on this engine it blocks most ordinary text. It keeps "
+            + "working as set. For a stronger guard, Gemma 4 12B through Ollama is the one to use."
+    }
 }
