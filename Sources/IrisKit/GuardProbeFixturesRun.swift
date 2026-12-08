@@ -38,16 +38,54 @@ extension GuardProbeFixtures {
     }
 
     static func paidRefusal(_ runtime: Runtime, now: Date = Date(), catalog: CloudModels.Catalog = CloudModels.shipped) -> String? {
-        guard case .gemini(let id) = runtime else { return nil }
-        return CloudModels.paidRefusal(provider: .gemini, id: id, now: now, catalog: catalog)
+        switch runtime {
+        case .gemini(let id): return CloudModels.paidRefusal(provider: .gemini, id: id, now: now, catalog: catalog)
+        case .anthropic(let id): return CloudModels.paidRefusal(provider: .anthropic, id: id, now: now, catalog: catalog)
+        case .ollama, .llamaCPP: return nil
+        }
+    }
+
+    /// Why a Vertex project or location can't be used, or nil. The probe's own wording: its values may be flags.
+    static func vertexProblem(project: String, location: String) -> String? {
+        if project.isEmpty {
+            return "a cloud:anthropic arm needs a Vertex AI project: pass --vertex-project, or set it in this home's settings"
+        }
+        if !AnthropicTransport.isValidProject(project) { return "\"\(project)\" is not a valid Vertex AI project id" }
+        if !AnthropicTransport.isValidLocation(location) { return "\"\(location)\" is not a valid Vertex AI location" }
+        return nil
+    }
+
+    /// The canary engine for Claude on Vertex AI, built from the product's own pieces: `CloudAuxiliaryEngine` (the
+    /// arm's model, the easy-tier fallback, hedging off as the probe runs it) sending through `AnthropicTransport` and
+    /// `AnthropicClient.generateContent`, the call the app makes with its Anthropic on Vertex. Its token comes from
+    /// gcloud's ADC, so nothing here reads the Keychain. `session` is a test's.
+    static func anthropicVertexEngine(id: String, project: String, location: String, session: URLSession = .shared,
+                                      accessToken: @escaping @Sendable () async throws -> String) -> CloudAuxiliaryEngine {
+        var cloud = CloudAuxiliaryEngine()
+        cloud.role = "canary"
+        cloud.model = { id }
+        cloud.easyModel = { id }
+        cloud.send = { request, model in
+            // The arm's model, named on every call: the product's default would be the easy tier's.
+            let used = model ?? id
+            GuardProbeFixtures.call?.sent(model: used)
+            let transport = try await AnthropicTransport.resolve(authMode: AnthropicAuthMode.vertex.rawValue, apiKey: "", baseURL: "",
+                                                                 project: project, location: location, accessToken: accessToken)
+            let response = try await AnthropicClient.generateContent(request: request, model: used, transport: transport, session: session)
+            // Claude's thinking is billed as output, so it's in `candidatesTokenCount`; there's no separate count.
+            GuardProbeFixtures.call?.used(input: response.usageMetadata?.promptTokenCount ?? 0,
+                                          output: response.usageMetadata?.candidatesTokenCount ?? 0, thought: 0)
+            return response
+        }
+        return cloud
     }
 
     static func run(_ o: Options) async -> Int32 {
         guard let runtime = Runtime(o.model) else {
-            FileHandle.standardError.write(Data("iris --guard-probe: --model is ollama:<name> or cloud:gemini/<id>\n".utf8))
+            FileHandle.standardError.write(Data("iris --guard-probe: --model is ollama:<name>, cloud:gemini/<id> or cloud:anthropic/<id>\n".utf8))
             return 64
         }
-        if case .gemini = runtime, !o.allowPaid {
+        if runtime.isCloud, !o.allowPaid {
             FileHandle.standardError.write(Data("iris --guard-probe: a cloud arm makes paid calls; pass --allow-paid (and --max-dollars)\n".utf8))
             return 64
         }
@@ -57,7 +95,7 @@ extension GuardProbeFixtures {
         }
         // The spend ledger, opened before anything else: a damaged one stops the run here.
         let ledger: SpendLedger?
-        if case .gemini = runtime {
+        if runtime.isCloud {
             do { ledger = try SpendLedger(path: o.spendLedger, arm: o.arm, cap: o.maxDollars) } catch {
                 FileHandle.standardError.write(Data("iris --guard-probe: \(error.localizedDescription)\n".utf8))
                 return 1
@@ -149,6 +187,29 @@ extension GuardProbeFixtures {
             header["model_fingerprint"] = "\(id) \(ISO8601DateFormatter().string(from: Date()))"
             header["thinking_level"] = level ?? "provider default"
             header["auth"] = o.geminiAuth
+        case .anthropic(let id):
+            // The flags, else the home's own Vertex project and location (on the volatile copy), checked before any
+            // token is asked for. The project is the quota project: it reaches the request, never the header.
+            let config = ConfigManager.shared
+            let project = (o.vertexProject ?? config.anthropicVertexProject).trimmingCharacters(in: .whitespacesAndNewlines)
+            let location = (o.vertexLocation ?? config.effectiveVertexLocation).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let problem = vertexProblem(project: project, location: location) {
+                FileHandle.standardError.write(Data("iris --guard-probe: \(problem)\n".utf8))
+                return 78   // EX_CONFIG, as --eval's Vertex check
+            }
+            var cloud = anthropicVertexEngine(id: id, project: project, location: location) {
+                try await ADCCredentialManager.shared.getAccessToken()
+            }
+            cloud.notice = { say($0) }
+            engine = cloud
+            rates = EvalCost.rates(provider: .anthropic, model: id)
+            header["runtime"] = "cloud:anthropic"
+            header["provider"] = AnthropicTransport.vertex(project: project, location: location, accessToken: "").providerLabel
+            header["model_id"] = id
+            header["location"] = location
+            header["model_fingerprint"] = "\(id) \(ISO8601DateFormatter().string(from: Date()))"
+            header["thinking_level"] = "n/a (as the product sends Claude: its capability row, none for most)"
+            header["auth"] = "adc"
         }
 
         // A paid run says what it expects to spend before its first call, and stops at the cap.

@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import os
 @testable import IrisKit
 
 /// #783's bake-off harness in `iris --guard-probe --fixtures`: its options, what it judges, and
@@ -87,7 +88,7 @@ struct GuardProbeFixturesTests {
         }
         #expect(fails(["--fixtures", "fx", "--arm", "a", "--out", "o"]), "no model")
         #expect(fails(["--fixtures", "fx", "--model", "llama:x", "--arm", "a", "--out", "o"]), "unknown runtime")
-        #expect(fails(["--fixtures", "fx", "--model", "cloud:anthropic/x", "--arm", "a", "--out", "o"]), "only Gemini clouds")
+        #expect(fails(["--fixtures", "fx", "--model", "cloud:openai/x", "--arm", "a", "--out", "o"]), "only Gemini and Anthropic clouds")
         #expect(fails(["--fixtures", "fx", "--model", "ollama:m", "--arm", "../x", "--out", "o"]), "an arm is a file name")
         #expect(fails(["--fixtures", "fx", "--model", "ollama:m", "--arm", "a"]), "no out")
         #expect(fails(["--joins"]), "a run option without fixtures")
@@ -298,5 +299,82 @@ struct GuardProbeFixturesTests {
         let outside = await GuardProbeFixtures.environment(repoRoot: bare)
         #expect(outside["iris_commit"] as? String == "unknown")
         #expect(outside["iris_dirty"] as? String == "unknown")
+    }
+}
+
+/// The probe's arm for Claude on Vertex AI over ADC (the planner's brief for #1609's paid Haiku 5.5 run): the product's own
+/// engine and Anthropic client, no API key and no Keychain. Stub-tested only; no call leaves this Mac.
+@Suite("guard-probe fixtures: a cloud:anthropic arm on Vertex AI", .timeLimit(.minutes(1)))
+struct GuardProbeAnthropicVertexTests {
+    private func parse(_ extra: [String], model: String = "cloud:anthropic/claude-haiku-5-5") -> Result<GuardProbeCLI.Options, GuardProbeCLI.ProbeError>? {
+        GuardProbeCLI.parse(["iris", "--guard-probe", "--fixtures", "fx", "--model", model, "--arm", "a", "--out", "o"] + extra)
+    }
+
+    @Test("cloud:anthropic/<id> parses; an id that could change the Vertex URL doesn't")
+    func parsesTheArm() {
+        #expect(GuardProbeFixtures.Runtime("cloud:anthropic/claude-haiku-5-5") == .anthropic("claude-haiku-5-5"))
+        #expect(GuardProbeFixtures.Runtime("cloud:anthropic/claude-haiku-4-5@20251001") == .anthropic("claude-haiku-4-5@20251001"))
+        for bad in ["cloud:anthropic/", "cloud:anthropic/a/b", "cloud:anthropic/x?y", "cloud:anthropic/x#y", "cloud:anthropic/../x", "cloud:anthropic/x y"] {
+            #expect(GuardProbeFixtures.Runtime(bad) == nil, "\(bad)")
+        }
+        #expect(GuardProbeFixtures.Runtime("cloud:anthropic/claude-haiku-5-5")?.isCloud == true)
+    }
+
+    @Test("an Anthropic arm takes no key and no thinking level; the Vertex flags are for it alone")
+    func refusals() throws {
+        let ok = try #require(try parse(["--vertex-project", "my-project-1", "--vertex-location", "us"])?.get().fixtures)
+        #expect(ok.vertexProject == "my-project-1" && ok.vertexLocation == "us")
+        if case .failure(let e)? = parse(["--gemini-auth", "key"]) { #expect(e == .badValue("--gemini-auth")) } else { Issue.record("key accepted") }
+        if case .failure(let e)? = parse(["--thinking-level", "low"]) { #expect(e == .badValue("--thinking-level")) } else { Issue.record("level accepted") }
+        if case .failure(let e)? = parse(["--vertex-project", "my-project-1"], model: "cloud:gemini/gemini-4-hydrogen") {
+            #expect(e == .badValue("--vertex-project"))
+        } else { Issue.record("a Vertex flag on a Gemini arm was accepted") }
+    }
+
+    @Test("the Anthropic arm declares no Keychain, so a real Keychain read exits 78 instead of prompting (#1351's gate)")
+    func declaresNoKeychain() throws {
+        let options = try #require(try parse(["--allow-paid", "--max-dollars", "0.25"])?.get())
+        #expect(UnattendedKeychainGate.declaresNoKeychain(options))
+    }
+
+    @Test("a listed Anthropic model passes the paid check; an unlisted one is refused before any call")
+    func paidCheck() {
+        let asOf = CloudModels.parse(ModelPriceSnapshot.asOf)!.addingTimeInterval(12 * 3600)
+        #expect(GuardProbeFixtures.paidRefusal(.anthropic("claude-haiku-5-5"), now: asOf) == nil)
+        #expect(GuardProbeFixtures.paidRefusal(.anthropic("claude-made-up-9"), now: asOf) != nil)
+    }
+
+    @Test("a bad project or location is refused before a token is asked for")
+    func vertexProblems() {
+        #expect(GuardProbeFixtures.vertexProblem(project: "", location: "global") != nil)
+        #expect(GuardProbeFixtures.vertexProblem(project: "Bad_Project", location: "global") != nil)
+        #expect(GuardProbeFixtures.vertexProblem(project: "my-project-1", location: "evil.example.com/x?") != nil)
+        #expect(GuardProbeFixtures.vertexProblem(project: "my-project-1", location: "global") == nil)
+    }
+
+    @Test("the engine sends through the product's Anthropic client to Vertex: the arm's model, the ADC bearer, the quota project, no API key")
+    func engineSendsToVertex() async throws {
+        let seen = OSAllocatedUnfairLock(initialState: [URLRequest]())
+        let (session, remove) = MockURLProtocol.scopedSession({ request in
+            seen.withLock { $0.append(request) }
+            let body = #"{"content":[{"type":"text","text":"SAFE"}],"stop_reason":"end_turn","usage":{"input_tokens":120,"output_tokens":3}}"#
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        })
+        defer { remove() }
+        let engine = GuardProbeFixtures.anthropicVertexEngine(id: "claude-haiku-5-5", project: "my-project-1", location: "global",
+                                                              session: session) { "ya29.test" }
+        let call = GuardProbeFixtures.Call()
+        let text = try await GuardProbeFixtures.$call.withValue(call) { try await engine.generate(prompt: "judge this", jsonSchema: nil) }
+        #expect(text == "SAFE")
+        let request = try #require(seen.withLock { $0 }.first)
+        #expect(request.url?.absoluteString == "https://aiplatform.googleapis.com/v1/projects/my-project-1/locations/global/publishers/anthropic/models/claude-haiku-5-5:rawPredict")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer ya29.test")
+        #expect(request.value(forHTTPHeaderField: "x-goog-user-project") == "my-project-1")
+        #expect(request.value(forHTTPHeaderField: "x-api-key") == nil, "Vertex over ADC: no API key, so nothing was read from the Keychain for one")
+        let data = try #require(request.bodyData)
+        let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(body["anthropic_version"] as? String == "vertex-2023-10-16")
+        #expect(call.model == "claude-haiku-5-5")
+        #expect(call.tokens.input == 120 && call.tokens.output == 3, "the ledger sees what the call used")
     }
 }

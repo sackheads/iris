@@ -33,6 +33,9 @@ enum GuardProbeFixtures {
         var maxDollars = 5.0
         /// "adc" keeps the run off the Keychain (gcloud's ADC needs no secret); "key" reads it.
         var geminiAuth = "adc"
+        /// A `cloud:anthropic/<id>` arm's Vertex AI project and location; unset, the home's own (as `--eval` reads them).
+        var vertexProject: String?
+        var vertexLocation: String?
         /// A file holding the dollars spent so far by every arm that shares it, so one
         /// `--max-dollars` caps several cloud arms together.
         var spendLedger: String?
@@ -68,8 +71,11 @@ enum GuardProbeFixtures {
         case gemini(String)
         /// A model file in the home's models folder, run by llama.cpp as a fresh install's canary is (#1625).
         case llamaCPP(String)
+        /// Claude on Vertex AI over gcloud's ADC, as a home whose Anthropic is on Vertex runs its canary: no API key.
+        case anthropic(String)
 
-        /// `ollama:<name>`, `cloud:gemini/<id>` or `llama_cpp:<file>`, split on the first colon (Ollama names have them).
+        /// `ollama:<name>`, `cloud:gemini/<id>`, `cloud:anthropic/<id>` or `llama_cpp:<file>`, split on the first colon
+        /// (Ollama names have them).
         init?(_ spec: String) {
             guard let colon = spec.firstIndex(of: ":") else { return nil }
             let rest = String(spec[spec.index(after: colon)...])
@@ -80,7 +86,21 @@ enum GuardProbeFixtures {
                 self = .llamaCPP(rest)
             case "cloud" where rest.hasPrefix("gemini/") && rest.count > "gemini/".count:
                 self = .gemini(String(rest.dropFirst("gemini/".count)))
+            case "cloud" where rest.hasPrefix("anthropic/"):
+                // The id becomes a path segment of the Vertex URL the ADC token is sent to: model-id characters only.
+                let id = String(rest.dropFirst("anthropic/".count))
+                guard !id.isEmpty, id.allSatisfy({ ($0.isASCII && ($0.isLetter || $0.isNumber)) || "-._@".contains($0) })
+                else { return nil }
+                self = .anthropic(id)
             default: return nil
+            }
+        }
+
+        /// A cloud arm makes paid calls, so it needs `--allow-paid`, a listed price and the spend ledger.
+        var isCloud: Bool {
+            switch self {
+            case .gemini, .anthropic: return true
+            case .ollama, .llamaCPP: return false
             }
         }
     }
