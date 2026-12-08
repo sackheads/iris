@@ -116,9 +116,11 @@ struct UnofferedGuardModelTests {
         #expect(Tier3Offer.llamaGuardChoices(current: gguf12B) == [ConfigManager.defaultLocalModel, gguf12B],
                 "an existing setting stays selectable, never migrated")
         let note = Tier3Offer.unofferedNote(current: gguf12B) ?? ""
-        #expect(note.contains("blocks some ordinary tool output") && note.contains("#1633"), "why it isn't offered")
-        #expect(note.contains("keeps working as set") && note.contains("nothing switches it"), "no migration, no auto-switch")
-        #expect(note.contains("Gemma 4 12B through Ollama replaces it"), "the replacement")
+        // The review-minder's wording: what it holds back, the trade-off it's kept for, and the replacement. No issue number.
+        #expect(note.contains("holds back a lot of ordinary text") && note.contains("messages from other sessions"), "why it isn't offered")
+        #expect(note.contains("catch more attacks than Gemma 4 E2B") && note.contains("leaves it as you set it"), "kept, and why")
+        #expect(note.contains("Gemma 4 12B through Ollama") && note.contains("24 GB or more"), "the replacement")
+        #expect(!note.contains("#"), "nothing a user can't act on")
         #expect(Tier3Offer.unofferedNote(current: ConfigManager.defaultLocalModel) == nil)
     }
 
