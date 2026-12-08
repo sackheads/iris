@@ -57,8 +57,12 @@ enum Tier3Offer: Equatable {
     static func accept(needsPull: Bool, config: ConfigManager,
                        pull: (String, @escaping @Sendable (String) -> Void) async throws -> Void = OllamaEngine.pullModel,
                        unload: (String) async -> Void = { await AuxiliaryModelManager.shared.unloadEngine(for: $0) },
+                       installed: () async -> [String] = OllamaEngine.listInstalledModels,
                        onProgress: @escaping @Sendable (String) -> Void) async throws {
         if needsPull { try await pull(model, onProgress) }
+        // dev-3's review: a pull can end without the model (Ollama reports some failures inside the stream), and an
+        // Ollama model counts as provisioned, so pointing tier 3 at a missing one would withhold every outside text.
+        guard isInstalled(await installed()) else { throw NotInstalled() }
         config.promptGuardEngine = AuxiliaryEngineType.ollama.rawValue
         config.promptGuardModel = model
         await unload(CloudAuxiliaryEngine.canaryRole)
@@ -72,7 +76,13 @@ enum Tier3Offer: Equatable {
             + "It's slower: a typical check takes about 1.5 seconds, but a long result (a build log, a big file) can take 20 "
             + "seconds or more, and a message it blocks about 15 seconds while it checks again. "
             + "It holds about 8 GB of memory while Iris runs" + (needsPull ? ", and Ollama downloads about 8 GB first. " : ". ")
-            + "It runs on this Mac, so nothing leaves it. You can switch back in Settings → Security."
+            + "It runs on this Mac, so nothing leaves it, and Ollama has to be running while Iris checks text. "
+            + "You can switch back in Settings → Security."
+    }
+
+    /// The pull returned, but Ollama doesn't list the model.
+    struct NotInstalled: LocalizedError {
+        var errorDescription: String? { "Ollama finished, but \(Tier3Offer.model) isn't installed" }
     }
 
     /// What the person is told when Ollama doesn't answer on a Mac that could run the model.
