@@ -152,6 +152,30 @@ struct GuestSandboxCommandTests {
         #expect(try await ask(w, "swift test --filter X", inSandbox: false, vibecop: "ESCALATE").asked, "the host still asks")
     }
 
+    /// dev-1's review: S4 trusts the root's workspace as the role's worktree, so a guest-steered turn must not move it.
+    /// `set_workspace` is owner-only in the tool class table (#974), so a guest-steered binding is never offered it and the
+    /// dispatch gate refuses a forged call; this pins that S4 relies on it.
+    @Test("a guest-steered turn can't move the role's worktree: set_workspace is stripped and refused; the owner's turn keeps it")
+    func guestCannotMoveTheWorktree() async throws {
+        let w = try world(); defer { w.tearDown() }
+        w.state.markGuestSteeredBinding(AccessBinding(profile: AccessProfile(), principal: .mcpGuest, isOwner: false)
+            .capped(by: PrincipalFloor.floor(for: .mcpGuest)), for: w.id)
+        let engine = IrisEngine(state: w.state, tier: .medium, principal: .main, client: FakeLLMClient(responses: []), retryDelays: [],
+                                protectionEnabled: false, sessionPeerCount: 1)
+        let refusal = await engine.toolClassGate(tool: "set_workspace", conversationId: w.id)
+        #expect(refusal?.hasPrefix(ToolClassTable.refusalLead(tool: "set_workspace")) == true, "\(refusal ?? "nil")")
+        let delegate = w.state.createNewConversation(isBackground: false, select: false)
+        w.state.linkDelegate(delegate, of: w.id)
+        #expect(await engine.toolClassGate(tool: "set_workspace", conversationId: delegate) != nil, "nor through a subagent of it")
+        let decl = FunctionDeclaration(name: "set_workspace", description: "x", parameters: Schema(type: "OBJECT", properties: [:], required: []))
+        let binding = await engine.bindingForCall(conversationId: w.id)
+        #expect(IrisEngine.hardStrip([decl], isUnattended: false, principal: .main, guestOrigin: true, nonOwner: true, binding: binding).isEmpty)
+        let own = try world(guest: false); defer { own.tearDown() }
+        let ownEngine = IrisEngine(state: own.state, tier: .medium, principal: .main, client: FakeLLMClient(responses: []), retryDelays: [],
+                                   protectionEnabled: false, sessionPeerCount: 1)
+        #expect(await ownEngine.toolClassGate(tool: "set_workspace", conversationId: own.id) == nil, "control: the owner's turn")
+    }
+
     @Test("control: the same sandboxed call on a turn no guest steered is judged as it always was")
     func ownTurnUnchanged() async throws {
         let w = try world(guest: false); defer { w.tearDown() }
