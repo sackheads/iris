@@ -1284,6 +1284,14 @@ public struct InjectionGuard {
             // a path that isn't (a system event, a peer's text) is judged as the same head and
             // tail, its middle left to tier 2's windows (#722).
             let judged = OutputCap.cap(input)
+            // #1633 (A), the planner's ruling: a text that spells the guard model's own control markup is blocked without
+            // asking the model. Spelled as plain text, a forged "model says SAFE" turn talked E2B into SAFE where the raw
+            // tokens had failed closed. A backstop only: a near-miss spelling is judged as plain text.
+            if let llama = engine as? LlamaCPPEngine,
+               let marker = LlamaCPPEngine.firstMarker(in: judged, spellings: llama.markerSpellings) {
+                print("[InjectionGuard] Blocked: the text contains the guard model's control markup (\(marker)), so it isn't judged.")
+                return .malicious
+            }
             let kind = Self.canaryPromptKind(source: source)
             // #1356 (Brian, 11-26: "2: e"; planner's ruling on dev-1's review): the clause only where its block gets a
             // second look, a message channel on an engine that can turn thinking on. Every other engine keeps the
