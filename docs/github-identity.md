@@ -63,8 +63,8 @@ happens: a repo not on the list sends nothing.
     - Never a subagent, evaluator or MCP guest. A turn a guest's message started or steered gets it only as the role
       it steered, and only when that guest's grant (Settings → Integrations → Guest access) ticks Iris's GitHub
       account (#1088 S2). That gives it the reads, plus two writes (#1088 S2b): a `push` to the role's own
-      `agent/<role>/` branches (a force push too, with its lease, as for the role itself, since a rebased PR needs one)
-      and a `pr_create` from one that is a draft. Both hold only while the guest's own message is the conversation's
+      `agent/<role>/` branches (not a force push, so the role's own commits there can't be rewritten; the owner or the role
+      rebases) and a `pr_create` from one that is a draft. Both hold only while the guest's own message is the conversation's
       only untrusted text: anything else it read (a tool's output, a peer, fetched code) keeps the taint rule. A request for a non-draft pull request is
       refused, not opened as a draft, and both still meet the role's own branch rules and protected paths. A guest's
       message is outside text, so every other write (`pr_comment`, `pr_ready`) meets the taint rule below and is

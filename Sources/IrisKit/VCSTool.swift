@@ -106,6 +106,9 @@ enum VCSTool {
     /// a push to the role's own `agent/<role>/` branches and a draft pull request from one go on to the role's own checks
     /// (`push`'s policy, `pr_create`'s head and protected paths), which this never widens; every other write is refused
     /// as before. A request for a non-draft pull request is refused, not opened as a draft.
+    /// Whether a granted guest's turn may not force-push (#1088 S2b). The conservative default; Brian decides.
+    static let guestForcePushRefused = true
+
     static func grantedGuestWriteRefusal(_ action: Action, args: [String: JSONValue], caller: Caller) -> String? {
         guard action.writes else { return nil }
         guard case .role(let role) = caller else { return taintRefusal(action, tainted: true, ownerAttended: false) }
@@ -114,6 +117,11 @@ enum VCSTool {
         case .push:
             guard let branch = args["branch"]?.stringValue, caller.headRefusal(branch) == nil else {
                 return "Refused: a turn a guest steered pushes only to this session's own branches, under \(prefix)."
+            }
+            // Planner, pending Brian's call: a guest's turn doesn't rewrite the branch, the role's own commits on it
+            // included. Allowing it (rebasing a guest-driven draft PR) is this one line.
+            if guestForcePushRefused, case .bool(true)? = args["force"] {
+                return "Refused: a turn a guest steered doesn't force-push; the session's owner or the session itself rebases the branch."
             }
             return nil
         case .prCreate:
