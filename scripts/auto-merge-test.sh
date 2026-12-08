@@ -188,6 +188,7 @@ check "real fixtures carry no title, branch or body" "$(jq -r 'paths | map(tostr
 signal="$here/../.github/workflows/pr-signal.yml"
 check "the signal workflow has no token permissions"  "$(grep -c '^permissions: {}$' "$signal")" 1
 check "the signal workflow reads no secret, expression or checkout" "$(grep -v '^ *#' "$signal" | grep -cE 'secrets|\$\{\{|checkout|uses:')" 0
+check "a fork's signal takes a concurrency group of its own, never the sweep's" "$(ruby -ryaml -e 'g = YAML.load_file(ARGV[0])["concurrency"]["group"]; puts g.include?("head_repository.full_name != github.repository") && g.include?("format(\x27fork-{0}\x27, github.run_id)") && g.index("fork-") < g.index("sweep")' "$workflow")" true
 check "a fork's signal is skipped at the job"        "$(grep -c "if: github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository" "$workflow")" 1
 check "nothing else is read from the workflow_run payload" "$(grep -o 'github\.event\.workflow_run\.[a-z_.]*' "$workflow" | sort -u | tr '\n' ' ')" \
     "github.event.workflow_run.head_repository.full_name "
