@@ -20,6 +20,7 @@ status, or 124 when `--max-minutes` stopped it.
 import argparse
 import fcntl
 import json
+import math
 import os
 import signal
 import stat
@@ -360,11 +361,12 @@ def cmd_release(args, directory):
 
 def test_spawn_delay():
     """`BUILD_SLOT_TEST_SPAWN_DELAY`, the tests' gap before the command starts: seconds, and nothing when unset,
-    negative or not a number (#1614), never a traceback."""
+    negative, not a number or not finite (#1614, dev-3's review: `inf` overflowed `time.sleep`), never a traceback."""
     try:
-        return max(0.0, float(os.environ.get("BUILD_SLOT_TEST_SPAWN_DELAY", "0")))
+        delay = float(os.environ.get("BUILD_SLOT_TEST_SPAWN_DELAY", "0"))
     except ValueError:
         return 0.0
+    return delay if math.isfinite(delay) and delay > 0 else 0.0
 
 
 def cmd_run(args, directory):
