@@ -40,7 +40,7 @@ struct CredentialBrokerTests {
         #expect(text?.hasPrefix(ToolClassTable.spendsLead(tool: name)) == true, "\(text ?? "nil")")
         #expect(text?.contains("in the tool class table") == true, "the ledger keeps the class first (#1309)")
         #expect(text?.contains("bound to profile `narrow`") == true)
-        #expect(text?.hasSuffix("Ask Iris's owner to grant this profile the account if it should have it: it's a change to the profile's access, which no tool call or approval may make.") == true,
+        #expect(text?.hasSuffix("Ask Iris's owner to grant this profile the account if it should have it. It's a change to the profile's access, the owner's to make, not yours to attempt.") == true,
                 "the refusal points at the owner (the minder's, dev-1's and dev-3's reviews): \(text ?? "nil")")
         #expect(text?.contains("credentials") == false && text?.contains(".json") == false, "no file or entry the model could act on")
         let guest = AccessBinding(profile: AccessProfile(), principal: .mcpGuest, isOwner: false)
