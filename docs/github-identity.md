@@ -60,7 +60,10 @@ happens: a repo not on the list sends nothing.
     - A `.main` session with a `/role`, attended or not. It opens PRs only from branches starting
       `agent/<role>/`.
     - Your own attended conversation, from any branch but `main`.
-    - Never a subagent, evaluator, MCP guest, or a turn a guest's message started or steered.
+    - Never a subagent, evaluator or MCP guest. A turn a guest's message started or steered gets it only as the role
+      it steered, and only when that guest's grant (Settings → Integrations → Guest access) ticks Iris's GitHub
+      account (#1088 S2). For now that means the reads alone: a guest's message is outside text, so a write (`push`,
+      `pr_create`, `pr_comment`, `pr_ready`) meets the taint rule below and is refused.
     - A session bound to an access profile only when that profile grants Iris's GitHub account (#1088 S1). An access
       profile is a JSON file in Iris's protected `profiles/` folder, `~/.iris/profiles/<id>.json` (`~/.iris-dev/` in a
       dev build; #974): not an [agent profile](agent_profiles.md), which grants nothing. The grant is one entry in its
@@ -289,6 +292,6 @@ The input classes a reviewer of this feature's code should check: a PR touching 
 `Tests/` (directly, by rename, or on a later page of changed files) is refused by `github_approve`;
 a push landing after the approve check does not ride the approval; a repo not on the allowlist
 reaches neither the tools nor `run_command`'s git identity; a guest-origin or unattended turn never
-sees the tools even if a call is forged; the credential never appears in a tool result or error
+sees `github_approve` even if a call is forged, and a guest-origin turn reaches `vcs` only on its guest's grant (#1088 S2); the credential never appears in a tool result or error
 string; the git-identity environment never changes behavior for a repo that isn't on the
 allowlist.

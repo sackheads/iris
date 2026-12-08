@@ -68,8 +68,9 @@ struct CredentialBrokerTests {
         #expect(keptBare == ["run_command"])
         let keptBlind = Set(IrisEngine.hardStrip(tools, isUnattended: false, principal: .main, nonOwner: true).map(\.name))
         #expect(keptBlind == ["run_command"], "no binding read: fail closed")
+        // #1088 S2: a guest-steered turn keeps them when its binding (the guest's stamp) holds the account; never github_approve.
         let steered = Set(IrisEngine.hardStrip(tools, isUnattended: false, principal: .main, guestOrigin: true, binding: granted).map(\.name))
-        #expect(steered == ["run_command"], "guest-steered turns get them only in S2")
+        #expect(steered == Set(Self.spenders + ["run_command"]), "\(steered.sorted())")
         let ownerTurn = Set(IrisEngine.hardStrip(tools, isUnattended: false, principal: .main).map(\.name))
         #expect(ownerTurn == Set(tools.map(\.name)))
     }

@@ -1470,8 +1470,11 @@ actor IrisEngine {
             return (isOrigin, inherited)
         }
         let guestOrigin = guestClientId != nil || senderTurnIsGuestOrigin
-        let guestBinding: AccessBinding? = guestOrigin ? (guestClientId != nil ? self.binding
-            : (inheritedGuestBinding ?? AccessBinding(profile: AccessProfile(), principal: .mcpGuest, isOwner: false)
+        // #1088 S2 (F1): a direct send's stamp carries the Iris accounts the guest's grant lists, read now, so a role
+        // it steers may spend them; the guest's own binding (`self.binding`) never holds one (F3).
+        let directStamp = guestClientId.map { Self.guestSteerStamp(self.binding, clientId: $0, store: accessProfileStore) }
+        let guestBinding: AccessBinding? = guestOrigin ? (directStamp
+            ?? (inheritedGuestBinding ?? AccessBinding(profile: AccessProfile(), principal: .mcpGuest, isOwner: false)
                 .capped(by: PrincipalFloor.floor(for: .mcpGuest)))) : nil
         let claim: Claim = await MainActor.run {
             guard let localState else { return .busy }
@@ -6829,6 +6832,18 @@ actor IrisEngine {
         return AccessBinding(profile: profile, principal: .mcpGuest, isOwner: false).capped(by: floor)
     }
 
+    /// #1088 S2 (F1, F4): the stamp a provider guest's send puts on the role turn it starts: the guest's own binding,
+    /// plus the accounts its grant lists that are Iris's own (`CredentialBroker.known`), never the owner's. Read from
+    /// the store on every send, so a grant ticked off reaches the next one. No mapping, or an unreadable store,
+    /// adds nothing.
+    static func guestSteerStamp(_ guestBinding: AccessBinding, clientId: String, store: AccessProfileStore) -> AccessBinding {
+        guard let identity = IdentityKey.providerGuest(clientId: clientId),
+              case .found(let profile) = store.lookupMappedProfile(for: identity) else { return guestBinding }
+        var stamped = guestBinding.profile
+        stamped.credentials = profile.credentials.intersection(Set(CredentialBroker.known.values))
+        return AccessBinding(profile: stamped, principal: guestBinding.principal, isOwner: false)
+    }
+
     /// #974 Task 5: resolves a binding from an authenticated identity before the engine is even
     /// constructed, refusing outright (nil) rather than falling back to owner (H3) — there is no
     /// "refused engine" state `binding`, a non-optional stored property, can represent. This is
@@ -6919,7 +6934,9 @@ actor IrisEngine {
                                       binding: AccessBinding? = nil,
                                       keepUnattended: Set<String> = []) -> [FunctionDeclaration] {
         var denied: Set<String> = []
-        if guestOrigin { denied.formUnion(ToolExecutor.githubProxyTools.union([VCSTool.name])) }
+        // #966: approving as Iris never on a guest-steered turn (#1088 F6). `vcs` is left to the turn's binding below:
+        // a guest's grant may let the role it steers spend Iris's account (#1088 S2).
+        if guestOrigin { denied.formUnion(ToolExecutor.githubProxyTools) }
         // `keepUnattended` only ever names the job-run inbox tools; it cannot lift any other unattended strip.
         if isUnattended { denied.formUnion(unattendedNeverDeclared.subtracting(keepUnattended.intersection(jobRunInboxTools))) }
         if principal != .main { denied.formUnion(mainOnlyDeclared) }
@@ -7173,6 +7190,9 @@ actor IrisEngine {
     }
 
     /// #1435: a `vcs` call this turn may not make: no caller, or a write on a tainted conversation nobody is watching.
+    /// #1088 S2: a guest-steered turn's writes are refused here too, since a guest's message taints it. If Brian lifts
+    /// that for a granted guest (pending), this taint check is the one place it changes, keyed on the turn's grant
+    /// and the action's write class.
     func vcsDispatchRefusal(_ call: FunctionCall, conversationId: UUID) async -> String? {
         let turn = await vcsTurn(conversationId)
         guard turn.caller != nil else { return VCSTool.noCallerRefusal }
