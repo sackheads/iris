@@ -11,6 +11,11 @@ enum AnthropicCapabilities {
     /// probe, 2026-10-06). The API is unprobed and follows Vertex.
     static let bindingBetaModels: Set<String> = ["claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5-5"]
 
+    /// #1597: models the binding beta was probed on through Anthropic's API only (#1609's run, 2026-12-08: 200 with
+    /// adaptive thinking). Vertex wasn't probed for them, and a beta it rejects is a 400 on every request, so they get it
+    /// on the direct route and not on Vertex.
+    static let apiOnlyBindingBetaModels: Set<String> = ["claude-haiku-5-5", "claude-fable-5-2"]
+
     static let bindingBeta = "thinking-binding-controls-2026-08-01"
 
     /// The Vertex spelling with its `@date` dropped, so the API's dated id, Vertex's and the bare
@@ -25,7 +30,8 @@ enum AnthropicCapabilities {
     /// Vertex does and 400 every request, so it gets no header regardless of model.
     static func takesBindingBeta(model: String, transport: AnthropicTransport) -> Bool {
         switch transport {
-        case .direct(_, let baseURL): return baseURL.isEmpty && bindingBetaModels.contains(key(model))
+        case .direct(_, let baseURL):
+            return baseURL.isEmpty && (bindingBetaModels.contains(key(model)) || apiOnlyBindingBetaModels.contains(key(model)))
         case .vertex: return bindingBetaModels.contains(key(model))
         }
     }
@@ -42,6 +48,11 @@ enum AnthropicCapabilities {
     /// `defaultEffort` is what the model runs at when no effort is sent, and `alwaysThinks` whether its thinking can't be
     /// turned off, only down. Both are Anthropic's published values, read only by the picker's help (#923):
     /// platform.claude.com/docs/en/build-with-claude/effort and /docs/en/models/overview, fetched 2026-12-07.
+    ///
+    /// #1597: Haiku 5.5 and Fable 5.2 were probed through Anthropic's API (#1609's run, 2026-12-08), not Vertex. Both took
+    /// all five efforts with adaptive thinking and `display: "summarized"`. Fable 5.2 answered 400 to disabled thinking at
+    /// any effort; Haiku 5.5 took it at high and answered 400 at xhigh, which the docs (fetched 2026-12-08) state too, with
+    /// Haiku 5.5's default medium and Fable 5.2's high. Iris never sends disabled thinking, so that limit doesn't arise.
     struct ThinkingSupport: Equatable, Sendable {
         var effortLevels: [String]
         var display: String?
@@ -55,6 +66,8 @@ enum AnthropicCapabilities {
         "claude-opus-5-5": ThinkingSupport(effortLevels: effortScale, display: "summarized", defaultEffort: "medium", alwaysThinks: true),
         "claude-fable-5-1": ThinkingSupport(effortLevels: effortScale, display: "summarized", defaultEffort: "high", alwaysThinks: true),
         "claude-sonnet-5-5": ThinkingSupport(effortLevels: effortScale, display: "summarized", defaultEffort: "high", alwaysThinks: false),
+        "claude-haiku-5-5": ThinkingSupport(effortLevels: effortScale, display: "summarized", defaultEffort: "medium", alwaysThinks: false),
+        "claude-fable-5-2": ThinkingSupport(effortLevels: effortScale, display: "summarized", defaultEffort: "high", alwaysThinks: true),
     ]
 
     /// The effort levels this model accepts, in the order the picker lists them. Empty for a

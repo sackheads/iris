@@ -27,6 +27,15 @@ struct AnthropicCapabilitiesTests {
         #expect(!AnthropicCapabilities.takesBindingBeta(model: model, transport: Self.direct))
     }
 
+    @Test("Haiku 5.5 and Fable 5.2 get the header on Anthropic's API only: probed there, not on Vertex (#1597)",
+          arguments: ["claude-haiku-5-5", "claude-fable-5-2", "claude-haiku-5-5-20261201", "claude-fable-5-2@20261201"])
+    func apiOnlyModels(model: String) throws {
+        #expect(try header(model, Self.direct) == AnthropicCapabilities.bindingBeta, Comment(rawValue: model))
+        #expect(try header(model, Self.vertex) == nil, Comment(rawValue: model))
+        #expect(!AnthropicCapabilities.takesBindingBeta(model: model, transport: .direct(apiKey: "k", baseURL: "https://gateway.example")),
+                Comment(rawValue: model))
+    }
+
     @Test("Opus 5.5 and Fable 5.1 get the header on both routes")
     func headerWhereProbed() throws {
         for model in ["claude-opus-5-5", "claude-fable-5-1"] {
