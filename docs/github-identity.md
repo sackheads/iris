@@ -46,7 +46,7 @@ happens: a repo not on the list sends nothing.
       commit `main` doesn't pin brings code nobody here reviewed, so it taints the conversation.
     - `pr_create`: a draft into `main`, from a branch already pushed. `draft` defaults to `true`.
     - `pr_comment`
-    - `pr_ready`: marks a draft PR ready for review, which is a reviewer's lgtm; the Auto-merge workflow arms it on the sweep that event starts, which should be about a minute later once that trigger is confirmed (#1567); until then, by dispatch. A role
+    - `pr_ready`: marks a draft PR ready for review, which is a reviewer's lgtm; the Auto-merge workflow arms it on the sweep that event starts, seconds after the event's signal finishes (#1567). A role
       may ready only another session's PR, one whose branch is under a different `agent/<other>/…` in this repository:
       never its own, never a branch that isn't an agent's, and never a fork's, whatever its branch is called (#1559).
       That's rule 25, told by the head branch and the repository it lives in, since every agent's PR is the same
