@@ -103,7 +103,12 @@ it: a guest never gets an address a role session could message first.
   is reaped with every session. Its YOLO mode is never on, and a role session's turn that a guest
   message started or steered asks for approvals as usual for that turn (#1119): no saved Always Allow rule, exact or prefix, answers for it either (#1141).
   Neither the `~/.iris` file carve-out nor a Vibecop approval answers for such a turn either: the call asks
-  the person (#1150, #1151).
+  the person (#1150, #1151). The one exception (#1088 S4): a `run_command` in the sandbox, in the role session's own
+  worktree (its working directory, links resolved, inside the workspace), with nothing else mounted (no added folders,
+  grant mounts or home) and no internet, is judged as on the role's own turn, by its saved rules (global ones too) and
+  Vibecop, whose DENY still refuses. "No internet" is #1088 S3's isolated network: a service on the Mac that listens on
+  its network address (all interfaces, or `en0`) stays reachable from it, as measured for [jobs](jobs.md); one bound
+  only to `127.0.0.1` wasn't measured. A guest's turn can't move that worktree, since `set_workspace` is owner-only.
   That turn is not offered, and a call that arrives anyway is refused at dispatch for, every tool the tool class
   table (`ToolClassTable`, #1015 gap A) calls owner-only: the Google tools (mail, Drive, Docs, Sheets, calendar,
   tasks), `github_approve`, `list_jobs` and `get_job_run` (#1195), the session roster (`list_sessions`,
