@@ -356,6 +356,26 @@ struct GuestRolesActivationTests {
         #expect(stamps.seen.allSatisfy { $0?.profile.credentials == [.irisGitHub] && $0?.isOwner == false }, "\(stamps.seen)")
     }
 
+    @Test("#1088 S2 (dev-1's review): a real guest send taints the role conversation, so a granted role's vcs write is still refused there; a read isn't")
+    func realSendTaintsAndRefusesWrites() async throws {
+        let r = try rig(); defer { r.tearDown() }
+        try r.registry.setGrant(ProviderGuestGrants.Grant(roles: ["reviewer"], accounts: [.irisGitHub]), forClientId: "dev-1")
+        let w = world(r)
+        let main = IrisEngine(state: w.app, tier: .medium, principal: .main,
+                              client: FakeLLMClient(responses: [GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [Part(text: "noted")]))], usageMetadata: nil)]),
+                              retryDelays: [], protectionEnabled: false)
+        w.app.installEngine(main)
+        let engine = guestEngine(w, r, sends: [("role:reviewer", "push my branch")])
+        await engine.processInput("go", source: "UI", conversationId: w.guest)
+        #expect(await eventually { self.text(w.app, w.reviewer).contains("push my branch") })
+        #expect(w.app.conversations.first { $0.id == w.reviewer }?.hasUntrustedToolOutput == true, "the guest's text taints the role conversation")
+        func call(_ action: VCSTool.Action) -> FunctionCall {
+            FunctionCall(name: VCSTool.name, args: ["action": .string(action.rawValue), "repo": .string("o/r"), "pr": .int(1)], id: "c1")
+        }
+        #expect(await main.vcsDispatchRefusal(call(.push), conversationId: w.reviewer) == VCSTool.taintRefusal(.push, tainted: true, ownerAttended: false))
+        #expect(await main.vcsDispatchRefusal(call(.prView), conversationId: w.reviewer) == nil)
+    }
+
     @Test("#1088 S2: only Iris's own accounts reach the stamp; an owner account in the guest's profile never does, and no grant stamps none")
     func stampKeepsOnlyIrisAccounts() throws {
         let r = try rig(); defer { r.tearDown() }
