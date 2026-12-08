@@ -42,8 +42,16 @@ permissions: {}
 # Two sweeps never overlap, whatever started them; a dispatch waits only for another dispatch of the same PR. Not
 # cancel-in-progress: a sweep cut off mid-way could leave a PR half done. GitHub keeps one sweep running and the newest
 # one pending, so a burst of signals costs at most two sweeps, and the pending one reads the state after the burst.
+# A fork's signal gets a group of its own (its run id), so it never takes the one pending place from a sweep before
+# the job's `if` skips it: GitHub doesn't document whether a job-level `if` is weighed before a group is joined, so
+# this is decided here, at the workflow, where the group is.
+# A dispatch can run beside a sweep: both read GitHub's state and arm or disarm idempotently, so the worst case is the
+# same call made twice; a label changed between their reads is put right by the sweep that change itself starts.
 concurrency:
-  group: auto-merge-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_run') && 'sweep' || inputs.pr }}
+  group: >-
+    auto-merge-${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name != github.repository
+    && format('fork-{0}', github.run_id)
+    || ((github.event_name == 'schedule' || github.event_name == 'workflow_run') && 'sweep' || inputs.pr) }}
   cancel-in-progress: false
 
 jobs:
