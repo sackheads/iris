@@ -16,7 +16,9 @@ struct VCSToolTests {
         #expect(VCSTool.caller(principal: .main, guestOrigin: false, role: nil, ownerAttended: false) == nil)
         #expect(VCSTool.caller(principal: .main, guestOrigin: false, role: "Not A Role!", ownerAttended: false) == nil,
                 "a role that doesn't normalise is no role")
-        #expect(VCSTool.caller(principal: .main, guestOrigin: true, role: "pilot", ownerAttended: true) == nil)
+        // #1088 S2: a guest-steered turn acts as its role (its binding decides whether it may spend), never as the owner.
+        #expect(VCSTool.caller(principal: .main, guestOrigin: true, role: "pilot", ownerAttended: true) == .role("pilot"))
+        #expect(VCSTool.caller(principal: .main, guestOrigin: true, role: nil, ownerAttended: true) == nil)
         for principal in [Principal.subagent, .evaluator, .mcpGuest, .broker] {
             #expect(VCSTool.caller(principal: principal, guestOrigin: false, role: "pilot", ownerAttended: true) == nil, "\(principal)")
         }

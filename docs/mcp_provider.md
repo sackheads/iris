@@ -110,8 +110,8 @@ it: a guest never gets an address a role session could message first.
   `describe_session`, #1293), job scheduling (`schedule_job`, `register_directory_watcher`, #1294), `set_alarm` (a later turn would run without the guest's stamp), `set_workspace`
   (it re-points which `AGENTS.md` reaches the prompt) and any tool the table has no row for, which is an MCP
   server's or a plugin's. None of them has an approval step, and a job it made would have run as the owner.
-  `vcs` acts as Iris's own GitHub account (#1088 S1): a guest-steered turn never holds that account (its floor
-  grants no credentials), so it is refused `vcs` as well; a session bound to a profile has `vcs` only when the
+  `vcs` acts as Iris's own GitHub account (#1088 S1): a guest-steered turn holds that account only when the guest's
+  grant ticks it (#1088 S2, below), and is refused `vcs` otherwise; a session bound to a profile has `vcs` only when the
   profile grants that account ([GitHub identity](github-identity.md)). The
   same rule applies to any turn whose binding is not the owner's, so a session bound to a role profile loses
   them too, and so do the subagents and graders it delegates to, which carry its binding (#1306). A new built-in tool fails `ToolClassTableTests` until it has a class. The memory tools (`search_memory`, `search_conversations`, `read_conversation` and the writers
@@ -132,7 +132,7 @@ it: a guest never gets an address a role session could message first.
   way), that guest has no roles, Guest access names it, and the item is kept so the next start tries
   again. The same row has a tick for **Iris's own GitHub account** (#966), offered once its token is set
   up: it records that the roles this guest steers may spend that account for it
-  (`AccessProfile.credentials`, #1088 F1). Nothing reads that tick yet; the slice that does is #1088 S2. The gate reads the grant on every call, so a narrowed or removed grant reaches a live
+  (`AccessProfile.credentials`, #1088 F1). With it ticked, a role turn the guest steers may use `vcs` as that role (#1088 S2): the guest's send stamps the account on the turn, only when the role's own binding allows it too (a role bound to a profile the guest's isn't comparable with falls to the guest floor and gets none), and the guest's own session still holds nothing. For now only `vcs`'s reads: a guest's message is outside text, so a write meets the taint rule. `github_approve` is refused on any guest-steered turn. The gate reads the grant on every call, so a narrowed or removed grant reaches a live
   guest's next send; a guest's other limits (tools, credentials, memory writes) are fixed by the guest
   floor and cannot change for a live session. A mapping you wrote by hand is never changed or deleted
   by the provider, and survives a revoke (the token is still required); Guest access shows it as

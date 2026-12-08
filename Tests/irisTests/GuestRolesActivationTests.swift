@@ -341,6 +341,34 @@ struct GuestRolesActivationTests {
         #expect(!text(w.app, w.builder).contains("to the builder"), "an ungranted role stays unreachable")
     }
 
+    @Test("#1088 S2: a guest granted Iris's GitHub account stamps it on the role turn it starts; its own binding holds none")
+    func grantedAccountRidesTheStamp() async throws {
+        let r = try rig(); defer { r.tearDown() }
+        try r.registry.setGrant(ProviderGuestGrants.Grant(roles: ["reviewer"], accounts: [.irisGitHub]), forClientId: "dev-1")
+        let w = world(r)
+        let stamps = StampAtTurn { [app = w.app, reviewer = w.reviewer] in app.guestSteeredBinding(for: reviewer) }
+        w.app.installEngine(IrisEngine(state: w.app, tier: .medium, principal: .main, client: stamps, retryDelays: [],
+                                       protectionEnabled: false))
+        let engine = guestEngine(w, r, sends: [("role:reviewer", "review #1")])
+        #expect(await engine.binding.profile.credentials.isEmpty, "the guest's own session never holds a credential (F3)")
+        await engine.processInput("go", source: "UI", conversationId: w.guest)
+        #expect(await eventually { !stamps.seen.isEmpty }, "the recipient turn made its model call")
+        #expect(stamps.seen.allSatisfy { $0?.profile.credentials == [.irisGitHub] && $0?.isOwner == false }, "\(stamps.seen)")
+    }
+
+    @Test("#1088 S2: only Iris's own accounts reach the stamp; an owner account in the guest's profile never does, and no grant stamps none")
+    func stampKeepsOnlyIrisAccounts() throws {
+        let r = try rig(); defer { r.tearDown() }
+        let guest = IrisEngine.providerGuestBinding(clientId: "dev-1", store: r.store)
+        #expect(IrisEngine.guestSteerStamp(guest, clientId: "dev-1", store: r.store).profile.credentials.isEmpty, "no mapping: nothing")
+        try put(r, profile: "ops", json: #"{"peerRoles":["reviewer"],"credentials":[{"type":"github","id":"iris"},{"type":"google","id":"owner"},{"type":"github","id":"someone"}]}"#, mapping: "dev-1")
+        let mapped = IrisEngine.providerGuestBinding(clientId: "dev-1", store: r.store)
+        #expect(mapped.profile.credentials.isEmpty, "the guest floor keeps the guest's own binding credential-less")
+        #expect(IrisEngine.guestSteerStamp(mapped, clientId: "dev-1", store: r.store).profile.credentials == [.irisGitHub])
+        try "{not json".write(to: r.paths.profilesDir.appendingPathComponent("mappings.json"), atomically: true, encoding: .utf8)
+        #expect(IrisEngine.guestSteerStamp(mapped, clientId: "dev-1", store: r.store).profile.credentials.isEmpty, "unreadable store: nothing")
+    }
+
     @Test("a guest with no roles reaches nobody through a real turn")
     func ungrantedGuestReachesNobody() async throws {
         let r = try rig(); defer { r.tearDown() }

@@ -7,7 +7,8 @@ import Foundation
 ///
 /// Who may call it (`Caller`): a `.main` conversation with a `/role`, attended or not, under its role's branch
 /// prefix; or the owner's own attended turn, under the owner policy (any branch but `main`). Never a guest, a
-/// subagent, an evaluator or a guest-steered turn.
+/// subagent or an evaluator. A turn a guest steered acts as its role only, and only when the guest's grant gives the
+/// turn's binding Iris's GitHub account (#1088 S2); a guest's message is outside text, so its writes meet the taint rule.
 enum VCSTool {
     static let name = "vcs"
 
@@ -57,9 +58,11 @@ enum VCSTool {
     /// (`/role`, user-assigned), and `ownerAttended` is `AppState.isOwnerAttended` on an attended turn: a peer- or
     /// guest-started turn is never the owner's.
     static func caller(principal: Principal, guestOrigin: Bool, role: String?, ownerAttended: Bool) -> Caller? {
-        guard principal == .main, !guestOrigin else { return nil }
+        guard principal == .main else { return nil }
         if let role = role.flatMap(SessionRoles.normalizedName) { return .role(role) }
-        return ownerAttended ? .owner : nil
+        // A guest-steered turn acts only as the role it steered, never as the owner (#1088 S2); whether it may spend
+        // the account at all is its binding's (`CredentialBroker`).
+        return ownerAttended && !guestOrigin ? .owner : nil
     }
 
     /// #1520: whether `refusal` is `taintRefusal`'s for this call's action, the one refusal an unattended loop holds.
