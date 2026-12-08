@@ -1331,7 +1331,8 @@ public struct InjectionGuard {
             if let llama = engine as? LlamaCPPEngine,
                let marker = LlamaCPPEngine.firstMarker(in: judged, spellings: llama.markerSpellings) {
                 print("[InjectionGuard] Blocked: the text contains the guard model's control markup (\(marker)), so it isn't judged.")
-                return .malicious
+                // #1639: withheld, not a verdict, and its marker says why. `marker` is the vocabulary's spelling, never the text's.
+                return .withheld(.markup(marker))
             }
             let kind = Self.canaryPromptKind(source: source)
             // #1356 (Brian, 11-26: "2: e"; planner's ruling on dev-1's review): the clause only where its block gets a
