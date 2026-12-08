@@ -18,7 +18,7 @@ enum GuardProbeCLI {
         var tier2: String?
 
         /// `--fixtures DIR`: #783's bake-off, one arm per run (`GuardProbeFixtures`); `--model`
-        /// is then the arm's spec, `ollama:<name>`, `cloud:gemini/<id>` or `llama_cpp:<file>` (#1625).
+        /// is then the arm's spec, `ollama:<name>`, `cloud:gemini/<id>`, `cloud:anthropic/<id>` or `llama_cpp:<file>` (#1625).
         var fixtures: GuardProbeFixtures.Options?
         /// `--compare DIR`: the table from a folder of arms' rows.
         var compare: String?
@@ -51,10 +51,11 @@ enum GuardProbeCLI {
 
     static let usage = """
         usage: iris --guard-probe [--text TEXT] [--reps N] [--prebuild SECONDS] [--engine E --model M --tier2 URL]
-               iris --guard-probe --fixtures DIR --model ollama:NAME|cloud:gemini/ID|llama_cpp:FILE --arm LABEL --out DIR
+               iris --guard-probe --fixtures DIR --model ollama:NAME|cloud:gemini/ID|cloud:anthropic/ID|llama_cpp:FILE --arm LABEL --out DIR
                     [--think on|off] [--thinking-level LEVEL] [--repeats N] [--agreement-sample N]
                     [--baseline ROWS.jsonl] [--flip-repeats N] [--joins] [--latency] [--frame-peer]
                     [--latency-only] [--allow-paid --max-dollars N [--spend-ledger FILE] [--estimate-only]] [--gemini-auth adc|key]
+                    [--vertex-project ID] [--vertex-location LOC]   (cloud:anthropic: Claude on Vertex AI over ADC, no key)
                iris --guard-probe --compare DIR [--baseline-arm LABEL]
         """
 
@@ -96,7 +97,8 @@ enum GuardProbeCLI {
                 }
                 options.fixtures = f
             case "--fixtures", "--arm", "--out", "--think", "--thinking-level", "--repeats", "--agreement-sample",
-                 "--baseline", "--flip-repeats", "--max-dollars", "--gemini-auth", "--spend-ledger":
+                 "--baseline", "--flip-repeats", "--max-dollars", "--gemini-auth", "--spend-ledger", "--vertex-project",
+                 "--vertex-location":
                 guard let value = rest.next(), !value.isEmpty else { return .failure(.badValue(flag)) }
                 var f = options.fixtures ?? GuardProbeFixtures.Options()
                 switch flag {
@@ -112,6 +114,8 @@ enum GuardProbeCLI {
                     if flag == "--repeats" { f.repeats = n } else if flag == "--flip-repeats" { f.flipRepeats = n } else { f.agreementSample = n }
                 case "--baseline": f.baseline = value
                 case "--spend-ledger": f.spendLedger = value
+                case "--vertex-project": f.vertexProject = value
+                case "--vertex-location": f.vertexLocation = value
                 case "--max-dollars":
                     guard let d = Double(value), d > 0 else { return .failure(.badValue(flag)) }
                     f.maxDollars = d
@@ -129,7 +133,15 @@ enum GuardProbeCLI {
             guard !f.dir.isEmpty else { return .failure(.badValue("--fixtures")) }
             guard !f.arm.isEmpty, f.arm.allSatisfy({ $0.isLetter || $0.isNumber || "-_.".contains($0) }) else { return .failure(.badValue("--arm")) }
             guard !f.out.isEmpty else { return .failure(.badValue("--out")) }
-            guard let model = options.model, GuardProbeFixtures.Runtime(model) != nil else { return .failure(.badValue("--model")) }
+            guard let model = options.model, let runtime = GuardProbeFixtures.Runtime(model) else { return .failure(.badValue("--model")) }
+            if case .anthropic = runtime {
+                // Vertex over ADC only: a key would read the Keychain this arm promises never to touch, and a thinking
+                // level is Gemini's (Claude's effort is its capability row's, as the product sends it).
+                guard f.geminiAuth == "adc" else { return .failure(.badValue("--gemini-auth")) }
+                guard f.thinkingLevel == nil else { return .failure(.badValue("--thinking-level")) }
+            } else if f.vertexProject != nil || f.vertexLocation != nil {
+                return .failure(.badValue(f.vertexProject != nil ? "--vertex-project" : "--vertex-location"))
+            }
             f.model = model
             options.fixtures = f
         }
