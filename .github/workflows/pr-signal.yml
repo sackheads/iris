@@ -1,0 +1,19 @@
+name: PR signal
+
+# Tells the Auto-merge workflow that a pull request changed, so it sweeps within a minute instead of waiting for its
+# schedule (#1567). It does nothing itself: no secrets, no token permissions, no checkout. Auto-merge runs on this
+# workflow's `workflow_run` completing, and that always runs Auto-merge's file as it is on main, with main's secret, so
+# a pull request that edits this file can at most start a sweep, which reads only GitHub's state and arms nothing a
+# sweep wouldn't. The events are the ones the old `pull_request_target` trigger listened to.
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize, labeled, unlabeled]
+
+permissions: {}
+
+jobs:
+  signal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: 'true'

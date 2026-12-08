@@ -110,6 +110,8 @@ go() { # go <event> <pr>: runs the script; prints its exit status, then its outp
 log() { tr '\n' ';' <"$work/log"; }
 
 # The sweep: each PR decided on its own, one line each.
+check "a signalled sweep (workflow_run) acts as the scheduled one" "$(go workflow_run '')/$(log)" \
+    "$(go schedule '')/$(log)"
 check "sweep exits 0"                           "$(go schedule '')" 0
 check "sweep arms only the ready, unarmed, same-repo PRs, and disarms the held" "$(log)" \
     "merge 101 --auto;dequeue PR_kw104;merge 105 --disable-auto;merge 108 --auto;merge 116 --auto;merge 117 --auto;merge 119 --auto;merge 120 --auto;merge 123 --auto;merge 124 --auto;"
@@ -180,5 +182,15 @@ check "#1530 after the label toggle is armed"        "$(real 1530 4)" "merge 153
 check "#1530 after its second eject stays disarmed"  "$(real 1530 5)" ""
 check "#1545 after the disable and a push is armed"  "$(real 1545 3)" "merge 1545 --auto;"
 check "real fixtures carry no title, branch or body" "$(jq -r 'paths | map(tostring) | join(".")' "$here"/auto-merge-fixtures/*.json | grep -ciE 'title|body|headRefName')" 0
+
+# The trigger side (#1567 option C), read from the files: the signal workflow holds nothing, and a signalled sweep from a
+# fork's pull request is skipped before any step, with nothing taken from the triggering run's payload.
+signal="$here/../.github/workflows/pr-signal.yml"
+check "the signal workflow has no token permissions"  "$(grep -c '^permissions: {}$' "$signal")" 1
+check "the signal workflow reads no secret, expression or checkout" "$(grep -v '^ *#' "$signal" | grep -cE 'secrets|\$\{\{|checkout|uses:')" 0
+check "a fork's signal is skipped at the job"        "$(grep -c "if: github.event_name != 'workflow_run' || github.event.workflow_run.head_repository.full_name == github.repository" "$workflow")" 1
+check "nothing else is read from the workflow_run payload" "$(grep -o 'github\.event\.workflow_run\.[a-z_.]*' "$workflow" | sort -u | tr '\n' ' ')" \
+    "github.event.workflow_run.head_repository.full_name "
+check "the script's environment takes nothing from the event but its name" "$(sed -n '/^      - env:/,/^        run: |/p' "$workflow" | grep -c 'github\.event\.')" 0
 
 exit $fail
