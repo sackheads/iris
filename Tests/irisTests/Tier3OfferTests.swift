@@ -104,6 +104,7 @@ struct Tier3OfferTests {
 
 /// I-100: the Gemma 4 12B file isn't offered as the tier-3 guard on llama.cpp while #1633 stands; an install already set to
 /// it keeps it, and the Ollama offer is unchanged.
+@MainActor
 @Suite("the 12B gguf isn't offered as the llama.cpp guard (I-100)")
 struct UnofferedGuardModelTests {
     private let gguf12B = "gemma-4-12B-it-Q4_K_M.gguf"
