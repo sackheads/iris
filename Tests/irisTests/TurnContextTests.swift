@@ -824,7 +824,7 @@ struct GuardedFileCacheTests {
 
         let requests = client.requests
         try #require(requests.count == 2)
-        #expect(systemText(requests[0]).contains("[CONTENT BLOCKED BY TIER 3 CANARY GUARD]"),
+        #expect(systemText(requests[0]).contains(InjectionGuard.tier3Marker(.unavailable)),
                 "turn 1: the transient error is shown as blocked for that turn")
         #expect(!systemText(requests[0]).contains(unique))
         #expect(systemText(requests[1]).contains(unique),
@@ -865,7 +865,7 @@ struct GuardedFileCacheTests {
 
         let requests = client.requests
         try #require(requests.count == 2)
-        #expect(systemText(requests[0]).contains("[CONTENT BLOCKED BY TIER 3 CANARY GUARD]"),
+        #expect(systemText(requests[0]).contains(InjectionGuard.tier3Marker(.unavailable)),
                 "turn 1: the transient error is shown as blocked for that turn")
         #expect(!systemText(requests[0]).contains(unique))
         #expect(systemText(requests[1]).contains(unique),

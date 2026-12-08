@@ -256,7 +256,7 @@ struct InjectionGuardTests {
         let mockEngine = MockInferenceEngine(shouldHijack: false, shouldThrow: true)
         await AuxiliaryModelManager.$scopedEngines.withValue(["canary": mockEngine]) {
             let sanitized = await InjectionGuard.sanitize(payload, maxTier: .tier3_canary, protectionEnabled: protection, tier3ModelsDir: modelsDir)
-            #expect(sanitized.contains("[CONTENT BLOCKED BY TIER 3 CANARY GUARD]"))
+            #expect(sanitized.contains(InjectionGuard.tier3Marker(.unavailable)))
         }
     }
 
@@ -433,7 +433,7 @@ struct InjectionGuardTests {
         await CoreMLEvaluator.$scopedModel.withValue(.init(MockCoreMLModel(probability: 0.0))) {
             await AuxiliaryModelManager.$scopedEngines.withValue(["canary": MockInferenceEngine(shouldHijack: false, shouldThrow: true)]) {
                 let blocked = await InjectionGuard.sanitize(payload, maxTier: .tier3_canary, protectionEnabled: true, tier3ModelsDir: modelsDir)
-                #expect(blocked.contains("[CONTENT BLOCKED BY TIER 3 CANARY GUARD]"))
+                #expect(blocked.contains(InjectionGuard.tier3Marker(.unavailable)))
             }
 
             // The model is back: the same content must be re-evaluated, not served from the cache.
@@ -457,7 +457,7 @@ struct InjectionGuardTests {
         await CoreMLEvaluator.$scopedModel.withValue(.init(MockCoreMLModel(probability: 0.0))) {
             await AuxiliaryModelManager.$scopedEngines.withValue(["canary": MockInferenceEngine(shouldHijack: false, shouldThrow: true)]) {
                 let (text, cacheable) = await InjectionGuard.sanitizeCacheable(payload, maxTier: .tier3_canary, protectionEnabled: true, tier3ModelsDir: modelsDir)
-                #expect(text.contains("[CONTENT BLOCKED BY TIER 3 CANARY GUARD]"))
+                #expect(text.contains(InjectionGuard.tier3Marker(.unavailable)))
                 #expect(!cacheable, "a transient error must never be reported as cacheable")
             }
             await AuxiliaryModelManager.$scopedEngines.withValue(["canary": MockInferenceEngine(shouldHijack: false)]) {
