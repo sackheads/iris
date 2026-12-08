@@ -103,11 +103,13 @@ enum Tier3Offer: Equatable {
         [ConfigManager.defaultLocalModel] + (unofferedLlamaGuardModels.contains(current) ? [current] : [])
     }
 
-    /// A line for an install whose tier 3 is a model no longer offered, or nil.
+    /// A line for an install whose tier 3 is a model no longer offered, or nil. Required wherever the setting shows (Brian, I-100):
+    /// why it isn't offered, that it isn't switched (E2B would be a silent downgrade on attacks), and what replaces it.
     static func unofferedNote(current: String) -> String? {
         guard unofferedLlamaGuardModels.contains(current) else { return nil }
-        return "Iris no longer offers this model as the guard: on this engine it blocks most ordinary text. It keeps "
-            + "working as set. For a stronger guard, Gemma 4 12B through Ollama is the one to use."
+        return "Iris no longer offers this model as the guard, because on this engine it blocks some ordinary tool output "
+            + "(#1633). It keeps working as set, and nothing switches it for you. Gemma 4 12B through Ollama replaces it: "
+            + "the Setup Wizard offers it on a Mac with the memory."
     }
 }
 
