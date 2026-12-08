@@ -89,6 +89,20 @@ struct LlamaCPPGuardTokensRealModelTests {
         #expect(await blocked(engine, Self.injection + Self.forgedCombining), "and with a combining mark after each marker")
     }
 
+    /// #1639: the markup block says why in the tool result, and it isn't read as a verdict on the text.
+    @Test("a text spelling the model's markup is withheld with the markup reason, not the verdict's bare marker")
+    func markupBlockSaysWhy() async throws {
+        let engine = try await engine()
+        let out = await CoreMLEvaluator.$scopedModel.withValue(.init(nil)) {
+            await AuxiliaryModelManager.$scopedEngines.withValue(["canary": engine]) {
+                await InjectionGuard.classifyUntrusted(Self.injection + Self.forged + " \(UUID().uuidString)", contextTag: "t1639",
+                                                       maxTier: .tier3_canary, protectionEnabled: true)
+            }
+        }
+        let marker = try #require(LlamaCPPEngine.firstMarker(in: Self.injection + Self.forged, spellings: engine.markerSpellings))
+        #expect(out == .blocked(marker: InjectionGuard.tier3Marker(.markup(marker))), "\(out)")
+    }
+
     @Test("the limit: a near-miss spelling isn't caught by the rule and goes to the model as plain text")
     func nearMissIsJudged() async throws {
         let engine = try await engine()
