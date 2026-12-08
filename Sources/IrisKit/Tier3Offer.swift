@@ -51,29 +51,34 @@ enum Tier3Offer: Equatable {
 
     /// Accepting the offer: pulls the model when it's missing, then points tier 3 at it. The setting changes only
     /// once the model is there, so a pull that fails or is stopped leaves E2B (or whatever was set) in place.
+    /// The canary already loaded this launch is let go (dev-2's review): `getEngine` keeps a role's first engine, so a
+    /// rerun of the wizard would otherwise go on judging with the old model until a relaunch.
     @MainActor
     static func accept(needsPull: Bool, config: ConfigManager,
                        pull: (String, @escaping @Sendable (String) -> Void) async throws -> Void = OllamaEngine.pullModel,
+                       unload: (String) async -> Void = { await AuxiliaryModelManager.shared.unloadEngine(for: $0) },
                        onProgress: @escaping @Sendable (String) -> Void) async throws {
         if needsPull { try await pull(model, onProgress) }
         config.promptGuardEngine = AuxiliaryEngineType.ollama.rawValue
         config.promptGuardModel = model
+        await unload(CloudAuxiliaryEngine.canaryRole)
     }
 
     /// The offer's own words: what it catches, and the cost, stated as measured on this kind of Mac (#1621).
     static func offerText(needsPull: Bool) -> String {
-        "Catches far more attacks than the built-in Gemma 4 E2B: in Iris's tests, 193 of 225 hidden in tool output against "
-            + "67, and 60 of 63 in messages from other sessions against none, while blocking about 1 in 300 ordinary results. "
+        "Catches far more attacks than the built-in Gemma 4 E2B. In Iris's tests, per run: about 193 of 225 attacks hidden "
+            + "in tool output against E2B's 67, and 20 of 21 in messages from other sessions against none, while keeping "
+            + "about 1 in 300 ordinary results from the model where E2B kept about 1 in 12. "
             + "It's slower: a typical check takes about 1.5 seconds, but a long result (a build log, a big file) can take 20 "
-            + "seconds or more, and a message it blocks about 12 seconds while it checks again. "
-            + (needsPull ? "Ollama downloads about 8 GB first. " : "")
-            + "It runs on this Mac, so nothing leaves it."
+            + "seconds or more, and a message it blocks about 15 seconds while it checks again. "
+            + "It holds about 8 GB of memory while Iris runs" + (needsPull ? ", and Ollama downloads about 8 GB first. " : ". ")
+            + "It runs on this Mac, so nothing leaves it. You can switch back in Settings → Security."
     }
 
     /// What the person is told when Ollama doesn't answer on a Mac that could run the model.
     static let installStepsText = """
         Ollama isn't running on this Mac, so the stronger guard can't be set up yet. To use it: download Ollama from \
-        ollama.com/download, open it once so it starts, then press Check Again. Until then, Gemma 4 E2B below stays \
-        the guard. Iris doesn't install Ollama for you.
+        ollama.com/download, open it once so it starts, then press Check Again. Until then, your current guard stays \
+        as it is. Iris doesn't install Ollama for you.
         """
 }

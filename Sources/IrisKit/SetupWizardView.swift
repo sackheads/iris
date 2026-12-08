@@ -515,7 +515,7 @@ struct SecurityStepView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Tier 3: Auxiliary LLM (Heuristic)")
                             .font(.headline)
-                        Text("A local model judges suspicious text before your main model reads it.")
+                        Text("A local model judges the text that reaches it from tools and other sessions before your main model reads it.")
                             .font(.caption)
                             .foregroundColor(.secondary)
 
