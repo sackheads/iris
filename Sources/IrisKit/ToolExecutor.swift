@@ -1205,11 +1205,12 @@ struct ToolExecutor {
         + "network call above failed; it isn't an outage. Ask the owner if this needs the network.]"
 
     /// What a failed internet fetch prints, from curl, git, pip, npm, go and the C resolver. "Connection refused" isn't one:
-    /// the isolated network still reaches services on the Mac, so a refusal there isn't the policy.
+    /// the isolated network still reaches services on the Mac, so a refusal there isn't the policy. Nor are Go's
+    /// "dial tcp", which it prints for that refusal too, or "getaddrinfo", a C name any source file can hold (dev-3).
     static let networkFailureSignatures = [
         "could not resolve host", "temporary failure in name resolution", "name or service not known",
-        "nodename nor servname", "eai_again", "enotfound", "getaddrinfo", "network is unreachable", "no route to host",
-        "failed to establish a new connection", "could not resolve proxy", "dial tcp", "no such host", "unable to access 'http",
+        "nodename nor servname", "eai_again", "enotfound", "network is unreachable", "no route to host",
+        "failed to establish a new connection", "could not resolve proxy", "no such host", "unable to access 'http",
     ]
 
     /// `output` with `networkPolicyHint` after it, when the network is off by policy and `output` reads as a failed fetch.

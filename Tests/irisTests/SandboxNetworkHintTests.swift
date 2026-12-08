@@ -36,7 +36,10 @@ struct SandboxNetworkHintTests {
         let failed = Self.failures[0]
         #expect(await result(failed, isOwner: true) == failed, "the owner's run has the network; its failure is a real one")
         #expect(await result(failed, isOwner: false, grant: JobGrant(network: false)) == failed, "the owner's grant chose it")
-        for other in ["make: *** [all] Error 2", "curl: (7) Failed to connect to localhost port 8080: Connection refused", "Success"] {
+        for other in ["make: *** [all] Error 2", "curl: (7) Failed to connect to localhost port 8080: Connection refused", "Success",
+                      // dev-3's review: Go's refusal to a service on the Mac, and C source that names the resolver.
+                      "Get \"http://192.168.64.1:8080/\": dial tcp 192.168.64.1:8080: connect: connection refused",
+                      "int rc = getaddrinfo(host, port, &hints, &res);"] {
             #expect(await result(other, isOwner: false) == other, "\(other)")
         }
     }
