@@ -78,8 +78,9 @@ struct ToolExecutor {
     /// guest-origin turn's `principal` can still be `.main` (an attended conversation a guest
     /// steered), so the GitHub git-identity environment (#966 Task 8) is suppressed on this
     /// signal explicitly in `runCommand`, not inferred from `principal` alone (planner's ruling,
-    /// 2026-11-15: a guest must never act as Iris's GitHub account in any form, even though the `github_*`
-    /// tools' own refusal is `principal`-based). nil (no engine wired it, or no `conversationId`)
+    /// 2026-11-15: a guest-steered command never carries Iris's GitHub identity, even though the `github_*`
+    /// tools' own refusal is `principal`-based). Since #1088 S2 the one way a guest's grant reaches Iris's account is
+    /// `vcs`, through the turn's binding (`CredentialBroker`), as the role it steered. nil (no engine wired it, or no `conversationId`)
     /// fails closed: `runCommand` treats that as guest-origin and suppresses the git identity,
     /// rather than an unwired seam silently granting it everywhere.
     var isGuestOriginTurn: (@Sendable (UUID) async -> Bool)?

@@ -127,6 +127,10 @@ struct GuestAccessSection: View {
         Toggle("Its roles may use Iris's GitHub account", isOn: Binding(get: { grant.accounts.contains(.irisGitHub) },
                                                                        set: { model.setGitHubAccount($0, for: guest.clientId) }))
             .disabled(!editable || !(model.githubAccountAvailable || grant.accounts.contains(.irisGitHub)))
+        if grant.accounts.contains(.irisGitHub) {
+            Text("Reads only for now: the roles it steers may fetch and read pull requests, checks and issues in every repository Iris's GitHub account may reach, private ones included, and what they read can reach this guest. Pushing, opening pull requests and commenting stay off for guests.")
+                .font(.caption).foregroundColor(.secondary)
+        }
         if !model.githubAccountAvailable {
             Text("Set up Iris's GitHub account above to offer it.").font(.caption).foregroundColor(.secondary)
         }
