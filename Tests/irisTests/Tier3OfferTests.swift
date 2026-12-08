@@ -1,0 +1,86 @@
+import Testing
+import Foundation
+@testable import IrisKit
+
+/// #1625: the Setup Wizard offers gemma4:12b through Ollama where memory allows, keeps E2B otherwise, and never
+/// changes the tier-3 setting until the offer is accepted and the model is there.
+@MainActor
+@Suite("the wizard's stronger tier-3 offer (#1625)", .timeLimit(.minutes(1)))
+struct Tier3OfferTests {
+    private let enough = Tier3Offer.minimumMemoryBytes
+    private let short = Tier3Offer.minimumMemoryBytes - 1
+
+    @Test("the floor sits above the model's measured resident size")
+    func floorAboveResident() {
+        #expect(Tier3Offer.residentBytes > 0)
+        #expect(Tier3Offer.minimumMemoryBytes >= 3 * Tier3Offer.residentBytes, "the guard takes at most a third")
+        // Mac memory sizes as `physicalMemory` reports them: 16 GB gets no offer, 24 GB and up does.
+        #expect(Tier3Offer.decide(physicalMemory: 16 << 30, ollama: .unreachable) == .notOffered)
+        #expect(Tier3Offer.decide(physicalMemory: 18 << 30, ollama: .unreachable) == .notOffered)
+        #expect(Tier3Offer.decide(physicalMemory: 24 << 30, ollama: .unreachable) == .installSteps)
+        #expect(Tier3Offer.decide(physicalMemory: 48 << 30, ollama: .reachable(installed: ["gemma4:12b"])) == .offer(needsPull: false))
+    }
+
+    @Test("below the floor there's no offer, whether or not Ollama is there")
+    func lowMemoryNoOffer() {
+        #expect(Tier3Offer.decide(physicalMemory: short, ollama: .reachable(installed: ["gemma4:12b"])) == .notOffered)
+        #expect(Tier3Offer.decide(physicalMemory: short, ollama: .unreachable) == .notOffered)
+    }
+
+    @Test("with the memory: Ollama answering is an offer, pulling only when the exact tag is missing; Ollama absent shows the steps")
+    func enoughMemory() {
+        #expect(Tier3Offer.decide(physicalMemory: enough, ollama: .reachable(installed: ["gemma4:12b"])) == .offer(needsPull: false))
+        #expect(Tier3Offer.decide(physicalMemory: enough, ollama: .reachable(installed: [])) == .offer(needsPull: true))
+        #expect(Tier3Offer.decide(physicalMemory: enough, ollama: .reachable(installed: ["gemma4:12b-32k", "gemma4:e4b"]))
+                == .offer(needsPull: true), "another tag of the family isn't the measured model")
+        #expect(Tier3Offer.decide(physicalMemory: enough, ollama: .unreachable) == .installSteps)
+    }
+
+    private func withConfig(_ body: (ConfigManager) async throws -> Void) async rethrows {
+        let name = "iris-tier3offer-\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: name)!
+        defer {
+            store.removePersistentDomain(forName: name)
+            IrisDefaults.removeSuiteFile(named: name, in: IrisDefaults.preferencesDirectory)
+        }
+        try await body(ConfigManager(store: store))
+    }
+
+    private struct PullFailed: Error {}
+
+    @Test("accepting points tier 3 at the model, after the pull when one is needed")
+    func acceptSets() async throws {
+        try await withConfig { config in
+            let before = (config.promptGuardEngine, config.promptGuardModel)
+            #expect(before.0 == "llama_cpp" && before.1 == ConfigManager.defaultLocalModel, "a fresh install's guard is E2B")
+            var pulled: [String] = []
+            try await Tier3Offer.accept(needsPull: true, config: config, pull: { name, _ in pulled.append(name) }, onProgress: { _ in })
+            #expect(pulled == ["gemma4:12b"])
+            #expect(config.promptGuardEngine == "ollama" && config.promptGuardModel == "gemma4:12b")
+        }
+        try await withConfig { config in
+            try await Tier3Offer.accept(needsPull: false, config: config, pull: { _, _ in Issue.record("no pull when installed") },
+                                        onProgress: { _ in })
+            #expect(config.promptGuardEngine == "ollama" && config.promptGuardModel == "gemma4:12b")
+        }
+    }
+
+    @Test("a failed pull leaves E2B the guard")
+    func failedPullKeepsE2B() async throws {
+        try await withConfig { config in
+            await #expect(throws: PullFailed.self) {
+                try await Tier3Offer.accept(needsPull: true, config: config, pull: { _, _ in throw PullFailed() }, onProgress: { _ in })
+            }
+            #expect(config.promptGuardEngine == "llama_cpp" && config.promptGuardModel == ConfigManager.defaultLocalModel)
+        }
+    }
+
+    @Test("the words say what it costs and that Iris installs nothing")
+    func words() {
+        #expect(Tier3Offer.offerText(needsPull: true).contains("about 12 seconds"))
+        #expect(Tier3Offer.offerText(needsPull: true).contains("downloads about 8 GB"))
+        #expect(!Tier3Offer.offerText(needsPull: false).contains("downloads"))
+        #expect(Tier3Offer.installStepsText.contains("ollama.com/download") && Tier3Offer.installStepsText.contains("doesn't install Ollama"))
+        #expect(Tier3Offer.installStepsText.contains("Gemma 4 E2B below stays"))
+    }
+}

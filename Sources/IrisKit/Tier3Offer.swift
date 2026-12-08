@@ -1,0 +1,77 @@
+import Foundation
+
+/// #1625 (Brian: "Setup Wizard offers gemma4:12b via Ollama where memory allows; E2B fallback"): whether the wizard's
+/// Security step offers the stronger tier-3 guard, and in what form. On #1467's peer-message set gemma4:12b through
+/// Ollama blocked 60 of 63 attacks where the shipped E2B blocked none (#1621, #1625). The offer never changes a setting
+/// by itself: E2B stays selected until the person accepts it, so a rerun of the wizard leaves an install as it was.
+enum Tier3Offer: Equatable {
+    /// Below the memory floor: no offer, E2B as today.
+    case notOffered
+    /// Ollama answers: offer the model, pulling it first when it isn't installed.
+    case offer(needsPull: Bool)
+    /// Enough memory but Ollama doesn't answer: say so, and show the install steps. Iris never installs it.
+    case installSteps
+
+    /// What the offer sets: the Ollama tag the #1621 measurement ran.
+    static let model = "gemma4:12b"
+
+    /// gemma4:12b loaded for the canary, as Ollama's `/api/ps` reported it on an M4 Max (#1625): 8,111,007,988 bytes,
+    /// all in unified memory, at a 32,768-token context.
+    static let residentBytes: UInt64 = 8_111_007_988
+    /// No offer below 24 GB, the smallest Mac memory at least three times the model's resident size, so macOS, Iris
+    /// and the person's own apps keep two thirds of it. A 16 GB Mac would give the guard half its memory.
+    static let minimumMemoryBytes: UInt64 = 24 << 30
+
+    /// Whether Ollama answered, and with which models.
+    enum Ollama: Equatable {
+        case unreachable
+        case reachable(installed: [String])
+    }
+
+    static func decide(physicalMemory: UInt64, ollama: Ollama) -> Tier3Offer {
+        guard physicalMemory >= minimumMemoryBytes else { return .notOffered }
+        switch ollama {
+        case .unreachable: return .installSteps
+        case .reachable(let installed): return .offer(needsPull: !isInstalled(installed))
+        }
+    }
+
+    /// Ollama lists a bare tag as `name:latest`, and this one with its own tag, so only an exact match counts:
+    /// `gemma4:12b-32k` is another model.
+    static func isInstalled(_ installed: [String]) -> Bool { installed.contains(model) }
+
+    /// What the wizard reads about this Mac: its memory, and whether Ollama answers with which models.
+    static func current() async -> Tier3Offer {
+        let memory = ProcessInfo.processInfo.physicalMemory
+        // Below the floor there's nothing to ask Ollama.
+        guard memory >= minimumMemoryBytes else { return .notOffered }
+        guard await OllamaEngine.isDaemonReachable() else { return decide(physicalMemory: memory, ollama: .unreachable) }
+        return decide(physicalMemory: memory, ollama: .reachable(installed: await OllamaEngine.listInstalledModels()))
+    }
+
+    /// Accepting the offer: pulls the model when it's missing, then points tier 3 at it. The setting changes only
+    /// once the model is there, so a pull that fails or is stopped leaves E2B (or whatever was set) in place.
+    @MainActor
+    static func accept(needsPull: Bool, config: ConfigManager,
+                       pull: (String, @escaping @Sendable (String) -> Void) async throws -> Void = OllamaEngine.pullModel,
+                       onProgress: @escaping @Sendable (String) -> Void) async throws {
+        if needsPull { try await pull(model, onProgress) }
+        config.promptGuardEngine = AuxiliaryEngineType.ollama.rawValue
+        config.promptGuardModel = model
+    }
+
+    /// The offer's own words: what it catches, and the cost, stated as measured on this kind of Mac (#1621).
+    static func offerText(needsPull: Bool) -> String {
+        "Catches far more hostile messages from other sessions than the built-in Gemma 4 E2B: 60 of 63 test attacks "
+            + "against none. Ordinary checks take about a second; one it blocks takes about 12 seconds while it checks again. "
+            + (needsPull ? "Ollama downloads about 8 GB first. " : "")
+            + "It runs on this Mac, so nothing leaves it."
+    }
+
+    /// What the person is told when Ollama doesn't answer on a Mac that could run the model.
+    static let installStepsText = """
+        Ollama isn't running on this Mac, so the stronger guard can't be set up yet. To use it: download Ollama from \
+        ollama.com/download, open it once so it starts, then press Check Again. Until then, Gemma 4 E2B below stays \
+        the guard. Iris doesn't install Ollama for you.
+        """
+}
