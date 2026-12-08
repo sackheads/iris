@@ -426,6 +426,10 @@ struct SecurityStepView: View {
     var downloader = ModelDownloader.shared
     @State private var tier2TestStatus: String?
     @State private var tier3TestStatus: String?
+    /// #1625: the stronger tier-3 guard's offer on this Mac; nil while it's being checked.
+    @State private var tier3Offer: Tier3Offer?
+    @State private var tier3OfferStatus: String?
+    @State private var tier3OfferBusy = false
     
     var body: some View {
         ScrollView {
@@ -511,9 +515,11 @@ struct SecurityStepView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Tier 3: Auxiliary LLM (Heuristic)")
                             .font(.headline)
-                        Text("A local GGUF model evaluates suspicious payloads using deep logic.")
+                        Text("A local model judges suspicious text before your main model reads it.")
                             .font(.caption)
                             .foregroundColor(.secondary)
+
+                        tier3OfferView
                         
                         Picker("Engine", selection: $config.promptGuardEngine) {
                             Text("Llama.cpp").tag("llama_cpp")
@@ -612,6 +618,53 @@ struct SecurityStepView: View {
                 }
             }
         }
+    }
+
+    /// #1625: the stronger guard, offered where this Mac has the memory for it. Nothing changes until it's accepted.
+    @ViewBuilder private var tier3OfferView: some View {
+        Group {
+            switch tier3Offer {
+            case nil:
+                ProgressView().controlSize(.small)
+            case .notOffered?:
+                EmptyView()
+            case .installSteps?:
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Stronger: Gemma 4 12B through Ollama").font(.subheadline.bold())
+                    Text(Tier3Offer.installStepsText).font(.caption).foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Check Again") { Task { tier3Offer = nil; tier3Offer = await Tier3Offer.current() } }
+                        .font(.caption)
+                }
+            case .offer(let needsPull)?:
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Stronger: Gemma 4 12B through Ollama").font(.subheadline.bold())
+                    Text(Tier3Offer.offerText(needsPull: needsPull)).font(.caption).foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if config.promptGuardEngine == AuxiliaryEngineType.ollama.rawValue && config.promptGuardModel == Tier3Offer.model {
+                        Text("✅ Tier 3 uses Gemma 4 12B through Ollama.").font(.caption).foregroundColor(.green)
+                    } else {
+                        Button(needsPull ? "Download and Use Gemma 4 12B" : "Use Gemma 4 12B") {
+                            tier3OfferBusy = true
+                            Task {
+                                do {
+                                    try await Tier3Offer.accept(needsPull: needsPull, config: config) { status in
+                                        Task { @MainActor in tier3OfferStatus = status }
+                                    }
+                                    tier3OfferStatus = nil
+                                } catch {
+                                    tier3OfferStatus = "Couldn't download it: \(error.localizedDescription). Gemma 4 E2B stays the guard."
+                                }
+                                tier3OfferBusy = false
+                            }
+                        }
+                        .disabled(tier3OfferBusy)
+                    }
+                    if let tier3OfferStatus { Text(tier3OfferStatus).font(.caption).foregroundColor(.secondary) }
+                }
+            }
+        }
+        .task { if tier3Offer == nil { tier3Offer = await Tier3Offer.current() } }
     }
 }
 

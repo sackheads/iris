@@ -23,6 +23,8 @@ gently and explains a few things.
    - execute the download
 6. Prompt injection protection: enable/disable, explain what it does.
    - model defaults or they can add their own urls/model names
+   - on a Mac with 24 GB or more, offer gemma4:12b through Ollama as the stronger tier-3 guard: pull it if Ollama
+     answers, show install steps if it doesn't (never install Ollama), keep E2B selected until accepted (#1625)
    - include model sizes
    - execute the download
 7. Sandboxing: explain what it does, requirements, enable/disable
