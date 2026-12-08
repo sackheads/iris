@@ -529,9 +529,16 @@ struct SecurityStepView: View {
                         .pickerStyle(.segmented)
                         
                         if config.promptGuardEngine == "llama_cpp" {
+                            // I-100: the 12B file isn't offered as the guard on llama.cpp (#1633); an install set to it keeps it.
                             Picker("Model", selection: $config.promptGuardModel) {
-                                Text("Gemma 4 E2B (~\(downloader.approximateSize(for: "gemma-4-E2B-it-Q4_K_M.gguf")))").tag("gemma-4-E2B-it-Q4_K_M.gguf")
-                                Text("Gemma 4 12B (~\(downloader.approximateSize(for: "gemma-4-12B-it-Q4_K_M.gguf")))").tag("gemma-4-12B-it-Q4_K_M.gguf")
+                                ForEach(Tier3Offer.llamaGuardChoices(current: config.promptGuardModel), id: \.self) { name in
+                                    Text(name == ConfigManager.defaultLocalModel
+                                         ? "Gemma 4 E2B (~\(downloader.approximateSize(for: name)))"
+                                         : "Gemma 4 12B (~\(downloader.approximateSize(for: name)))").tag(name)
+                                }
+                            }
+                            if let note = Tier3Offer.unofferedNote(current: config.promptGuardModel) {
+                                Text(note).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                             }
                             
                             let isTier3Downloaded = downloader.isModelDownloaded(name: config.promptGuardModel)
