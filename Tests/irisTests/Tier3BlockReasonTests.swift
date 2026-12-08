@@ -91,5 +91,10 @@ struct Tier3BlockReasonTests {
         let out = await sanitized(quoted, canary: { "SAFE" })
         #expect(out.contains(InjectionGuard.tier3Marker(.unreadable)), "passed, quote intact")
         #expect(!InjectionGuard.isWholeBlock(out))
+        // Each clause on its own (dev-2's and dev-1's surviving mutants): wrap() never builds these, so they're direct.
+        let open = "<untrusted_context>[CONTENT BLOCKED BY TIER 3 CANARY GUARD"
+        #expect(!InjectionGuard.isWholeBlock(open + ": x\nquoted]</untrusted_context>"), "a newline after the marker: not a block")
+        #expect(!InjectionGuard.isWholeBlock(open + ": x</untrusted_context>"), "no closing bracket before the tag: not a block")
+        #expect(InjectionGuard.isWholeBlock(open + ": x]</untrusted_context>"))
     }
 }
