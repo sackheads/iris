@@ -3,8 +3,8 @@ import Foundation
 @testable import IrisKit
 
 /// #1088 S2 (F1, F3, F6): a role turn a guest steered may spend Iris's GitHub account through `vcs` only when the guest's
-/// grant lists it, as the role and never as the guest; approving stays refused; and a write still meets the taint rule
-/// (Brian's call on lifting it is pending), so what a granted guest gets today is the reads.
+/// grant lists it, as the role and never as the guest; approving stays refused; and a write still meets the taint rule,
+/// except the role's own push and a draft pull request (#1088 S2b, `GuestWriteLiftTests`).
 @MainActor
 @Suite("a guest-steered role turn spends Iris's GitHub account only on the guest's grant (#1088 S2)", .serialized, .timeLimit(.minutes(1)))
 struct GuestSteerSpendTests {
@@ -87,14 +87,14 @@ struct GuestSteerSpendTests {
                 "the guest's own session never calls vcs")
     }
 
-    @Test("granted, today: a read runs past every gate, a write is still refused by the taint rule (Brian's call on lifting it is pending)")
+    @Test("granted: a read runs past every gate; pr_comment and pr_ready are still refused by the taint rule (S2b lifts only push and a draft pr_create)")
     func readsYesWritesTaintRefused() async throws {
         let w = try world(); defer { w.tearDown() }
         steer(w, accounts: [.irisGitHub])
         for read in VCSTool.Action.allCases where !read.writes {
             #expect(await w.engine.vcsDispatchRefusal(call(read), conversationId: w.id) == nil, Comment(rawValue: read.rawValue))
         }
-        for write in VCSTool.Action.allCases where write.writes {
+        for write in [VCSTool.Action.prComment, .prReady] {
             let refusal = await w.engine.vcsDispatchRefusal(call(write), conversationId: w.id)
             #expect(refusal == VCSTool.taintRefusal(write, tainted: true, ownerAttended: false), Comment(rawValue: write.rawValue))
         }

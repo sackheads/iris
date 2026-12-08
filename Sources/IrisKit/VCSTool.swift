@@ -8,7 +8,8 @@ import Foundation
 /// Who may call it (`Caller`): a `.main` conversation with a `/role`, attended or not, under its role's branch
 /// prefix; or the owner's own attended turn, under the owner policy (any branch but `main`). Never a guest, a
 /// subagent or an evaluator. A turn a guest steered acts as its role only, and only when the guest's grant gives the
-/// turn's binding Iris's GitHub account (#1088 S2); a guest's message is outside text, so its writes meet the taint rule.
+/// turn's binding Iris's GitHub account (#1088 S2); a guest's message is outside text, so its writes meet the taint rule,
+/// except a push to the role's own branches and a draft pull request (`grantedGuestWriteRefusal`, #1088 S2b).
 enum VCSTool {
     static let name = "vcs"
 
@@ -98,6 +99,34 @@ enum VCSTool {
         guard action.writes, tainted, !ownerAttended else { return nil }
         return "Refused: this conversation has read outside text, and vcs \(action.rawValue) sends words outside this Mac. "
             + "With nobody watching, that needs the user: ask them to run it from their own attended turn."
+    }
+
+    /// #1088 S2b, Brian: "Lift the taint refusal for push to agent/<role>/ and draft PRs on granted guest turns; never
+    /// approve/merge/ready". What a role turn a granted guest steered may still not write, in place of `taintRefusal`:
+    /// a push to the role's own `agent/<role>/` branches and a draft pull request from one go on to the role's own checks
+    /// (`push`'s policy, `pr_create`'s head and protected paths), which this never widens; every other write is refused
+    /// as before. A request for a non-draft pull request is refused, not opened as a draft.
+    static func grantedGuestWriteRefusal(_ action: Action, args: [String: JSONValue], caller: Caller) -> String? {
+        guard action.writes else { return nil }
+        guard case .role(let role) = caller else { return taintRefusal(action, tainted: true, ownerAttended: false) }
+        let prefix = branchPrefix(role: role)
+        switch action {
+        case .push:
+            guard let branch = args["branch"]?.stringValue, caller.headRefusal(branch) == nil else {
+                return "Refused: a turn a guest steered pushes only to this session's own branches, under \(prefix)."
+            }
+            return nil
+        case .prCreate:
+            if case .bool(false)? = args["draft"] {
+                return "Refused: a turn a guest steered opens only a draft pull request; ask again with draft true, and a reviewer readies it."
+            }
+            guard let head = args["head"]?.stringValue, caller.headRefusal(head) == nil else {
+                return "Refused: a turn a guest steered opens a pull request only from this session's own branches, under \(prefix)."
+            }
+            return nil
+        default:
+            return taintRefusal(action, tainted: true, ownerAttended: false)
+        }
     }
 
     /// git's own rules for a ref name, tightened to one plain spelling: so a name reaches GitHub's URL path and,
