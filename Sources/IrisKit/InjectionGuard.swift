@@ -420,9 +420,11 @@ public struct InjectionGuard {
     /// a local global engine, and an on-device one beside a cloud global engine.
     static let libraryCloudRole = "canary.cloud"
     static let libraryLocalRole = "canary.local"
-    /// Every role a tier-3 engine is loaded under: the global canary, a library's two (#1397), and Settings' Test button's.
-    /// A change of the tier-3 model lets all of them go, since `getEngine` keeps each role's first engine (#1648).
-    static let canaryRoles = [CloudAuxiliaryEngine.canaryRole, libraryLocalRole, libraryCloudRole, "promptGuard"]
+    /// Every role a tier-3 engine is loaded under: the global canary, a library's two (#1397), the guard on its own
+    /// provider and the local guard standing in while that provider is down (#1662), and Settings' Test button's. A change
+    /// of the tier-3 model lets all of them go, since `getEngine` keeps each role's first engine (#1648).
+    static let canaryRoles = [CloudAuxiliaryEngine.canaryRole, libraryLocalRole, libraryCloudRole,
+                              CloudAuxiliaryEngine.routedRole, CloudAuxiliaryEngine.fallbackRole, "promptGuard"]
 
     /// The fingerprint a read from a library is judged under, for its mode; nil for `none`, which has no tier 3.
     /// `local` is on-device by construction: the global engine when it is one (llama.cpp, MLX, Ollama, which
