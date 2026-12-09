@@ -38,7 +38,8 @@ enum CloudGuardOffer: Equatable {
         message from the model. A check takes about 0.7 seconds.
         Cost: about $0.0002 a check, billed to your Anthropic account; more when a lot of tool output is checked.
         Privacy: the text it checks (tool output, web pages, messages from others) is sent to Anthropic.
-        Offline: if Anthropic can't be reached, your local guard checks the text until it's back, and Iris says so. \
+        Offline: if Anthropic can't be reached, your local guard stands in until it's back, and Iris says so; if none is \
+        set up, guarded content is blocked until Anthropic is back. \
         You can switch back in Settings → Security.
         """
 
