@@ -3617,8 +3617,8 @@ actor IrisEngine {
     static let budgetStopMarker = "Stopping without a summary."
     /// The line a budget stop leaves in the transcript; `JobRunner` writes the same one when the
     /// run's hard deadline ends a turn that never reached another round (#263).
-    nonisolated static func budgetStopLine(origin: String, reason: String) -> String {
-        "[\(origin)] \(reason). \(budgetStopMarker)"
+    nonisolated static func budgetStopLine(origin: String, reason: String, estimate: String? = nil) -> String {
+        "[\(origin)] \(reason). \(budgetStopMarker)" + (estimate.map { " \($0)" } ?? "")
     }
     /// A middle round cut off at the output limit: a warning, not an `[LLM_ERROR]`, so a job
     /// run whose turn recovered is not marked failed.
@@ -3759,14 +3759,15 @@ actor IrisEngine {
     /// background run has neither a goal nor a callback for. The line therefore ends with
     /// `budgetStopMarker` rather than `softStopMarker`: `JobRunner` matches both, so the run still
     /// finishes `failed`, and nothing promises a summary that is not coming.
-    private func endTurnWithoutSummary(conversationId: UUID, reason: String, subagentSummary: String) async {
+    private func endTurnWithoutSummary(conversationId: UUID, reason: String, subagentSummary: String,
+                                       estimate: String? = nil) async {
         cancelReprompt(for: conversationId)
         loopDetectors[conversationId] = nil
         blockedResultTrackers[conversationId] = nil
         // No goal on a job run, but an attended turn given a budget must not be reprompted into
         // spending past it either.
         let localState = state
-        await pushToUI(role: .system, text: Self.budgetStopLine(origin: approvalOrigin, reason: reason),
+        await pushToUI(role: .system, text: Self.budgetStopLine(origin: approvalOrigin, reason: reason, estimate: estimate),
                        conversationId: conversationId)
         // A subagent's manager is told why, here and at once (#323): left to notice the loop had
         // ended, it reported a generic "stopped without calling goal_complete", and the parent
@@ -3780,8 +3781,9 @@ actor IrisEngine {
     }
 
     /// What the parent is told when the run's budget refuses its subagent's next round (#323).
-    static func budgetStoppedSubagentSummary(_ reason: String) -> String {
+    static func budgetStoppedSubagentSummary(_ reason: String, estimate: String? = nil) -> String {
         "Stopped by the background run's budget (\(reason)): the run has no allowance left for another model round, so this subagent made no further call and did not finish its task."
+            + (estimate.map { " \($0)" } ?? "")
     }
 
     /// Why a run's turn ended, as the transcript records it — phrased from the very call the
@@ -5326,8 +5328,11 @@ actor IrisEngine {
                     // history keeps them in the transcript a person reads back from the card, and
                     // a mid-task message taken and dropped is gone without a trace.
                     _ = await drainPendingInput(conversationId: conversationId, hooksSandbox: hooksSandbox)
+                    // #1667: a spend that counted a model at an estimated rate says so, since that rate may be what stopped it.
+                    let estimate = usage.estimatedRateNote
                     await endTurnWithoutSummary(conversationId: conversationId, reason: reason,
-                                                subagentSummary: Self.budgetStoppedSubagentSummary(reason))
+                                                subagentSummary: Self.budgetStoppedSubagentSummary(reason, estimate: estimate),
+                                                estimate: estimate)
                     break
                 }
             }

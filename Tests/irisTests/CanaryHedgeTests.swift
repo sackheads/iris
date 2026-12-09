@@ -109,7 +109,7 @@ struct CanaryHedgeTests {
             second: { _ in secondOut.open(); try await firstDone.waitOrThrow(); for _ in 0..<50 { await Task.yield() }; return Self.answer("SAFE", usage: Self.usage) })
         let recorded = LockedUsage()
         let task = Task {
-            try await GuardUsage.$sink.withValue(GuardUsage.Sink { recorded.add($0) }) {
+            try await GuardUsage.$sink.withValue(GuardUsage.Sink(tokens: { recorded.add($0) })) {
                 try await engine.generate(prompt: "p", jsonSchema: nil)
             }
         }
@@ -150,7 +150,7 @@ struct CanaryHedgeTests {
             second: { _ in secondOut.open(); return Self.answer("SAFE", usage: Self.usage) })
         let recorded = LockedUsage()
         let task = Task {
-            try await GuardUsage.$sink.withValue(GuardUsage.Sink { recorded.add($0) }) {
+            try await GuardUsage.$sink.withValue(GuardUsage.Sink(tokens: { recorded.add($0) })) {
                 try await engine.generate(prompt: "p", jsonSchema: nil)
             }
         }

@@ -259,7 +259,7 @@ struct A2APeerSpendTests {
     }
 
     nonisolated private func sink(_ real: Box<Int>) -> GuardUsage.Sink {
-        GuardUsage.Sink { usage in real.mutate { $0 += usage.totalTokenCount ?? 0 } }
+        GuardUsage.Sink(tokens: { usage in real.mutate { $0 += usage.totalTokenCount ?? 0 } })
     }
 
     @Test("a cloud judge's reported usage is the peer's charge for that call, once, with no estimate on top (#1579)")

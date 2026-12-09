@@ -328,7 +328,7 @@ enum EvalGuardTask {
         // this text's call and nowhere else. `HedgeSignal` is the same seam for whether a hedge fired
         // at all (#876 review 3): a stalled leg that loses the race reports no usage, so usage alone
         // can't say a hedge happened.
-        let sink = GuardUsage.Sink(record: { call.used($0) })
+        let sink = GuardUsage.Sink(tokens: { call.used($0) })
         let (outcome, cacheable, tier2Verdict) = await $call.withValue(call) {
             await GuardUsage.$sink.withValue(sink) {
                 await HedgeSignal.$onFired.withValue({ call.markHedged() }) {

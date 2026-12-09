@@ -227,6 +227,8 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
     var healthKey: @Sendable () -> String = { "" }
     /// The guard's provider as the person knows it ("Anthropic", an endpoint's name), for the notice and the light.
     var providerName: @Sendable () -> String = { "the guard's provider" }
+    /// #1667: the route a call is priced at, when it isn't the primary's; nil charges it at the run's weights.
+    var pricing: @Sendable () -> DelegatedPricing? = { nil }
     /// The wait between rate-limited retries; on the suspending clock, as the hedge's is (#608). A test injects its own.
     var backoffSleep: @Sendable (TimeInterval) async throws -> Void = { seconds in try await Task.sleep(for: .seconds(seconds), clock: .suspending) }
     /// How long a request may go unanswered before a second one is sent beside it; nil sends one.
@@ -279,8 +281,17 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
             cloud.healthKey = { activeRefText(config) ?? "" }
             cloud.providerName = { providerDisplayName(config: config) }
             cloud.hedgeMonitor = HedgeRateMonitor.routedCanary
+            cloud.pricing = { routedPricing(role: role, config: config, keychain: keychain) }
         }
         return cloud
+    }
+
+    /// #1667: what a routed guard call costs, at the rates of the provider and model it's sent to, as a routed subagent's
+    /// are; nil when the route can't be resolved (the call then failed before it spent anything).
+    static func routedPricing(role: String, config: ConfigManager, keychain: KeychainManager? = nil) -> DelegatedPricing? {
+        guard case .success(let ref)? = guardRef(role: role, config: config),
+              case .success(let route) = config.guardRoute(for: ref, keychain: keychain) else { return nil }
+        return DelegatedPricing(route: route, endpoints: config.subagentEndpoints, openAIBaseURL: config.openAIBaseURL)
     }
 
     /// #1662: a probe over `send`, its text fixed, so what it gets says something about the provider, not the text.
@@ -393,7 +404,7 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         }
         
         // #689: the call's tokens go to whoever caused it, not nowhere.
-        await GuardUsage.report(response.usageMetadata, role: role)
+        await GuardUsage.report(response.usageMetadata, role: role, pricing: pricing())
 
         guard let candidate = response.candidates?.first, 
               let content = candidate.content,
@@ -542,7 +553,7 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
                         let response = try await call(request, model)
                         guard Self.hasText(response) else {
                             // Paid all the same (a thinking model can spend its budget on thoughts).
-                            await GuardUsage.report(response.usageMetadata, role: role)
+                            await GuardUsage.report(response.usageMetadata, role: role, pricing: pricing())
                             return .answer(hedge: hedge, .failure(APIError(message: "No text returned from cloud provider for Vibecop.")))
                         }
                         return .answer(hedge: hedge, .success(response))
@@ -581,7 +592,7 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
                     group.cancelAll()
                     // The other request may have finished too before the cancel reached it; it was paid for.
                     while let rest = try? await group.next() {
-                        if case .answer(_, .success(let extra)) = rest { await GuardUsage.report(extra.usageMetadata, role: role) }
+                        if case .answer(_, .success(let extra)) = rest { await GuardUsage.report(extra.usageMetadata, role: role, pricing: pricing()) }
                     }
                     return response
                 }

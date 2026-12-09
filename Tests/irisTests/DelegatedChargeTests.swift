@@ -104,7 +104,7 @@ struct DelegatedChargeTests {
     func guardSinkAtPrimary() async throws {
         let (state, run, child) = try runWithChild(deepseek)
         let sink = GuardUsage.charging(child, in: state)
-        await sink.record(UsageMetadata(promptTokenCount: 1_000, candidatesTokenCount: 0, totalTokenCount: 1_000))
+        await sink.record(UsageMetadata(promptTokenCount: 1_000, candidatesTokenCount: 0, totalTokenCount: 1_000), nil)
         let usage = state.runUsage(for: run)
         #expect(usage.promptTokenCount == 1_000 && usage.delegatedCharges.isEmpty)
     }
