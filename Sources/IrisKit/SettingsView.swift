@@ -1295,6 +1295,9 @@ struct SettingsView: View {
                 self.isPullingOllamaModel = false
                 self.ollamaPullProgress = nil
                 self.ollamaPullError = error.localizedDescription
+                // #1644 (dev-3's review): the list shows what Ollama has either way, so a pull an older Ollama finished
+                // without a final "success" shows its model installed beside the error.
+                Task { await probeOllamaModels() }
             }
         }
     }
