@@ -103,7 +103,7 @@ import Foundation
     /// failure. The LED goes red immediately either way: a light can be wrong for two seconds, a
     /// system message cannot be taken back.
     func recordTier3Failure(_ description: String, engine: String, role: String = CloudAuxiliaryEngine.canaryRole) {
-        guard role == CloudAuxiliaryEngine.canaryRole else { libraryCanaryFailure = description; return }
+        guard Self.isMainCanary(role) else { libraryCanaryFailure = description; return }
         tier3Failure = description
         tier3Consecutive += 1
         guard !tier3Announced, tier3Consecutive >= Self.announceThreshold(engine: engine),
@@ -118,7 +118,7 @@ import Foundation
     func recordTier3NotServed(_ notServed: CloudAuxiliaryEngine.ModelNotServed, engine: String,
                               role: String = CloudAuxiliaryEngine.canaryRole) {
         let reason = Self.notServedReason(notServed)
-        guard role == CloudAuxiliaryEngine.canaryRole else { libraryCanaryFailure = reason; return }
+        guard Self.isMainCanary(role) else { libraryCanaryFailure = reason; return }
         tier3Failure = reason
         tier3Consecutive += 1
         guard !tier3Announced, tier3Consecutive >= Self.announceThreshold(engine: engine),
@@ -174,7 +174,7 @@ import Foundation
     /// so the notice waits for a second in a row whatever the engine; the light changes at once.
     /// The reply is never kept here: it can echo the untrusted text.
     func recordTier3Unreadable(role: String = CloudAuxiliaryEngine.canaryRole) {
-        guard role == CloudAuxiliaryEngine.canaryRole else { libraryCanaryFailure = Self.tier3UnreadableReason; return }
+        guard Self.isMainCanary(role) else { libraryCanaryFailure = Self.tier3UnreadableReason; return }
         tier3Failure = Self.tier3UnreadableReason
         tier3UnreadableConsecutive += 1
         guard !tier3UnreadableAnnounced, tier3UnreadableConsecutive >= 2, let announce else { return }
@@ -233,8 +233,34 @@ import Foundation
         tier2Announced = false
     }
 
+    /// #1662: the roles whose state is tier 3's own light: the canary, and the one on the guard's own provider.
+    static func isMainCanary(_ role: String) -> Bool {
+        role == CloudAuxiliaryEngine.canaryRole || role == CloudAuxiliaryEngine.routedRole
+    }
+
+    /// #1662 (Brian: "fall back to the local guard with a notice"): the guard's own provider is down, so the local guard
+    /// judged. The light says so at once and the notice is said once, since this is a weaker judge, not an outage of
+    /// the guard; it clears when the provider's canary answers again (`clearTier3`).
+    func recordTier3Fallback(_ unavailable: CloudAuxiliaryEngine.ProviderUnavailable, localModel: String) {
+        let reason = Self.fallbackReason(unavailable, localModel: localModel)
+        guard tier3Failure != reason else { return }
+        tier3Failure = reason
+        guard !tier3Announced, let announce else { return }
+        tier3Announced = announce(Self.fallbackNotice(unavailable, localModel: localModel))
+    }
+
+    static func fallbackReason(_ unavailable: CloudAuxiliaryEngine.ProviderUnavailable, localModel: String) -> String {
+        "on the local guard (\(localModel)) until \(unavailable.provider) is back (\(unavailable.model))"
+    }
+
+    static func fallbackNotice(_ unavailable: CloudAuxiliaryEngine.ProviderUnavailable, localModel: String) -> String {
+        "The tier-3 prompt-injection guard you chose, \(unavailable.model) on \(unavailable.provider), isn't available, so "
+            + "guarded output is being checked by the local guard, \(localModel), until it's back. The local guard catches "
+            + "fewer attacks. Nothing is sent to any other provider. The provider said: \(unavailable.detail)"
+    }
+
     func clearTier3(role: String = CloudAuxiliaryEngine.canaryRole) {
-        guard role == CloudAuxiliaryEngine.canaryRole else {
+        guard Self.isMainCanary(role) else {
             if libraryCanaryFailure != nil { libraryCanaryFailure = nil }
             return
         }

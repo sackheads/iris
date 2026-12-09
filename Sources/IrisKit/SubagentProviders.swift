@@ -337,6 +337,37 @@ extension ConfigManager {
                                       target: .endpoint(baseURL: endpoint.baseURL, apiKey: key), model: model))
     }
 
+    /// #1662, fork (1): choosing a provider for the guard is itself the consent to send it guarded text, so a built-in
+    /// family needs only its credentials, not its subagent switch. False would require the switch too (#677's model).
+    static let guardChoiceIsConsent = true
+
+    /// #1662: where the cloud tier-3 guard sends, for `ref`, or why it can't. A subagent route's checks (unknown,
+    /// unkeyed, a moved endpoint, an endpoint's listed models), except the subagent switch (`guardChoiceIsConsent`)
+    /// and a built-in's model list: a guard may name any model its provider serves, and one it doesn't fails closed.
+    /// Credentials are the family's own, read only; nothing new is stored.
+    func guardRoute(for ref: ModelRef, keychain explicitKeychain: KeychainManager? = nil) -> Result<ProviderRoute, SubagentRouteRefusal> {
+        let keychain = explicitKeychain ?? guardedKeychain ?? .shared
+        let registry = providerRegistry(keychain: keychain)
+        let usable = registry.filter(\.usable).map { $0.isPrimary ? "\($0.id) (primary)" : $0.id }
+        guard let entry = registry.first(where: { $0.id == ref.providerId }) else {
+            return .failure(.unknownProvider(ref.providerId, usable: usable))
+        }
+        guard entry.hasKey else { return .failure(.noKey(entry.id, isBuiltIn: entry.isBuiltIn)) }
+        guard !entry.originChanged else { return .failure(.originChanged(entry.id)) }
+        guard entry.usable || (entry.isBuiltIn && Self.guardChoiceIsConsent) else { return .failure(.notEnabled(entry.name)) }
+        if entry.isBuiltIn, let family = LLMProvider(rawValue: entry.name) {
+            return .success(ProviderRoute(providerId: entry.id, target: .builtIn(family), model: ref.model))
+        }
+        guard entry.models.contains(ref.model) else {
+            return .failure(.unknownModel(ref.model, provider: entry.id, models: entry.models))
+        }
+        guard let endpoint = subagentEndpoints.first(where: { $0.id == entry.id }) else {
+            return .failure(.unknownProvider(ref.providerId, usable: usable))
+        }
+        let key = secretsSnapshot(keychain)[ProviderSlug.secretName(endpoint.id)] ?? ""
+        return .success(ProviderRoute(providerId: endpoint.id, target: .endpoint(baseURL: endpoint.baseURL, apiKey: key), model: ref.model))
+    }
+
     // MARK: Endpoint edits (Settings only)
 
     /// Adds or replaces `endpoint`, storing `key` when given (nil keeps the stored one). Throws a

@@ -358,6 +358,37 @@ public struct InjectionGuard {
         /// says so, since the text may be from no library at all (dev-3's #1403 review). Not in `cacheKey`: it
         /// changes only the marker of a block, which is never kept.
         var onDeviceForUnreadableFile = false
+        /// #1662: the install's local guard, which judges when the guard's own provider (`tier3CloudModelRef`) is down;
+        /// empty for none. Set only for a routed canary.
+        var fallbackEngine = ""
+        var fallbackModel = ""
+    }
+
+    /// #1662: set when the local guard judged in place of the guard's own provider, so the verdict is kept by neither
+    /// cache: under the cloud key it would be served as the cloud's judgement once the provider is back.
+    final class Tier3FallbackFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var used = false
+        var fellBack: Bool { lock.withLock { used } }
+        func mark() { lock.withLock { used = true } }
+    }
+    @TaskLocal static var tier3FallbackFlag: Tier3FallbackFlag?
+
+    /// #1662: the fingerprint the local guard judges under when the guard's own provider is down: on-device, so a model
+    /// that isn't there blocks rather than skips, as #1397's library `local` does.
+    static func fallbackFingerprint(_ routed: GuardConfigFingerprint) -> GuardConfigFingerprint? {
+        guard !routed.fallbackEngine.isEmpty else { return nil }
+        let modelsDir = URL(fileURLWithPath: routed.tier3ModelsDir)
+        var local = GuardConfigFingerprint(
+            protectionEnabled: routed.protectionEnabled, promptGuardEngine: routed.fallbackEngine,
+            promptGuardModel: routed.fallbackModel, promptGuardCoreMLModel: routed.promptGuardCoreMLModel,
+            tier3CloudModel: "", tier3ThinkingLevel: "",
+            tier2ModelsDir: routed.tier2ModelsDir, tier3ModelsDir: routed.tier3ModelsDir,
+            tier2Provisioning: routed.tier2Provisioning,
+            tier3Provisioning: tier3Provisioning(engine: routed.fallbackEngine, modelName: routed.fallbackModel, modelsDir: modelsDir))
+        local.canaryRole = CloudAuxiliaryEngine.fallbackRole
+        local.onDeviceOnly = true
+        return local
     }
 
     /// #1397: what a library on `local` says when no on-device canary could judge it, naming the cause, so a job
@@ -365,7 +396,7 @@ public struct InjectionGuard {
     /// #1397 part 2: why no on-device canary could judge, for the block and the bypass prompt: the last failure
     /// recorded for the role that ran.
     static func onDeviceCause(_ fingerprint: GuardConfigFingerprint) async -> String? {
-        let globalRole = fingerprint.canaryRole == CloudAuxiliaryEngine.canaryRole
+        let globalRole = GuardTierHealth.isMainCanary(fingerprint.canaryRole)
         return await MainActor.run {
             let health = GuardTierHealth.current
             return globalRole ? health.libraryCanaryFailure ?? health.tier3Failure : health.libraryCanaryFailure
@@ -405,6 +436,8 @@ public struct InjectionGuard {
         case .cloud where globalIsCloud:
             return global
         case .local:
+            // #1662: a guard on its own provider has the install's local guard beside it; a library on `local` uses it.
+            if let fallback = fallbackFingerprint(global) { return fallback }
             let model = ConfigManager.defaultLocalModel
             var local = GuardConfigFingerprint(
                 protectionEnabled: global.protectionEnabled, promptGuardEngine: AuxiliaryEngineType.llamaCPP.rawValue,
@@ -444,18 +477,29 @@ public struct InjectionGuard {
         let config = settings ?? ConfigManager.shared
         let resolvedTier2ModelsDir = tier2ModelsDir ?? IrisPaths.default.modelsDir
         let resolvedTier3ModelsDir = tier3ModelsDir ?? IrisPaths.default.modelsDir
-        return GuardConfigFingerprint(
+        // #1662: a guard on its own provider judges first, as a cloud tier 3; the engine setting stays the local guard,
+        // its fallback. With the engine itself cloud, the fallback is llama.cpp's default model (#1397's precedent).
+        let routed = !config.tier3CloudModelRef.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let engine = routed ? AuxiliaryEngineType.cloud.rawValue : config.promptGuardEngine
+        var fingerprint = GuardConfigFingerprint(
             protectionEnabled: protectionEnabled ?? config.enableAdvancedPromptInjectionProtection,
-            promptGuardEngine: config.promptGuardEngine,
+            promptGuardEngine: engine,
             promptGuardModel: config.promptGuardModel,
             promptGuardCoreMLModel: config.promptGuardCoreMLModel,
-            tier3CloudModel: config.promptGuardEngine == "cloud" ? resolvedCloudModel(config) : "",
-            tier3ThinkingLevel: config.promptGuardEngine == "cloud"
+            tier3CloudModel: engine == "cloud" ? resolvedCloudModel(config) : "",
+            tier3ThinkingLevel: engine == "cloud"
                 ? CloudAuxiliaryEngine.thinkingLevel(role: CloudAuxiliaryEngine.canaryRole, config: config) ?? "" : "",
             tier2ModelsDir: resolvedTier2ModelsDir.path,
             tier3ModelsDir: resolvedTier3ModelsDir.path,
             tier2Provisioning: tier2Provisioning(modelName: config.promptGuardCoreMLModel, modelsDir: resolvedTier2ModelsDir),
-            tier3Provisioning: tier3Provisioning(engine: config.promptGuardEngine, modelName: config.promptGuardModel, modelsDir: resolvedTier3ModelsDir))
+            tier3Provisioning: tier3Provisioning(engine: engine, modelName: config.promptGuardModel, modelsDir: resolvedTier3ModelsDir))
+        if routed {
+            fingerprint.canaryRole = CloudAuxiliaryEngine.routedRole
+            let localIsCloud = config.promptGuardEngine == AuxiliaryEngineType.cloud.rawValue
+            fingerprint.fallbackEngine = localIsCloud ? AuxiliaryEngineType.llamaCPP.rawValue : config.promptGuardEngine
+            fingerprint.fallbackModel = localIsCloud ? ConfigManager.defaultLocalModel : config.promptGuardModel
+        }
+        return fingerprint
     }
 
     /// Who judges for a `cloud` tier 3: the primary provider (and OpenAI's base URL) and the model
@@ -463,6 +507,9 @@ public struct InjectionGuard {
     /// cloud model, else the easy tier's. The
     /// provider counts even for a fixed model: another provider answers it, or 404s and falls back.
     private static func resolvedCloudModel(_ config: ConfigManager) -> String {
+        // #1662: the guard's own provider and model, whatever the primary is.
+        let ref = config.tier3CloudModelRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !ref.isEmpty { return "ref|" + ref }
         let model = CloudAuxiliaryEngine.effectiveModel(role: CloudAuxiliaryEngine.canaryRole, config: config)
         let baseURL = config.primaryProvider == LLMProvider.openai.rawValue ? config.openAIBaseURL : ""
         return [config.primaryProvider, baseURL, model].joined(separator: "|")
@@ -484,7 +531,7 @@ public struct InjectionGuard {
                      fingerprint.promptGuardEngine, fingerprint.promptGuardModel, fingerprint.promptGuardCoreMLModel,
                      fingerprint.tier3CloudModel, fingerprint.tier3ThinkingLevel, fingerprint.tier2ModelsDir, fingerprint.tier3ModelsDir,
                      String(describing: fingerprint.tier2Provisioning), String(describing: fingerprint.tier3Provisioning),
-                     fingerprint.canaryRole, String(fingerprint.onDeviceOnly),
+                     fingerprint.canaryRole, String(fingerprint.onDeviceOnly), fingerprint.fallbackEngine, fingerprint.fallbackModel,
                      // #1356: on Ollama a message channel's verdict comes from the clause and the escalation, so both are in its key.
                      canaryPromptKind(source: source) == .instructionChannel && clauseConfigured(fingerprint) ? messageVerdictStages : "",
                      // #952: a deletion-mode result must never be served to a fidelity-mode caller
@@ -899,7 +946,24 @@ public struct InjectionGuard {
         // Tier 3: Behavioral Canary Probe — also evaluates the unwrapped content.
         PerformanceProfiler.event("guard.tier3 start source=\(source) chars=\(clean.count)")
         let tier3Start = MonotonicClock.nowMs()
-        let tier3 = await measureSpan("guard.tier3") { await executeTier3Canary(clean, source: source, protectionEnabled: protectionEnabled, config: fingerprint) }
+        let fallback = Tier3FallbackFlag()
+        let tier3 = await measureSpan("guard.tier3") {
+            await $tier3FallbackFlag.withValue(fallback) {
+                await executeTier3Canary(clean, source: source, protectionEnabled: protectionEnabled, config: fingerprint)
+            }
+        }
+        // #1662: the local guard judged in the provider's place. Its verdict stands for this text and is kept by
+        // neither cache, so the provider judges it once it's back.
+        if fallback.fellBack, tier3 != .error {
+            if let kept, let keptKey { kept.forget(keptKey) }
+            if tier3 == .malicious {
+                return Verdict(outcome: .blocked(marker: "[CONTENT BLOCKED BY TIER 3 CANARY GUARD]"), cacheable: false,
+                               unjudged: unjudged, tier2: tier2.logName)
+            }
+            let shown = display(clean, markersMayCarry: attemptingFidelity)
+            return Verdict(outcome: .passed(clean: shown.text), cacheable: false, unjudged: unjudged, tier2: tier2.logName,
+                           divergedLines: shown.diverged)
+        }
         PerformanceProfiler.event("guard.tier3 end source=\(source) ms=\(Int(MonotonicClock.nowMs() - tier3Start)) verdict=\(tier3.logName)")
         switch tier3 {
         case .error:
@@ -1378,6 +1442,22 @@ public struct InjectionGuard {
             // #1610: a model the provider doesn't serve is said as such; the block is the same either way.
             if let notServed = error as? CloudAuxiliaryEngine.ModelNotServed {
                 await MainActor.run { GuardTierHealth.current.recordTier3NotServed(notServed, engine: engineTypeString, role: role) }
+            } else if let unavailable = error as? CloudAuxiliaryEngine.ProviderUnavailable,
+                      let local = fallbackFingerprint(config) {
+                // #1662 (Brian: "fall back to the local guard with a notice"): the provider is down by evidence the text
+                // can't cause, so the install's local guard judges, and the light says so. Never another cloud provider.
+                if case .unprovisioned(let missing) = local.tier3Provisioning, !AuxiliaryModelManager.shared.hasEngine(for: local.canaryRole) {
+                    let reason = "\(unavailable.provider) isn't available (\(unavailable.model)) and the local guard, \(missing), isn't downloaded"
+                    await MainActor.run { GuardTierHealth.current.recordTier3Failure(reason, engine: engineTypeString, role: role) }
+                    return .error
+                }
+                await MainActor.run { GuardTierHealth.current.recordTier3Fallback(unavailable, localModel: local.promptGuardModel) }
+                Self.tier3FallbackFlag?.mark()
+                return await executeTier3Canary(input, source: source, protectionEnabled: protectionEnabled, config: local)
+            } else if let refused = error as? CloudAuxiliaryEngine.GuardRouteRefused {
+                // #1662: the guard's own provider can't be used; its sentence, not the struct's dump.
+                let reason = refused.errorDescription ?? "\(error)"
+                await MainActor.run { GuardTierHealth.current.recordTier3Failure(reason, engine: engineTypeString, role: role) }
             } else {
                 await MainActor.run { GuardTierHealth.current.recordTier3Failure("\(error)", engine: engineTypeString, role: role) }
             }
