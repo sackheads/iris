@@ -3281,7 +3281,10 @@ class AppState {
         // delegated from. Its title helps find it, but a guest's first message can be that title (auto-titling), so it's
         // quoted, one line and short, beside where the conversation sits.
         func named(_ c: Conversation) -> String {
-            let title = String(String.UnicodeScalarView(c.title.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
+            // Controls and every line break (U+2028/U+2029 aren't controls), so a guest's title can't start a new line
+            // of the owner's card (dev-1, the Overseer, #1682).
+            let hidden = CharacterSet.controlCharacters.union(.newlines)
+            let title = String(String.UnicodeScalarView(c.title.unicodeScalars.filter { !hidden.contains($0) })
                 .prefix(40)).trimmingCharacters(in: .whitespaces)
             let which = c.id == conversationId ? "this role's conversation" : "the conversation it was delegated from"
             return "\(which) (\u{201C}\(title)\u{201D} in the sidebar)"
