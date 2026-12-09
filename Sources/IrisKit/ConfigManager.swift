@@ -706,6 +706,12 @@ class ConfigManager: @unchecked Sendable {
         didSet { store.set(tier3CloudModel, forKey: "PROMPT_GUARD_CLOUD_MODEL") }
     }
 
+    /// #1662: the cloud tier-3 guard's own provider and model, `provider/model` (`ModelRef`), independent of the primary
+    /// provider. Empty: the primary provider with `tier3CloudModel`, as before.
+    var tier3CloudModelRef: String {
+        didSet { store.set(tier3CloudModelRef, forKey: "PROMPT_GUARD_CLOUD_MODEL_REF") }
+    }
+
     /// The thinking levels a Cloud tier 3 can ask for. The bake-off measured these two (#783).
     /// The local guard model a fresh install uses for tier 3 and Vibecop: what the Setup Wizard offers first.
     static let defaultLocalModel = "gemma-4-E2B-it-Q4_K_M.gguf"
@@ -1058,6 +1064,7 @@ class ConfigManager: @unchecked Sendable {
         let savedPromptModel = Self.migratedLocalModel(saved.string(forKey: "PROMPT_GUARD_MODEL") ?? "", key: "PROMPT_GUARD_MODEL", in: store)
         self.promptGuardModel = savedPromptModel.isEmpty ? Self.defaultLocalModel : savedPromptModel
         self.tier3CloudModel = saved.string(forKey: "PROMPT_GUARD_CLOUD_MODEL") ?? ""
+        self.tier3CloudModelRef = saved.string(forKey: "PROMPT_GUARD_CLOUD_MODEL_REF") ?? ""
         let savedThinking = saved.string(forKey: "PROMPT_GUARD_THINKING_LEVEL") ?? ""
         self.tier3ThinkingLevel = Self.tier3ThinkingLevels.contains(savedThinking) ? savedThinking : ""
         self.tier3Hedge = saved.object(forKey: "PROMPT_GUARD_HEDGE") as? Bool ?? true
