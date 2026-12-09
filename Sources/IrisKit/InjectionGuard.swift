@@ -1280,7 +1280,8 @@ public struct InjectionGuard {
     /// every call a different prompt, so E2B gave the same text a different verdict 11 to 20 times in 100; with the tag
     /// fixed it gave the same reply every time. An attacker who controls the text still can't predict the tag: it's an
     /// HMAC under a key made at launch and kept in memory only, since a file in Iris's own folder is readable by an
-    /// owner turn without asking. A text that contains its tag gets the slot's next attempt.
+    /// owner turn without asking, so tags are stable within a launch and new after a relaunch. A text that contains its
+    /// tag gets the slot's next attempt.
     enum CanaryTag {
         private static let key = SymmetricKey(size: .bits256)
         /// Attempts within a slot before the text is blocked as uncheckable.
