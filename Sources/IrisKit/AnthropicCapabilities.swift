@@ -11,10 +11,17 @@ enum AnthropicCapabilities {
     /// probe, 2026-10-06). The API is unprobed and follows Vertex.
     static let bindingBetaModels: Set<String> = ["claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5-5"]
 
-    /// #1597: models the binding beta was probed on through Anthropic's API only (#1609's run, 2026-12-08: 200 with
-    /// adaptive thinking). Vertex wasn't probed for them, and a beta it rejects is a 400 on every request, so they get it
-    /// on the direct route and not on Vertex.
-    static let apiOnlyBindingBetaModels: Set<String> = ["claude-haiku-5-5", "claude-fable-5-2"]
+    /// #1597: models probed through Anthropic's API only (#1609's run, 2026-12-08), not on Vertex. A Vertex refusal of the
+    /// binding beta, adaptive thinking or an effort would be a 400 on every request (only the display has a retry), so on
+    /// Vertex they're sent none of the three, as before their rows existed (`unprobedOnRoute`, dev-1's review).
+    static let apiProbedModels: Set<String> = ["claude-haiku-5-5", "claude-fable-5-2"]
+
+    /// Whether `model` was probed only on Anthropic's API and `transport` is Vertex: such a request gets no binding beta,
+    /// no thinking object and no effort.
+    static func unprobedOnRoute(model: String, transport: AnthropicTransport) -> Bool {
+        if case .vertex = transport { return apiProbedModels.contains(key(model)) }
+        return false
+    }
 
     static let bindingBeta = "thinking-binding-controls-2026-08-01"
 
@@ -31,7 +38,7 @@ enum AnthropicCapabilities {
     static func takesBindingBeta(model: String, transport: AnthropicTransport) -> Bool {
         switch transport {
         case .direct(_, let baseURL):
-            return baseURL.isEmpty && (bindingBetaModels.contains(key(model)) || apiOnlyBindingBetaModels.contains(key(model)))
+            return baseURL.isEmpty && (bindingBetaModels.contains(key(model)) || apiProbedModels.contains(key(model)))
         case .vertex: return bindingBetaModels.contains(key(model))
         }
     }
@@ -52,7 +59,9 @@ enum AnthropicCapabilities {
     /// #1597: Haiku 5.5 and Fable 5.2 were probed through Anthropic's API (#1609's run, 2026-12-08), not Vertex. Both took
     /// all five efforts with adaptive thinking and `display: "summarized"`. Fable 5.2 answered 400 to disabled thinking at
     /// any effort; Haiku 5.5 took it at high and answered 400 at xhigh, which the docs (fetched 2026-12-08) state too, with
-    /// Haiku 5.5's default medium and Fable 5.2's high. Iris never sends disabled thinking, so that limit doesn't arise.
+    /// Haiku 5.5's default medium and Fable 5.2's high. Iris never sends disabled thinking, so that limit doesn't arise. On
+    /// Vertex these two are sent no thinking object and no effort (`unprobedOnRoute`): the docs list their effort levels for
+    /// all platforms but don't state adaptive thinking or the display on Vertex.
     struct ThinkingSupport: Equatable, Sendable {
         var effortLevels: [String]
         var display: String?

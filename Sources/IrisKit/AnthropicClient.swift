@@ -332,9 +332,11 @@ struct AnthropicClient {
         // there; Sonnet 5.5 otherwise runs its own `between_tools` mode, so for it this moves the
         // conversation to adaptive. Sent whether or not an effort was picked (#1018): "Model
         // default" sends no effort, not no thinking.
-        let effort = request.reasoningEffort.flatMap { AnthropicCapabilities.effortLevels(model: model).contains($0) ? $0 : nil }
+        // #1597: a model probed only on the API is sent on Vertex what it was before its row: no effort, no thinking object.
+        let unprobed = AnthropicCapabilities.unprobedOnRoute(model: model, transport: transport)
+        let effort = unprobed ? nil : request.reasoningEffort.flatMap { AnthropicCapabilities.effortLevels(model: model).contains($0) ? $0 : nil }
         var thinking: [String: Any] = [:]
-        let omitDisplay = request.omitThinkingDisplay || AnthropicCapabilities.rejectsDisplay(transport)
+        let omitDisplay = unprobed || request.omitThinkingDisplay || AnthropicCapabilities.rejectsDisplay(transport)
         if !omitDisplay, let display = AnthropicCapabilities.thinkingDisplay(model: model) { thinking["display"] = display }
         if let binding { thinking["block_binding"] = ["prefix_mismatch_behavior": binding.rawValue] }
         if !thinking.isEmpty {

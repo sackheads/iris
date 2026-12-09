@@ -36,6 +36,32 @@ struct AnthropicCapabilitiesTests {
                 Comment(rawValue: model))
     }
 
+    @Test("on Vertex an API-probed model is sent no thinking object and no effort, as before its row; on the API it gets both (dev-1's review)",
+          arguments: ["claude-haiku-5-5", "claude-fable-5-2@20261201"])
+    func apiProbedOnVertex(model: String) throws {
+        var request = GeminiRequest(contents: [Content(role: "user", parts: [Part(text: "hi")])], systemInstruction: nil, tools: nil)
+        request.reasoningEffort = "high"
+        func body(_ transport: AnthropicTransport) throws -> String {
+            let req = try AnthropicClient.makeURLRequest(request: request, model: model, transport: transport, stream: false)
+            return String(decoding: try #require(req.httpBody), as: UTF8.self)
+        }
+        let vertex = try body(Self.vertex)
+        #expect(!vertex.contains("\"thinking\"") && !vertex.contains("output_config"), "\(vertex)")
+        let direct = try body(Self.direct)
+        #expect(direct.contains("\"display\":\"summarized\"") && direct.contains("\"effort\":\"high\""), "\(direct)")
+        #expect(AnthropicCapabilities.unprobedOnRoute(model: model, transport: Self.vertex))
+        #expect(!AnthropicCapabilities.unprobedOnRoute(model: model, transport: Self.direct))
+    }
+
+    @Test("a Vertex-probed model keeps its thinking object and effort on Vertex")
+    func vertexProbedKeepsThinking() throws {
+        var request = GeminiRequest(contents: [Content(role: "user", parts: [Part(text: "hi")])], systemInstruction: nil, tools: nil)
+        request.reasoningEffort = "high"
+        let req = try AnthropicClient.makeURLRequest(request: request, model: "claude-sonnet-5-5", transport: Self.vertex, stream: false)
+        let body = String(decoding: try #require(req.httpBody), as: UTF8.self)
+        #expect(body.contains("\"display\":\"summarized\"") && body.contains("\"effort\":\"high\""), "\(body)")
+    }
+
     @Test("Opus 5.5 and Fable 5.1 get the header on both routes")
     func headerWhereProbed() throws {
         for model in ["claude-opus-5-5", "claude-fable-5-1"] {
