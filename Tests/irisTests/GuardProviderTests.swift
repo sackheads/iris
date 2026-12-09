@@ -92,7 +92,7 @@ struct GuardProviderTests {
         let cloud = CloudAuxiliaryEngine.make(role: CloudAuxiliaryEngine.routedRole, config: config, keychain: keychain, transport: transport)
         #expect(cloud.crossProvider)
         #expect(try await cloud.generate(prompt: "p", jsonSchema: nil) == "SAFE")
-        #expect(await cloud.healthProbe?("gemini-4-hydrogen") == true)
+        #expect(await cloud.healthProbe?("gemini-4-hydrogen") == .answered)
         #expect(seen.value == ["gemini/gemini-4-hydrogen", "gemini/gemini-4-hydrogen"])
         #expect(!CloudAuxiliaryEngine.make(role: CloudAuxiliaryEngine.canaryRole, config: config).crossProvider,
                 "the primary's canary role is unchanged")
