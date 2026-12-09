@@ -130,7 +130,8 @@ struct A2AClientTests {
         let parts = try #require(r.gateway.sentFrame)
         #expect(parts.verifiedBy == "ed25519" && parts.principal == "iris-dev")
         #expect(envelope.kind == "message" && envelope.to?.profile == "clomp" && envelope.from.profile == "iris-dev")
-        #expect(envelope.taskId?.hasPrefix("iris-dev--") == true && r.client.isOwnTaskId(try #require(envelope.taskId)) && sent.task.id == envelope.taskId)
+        let taskId = try #require(envelope.taskId)
+        #expect(taskId.hasPrefix("iris-dev--") && r.client.isOwnTaskId(taskId) && sent.task.id == taskId)
         #expect(sent.outstanding == OutstandingRequest(addressee: "clomp", taskId: envelope.taskId!, correlationId: envelope.correlationId))
         #expect(envelope.deadline != nil && envelope.envelopeId.unicodeScalars.count >= 16)
         guard case .message(let message) = envelope.payload else { Issue.record("not a message"); return }
