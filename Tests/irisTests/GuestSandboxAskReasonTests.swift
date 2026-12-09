@@ -76,6 +76,14 @@ struct GuestSandboxAskReasonTests {
             #expect(m.cardNote.hasPrefix("A guest steered this turn"))
             #expect(!m.cardNote.contains("Settings"), "\(m)")
         }
+        // The minder's nit: each note's key phrase is pinned, so an edit can't swap two notes' meanings.
+        let key: [AppState.GuestSandboxMiss: String] = [.notRunCommand: "different tool", .onHost: "on your Mac",
+                                                       .outsideWorktree: "outside the role's worktree",
+                                                       .extraMounts: "more than its worktree", .networked: "internet access"]
+        for (miss, phrase) in key {
+            #expect(miss.cardNote.contains(phrase), "\(miss)")
+            for other in all where other != miss { #expect(!other.cardNote.contains(phrase), "\(other) says \(phrase)") }
+        }
     }
 
     /// Waits for the request the ladder puts up, reads its note, and denies it.

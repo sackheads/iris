@@ -3235,15 +3235,15 @@ class AppState {
     enum GuestSandboxMiss: Equatable, Sendable {
         case notRunCommand, onHost, outsideWorktree, extraMounts, networked
 
-        /// What the owner's approval card says. Iris's own words, naming no setting the agent could change.
+        /// What the owner's approval card says: the first condition the call missed, in Iris's own words (the minder's
+        /// wording). It names no setting yet; where to change each is #1673.
         var cardNote: String {
-            let lead = "A guest steered this turn, so this asks you: "
             switch self {
-            case .notRunCommand: return lead + "only a command in the role's own sandbox is judged by its rules, and this is another tool."
-            case .onHost: return lead + "it would run on this Mac, not in the role's sandbox."
-            case .outsideWorktree: return lead + "it would run outside the role's own folder."
-            case .extraMounts: return lead + "the role's sandbox reaches more than its worktree (an added folder, a grant's folder, or your home folder made writable)."
-            case .networked: return lead + "the role's sandbox would have internet access for this run."
+            case .notRunCommand: return "A guest steered this turn. Only commands in the role's sandbox are judged by its rules; this is a different tool."
+            case .onHost: return "A guest steered this turn, and this would run on your Mac, not in the role's sandbox."
+            case .outsideWorktree: return "A guest steered this turn, and this would run outside the role's worktree."
+            case .extraMounts: return "A guest steered this turn, and the role's sandbox can reach more than its worktree (an added folder, a grant's folder, or a writable home folder)."
+            case .networked: return "A guest steered this turn, and the role's sandbox has internet access for this run."
             }
         }
     }
