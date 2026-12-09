@@ -186,8 +186,11 @@ struct A2AClientTests {
 
     @Test("a principal can't hold a double or trailing dash, so no principal's ids read as another's at the gateway's first `--` (#1664)")
     func principalGrammar() {
-        for good in ["iris", "iris-dev", "a2", "build-01-x"] { #expect(A2AIdentity.isValidPrincipal(good), "\(good)") }
-        for bad in ["iris--dev", "iris-", "-iris", "Iris", "iris dev", "", String(repeating: "a", count: 33)] {
+        // `iris` is a reserved role name, but it's the installed app's principal, so it must pass.
+        for good in ["iris", "iris-dev", "a2", "build-01-x", A2AIdentity.defaultPrincipal(.release), A2AIdentity.defaultPrincipal(.dev)] {
+            #expect(A2AIdentity.isValidPrincipal(good), "\(good)")
+        }
+        for bad in ["iris--dev", "iris-", "-iris", "Iris", "iris dev", "", "iris\u{0}", "\u{0131}ris", String(repeating: "a", count: 33)] {
             #expect(!A2AIdentity.isValidPrincipal(bad), "\(bad)")
         }
         let name = "iris-1664-\(UUID().uuidString)"

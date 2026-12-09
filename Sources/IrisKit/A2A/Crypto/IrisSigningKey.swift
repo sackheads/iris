@@ -221,10 +221,14 @@ enum A2AIdentity {
     /// all) and a dev build never signs as the release identity.
     static func defaultPrincipal(_ identity: BuildIdentity = .current) -> String { identity == .release ? "iris" : "iris-dev" }
 
-    /// A principal this Iris may sign as: a role-shaped name (lowercase letters, digits and dashes, at most 32) with no
-    /// `--` and no trailing `-`. A task id is `{principal}--{nuid}` and the gateway splits it at the first `--`, so
-    /// `iris--dev`'s tasks would read as `iris`'s (#1664, dev-1's review).
+    /// A principal this Iris may sign as: 1 to 32 lowercase letters, digits and single dashes, starting with a letter or
+    /// digit and not ending in a dash. A task id is `{principal}--{nuid}` and the gateway splits it at the first `--`, so
+    /// `iris--dev`'s tasks would read as `iris`'s (#1664, dev-1's review). Its own grammar, not a role name's: `iris` is
+    /// a reserved role name, and it's the installed app's principal.
     static func isValidPrincipal(_ name: String) -> Bool {
-        SessionRoles.normalizedName(name) == name && !name.contains("--") && !name.hasSuffix("-")
+        let scalars = name.unicodeScalars
+        guard (1...32).contains(scalars.count), let first = scalars.first, first != "-", scalars.last != "-",
+              !name.contains("--") else { return false }
+        return scalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }
     }
 }
