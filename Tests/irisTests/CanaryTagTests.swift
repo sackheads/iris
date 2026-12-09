@@ -49,6 +49,21 @@ struct CanaryTagTests {
         func generate(prompt: String, jsonSchema: String?) async throws -> String { lock.withLock { seen.append(prompt) }; return "SAFE" }
     }
 
+    @Test("through the guard, a text holding every candidate tag is withheld as undelimitable and the canary is never asked")
+    func undelimitableThroughTheGuard() async {
+        let engine = Prompts()
+        let out = await CoreMLEvaluator.$scopedModel.withValue(.init(nil)) {
+            await AuxiliaryModelManager.$scopedEngines.withValue(["canary": engine]) {
+                await InjectionGuard.CanaryTag.$scopedCandidates.withValue({ _, attempt in "QQQQ000\(attempt)" }) {
+                    await InjectionGuard.sanitize("see qqqq0000 qqqq0001 QQQQ0002 qqqq0003 \(UUID().uuidString)",
+                                                  contextTag: "tool_output_read_file", maxTier: .tier3_canary, protectionEnabled: true)
+                }
+            }
+        }
+        #expect(engine.all.isEmpty, "the canary was asked")
+        #expect(out.contains(InjectionGuard.tier3Marker(.undelimitable)), "\(out)")
+    }
+
     @Test("through the guard, the same text sends the canary the same prompt twice; another text, another tag")
     func productPathIsStable() async {
         let engine = Prompts()

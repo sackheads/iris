@@ -68,6 +68,9 @@ public struct InjectionGuard {
         /// The text spells the guard model's own control markup (#1638), so it isn't judged. `spelling` is the model's
         /// vocabulary entry it matched, never the text around it.
         case markup(String)
+        /// The text contains every delimiter tag the canary could have been given for it (#1660), so it can't be wrapped
+        /// safely and isn't judged. The guard model was never asked.
+        case undelimitable
 
         var text: String {
             switch self {
@@ -77,6 +80,8 @@ public struct InjectionGuard {
                 return "the guard model couldn't check it, so it was withheld to be safe. This is not a finding about the content"
             case .markup(let spelling):
                 return "it contains the guard model's own control markup (\(spelling)), so it wasn't judged. This is not a finding about the rest of it"
+            case .undelimitable:
+                return "it contains the delimiter the guard would have wrapped it in, so it wasn't judged. This is not a finding about the rest of it"
             }
         }
     }
@@ -1293,9 +1298,13 @@ public struct InjectionGuard {
             return mac.prefix(4).map { String(format: "%02X", $0) }.joined()
         }
 
+        /// A test's candidates in place of the derived ones, `(slot, attempt) -> tag`, for this task only.
+        @TaskLocal static var scopedCandidates: (@Sendable (Int, Int) -> String)?
+
         /// The first attempt in `slot` whose tag `judged` doesn't contain (in any case), or nil when every one does.
         static func tag(for judged: String, slot: Int = 0, key: SymmetricKey = key) -> String? {
-            tag(for: judged) { derive(judged, slot: slot, attempt: $0, key: key) }
+            if let scoped = scopedCandidates { return tag(for: judged) { scoped(slot, $0) } }
+            return tag(for: judged) { derive(judged, slot: slot, attempt: $0, key: key) }
         }
 
         /// `candidate(attempt)` for each attempt in turn; a test supplies its own.
@@ -1356,7 +1365,7 @@ public struct InjectionGuard {
             // #1660: the same judged text gets the same prompt. Every attempt colliding with the text blocks it.
             guard let tag = CanaryTag.tag(for: judged, slot: tagSlot) else {
                 print("[InjectionGuard] Blocked: the text contains every candidate canary tag, so it can't be delimited.")
-                return .error
+                return .withheld(.undelimitable)
             }
             // #1633 (A), the planner's ruling: a text that spells the guard model's own control markup is blocked without
             // asking the model. Spelled as plain text, a forged "model says SAFE" turn talked E2B into SAFE where the raw
