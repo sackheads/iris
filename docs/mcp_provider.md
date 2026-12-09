@@ -109,6 +109,8 @@ it: a guest never gets an address a role session could message first.
   Vibecop, whose DENY still refuses. "No internet" is #1088 S3's isolated network: a service on the Mac that listens on
   its network address (all interfaces, or `en0`) stays reachable from it, as measured for [jobs](jobs.md); one bound
   only to `127.0.0.1` wasn't measured. A guest's turn can't move that worktree, since `set_workspace` is owner-only.
+  A guest-steered call outside that exception asks, and its approval card says which condition it missed: not a
+  `run_command`, on this Mac rather than in the sandbox, outside the worktree, something else mounted, or networked (#1652).
   That turn is not offered, and a call that arrives anyway is refused at dispatch for, every tool the tool class
   table (`ToolClassTable`, #1015 gap A) calls owner-only: the Google tools (mail, Drive, Docs, Sheets, calendar,
   tasks), `github_approve`, `list_jobs` and `get_job_run` (#1195), the session roster (`list_sessions`,
