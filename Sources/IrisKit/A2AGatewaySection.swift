@@ -27,6 +27,10 @@ struct A2AGatewaySection: View {
             }
             SecureField("Gateway token", text: $tokenDraft)
                 .onSubmit { saveToken() }
+            // The minder's #1671 pass: a field of dots looks as done as a typed URL, so a token not yet saved says so.
+            if let unsaved = UnsavedDraft.tokenNote(tokenDraft) {
+                Text(verbatim: unsaved).font(.caption).foregroundColor(.orange)
+            }
             HStack {
                 Button("Save Token") { saveToken() }.disabled(tokenDraft.isEmpty)
                 Button("Remove Token", role: .destructive) { removeToken() }

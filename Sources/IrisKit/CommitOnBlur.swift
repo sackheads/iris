@@ -25,6 +25,11 @@ enum UnsavedDraft {
         draft.trimmingCharacters(in: .whitespacesAndNewlines) == saved ? nil : "Not saved yet: press Return or leave the field to save it."
     }
 
+    /// A secret field saves only on Return or its button, since a token isn't shown back: nil when nothing is typed.
+    static func tokenNote(_ draft: String) -> String? {
+        draft.isEmpty ? nil : "Not saved yet: press Return or Save Token."
+    }
+
     /// The principal saves on Return only: every peer pinned the old one, so the note says what Return changes.
     static func principalNote(_ draft: String, saved: String) -> String {
         "Not saved yet: press Return to sign as \(draft). Every peer that pinned \(saved) will have to pin the new name."

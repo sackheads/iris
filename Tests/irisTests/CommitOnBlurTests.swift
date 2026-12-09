@@ -38,6 +38,9 @@ struct CommitOnBlurTests {
         #expect(UnsavedDraft.note(draft: "https://gateway.test", saved: "https://old.test") != nil)
         #expect(UnsavedDraft.note(draft: " https://gateway.test ", saved: "https://gateway.test") == nil)
         #expect(UnsavedDraft.note(draft: "", saved: "") == nil)
+        // The minder's #1671 pass: a typed token that isn't saved says so; an empty field doesn't.
+        #expect(UnsavedDraft.tokenNote("tok-1") == "Not saved yet: press Return or Save Token.")
+        #expect(UnsavedDraft.tokenNote("") == nil)
     }
 
     @Observable final class Probe {
@@ -74,6 +77,7 @@ struct CommitOnBlurTests {
         let read = { (f: String) in try String(contentsOf: dir.appendingPathComponent(f), encoding: .utf8) }
         let gateway = try read("A2AGatewaySection.swift"), identity = try read("A2AIdentitySection.swift"), modifier = try read("CommitOnBlur.swift")
         #expect(gateway.contains(".commitsOnBlur { commitURL() }") && !gateway.contains(".onSubmit { commitURL() }"))
+        #expect(gateway.contains("UnsavedDraft.tokenNote(tokenDraft)"), "the token field shows its unsaved note")
         #expect(identity.contains(".onSubmit { commitPrincipal() }") && !identity.contains(".commitsOnBlur { commitPrincipal() }"),
                 "a half-typed principal is never saved by leaving the field (dev-3's review)")
         #expect(UnsavedDraft.principalNote("iri", saved: "iris").contains("press Return to sign as iri"))
