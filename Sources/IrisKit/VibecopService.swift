@@ -1,4 +1,36 @@
 import Foundation
+import os
+
+/// #1666: Vibecop's own provider (`vibecopCloudModelRef`) failing or not answering, said once per provider and model
+/// while it lasts, so an outage isn't silently more prompts. A verdict from that model ends its outage; another model
+/// chosen mid-outage is said afresh. Nothing stands in: each call it would have judged asks the person.
+enum VibecopOutage {
+    private static let announced = OSAllocatedUnfairLock(initialState: Set<String>())
+
+    static func text(ref: String, reason: String) -> String {
+        "Vibecop couldn't reach \(ref) (\(reason)), so calls it would judge ask you until it's back."
+    }
+
+    /// The routed ref Vibecop's next call uses, or nil when it judges on the primary or a local engine.
+    static func activeRef(_ config: ConfigManager) -> String? {
+        guard AuxiliaryEngineType(rawValue: config.vibecopEngine) == .cloud else { return nil }
+        return CloudAuxiliaryEngine.activeRefText(config, role: CloudAuxiliaryEngine.vibecopRoutedRole)
+    }
+
+    /// Says `ref`'s outage unless it has been said; marked said only once a notice was placed.
+    static func failed(ref: String, reason: String,
+                       announce: (@MainActor (String) -> Bool)? = nil) async {
+        guard !announced.withLock({ $0.contains(ref) }) else { return }
+        let line = text(ref: ref, reason: reason)
+        let placed = await MainActor.run { (announce ?? GuardTierHealth.current.announce)?(line) ?? false }
+        if placed { announced.withLock { _ = $0.insert(ref) } }
+    }
+
+    static func answered(ref: String) { announced.withLock { _ = $0.remove(ref) } }
+
+    /// For tests: whether `ref`'s outage has been said.
+    static func isAnnounced(_ ref: String) -> Bool { announced.withLock { $0.contains(ref) } }
+}
 
 struct VibecopDecision: Codable {
     var decision: String // "APPROVE", "ESCALATE", or "DENY"
@@ -204,6 +236,14 @@ final class VibecopService: @unchecked Sendable {
         return (parsed, replies)
     }
 
+    /// The engine Vibecop asks: its own role, routed to its own provider, when it's a cloud Vibecop with one (#1666).
+    static func engineConfig(_ config: ConfigManager) -> AuxiliaryModelConfig {
+        let engineType = AuxiliaryEngineType(rawValue: config.vibecopEngine) ?? .llamaCPP
+        let routed = VibecopOutage.activeRef(config)
+        return AuxiliaryModelConfig(role: routed == nil ? "vibecop" : CloudAuxiliaryEngine.vibecopRoutedRole,
+                                    engineType: engineType, modelPathOrName: routed ?? config.vibecopModel)
+    }
+
     func evaluateAction(toolName: String, details: String, workspace: String?, inSandbox: Bool = false,
                         callerRole: VibecopCallerRole = .agent, allowedCommands: [String] = [],
                         profileGuidance: String? = nil, conversationGuidance: String? = nil,
@@ -212,14 +252,9 @@ final class VibecopService: @unchecked Sendable {
         
         let manager = AuxiliaryModelManager.shared
         
-        let engineType = AuxiliaryEngineType(rawValue: ConfigManager.shared.vibecopEngine) ?? .llamaCPP
-        let config = AuxiliaryModelConfig(
-            role: "vibecop",
-            engineType: engineType,
-            modelPathOrName: ConfigManager.shared.vibecopModel
-        )
-        
-        let engine = try await manager.getEngine(for: "vibecop", config: config)
+        let routedRef = VibecopOutage.activeRef(ConfigManager.shared)
+        let config = Self.engineConfig(ConfigManager.shared)
+        let engine = try await manager.getEngine(for: config.role, config: config)
         
         let prompt = Self.prompt(toolName: toolName, details: details, workspace: workspace, inSandbox: inSandbox,
                                  callerRole: callerRole, allowedCommands: allowedCommands, profileGuidance: profileGuidance,
@@ -229,6 +264,7 @@ final class VibecopService: @unchecked Sendable {
         
         do {
             let (parsed, replies) = try await Self.verdict(prompt: prompt, engine: engine)
+            if let routedRef { VibecopOutage.answered(ref: routedRef) }
             let responseJson = replies.last ?? ""
             let durationMs = UptimeClock.live.seconds(since: startTime) * 1000.0
 
@@ -250,6 +286,10 @@ final class VibecopService: @unchecked Sendable {
             PerformanceProfiler.shared.record(turnID: PerformanceProfiler.currentTurnID, category: .vibecop, durationMs: durationMs)
             PerformanceProfiler.shared.recordSpan(turnID: PerformanceProfiler.currentTurnID, name: "vibecop", durationMs: durationMs)
             Self.trackLatency(model: config.modelPathOrName, durationMs: durationMs, success: false)
+            if let routedRef, !(error is CancellationError) {
+                let reason = (error as? LocalizedError)?.errorDescription ?? (error as? APIError)?.message ?? "\(error)"
+                await VibecopOutage.failed(ref: routedRef, reason: reason)
+            }
             throw error
         }
     }

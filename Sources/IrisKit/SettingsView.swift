@@ -569,6 +569,8 @@ struct SettingsView: View {
                                 }
                             }
                         } else if config.vibecopEngine == "cloud" {
+                            VibecopProviderPicker(config: config)
+                            if VibecopProviderPicker.onPrimary(config) {
                             // #620: its own field; the local engines' model name means nothing here.
                             TextField("Cloud Model", text: $config.vibecopCloudModel,
                                       prompt: Text("Easy tier: \(config.getModel(for: .easy))"))
@@ -581,6 +583,7 @@ struct SettingsView: View {
                                 Text("⚠️ \(mismatch) If it doesn't exist there, Vibecop uses the easy tier's model and says so once.")
                                     .font(.caption)
                                     .foregroundColor(.orange)
+                            }
                             }
                             HStack {
                                 vibecopTestButton()
@@ -1387,9 +1390,9 @@ struct SettingsView: View {
         vibecopTestStatus = nil
         Task {
             do {
-                let engineType = AuxiliaryEngineType(rawValue: config.vibecopEngine) ?? .llamaCPP
-                let auxConfig = AuxiliaryModelConfig(role: "vibecop", engineType: engineType, modelPathOrName: config.vibecopModel)
-                let engine = try await AuxiliaryModelManager.shared.getEngine(for: "vibecop", config: auxConfig)
+                // #1666: the test asks what Vibecop asks, on its own provider when it has one.
+                let auxConfig = VibecopService.engineConfig(config)
+                let engine = try await AuxiliaryModelManager.shared.getEngine(for: auxConfig.role, config: auxConfig)
                 _ = try await engine.generate(prompt: "Hello", jsonSchema: nil)
                 vibecopTestStatus = "✅ Model tested successfully"
             } catch {
