@@ -251,11 +251,12 @@ import Foundation
 
     static func fallbackReason(_ unavailable: CloudAuxiliaryEngine.ProviderUnavailable, localModel: String) -> String {
         unavailable.credentials
-            ? "on the weaker local guard (\(shortName(localModel))) until \(unavailable.provider)'s credentials work again: \(credentialFix(unavailable.provider))"
+            ? "on the weaker local guard (\(shortName(localModel))) until \(unavailable.provider)'s credentials work again: \(credentialFix(unavailable.provider).replacingOccurrences(of: "`", with: "\""))"
             : "on the local guard (\(shortName(localModel))) until \(unavailable.model) on \(unavailable.provider) is back"
     }
 
-    /// #1668: where a provider's credentials are fixed, said on the light and in the notice.
+    /// #1668: where a provider's credentials are fixed, said in the notice (Markdown) and on the light, whose plain-text
+    /// tooltip gets quotes for the backticks (the minder's nit).
     static func credentialFix(_ provider: String) -> String {
         if AnthropicTransport.isVertexLabel(provider) || provider.lowercased().contains("vertex") {
             return "run `gcloud auth application-default login`, and check the project's Vertex AI User role"

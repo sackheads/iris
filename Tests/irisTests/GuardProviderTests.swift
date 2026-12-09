@@ -317,6 +317,7 @@ struct GuardProviderTests {
         #expect(notice.contains("Settings → Models") && notice.contains("none of 21 attacks"))
         let light = GuardTierHealth.fallbackReason(refused, localModel: ConfigManager.defaultLocalModel)
         #expect(light.hasPrefix("on the weaker local guard (gemma-4-E2B) until Anthropic's credentials work again"))
+        #expect(!light.contains("`"), "the light's tooltip is plain text")
         let health = GuardTierHealth()
         health.recordTier3Fallback(refused, localModel: ConfigManager.defaultLocalModel)
         health.recordTier3Fallback(refused, localModel: ConfigManager.defaultLocalModel)
