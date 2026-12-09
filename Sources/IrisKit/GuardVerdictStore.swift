@@ -7,9 +7,11 @@ import Foundation
 /// outside edit) pays tiers 2 and 3 once, not on every launch's first read (16-20 s on gemma for 12 KB).
 ///
 /// Only a whole pass that tier 3 actually judged is kept: a block, a tier error, a tier-2 partial and a skipped
-/// canary are judged again next time. A sampling canary (Ollama, cloud) has to say SAFE on two reads of the same
-/// version before it is kept, so one lucky roll isn't served for 30 days (Brian, #1390); a block or error between
-/// them drops the first. llama.cpp's canary is greedy, so its one pass is kept. What is kept is the verdict, never text: a hit runs tier 1 again and wraps
+/// canary are judged again next time. The canary has to say SAFE under `slotsRequired` different delimiter tags in the
+/// same read before it is kept (#1660; tags from `InjectionGuard.CanaryTag`'s slots), so one lucky roll isn't served for
+/// 30 days (Brian, #1390): every engine's verdicts flip with the tag, llama.cpp's included. An error drops the
+/// version's entry; a block or a withheld read vetoes it, and the veto is kept like a verdict, so no later SAFE keeps
+/// it until the veto expires (#1660). What is kept is the verdict, never text: a hit runs tier 1 again and wraps
 /// the result like any judged read. The key is `InjectionGuard.cacheKey` (the content and the guard settings) plus
 /// `GuardVersion`, what that key doesn't cover: the canary prompts, the strip's rules, the build and the tier-3
 /// model's identity. No version (an Ollama that doesn't answer) keeps and serves nothing.
@@ -29,11 +31,16 @@ final class GuardVerdictStore: @unchecked Sendable {
         var used: Date
         /// Tier 2 skipped (no model), so the judged text was capped for tier 3; a hit caps it the same way.
         var tier2Skipped: Bool
-        /// False for a sampling canary's first SAFE, which is never served: it waits for a second one.
+        /// False for an entry from before #1390's ruling, or one still counting `runs`; only a confirmed, unvetoed entry is served.
         var confirmed: Bool
+        /// #1660: how many SAFE judgements of this version agree so far.
+        var safeRuns: Int
+        /// #1660: a block or withheld read of this version. Kept until the TTL, it stops any run of SAFEs keeping it.
+        var vetoed: Bool
 
-        init(judged: Date, used: Date, tier2Skipped: Bool, confirmed: Bool) {
+        init(judged: Date, used: Date, tier2Skipped: Bool, confirmed: Bool, safeRuns: Int = 1, vetoed: Bool = false) {
             self.judged = judged; self.used = used; self.tier2Skipped = tier2Skipped; self.confirmed = confirmed
+            self.safeRuns = safeRuns; self.vetoed = vetoed
         }
 
         init(from decoder: Decoder) throws {
@@ -42,6 +49,9 @@ final class GuardVerdictStore: @unchecked Sendable {
             used = try c.decode(Date.self, forKey: .used)
             tier2Skipped = try c.decode(Bool.self, forKey: .tier2Skipped)
             confirmed = try c.decodeIfPresent(Bool.self, forKey: .confirmed) ?? false
+            // Invariant 1, #1660: an entry written before these fields counts one SAFE and no veto.
+            safeRuns = try c.decodeIfPresent(Int.self, forKey: .safeRuns) ?? 1
+            vetoed = try c.decodeIfPresent(Bool.self, forKey: .vetoed) ?? false
         }
     }
 
@@ -50,7 +60,7 @@ final class GuardVerdictStore: @unchecked Sendable {
     private let now: @Sendable () -> Date
     /// The version for a read judged under that canary prompt kind (#1356: the clause joins only the instruction-channel one's).
     let version: @Sendable (InjectionGuard.GuardConfigFingerprint, InjectionGuard.CanaryPromptKind) async -> String?
-    let runsToKeep: @Sendable (InjectionGuard.GuardConfigFingerprint) -> Int
+    let slotsToKeep: @Sendable (InjectionGuard.GuardConfigFingerprint) -> Int
     /// How long a new verdict waits for others before the store is saved (#1412, as #1402's trust list): a burst is
     /// one encode. A forget is saved at once. A hit's `used` never schedules a save of its own; it rides the next one, or the flush at quit.
     /// Nil saves at once, hits included (write-through), for a caller that reads the file straight after.
@@ -80,20 +90,25 @@ final class GuardVerdictStore: @unchecked Sendable {
          version: @escaping @Sendable (InjectionGuard.GuardConfigFingerprint, InjectionGuard.CanaryPromptKind) async -> String? = {
              await GuardVersion.current($0, kind: $1)
          },
-         runsToKeep: @escaping @Sendable (InjectionGuard.GuardConfigFingerprint) -> Int = GuardVerdictStore.runsToKeep,
+         slotsToKeep: @escaping @Sendable (InjectionGuard.GuardConfigFingerprint) -> Int = GuardVerdictStore.slotsToKeep,
          capacity: Int = GuardVerdictStore.defaultCapacity, debounce: TimeInterval? = 1) {
         self.file = file
         self.capacity = capacity
         self.now = now
         self.version = version
-        self.runsToKeep = runsToKeep
+        self.slotsToKeep = slotsToKeep
         self.debounce = debounce
     }
 
-    /// How many agreeing SAFE judgements keep a verdict: one for llama.cpp's greedy decode, two for anything that
-    /// samples (Ollama and cloud send no temperature). MLX has no version, so it keeps nothing either way.
-    static func runsToKeep(_ fingerprint: InjectionGuard.GuardConfigFingerprint) -> Int {
-        fingerprint.promptGuardEngine == AuxiliaryEngineType.llamaCPP.rawValue ? 1 : 2
+    /// #1660: the delimiter tags (`CanaryTag` slots) a text must be judged SAFE under, in the same read, before it's kept.
+    /// A constant, not a setting. dev-3's #1660 runs: a random tag flipped E2B's verdict on 11 to 20 texts in 100, and a
+    /// fixed one gave the same reply every time, so the variance is the tag's; two tags sample it twice.
+    static let slotsRequired = 2
+
+    /// The slots a read under `fingerprint` must be SAFE in: `slotsRequired` for every engine. MLX has no version, so it
+    /// keeps nothing either way.
+    static func slotsToKeep(_ fingerprint: InjectionGuard.GuardConfigFingerprint) -> Int {
+        slotsRequired
     }
 
     static func key(_ cacheKey: String, version: String) -> String {
@@ -104,7 +119,7 @@ final class GuardVerdictStore: @unchecked Sendable {
     func safeVerdict(_ key: String) -> Entry? {
         lock.withLock {
             refreshIfChanged()
-            guard var entry = entries[key], entry.confirmed else { return nil }
+            guard var entry = entries[key], entry.confirmed, !entry.vetoed else { return nil }
             let at = now()
             guard at.timeIntervalSince(entry.judged) < Self.ttl else {
                 remove(key)
@@ -119,19 +134,20 @@ final class GuardVerdictStore: @unchecked Sendable {
         }
     }
 
-    /// One SAFE judgement of `key`. With `runs` 2, the first is held unconfirmed and the second confirms it; the
-    /// TTL still counts from the first.
+    /// One SAFE judgement of `key`. It's kept once `runs` SAFEs agree, the TTL counting from the first. A vetoed key
+    /// stays vetoed: no number of SAFEs after a block keeps it (#1660). The guard records only once every slot in
+    /// `slotsToKeep` judged SAFE in the read, so it passes one.
     func recordSafe(_ key: String, tier2Skipped: Bool, runs: Int = 1) {
         lock.withLock {
             refreshIfChanged()
             let at = now()
             let entry: Entry
-            if runs <= 1 {
-                entry = Entry(judged: at, used: at, tier2Skipped: tier2Skipped, confirmed: true)
-            } else if let first = entries[key], at.timeIntervalSince(first.judged) < Self.ttl {
-                entry = Entry(judged: first.judged, used: at, tier2Skipped: tier2Skipped, confirmed: true)
+            if let first = entries[key], at.timeIntervalSince(first.judged) < Self.ttl {
+                if first.vetoed { return }
+                let count = first.safeRuns + 1
+                entry = Entry(judged: first.judged, used: at, tier2Skipped: tier2Skipped, confirmed: count >= runs, safeRuns: count)
             } else {
-                entry = Entry(judged: at, used: at, tier2Skipped: tier2Skipped, confirmed: false)
+                entry = Entry(judged: at, used: at, tier2Skipped: tier2Skipped, confirmed: runs <= 1, safeRuns: 1)
             }
             entries[key] = entry
             pendingRecords[key] = entry
@@ -142,7 +158,23 @@ final class GuardVerdictStore: @unchecked Sendable {
         }
     }
 
-    /// A block or error on `key`: an unconfirmed first SAFE doesn't survive it. Saved at once, not debounced (dev-1,
+    /// #1660: a block or withheld read of `key`. Whatever SAFEs it had are void, and the veto is kept like a verdict (the
+    /// same TTL and cap), so a later run of SAFEs doesn't keep it. Saved at once, as a forget is.
+    func veto(_ key: String) {
+        lock.withLock {
+            refreshIfChanged()
+            let at = now()
+            let entry = Entry(judged: at, used: at, tier2Skipped: false, confirmed: false, safeRuns: 0, vetoed: true)
+            entries[key] = entry
+            pendingRecords[key] = entry
+            pendingUsed[key] = nil
+            pendingRemovals.remove(key)
+            enforceLimits()
+            save()
+        }
+    }
+
+    /// An error on `key` (the tier couldn't judge): the SAFEs so far don't survive it, but it isn't a verdict, so no veto. Saved at once, not debounced (dev-1,
     /// #1498): a crash in the debounce, or another process reading the file meanwhile, could otherwise confirm it
     /// with its next SAFE. A block is rare, so this is about one encode each.
     func forget(_ key: String) {
@@ -220,7 +252,8 @@ final class GuardVerdictStore: @unchecked Sendable {
         }
         // A pending record wins over another process's forget of the same key inside one debounce: on disk a forgotten
         // key and one never written look the same (dev-3). A forget saves at once, so that window is the debounce only.
-        for (key, entry) in pendingRecords { entries[key] = entry }
+        // #1660: a veto on disk outlasts this process's pending SAFE of the same key: a block wins over a SAFE.
+        for (key, entry) in pendingRecords where !(entries[key]?.vetoed == true && !entry.vetoed) { entries[key] = entry }
         for (key, used) in pendingUsed {
             if var entry = entries[key] { entry.used = max(entry.used, used); entries[key] = entry }
         }
