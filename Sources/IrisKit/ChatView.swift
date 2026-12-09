@@ -2111,6 +2111,13 @@ struct ApprovalBannerView: View {
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            // #1652: a guest-steered call says which of #1088 S4's conditions made it ask.
+            if let note = request.guestAskNote {
+                Label(note, systemImage: "person.2.badge.gearshape")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             // #1428: a one-off Always Allow won't save.
             if let note = request.alwaysAllowWithheldNote {
                 Label(note, systemImage: "info.circle")
