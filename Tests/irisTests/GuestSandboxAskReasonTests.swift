@@ -120,26 +120,25 @@ struct GuestSandboxAskReasonTests {
         for control in AppState.guestFixControls { #expect(text.contains(control), "\(control) isn't in the app") }
     }
 
-    /// #1673 (the planner's ask): the note is the owner's. The ladder hands the engine an `ApprovalSource?`, a decision
-    /// with no text, so the model is told only the refusal; the note lives on the request, which only the card reads.
-    @Test("the card's note and fix line reach only the owner's card, never what the model is told (#1673)")
+    /// #1673 (the planner's ask): the note is the owner's. Its text is `fileprivate` to ChatView.swift
+    /// (`OwnerCardText`), so the compiler refuses a reader anywhere else, the engine and tool results included. This
+    /// fails if someone widens that access to add one. The ladder hands the engine an `ApprovalSource?`, a decision.
+    @Test("the card's note is readable only by the card: its text is fileprivate to ChatView, and stays so (#1673)")
     func modelNeverSeesTheNote() throws {
         let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/IrisKit")
-        var readers: [String] = [], callers: [String] = []
-        for name in try FileManager.default.contentsOfDirectory(atPath: dir.path) where name.hasSuffix(".swift") {
-            let text = try String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)
-            if text.replacingOccurrences(of: "self.guestAskNote", with: "").contains(".guestAskNote") { readers.append(name) }
-            if text.contains("guestSandboxFix(") { callers.append(name) }
-        }
-        #expect(readers == ["ChatView.swift"], "only the card reads the note: \(readers)")
-        #expect(callers == ["AppState.swift"], "the fix line is built only for the request: \(callers)")
+        let chat = try String(contentsOf: dir.appendingPathComponent("ChatView.swift"), encoding: .utf8)
+        let decl = try #require(chat.range(of: "struct OwnerCardText"), "OwnerCardText lives in ChatView.swift")
+        let body = chat[decl.lowerBound...].prefix(400)
+        #expect(body.contains("fileprivate let text: String"), "the words stay fileprivate to the card's file")
+        #expect(!body.contains("var text"), "no other accessor")
         let app = try String(contentsOf: dir.appendingPathComponent("AppState.swift"), encoding: .utf8)
-        #expect(app.contains("func requestApprovalSource(") && app.contains("-> ApprovalSource?"), "the ladder returns a decision, not text")
+        #expect(app.contains("let guestAskNote: OwnerCardText?"), "the request carries the note only as OwnerCardText")
+        #expect(app.contains("isOwner: Bool) async -> ApprovalSource? {"), "the ladder returns a decision, not text")
     }
 
     /// Waits for the request the ladder puts up, reads its note, and denies it.
-    private func cardNote(_ w: World, inSandbox: Bool) async throws -> (asked: Bool, note: String?) {
+    private func cardNote(_ w: World, inSandbox: Bool) async throws -> (asked: Bool, note: OwnerCardText?) {
         let state = w.state
         final class Done { var value = false }
         let done = Done()
@@ -149,7 +148,7 @@ struct GuestSandboxAskReasonTests {
             done.value = true
             return source
         }
-        var asked = false, note: String?
+        var asked = false, note: OwnerCardText?
         for _ in 0..<400 where !done.value {
             if let request = state.pendingApprovals.first(where: { $0.conversationId == w.id }) {
                 asked = true
@@ -167,7 +166,7 @@ struct GuestSandboxAskReasonTests {
     func throughTheLadder() async throws {
         let w = try world(); defer { w.tearDown() }
         let host = try await cardNote(w, inSandbox: false)
-        #expect(host.asked && host.note == AppState.GuestSandboxMiss.onHost.cardNote, "\(String(describing: host.note))")
+        #expect(host.asked && host.note == OwnerCardText(AppState.GuestSandboxMiss.onHost.cardNote), "\(String(describing: host.note))")
         let judged = try await cardNote(w, inSandbox: true)
         #expect(judged.asked, "Vibecop is off and no rule matches, so a judged call still asks, as on the role's own turn")
         #expect(judged.note == nil, "judged: no guest note")
@@ -175,8 +174,10 @@ struct GuestSandboxAskReasonTests {
         let i = w.state.conversations.firstIndex { $0.id == w.id }!
         w.state.conversations[i].additionalRoots = [w.root.appendingPathComponent("other").path]
         let mounted = try await cardNote(w, inSandbox: true)
-        #expect(mounted.note?.hasPrefix(AppState.GuestSandboxMiss.extraMounts.cardNote) == true
-                && mounted.note?.contains("Manage Directories...") == true, "\(String(describing: mounted.note))")
+        let expected = AppState.GuestSandboxMiss.extraMounts.cardNote + " "
+            + (w.state.guestSandboxFix(.extraMounts, workspace: w.worktree, conversationId: w.id, isOwner: false) ?? "")
+        #expect(expected.contains("Manage Directories..."))
+        #expect(mounted.note == OwnerCardText(expected), "\(String(describing: mounted.note))")
         w.state.conversations[i].additionalRoots = []
         let own = try world(guest: false); defer { own.tearDown() }
         let ownCall = try await cardNote(own, inSandbox: false)
