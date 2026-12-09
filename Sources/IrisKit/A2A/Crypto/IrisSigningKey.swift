@@ -220,4 +220,11 @@ enum A2AIdentity {
     /// `iris` for the installed app, `iris-dev` for a dev build, so a peer pins each separately (or the dev one not at
     /// all) and a dev build never signs as the release identity.
     static func defaultPrincipal(_ identity: BuildIdentity = .current) -> String { identity == .release ? "iris" : "iris-dev" }
+
+    /// A principal this Iris may sign as: a role-shaped name (lowercase letters, digits and dashes, at most 32) with no
+    /// `--` and no trailing `-`. A task id is `{principal}--{nuid}` and the gateway splits it at the first `--`, so
+    /// `iris--dev`'s tasks would read as `iris`'s (#1664, dev-1's review).
+    static func isValidPrincipal(_ name: String) -> Bool {
+        SessionRoles.normalizedName(name) == name && !name.contains("--") && !name.hasSuffix("-")
+    }
 }

@@ -132,9 +132,21 @@ enum A2ARender {
     }
 
     /// Quoted too: the reason can carry the gateway's unverified claim, which whoever relays frames can write (dev-1).
-    static func failure(_ error: Error, peer: String) -> String {
-        let why = (error as? LocalizedError)?.errorDescription ?? A2AError.shown("\(error)")
+    static func failure(_ error: Error, peer: String, principal: String? = nil) -> String {
+        var why = (error as? LocalizedError)?.errorDescription ?? A2AError.shown("\(error)")
+        if let principal, let hint = tokenMismatch(error, principal: principal) { why += "\n" + hint }
         return header(peer: peer, ["stopped"]) + "\n" + quoted(why)
+    }
+
+    /// #1664 (dev-1's review): the gateway's ownership 403 means its token is for another principal than the one this
+    /// Iris signs as. Says which, when the gateway's name is one a principal can be; nil otherwise.
+    static func tokenMismatch(_ error: Error, principal: String) -> String? {
+        let lead = "taskId does not belong to principal "
+        guard case A2AError.http(403, let message) = error, message.hasPrefix(lead) else { return nil }
+        let owner = String(message.dropFirst(lead.count))
+        guard owner != principal, A2AIdentity.isValidPrincipal(owner) else { return nil }
+        return "The gateway token is for \(owner), but this Iris signs as \(principal) (Settings → Integrations → A2A peer key). "
+            + "Use a token for \(principal), or set the principal to \(owner)."
     }
 
     private static func text(of parts: [A2APart]) -> String {

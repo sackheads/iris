@@ -221,7 +221,7 @@ class ConfigManager: @unchecked Sendable {
     var a2aPrincipal: String {
         didSet {
             guard a2aPrincipal != oldValue else { return }
-            guard SessionRoles.normalizedName(a2aPrincipal) == a2aPrincipal else { a2aPrincipal = oldValue; return }
+            guard A2AIdentity.isValidPrincipal(a2aPrincipal) else { a2aPrincipal = oldValue; return }
             store.set(a2aPrincipal, forKey: "A2A_PRINCIPAL")
         }
     }
@@ -850,7 +850,7 @@ class ConfigManager: @unchecked Sendable {
             self.showModelLEDs = true
         }
         self.autoShowThinkingBubble = saved.bool(forKey: "AUTO_SHOW_THINKING_BUBBLE")
-        self.a2aPrincipal = saved.string(forKey: "A2A_PRINCIPAL").flatMap { SessionRoles.normalizedName($0) == $0 ? $0 : nil }
+        self.a2aPrincipal = saved.string(forKey: "A2A_PRINCIPAL").flatMap { A2AIdentity.isValidPrincipal($0) ? $0 : nil }
             ?? A2AIdentity.defaultPrincipal()
         if saved.object(forKey: "STREAM_RESPONSES") != nil {
             self.streamResponses = saved.bool(forKey: "STREAM_RESPONSES")
