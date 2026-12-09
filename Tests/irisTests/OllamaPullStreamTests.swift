@@ -12,7 +12,7 @@ struct OllamaPullStreamTests {
             for line in lines { c.yield(line) }
             c.finish()
         }
-        try await OllamaEngine.readPullStream(stream) { status in progress.mutate { $0.append(status) } }
+        try await OllamaEngine.readPullStream(stream, model: "gemma4:12b") { status in progress.mutate { $0.append(status) } }
         return progress.value
     }
 
@@ -25,7 +25,7 @@ struct OllamaPullStreamTests {
 
     @Test("an error line mid-stream throws Ollama's own words, and nothing after it is read")
     func errorMidStream() async {
-        await #expect(throws: OllamaEngine.PullFailed(message: "write /models/blobs: no space left on device")) {
+        await #expect(throws: OllamaEngine.PullFailed(model: "gemma4:12b", message: "write /models/blobs: no space left on device")) {
             _ = try await read([#"{"status":"pulling manifest"}"#, #"{"error":"write /models/blobs: no space left on device"}"#,
                                 #"{"status":"success"}"#])
         }
@@ -33,13 +33,24 @@ struct OllamaPullStreamTests {
 
     @Test("an error as the last line throws")
     func errorLast() async {
-        await #expect(throws: OllamaEngine.PullFailed(message: "pull model manifest: file does not exist")) {
+        await #expect(throws: OllamaEngine.PullFailed(model: "gemma4:12b", message: "pull model manifest: file does not exist")) {
             _ = try await read([#"{"status":"pulling manifest"}"#, #"{"error":"pull model manifest: file does not exist"}"#])
         }
     }
 
-    @Test("a stream that ends before a success status throws")
+    @Test("a stream that ends before a success status throws, marked as ended without success; an error line isn't (#1680)")
     func endsEarly() async {
+        do {
+            _ = try await read([#"{"status":"pulling manifest"}"#])
+            Issue.record("passed")
+        } catch let failed as OllamaEngine.PullFailed {
+            #expect(failed.endedWithoutSuccess)
+        } catch { Issue.record("\(error)") }
+        do {
+            _ = try await read([#"{"error":"file does not exist"}"#])
+        } catch let failed as OllamaEngine.PullFailed {
+            #expect(!failed.endedWithoutSuccess)
+        } catch { Issue.record("\(error)") }
         await #expect(throws: OllamaEngine.PullFailed.self) {
             _ = try await read([#"{"status":"pulling manifest"}"#, #"{"status":"downloading","completed":10,"total":100}"#])
         }
@@ -48,7 +59,7 @@ struct OllamaPullStreamTests {
 
     @Test("the failure says what Ollama said")
     func message() {
-        #expect(OllamaEngine.PullFailed(message: "file does not exist").localizedDescription
-                == "Ollama couldn't pull the model: file does not exist")
+        #expect(OllamaEngine.PullFailed(model: "gemma4:12b", message: "file does not exist").localizedDescription
+                == "Ollama couldn't pull gemma4:12b: file does not exist")
     }
 }

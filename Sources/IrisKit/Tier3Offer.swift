@@ -60,7 +60,15 @@ enum Tier3Offer: Equatable {
                        unload: (String) async -> Void = { await AuxiliaryModelManager.shared.unloadEngine(for: $0) },
                        installed: () async -> [String] = OllamaEngine.listInstalledModels,
                        onProgress: @escaping @Sendable (String) -> Void) async throws {
-        if needsPull { try await pull(model, onProgress) }
+        if needsPull {
+            do {
+                try await pull(model, onProgress)
+            } catch let failed as OllamaEngine.PullFailed where failed.endedWithoutSuccess {
+                // #1680: an older Ollama can end a good pull without a final `success`; the installed list decides. An error
+                // line from Ollama isn't asked about: it failed.
+                guard isInstalled(await installed()) else { throw failed }
+            }
+        }
         // dev-3's review: a pull can end without the model (Ollama reports some failures inside the stream), and an
         // Ollama model counts as provisioned, so pointing tier 3 at a missing one would withhold every outside text.
         guard isInstalled(await installed()) else { throw NotInstalled() }
