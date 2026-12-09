@@ -171,6 +171,13 @@ struct GuestSandboxAskReasonTests {
         let judged = try await cardNote(w, inSandbox: true)
         #expect(judged.asked, "Vibecop is off and no rule matches, so a judged call still asks, as on the role's own turn")
         #expect(judged.note == nil, "judged: no guest note")
+        // #1673: an added folder's card says the cause, then where to change it, through the ladder itself.
+        let i = w.state.conversations.firstIndex { $0.id == w.id }!
+        w.state.conversations[i].additionalRoots = [w.root.appendingPathComponent("other").path]
+        let mounted = try await cardNote(w, inSandbox: true)
+        #expect(mounted.note?.hasPrefix(AppState.GuestSandboxMiss.extraMounts.cardNote) == true
+                && mounted.note?.contains("Manage Directories...") == true, "\(String(describing: mounted.note))")
+        w.state.conversations[i].additionalRoots = []
         let own = try world(guest: false); defer { own.tearDown() }
         let ownCall = try await cardNote(own, inSandbox: false)
         #expect(ownCall.asked && ownCall.note == nil, "the owner's own turn never shows it")
