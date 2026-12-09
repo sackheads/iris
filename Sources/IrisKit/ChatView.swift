@@ -2113,7 +2113,7 @@ struct ApprovalBannerView: View {
             }
             // #1652: a guest-steered call says which of #1088 S4's conditions made it ask.
             if let note = request.guestAskNote {
-                Label(note, systemImage: "person.2.badge.gearshape")
+                Label(note.text, systemImage: "person.2.badge.gearshape")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2367,6 +2367,14 @@ struct WorkspaceRulesReview: View {
         .padding(20)
         .frame(width: 560)
     }
+}
+
+/// #1673: text only the owner's approval card shows, such as a guest ask's cause and where to change it. Its words are
+/// `fileprivate` to this file, so the compiler refuses any other reader: no engine path, tool result or log can put the
+/// card's text in front of the model. A test pins the access level, so widening it fails.
+struct OwnerCardText: Equatable, Sendable {
+    fileprivate let text: String
+    init(_ text: String) { self.text = text }
 }
 
 /// #962: lists the primary workspace (fixed — no remove today, same as "Link to Workspace..."

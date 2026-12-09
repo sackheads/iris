@@ -766,7 +766,7 @@ struct ToolApprovalRequest: Identifiable {
     /// the workspace), so the dialog can say why there is only Allow once.
     let alwaysAllowWithheldNote: String?
     /// #1652: on a guest-steered turn, which of #1088 S4's conditions made this ask instead of being judged.
-    let guestAskNote: String?
+    let guestAskNote: OwnerCardText?
     /// #1397 part 2: set on the ask to read a `local` library's note with no on-device check, naming what
     /// "until Iris restarts" covers. Its card offers that button, and `resolveApproval` records it.
     let guardBypass: GuardBypassScope?
@@ -778,7 +778,7 @@ struct ToolApprovalRequest: Identifiable {
 
     init(id: UUID, toolName: String, details: String, workspace: String?, conversationId: UUID?, origin: String,
          humanOnly: Bool = false, offersAlwaysAllow: Bool = true, offersConversationAllow: Bool = false,
-         guardBypass: GuardBypassScope? = nil, guestAskNote: String? = nil, requestedAt: Date = Date(),
+         guardBypass: GuardBypassScope? = nil, guestAskNote: OwnerCardText? = nil, requestedAt: Date = Date(),
          continuation: CheckedContinuation<Bool, Never>) {
         self.id = id
         self.guardBypass = guardBypass
@@ -6161,8 +6161,8 @@ class AppState {
                                          conversationId: conversationId, origin: origin,
                                          offersAlwaysAllow: offersAlwaysAllow,
                                          guestAskNote: guestMiss.map { miss in
-                                             [miss.cardNote, guestSandboxFix(miss, workspace: workspace, conversationId: conversationId,
-                                                                             isOwner: isOwner)].compactMap { $0 }.joined(separator: " ")
+                                             OwnerCardText([miss.cardNote, guestSandboxFix(miss, workspace: workspace, conversationId: conversationId,
+                                                                             isOwner: isOwner)].compactMap { $0 }.joined(separator: " "))
                                          }) ? .person : nil
     }
 
@@ -6676,7 +6676,7 @@ class AppState {
     func enqueueUserApproval(toolName: String, details: String, workspace: String?,
                              conversationId: UUID?, origin: String, humanOnly: Bool = false,
                              offersAlwaysAllow: Bool = true, offersConversationAllow: Bool = false,
-                             guardBypass: GuardBypassScope? = nil, guestAskNote: String? = nil) async -> Bool {
+                             guardBypass: GuardBypassScope? = nil, guestAskNote: OwnerCardText? = nil) async -> Bool {
         // If our task was already cancelled (e.g. a subagent torn down while we were suspended
         // in the Vibecop/timeout window), do NOT enqueue a request nobody will resolve — the
         // teardown's denyPendingApprovals already ran and would miss a late append.
