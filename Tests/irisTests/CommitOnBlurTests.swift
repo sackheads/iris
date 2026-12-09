@@ -81,6 +81,10 @@ struct CommitOnBlurTests {
         #expect(identity.contains(".onSubmit { commitPrincipal() }") && !identity.contains(".commitsOnBlur { commitPrincipal() }"),
                 "a half-typed principal is never saved by leaving the field (dev-3's review)")
         #expect(UnsavedDraft.principalNote("iri", saved: "iris").contains("press Return to sign as iri"))
+        // The minder's #1671 pass: a principal pasted with a trailing space or line break is accepted, trimmed.
+        #expect(A2AIdentitySection.committablePrincipal("iris-dev \n") == "iris-dev")
+        #expect(A2AIdentitySection.committablePrincipal(" iris") == "iris")
+        #expect(A2AIdentitySection.committablePrincipal("iris--dev ") == nil, "trimming never makes a bad name pass")
         #expect(modifier.contains(".onSubmit(commit)") && modifier.contains("if !now { commit() }") && modifier.contains(".onDisappear(perform: commit)"))
     }
 }
