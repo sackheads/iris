@@ -21,7 +21,10 @@ struct A2AGatewaySection: View {
             Text("The gateway Iris sends its A2A calls through. Every call carries this token.")
                 .font(.caption).foregroundColor(.secondary)
             TextField("Gateway URL (https://…)", text: $urlDraft)
-                .onSubmit { commitURL() }
+                .commitsOnBlur { commitURL() }
+            if let unsaved = UnsavedDraft.note(draft: urlDraft, saved: config.a2aGatewayBaseURL) {
+                Text(verbatim: unsaved).font(.caption).foregroundColor(.orange)
+            }
             SecureField("Gateway token", text: $tokenDraft)
                 .onSubmit { saveToken() }
             HStack {
@@ -61,9 +64,17 @@ struct A2AGatewaySection: View {
     }
 
     private func commitURL() {
-        config.a2aGatewayBaseURL = urlDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        status = Self.commitURL(urlDraft, config: config, keychain: keychain)
         problem = nil
-        refresh()
+    }
+
+    /// Saves the URL draft, trimmed, and returns the status it now gives, which names the https rule for one that breaks
+    /// it. #1663: called on Return, focus loss and the section going away, not on Return alone. An unchanged draft
+    /// writes nothing: the URL is a guarded setting, and each save rewrites its Keychain item.
+    static func commitURL(_ draft: String, config: ConfigManager, keychain: KeychainManager) -> String {
+        let url = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if url != config.a2aGatewayBaseURL { config.a2aGatewayBaseURL = url }
+        return A2AConfig.status(config: config, keychain: keychain)
     }
 
     private func saveToken() {

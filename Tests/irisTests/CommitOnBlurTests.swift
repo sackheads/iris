@@ -1,0 +1,80 @@
+import Testing
+import SwiftUI
+import Foundation
+@testable import IrisKit
+
+/// #1663: a Settings field's draft is saved on Return, focus loss and the section going away, and a draft that differs
+/// from the saved value says so. The owner pasted a gateway URL, moved on, and the status said "No gateway URL."
+@MainActor
+@Suite("Settings fields save a draft without Return, and say when one isn't saved (#1663)", .serialized)
+struct CommitOnBlurTests {
+    private static func isolated() -> (ConfigManager, KeychainManager, () -> Void) {
+        let name = "iris-1663-\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: name)!
+        let keychain = KeychainManager(serviceSuffix: ".a2a-test-\(UUID().uuidString)")
+        let config = ConfigManager(store: store)
+        return (config, keychain, {
+            store.removePersistentDomain(forName: name)
+            IrisDefaults.removeSuiteFile(named: name, in: IrisDefaults.preferencesDirectory)
+            keychain.deleteSecrets(service: KeychainManager.a2aGatewayService)
+        })
+    }
+
+    @Test("a committed URL is saved trimmed and the status reads the saved value; a non-https one names the https rule")
+    func commitURL() {
+        let (config, keychain, done) = Self.isolated(); defer { done() }
+        #expect(A2AConfig.status(config: config, keychain: keychain) == "No gateway URL.")
+        let status = A2AGatewaySection.commitURL("  https://gateway.test/base \n", config: config, keychain: keychain)
+        #expect(config.a2aGatewayBaseURL == "https://gateway.test/base")
+        #expect(status == "No gateway token.", "the URL counts once saved")
+        let bad = A2AGatewaySection.commitURL("http://gateway.test", config: config, keychain: keychain)
+        #expect(config.a2aGatewayBaseURL == "http://gateway.test")
+        #expect(bad == "The gateway URL must be https://host[:port][/path], with no user, query or fragment.")
+    }
+
+    @Test("a draft that differs from the saved value is marked unsaved; one that matches, spaces aside, isn't")
+    func unsavedNote() {
+        #expect(UnsavedDraft.note(draft: "https://gateway.test", saved: "") != nil)
+        #expect(UnsavedDraft.note(draft: "https://gateway.test", saved: "https://old.test") != nil)
+        #expect(UnsavedDraft.note(draft: " https://gateway.test ", saved: "https://gateway.test") == nil)
+        #expect(UnsavedDraft.note(draft: "", saved: "") == nil)
+    }
+
+    @Observable final class Probe {
+        var shown = true
+        var commits = 0
+        var text = "https://gateway.test"
+    }
+
+    private struct Field: View {
+        let probe: Probe
+        var body: some View {
+            VStack {
+                if probe.shown { TextField("URL", text: Bindable(probe).text).commitsOnBlur { probe.commits += 1 } }
+            }
+        }
+    }
+
+    @Test("a field that goes away saves its draft")
+    func disappearCommits() {
+        let probe = Probe()
+        let host = ViewHost { Field(probe: probe) }
+        _ = host.snapshot()
+        #expect(probe.commits == 0)
+        probe.shown = false
+        _ = host.snapshot()
+        #expect(probe.commits == 1, "removed: saved once")
+    }
+
+    /// Focus loss needs a key window, which a test can't have without taking the screen; the wiring is pinned in the source.
+    @Test("both A2A fields save on blur, and the modifier commits on Return, focus loss and disappear")
+    func wiring() throws {
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/IrisKit")
+        let read = { (f: String) in try String(contentsOf: dir.appendingPathComponent(f), encoding: .utf8) }
+        let gateway = try read("A2AGatewaySection.swift"), identity = try read("A2AIdentitySection.swift"), modifier = try read("CommitOnBlur.swift")
+        #expect(gateway.contains(".commitsOnBlur { commitURL() }") && !gateway.contains(".onSubmit { commitURL() }"))
+        #expect(identity.contains(".commitsOnBlur { commitPrincipal() }") && !identity.contains(".onSubmit { commitPrincipal() }"))
+        #expect(modifier.contains(".onSubmit(commit)") && modifier.contains("if !now { commit() }") && modifier.contains(".onDisappear(perform: commit)"))
+    }
+}
