@@ -56,6 +56,13 @@ struct GuestSandboxAskReasonTests {
         #expect(miss(w) == .networked)
         w.state.conversations[i].sandboxGrant = nil
         #expect(miss(w, isOwner: true) == .networked, "an owner's binding has the default network")
+        // dev-1's review: a worktree that is your home folder, made writable, is a mount S4 refuses (no test caught
+        // `!homeWritable` dropped). Only the predicate reads the home path; nothing is written there.
+        let home = NSHomeDirectory()
+        w.state.conversations[i].workspacePath = home
+        #expect(miss(w, workspace: home) == nil, "home, not made writable: judged")
+        w.state.conversations[i].homeWritableOptIn = home
+        #expect(miss(w, workspace: home) == .extraMounts, "home made writable")
         // The Bool S4 reads is the same predicate.
         #expect(w.state.guestSandboxCommandJudged(toolName: "run_command", inSandbox: false, workspace: w.worktree,
                                                   conversationId: w.id, isOwner: false) == false)

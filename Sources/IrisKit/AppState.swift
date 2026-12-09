@@ -3242,7 +3242,7 @@ class AppState {
             case .notRunCommand: return lead + "only a command in the role's own sandbox is judged by its rules, and this is another tool."
             case .onHost: return lead + "it would run on this Mac, not in the role's sandbox."
             case .outsideWorktree: return lead + "it would run outside the role's own folder."
-            case .extraMounts: return lead + "the role's sandbox has other folders in reach besides its own."
+            case .extraMounts: return lead + "the role's sandbox reaches more than its worktree (an added folder, a grant's folder, or your home folder made writable)."
             case .networked: return lead + "the role's sandbox would have internet access for this run."
             }
         }
