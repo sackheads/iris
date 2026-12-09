@@ -520,6 +520,8 @@ struct SecurityStepView: View {
                             .foregroundColor(.secondary)
 
                         tier3OfferView
+                        // #1661: the cloud offer, after the local one; nothing changes until it's accepted.
+                        CloudGuardOfferCard(config: config)
                         
                         Picker("Engine", selection: $config.promptGuardEngine) {
                             Text("Llama.cpp").tag("llama_cpp")
