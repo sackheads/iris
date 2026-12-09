@@ -63,29 +63,52 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
     }
 
     /// #1662: what a failed call to the guard's own provider says about the provider, for the fallback rule. Only
-    /// `availability` and `notServed` can lead to the local guard; the rest are failures the text itself can cause, or
-    /// setup errors the person must see, so they block.
+    /// `notServed` leads to the local guard by itself; `availability` and `notServedByText` need the health probe to
+    /// agree; `credentials` follows `credentialFailureFallsBack`; the rest are failures the text itself can cause, so
+    /// they block.
     enum FailureClass: Equatable {
         /// Unreachable, a timeout, a 5xx other than overloaded: the provider may be down; the probe decides.
         case availability
-        /// A 404, or a 400 in not-found words: the provider doesn't serve the model.
+        /// A 404: the provider doesn't serve the model.
         case notServed
+        /// A 400 in not-found words (dev-2's #1668 review): its body is text an endpoint or a proxy may have quoted from the
+        /// request, so the guarded text could choose it; only the probe's fixed text getting the same answer counts.
+        case notServedByText
         /// 429 or 529: retried with a bounded backoff, then blocked. A big page fanning out can rate-limit the
         /// person's own account, so a rate limit is never a reason to judge on the weaker local guard.
         case rateLimited
-        /// Anything else: a 400 the text can trigger (too long, invalid), a content refusal, an unreadable reply, a
-        /// Vertex 403 (model not enabled and IAM can't be told apart), a refused route (no credentials).
+        /// A 401 or 403, an ADC sign-in that failed, a provider with no credentials: a setup problem the text can't cause.
+        case credentials
+        /// Anything else: a 400 the text can trigger (too long, invalid), a content refusal, an unreadable reply.
         case request
     }
 
+    /// #1668 (the minder's question 4, with Brian): whether a credential failure (an expired ADC sign-in, a revoked or
+    /// deleted key, a Vertex 403) sends checks to the local guard. False blocks them, with the fix named on the P3 light.
+    static let credentialFailureFallsBack = false
+
     static func failureClass(_ error: Error) -> FailureClass {
         if let url = error as? URLError { return url.code == .cancelled ? .request : .availability }
+        if error is GuardRouteRefused { return .credentials }
         guard let api = error as? APIError else { return .request }
-        if isModelUnavailable(api) { return .notServed }
+        if api.message.hasPrefix("GEMINI_FALLBACK_AUTH_ERROR") { return .credentials }
         guard let status = api.statusCode else { return .request }
+        if status == 404 { return .notServed }
+        if isModelUnavailable(api) { return .notServedByText }
+        if status == 401 || status == 403 { return .credentials }
         if status == 429 || status == 529 { return .rateLimited }
         if status >= 500 { return .availability }
         return .request
+    }
+
+    /// #1662: what the health probe's fixed text got.
+    enum ProbeOutcome: Equatable, Sendable {
+        /// An answer, or a failure that shows the provider is there (a rate limit, a 400): not down.
+        case answered
+        /// Unreachable, a timeout, a 5xx.
+        case down
+        /// The fixed text got a not-found too, so the provider doesn't serve the model.
+        case notServed
     }
 
     /// Retries after a 429 or 529 before the text is blocked, and the longest wait between them, whatever the
@@ -106,25 +129,34 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         static let shared = ProviderHealthCache()
         static let window: TimeInterval = 45
         private let lock = NSLock()
-        private var results: [String: (up: Bool, at: TimeInterval)] = [:]
+        private var results: [String: (outcome: ProbeOutcome, at: TimeInterval)] = [:]
         /// Seconds on a clock that pauses while the Mac sleeps (#608); a test injects its own.
         let now: @Sendable () -> TimeInterval
         init(now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) { self.now = now }
 
-        func cached(_ key: String) -> Bool? {
+        func cached(_ key: String) -> ProbeOutcome? {
             lock.withLock {
                 guard let hit = results[key], now() - hit.at < Self.window else { return nil }
-                return hit.up
+                return hit.outcome
             }
         }
-        func record(_ key: String, up: Bool) { lock.withLock { results[key] = (up, now()) } }
+        func record(_ key: String, _ outcome: ProbeOutcome) { lock.withLock { results[key] = (outcome, now()) } }
+    }
+
+    /// #1662: the guard's own `provider/model` as set, or nil when none is. A provider chosen with no model yet
+    /// (`openai/`) is none (the minder's #1668 pass): until a model is typed, the local guard keeps checking.
+    static func activeRefText(_ config: ConfigManager) -> String? {
+        let text = config.tier3CloudModelRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if let slash = text.firstIndex(of: "/"),
+           text[text.index(after: slash)...].trimmingCharacters(in: .whitespaces).isEmpty { return nil }
+        return text
     }
 
     /// #1662: the guard's own `provider/model` for `role`, parsed, or nil when it uses the primary provider. Tier 3 only.
     static func guardRef(role: String, config: ConfigManager) -> Result<ModelRef, GuardRouteRefused>? {
         guard isTier3(role) else { return nil }
-        let text = config.tier3CloudModelRef.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
+        guard let text = activeRefText(config) else { return nil }
         switch ModelRef.parse(text) {
         case .success(let ref): return .success(ref)
         case .failure(let error): return .failure(GuardRouteRefused(ref: text, reason: error.message))
@@ -189,10 +221,12 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
     var crossProvider = false
     /// #1662: the routed canary's health probe: true when the provider answers `healthProbeText`. Nil probes nothing,
     /// so an availability failure blocks.
-    var healthProbe: (@Sendable (String?) async -> Bool)?
+    var healthProbe: (@Sendable (String?) async -> ProbeOutcome)?
     var healthCache = ProviderHealthCache.shared
     /// The health cache's key: the guard's `provider/model`, so two providers serving one model id don't share a result.
     var healthKey: @Sendable () -> String = { "" }
+    /// The guard's provider as the person knows it ("Anthropic", an endpoint's name), for the notice and the light.
+    var providerName: @Sendable () -> String = { "the guard's provider" }
     /// The wait between rate-limited retries; on the suspending clock, as the hedge's is (#608). A test injects its own.
     var backoffSleep: @Sendable (TimeInterval) async throws -> Void = { seconds in try await Task.sleep(for: .seconds(seconds), clock: .suspending) }
     /// How long a request may go unanswered before a second one is sent beside it; nil sends one.
@@ -242,24 +276,35 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
             cloud.send = routedSend(role: role, config: config, fresh: false, keychain: keychain, transport: transport)
             cloud.sendFresh = routedSend(role: role, config: config, fresh: true, keychain: keychain, transport: transport)
             cloud.healthProbe = healthProbe(routedSend(role: role, config: config, fresh: true, keychain: keychain, transport: transport))
-            cloud.healthKey = { config.tier3CloudModelRef.trimmingCharacters(in: .whitespacesAndNewlines) }
+            cloud.healthKey = { activeRefText(config) ?? "" }
+            cloud.providerName = { providerDisplayName(config: config) }
+            cloud.hedgeMonitor = HedgeRateMonitor.routedCanary
         }
         return cloud
     }
 
-    /// #1662: a probe over `send`: up unless the fixed text also fails for want of the provider. A rate limit or a
-    /// 400 means it answered.
-    static func healthProbe(_ send: @escaping Send) -> @Sendable (String?) async -> Bool {
+    /// #1662: a probe over `send`, its text fixed, so what it gets says something about the provider, not the text.
+    static func healthProbe(_ send: @escaping Send) -> @Sendable (String?) async -> ProbeOutcome {
         { model in
             let request = GeminiRequest(contents: [Content(role: "user", parts: [Part(text: healthProbeText)])],
                                         systemInstruction: nil, tools: nil)
             do {
                 _ = try await send(request, model)
-                return true
+                return .answered
             } catch {
-                return failureClass(error) != .availability
+                switch failureClass(error) {
+                case .availability: return .down
+                case .notServed, .notServedByText: return .notServed
+                default: return .answered
+                }
             }
         }
+    }
+
+    /// The guard's provider by the name the person knows: a built-in family's ("Anthropic"), or an endpoint's own.
+    static func providerDisplayName(config: ConfigManager) -> String {
+        guard case .success(let ref)? = guardRef(role: canaryRole, config: config) else { return "the guard's provider" }
+        return config.providerRegistry().first { $0.id == ref.providerId }?.name ?? ref.providerId
     }
 
     /// #1662: a send to the guard's own provider. A ref that doesn't parse, or a route that's refused, throws
@@ -379,11 +424,15 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
                     attempt += 1
                     try await backoffSleep(Self.rateLimitWait(attempt: attempt, retryAfter: (error as? APIError)?.retryAfter))
                 case .notServed:
-                    throw ProviderUnavailable(provider: (error as? APIError)?.provider ?? named, model: named,
-                                              detail: (error as? APIError)?.message ?? "\(error)")
-                case .availability where await providerIsDown(model):
-                    throw ProviderUnavailable(provider: (error as? APIError)?.provider ?? named, model: named,
-                                              detail: "\((error as? APIError)?.message ?? error.localizedDescription); a health probe failed too")
+                    throw ProviderUnavailable(provider: providerName(), model: named, detail: Self.sentence(error))
+                case .notServedByText where await probe(model) == .notServed:
+                    throw ProviderUnavailable(provider: providerName(), model: named,
+                                              detail: Self.sentence(error) + " A short check with fixed text got the same answer.")
+                case .availability where await probe(model) == .down:
+                    throw ProviderUnavailable(provider: providerName(), model: named,
+                                              detail: Self.sentence(error) + " A short check with fixed text failed too.")
+                case .credentials where Self.credentialFailureFallsBack:
+                    throw ProviderUnavailable(provider: providerName(), model: named, detail: Self.sentence(error))
                 default:
                     if let api = error as? APIError, Self.isVertexForbidden(api) {
                         let project = vertexProject().trimmingCharacters(in: .whitespacesAndNewlines)
@@ -396,15 +445,21 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         }
     }
 
-    /// #1662: whether the provider is down for `model`: the cached probe result inside its window, else a new probe.
-    /// No probe configured means not known to be down, so the failure blocks.
-    private func providerIsDown(_ model: String?) async -> Bool {
-        guard let healthProbe else { return false }
+    /// #1662: what the probe says for `model`: the cached result inside its window, else a new probe. No probe
+    /// configured means nothing is known against the text, so the failure blocks.
+    private func probe(_ model: String?) async -> ProbeOutcome {
+        guard let healthProbe else { return .answered }
         let key = healthKey() + "|" + (model ?? "")
-        if let up = healthCache.cached(key) { return !up }
-        let up = await healthProbe(model)
-        healthCache.record(key, up: up)
-        return !up
+        if let cached = healthCache.cached(key) { return cached }
+        let outcome = await healthProbe(model)
+        healthCache.record(key, outcome)
+        return outcome
+    }
+
+    /// An error as one sentence ending in a period, for a notice that goes on after it.
+    static func sentence(_ error: Error) -> String {
+        let text = ((error as? APIError)?.message ?? error.localizedDescription).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.hasSuffix(".") ? text : text + "."
     }
 
     /// The easy tier's model, as `sendAsking(_, nil)` asks it. Below it there's nothing to fall back to, so a

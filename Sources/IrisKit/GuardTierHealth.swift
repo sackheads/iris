@@ -250,13 +250,35 @@ import Foundation
     }
 
     static func fallbackReason(_ unavailable: CloudAuxiliaryEngine.ProviderUnavailable, localModel: String) -> String {
-        "on the local guard (\(localModel)) until \(unavailable.provider) is back (\(unavailable.model))"
+        "on the local guard (\(shortName(localModel))) until \(unavailable.model) on \(unavailable.provider) is back"
+    }
+
+    /// A local model by the name the person knows: a gguf file's model, without its build suffix.
+    static func shortName(_ model: String) -> String {
+        guard model.hasSuffix(".gguf") else { return model }
+        let stem = String(model.dropLast(5))
+        return stem.range(of: "-it-").map { String(stem[..<$0.lowerBound]) } ?? stem
+    }
+
+    /// How much weaker the local guard is, in measured numbers where there are some (the minder's #1668 pass): the
+    /// shipped E2B caught none of #1467's 21 message attacks in any of 3 runs (0 of 63) and about 67 of v5's 225 tool-output
+    /// ones (#1625). Said per run, as the wizard's offer says it.
+    static func fallbackStrength(_ localModel: String) -> String {
+        if localModel == ConfigManager.defaultLocalModel {
+            return "It's much weaker: in Iris's tests it caught none of 21 attacks in messages from other sessions, in any of "
+                + "three runs, and about 67 of 225 hidden in tool output."
+        }
+        if localModel == Tier3Offer.model {
+            return "It's weaker: in Iris's tests it caught 20 of 21 attacks in messages from other sessions, and about 193 of "
+                + "225 hidden in tool output."
+        }
+        return "It hasn't been measured against the guard you chose."
     }
 
     static func fallbackNotice(_ unavailable: CloudAuxiliaryEngine.ProviderUnavailable, localModel: String) -> String {
         "The tier-3 prompt-injection guard you chose, \(unavailable.model) on \(unavailable.provider), isn't available, so "
-            + "guarded output is being checked by the local guard, \(localModel), until it's back. The local guard catches "
-            + "fewer attacks. Nothing is sent to any other provider. The provider said: \(unavailable.detail)"
+            + "guarded text is being checked by the local guard, \(shortName(localModel)), until it's back. "
+            + fallbackStrength(localModel) + " Nothing is sent to any other provider. The provider said: \(unavailable.detail)"
     }
 
     func clearTier3(role: String = CloudAuxiliaryEngine.canaryRole) {

@@ -479,7 +479,7 @@ public struct InjectionGuard {
         let resolvedTier3ModelsDir = tier3ModelsDir ?? IrisPaths.default.modelsDir
         // #1662: a guard on its own provider judges first, as a cloud tier 3; the engine setting stays the local guard,
         // its fallback. With the engine itself cloud, the fallback is llama.cpp's default model (#1397's precedent).
-        let routed = !config.tier3CloudModelRef.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let routed = CloudAuxiliaryEngine.activeRefText(config) != nil
         let engine = routed ? AuxiliaryEngineType.cloud.rawValue : config.promptGuardEngine
         var fingerprint = GuardConfigFingerprint(
             protectionEnabled: protectionEnabled ?? config.enableAdvancedPromptInjectionProtection,
@@ -508,8 +508,7 @@ public struct InjectionGuard {
     /// provider counts even for a fixed model: another provider answers it, or 404s and falls back.
     private static func resolvedCloudModel(_ config: ConfigManager) -> String {
         // #1662: the guard's own provider and model, whatever the primary is.
-        let ref = config.tier3CloudModelRef.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !ref.isEmpty { return "ref|" + ref }
+        if let ref = CloudAuxiliaryEngine.activeRefText(config) { return "ref|" + ref }
         let model = CloudAuxiliaryEngine.effectiveModel(role: CloudAuxiliaryEngine.canaryRole, config: config)
         let baseURL = config.primaryProvider == LLMProvider.openai.rawValue ? config.openAIBaseURL : ""
         return [config.primaryProvider, baseURL, model].joined(separator: "|")
