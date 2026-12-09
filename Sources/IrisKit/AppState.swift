@@ -3274,24 +3274,38 @@ class AppState {
     /// when a cause has none.
     func guestSandboxFix(_ miss: GuestSandboxMiss, workspace: String?, conversationId: UUID?, isOwner: Bool) -> String? {
         guard let conversationId else { return nil }
-        let chain = [conversationId, delegationRoot(of: conversationId)].compactMap { id in conversations.first { $0.id == id } }
+        // Each conversation once: an undelegated one is its own root.
+        let root = delegationRoot(of: conversationId)
+        let chain = ([conversationId] + (root == conversationId ? [] : [root])).compactMap { id in conversations.first { $0.id == id } }
+        // The minder's #1682 pass: say which conversation, since the cause can sit on the role's or the one it was
+        // delegated from. Its title helps find it, but a guest's first message can be that title (auto-titling), so it's
+        // quoted, one line and short, beside where the conversation sits.
+        func named(_ c: Conversation) -> String {
+            let title = String(String.UnicodeScalarView(c.title.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
+                .prefix(40)).trimmingCharacters(in: .whitespaces)
+            let which = c.id == conversationId ? "this role's conversation" : "the conversation it was delegated from"
+            return "\(which) (\u{201C}\(title)\u{201D} in the sidebar)"
+        }
         let job = "it comes from the job that ran this conversation, and a job's grant has no edit screen: ask Iris to "
             + "create the job again without it, or remove the job with /jobs delete."
         var fixes: [String] = []
         switch miss {
         case .extraMounts:
-            if chain.contains(where: { !$0.additionalRoots.isEmpty }) {
-                fixes.append("To remove an added folder, right-click the conversation and use Manage Directories...")
+            for c in chain where !c.additionalRoots.isEmpty {
+                fixes.append("To remove an added folder, right-click \(named(c)) and use Manage Directories...")
             }
             if chain.contains(where: { !($0.sandboxGrant?.mounts.isEmpty ?? true) }) { fixes.append("A grant's folder: " + job) }
-            if homeWritable(conversationId, workspace: workspace) {
-                fixes.append("To stop the home folder being writable, right-click the conversation and choose Stop Letting the Sandbox Write This Folder.")
+            // The opt-in lives on the root, and its menu shows the item only for a conversation that isn't a subagent,
+            // whose own workspace is the opted-in folder (the minder's #1682 pass). Elsewhere there's no item to name.
+            if homeWritable(conversationId, workspace: workspace), let root = chain.last, !root.isSubagent,
+               let wp = root.workspacePath, HomeMount.reason(for: wp) != nil, HomeMount.isCovered(wp, by: root.homeWritableOptIn) {
+                fixes.append("To stop the home folder being writable, right-click \(named(root)) and choose Stop Letting the Sandbox Write This Folder.")
             }
         case .networked:
             if chain.contains(where: { $0.sandboxGrant?.network == true }) {
                 fixes.append("The internet access: " + job)
             } else if isOwner {
-                fixes.append("This run has your own access, which keeps the internet; there's no switch to turn that off for one run.")
+                fixes.append("This role runs with your own network access, so it has the internet; there's no per-run switch.")
             }
         case .notRunCommand, .onHost, .outsideWorktree:
             return nil

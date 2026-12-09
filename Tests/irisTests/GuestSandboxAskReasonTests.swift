@@ -95,20 +95,53 @@ struct GuestSandboxAskReasonTests {
             w.state.guestSandboxFix(miss, workspace: workspace ?? w.worktree, conversationId: w.id, isOwner: isOwner)
         }
         for miss in [AppState.GuestSandboxMiss.notRunCommand, .onHost, .outsideWorktree] { #expect(fix(miss) == nil, "\(miss)") }
+        w.state.conversations[i].title = "Release\ntriage"
         w.state.conversations[i].additionalRoots = [w.root.appendingPathComponent("other").path]
-        #expect(fix(.extraMounts)?.contains("Manage Directories...") == true, "an added folder")
+        let added = try #require(fix(.extraMounts))
+        #expect(added.contains("right-click this role's conversation (\u{201C}Releasetriage\u{201D} in the sidebar) and use Manage Directories..."), "\(added)")
+        #expect(added.components(separatedBy: "Manage Directories").count == 2, "named once, not once per chain member")
         w.state.conversations[i].additionalRoots = []
         w.state.conversations[i].sandboxGrant = JobGrant(mounts: [ContainerMount(source: w.root.appendingPathComponent("other").path)], network: false)
         #expect(fix(.extraMounts)?.contains("/jobs delete") == true, "a grant's folder")
         w.state.conversations[i].sandboxGrant = JobGrant(mounts: [], network: true)
         #expect(fix(.networked)?.contains("/jobs delete") == true, "a grant's network")
         w.state.conversations[i].sandboxGrant = nil
-        #expect(fix(.networked, isOwner: true)?.contains("no switch") == true, "your own access: said plainly, no invented control")
+        #expect(fix(.networked, isOwner: true)?.contains("no per-run switch") == true, "your own access: said plainly, no invented control")
         #expect(fix(.networked) == nil, "nothing to name")
         let home = NSHomeDirectory()
         w.state.conversations[i].workspacePath = home
         w.state.conversations[i].homeWritableOptIn = home
         #expect(fix(.extraMounts, workspace: home)?.contains("Stop Letting the Sandbox Write This Folder") == true, "a writable home")
+    }
+
+    @Test("a delegate's card names the conversation that holds each cause, and the home item only where its menu shows it (#1682, the minder)")
+    func delegateNamesTheRightConversation() throws {
+        let w = try world(); defer { w.tearDown() }
+        let state = w.state
+        let root = state.createNewConversation(isBackground: false, select: false)
+        let r = state.conversations.firstIndex { $0.id == root }!
+        let i = state.conversations.firstIndex { $0.id == w.id }!
+        state.conversations[r].title = "Planning"
+        state.conversations[i].title = "Builder"
+        state.linkDelegate(w.id, of: root)
+        let home = NSHomeDirectory()
+        // A folder added on the root, not the delegate: the card sends the owner to the root.
+        state.conversations[r].workspacePath = w.worktree
+        state.conversations[r].additionalRoots = [w.root.appendingPathComponent("other").path]
+        let added = try #require(state.guestSandboxFix(.extraMounts, workspace: w.worktree, conversationId: w.id, isOwner: false))
+        #expect(added.contains("right-click the conversation it was delegated from (\u{201C}Planning\u{201D}"), "\(added)")
+        #expect(!added.contains("Builder"))
+        state.conversations[r].additionalRoots = []
+        // Home made writable on the root, whose own workspace is that folder: its menu shows the item, so it's named.
+        state.conversations[r].workspacePath = home
+        state.conversations[r].homeWritableOptIn = home
+        state.conversations[i].workspacePath = home
+        let writable = try #require(state.guestSandboxFix(.extraMounts, workspace: home, conversationId: w.id, isOwner: false))
+        #expect(writable.contains("right-click the conversation it was delegated from (\u{201C}Planning\u{201D} in the sidebar) and choose Stop Letting"))
+        // The root's own workspace sits above the opted-in folder: its menu has no item for it, so none is named.
+        state.conversations[r].workspacePath = (home as NSString).deletingLastPathComponent
+        #expect(state.guestSandboxFix(.extraMounts, workspace: home, conversationId: w.id, isOwner: false) == nil,
+                "the menu doesn't show it there, so the card names nothing rather than a missing item")
     }
 
     @Test("every control a fix line names exists: the menu items in ChatView, the /jobs subcommand (#1673)")
