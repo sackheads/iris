@@ -83,7 +83,7 @@ struct A2AClient: Sendable {
     /// mints, or the caller's own minted one. Throws `A2AClientError.cannotSign` before any request when it can't sign.
     func send(to addressee: String, _ message: Outbound) async throws -> Sent {
         guard A2ATransport.isValidAddressee(addressee) else { throw A2AError.invalidAddressee(addressee) }
-        if let given = message.taskId, !Self.isIrisTaskId(given) {
+        if let given = message.taskId, !isOwnTaskId(given) {
             throw A2AError.malformedResponse("\"\(A2AError.shown(given))\" isn't a task id Iris mints")
         }
         let key: IrisSigningKey
@@ -91,7 +91,7 @@ struct A2AClient: Sendable {
 
         let at = now()
         let deadline = at.addingTimeInterval(min(max(message.deadlineSeconds, 1), 24 * 60 * 60))
-        let taskId = message.taskId ?? Self.mintTaskId()
+        let taskId = message.taskId ?? mintTaskId()
         let correlationId = "corr-\(UUID().uuidString.lowercased())"
         let envelope = A2AEnvelope(
             envelopeId: "iris-\(UUID().uuidString.lowercased())", correlationId: correlationId, taskId: taskId,
@@ -109,15 +109,27 @@ struct A2AClient: Sendable {
                     deadline: deadline)
     }
 
-    /// `iris--` and 24 random hex digits: the gateway's identifier grammar (a DNS-1123 label, spec §2.3) with the
-    /// `iris--` prefix its ownership rule (C4) requires of a task Iris started.
-    static func mintTaskId() -> String {
+    /// `<principal>--` and 24 random hex digits: the gateway's identifier grammar (a DNS-1123 label, spec §2.3) with the
+    /// prefix its ownership rule (C4) requires of a task the token's principal started. Never a fixed `iris--`: a build
+    /// signing as `iris-dev` was refused every task (#1664).
+    static func mintTaskId(principal: String) -> String {
         var bytes = [UInt8](repeating: 0, count: 12)
         for i in bytes.indices { bytes[i] = UInt8.random(in: 0...255) }
-        return "iris--" + bytes.map { String(format: "%02x", $0) }.joined()
+        return principal + "--" + bytes.map { String(format: "%02x", $0) }.joined()
     }
 
-    static func isIrisTaskId(_ id: String) -> Bool { id.hasPrefix("iris--") && A2ATransport.isValidAddressee(id) }
+    func mintTaskId() -> String { Self.mintTaskId(principal: principal) }
+
+    /// A task id `principal` minted: its prefix and exactly 24 lowercase hex digits, so a principal that is a prefix of
+    /// another's (`iris` and `iris--dev`) never takes the other's task for its own.
+    static func isOwnTaskId(_ id: String, principal: String) -> Bool {
+        let prefix = principal + "--"
+        guard id.hasPrefix(prefix), A2ATransport.isValidAddressee(id) else { return false }
+        let nuid = id.unicodeScalars.dropFirst(prefix.unicodeScalars.count)
+        return nuid.count == 24 && nuid.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+    }
+
+    func isOwnTaskId(_ id: String) -> Bool { Self.isOwnTaskId(id, principal: principal) }
 
     // MARK: Stream
 
@@ -268,13 +280,13 @@ struct A2AClient: Sendable {
 
     /// The gateway's record of a task Iris started (unsigned).
     func get(_ taskId: String, at addressee: String) async throws -> A2ATask {
-        guard Self.isIrisTaskId(taskId) else { throw A2AError.malformedResponse("\"\(A2AError.shown(taskId))\" isn't a task Iris started") }
+        guard isOwnTaskId(taskId) else { throw A2AError.malformedResponse("\"\(A2AError.shown(taskId))\" isn't a task Iris started") }
         return try await transport.rpc(addressee: addressee, method: "tasks/get", params: TaskParams(id: taskId))
     }
 
     /// Asks the gateway to cancel a task Iris started; the answer is its record (unsigned).
     func cancel(_ taskId: String, at addressee: String) async throws -> A2ATask {
-        guard Self.isIrisTaskId(taskId) else { throw A2AError.malformedResponse("\"\(A2AError.shown(taskId))\" isn't a task Iris started") }
+        guard isOwnTaskId(taskId) else { throw A2AError.malformedResponse("\"\(A2AError.shown(taskId))\" isn't a task Iris started") }
         return try await transport.rpc(addressee: addressee, method: "tasks/cancel", params: TaskParams(id: taskId))
     }
 

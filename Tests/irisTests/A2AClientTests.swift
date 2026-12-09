@@ -128,7 +128,7 @@ struct A2AClientTests {
         let parts = try #require(r.gateway.sentFrame)
         #expect(parts.verifiedBy == "ed25519" && parts.principal == "iris-dev")
         #expect(envelope.kind == "message" && envelope.to?.profile == "clomp" && envelope.from.profile == "iris-dev")
-        #expect(A2AClient.isIrisTaskId(try #require(envelope.taskId)) && sent.task.id == envelope.taskId)
+        #expect(envelope.taskId?.hasPrefix("iris-dev--") == true && r.client.isOwnTaskId(try #require(envelope.taskId)) && sent.task.id == envelope.taskId)
         #expect(sent.outstanding == OutstandingRequest(addressee: "clomp", taskId: envelope.taskId!, correlationId: envelope.correlationId))
         #expect(envelope.deadline != nil && envelope.envelopeId.unicodeScalars.count >= 16)
         guard case .message(let message) = envelope.payload else { Issue.record("not a message"); return }
@@ -147,12 +147,38 @@ struct A2AClientTests {
         #expect(r.gateway.all.isEmpty, "nothing reached the gateway")
     }
 
-    @Test("a minted task id is the gateway's grammar with Iris's prefix, and random")
-    func taskIds() {
-        let ids = (0..<50).map { _ in A2AClient.mintTaskId() }
-        #expect(ids.allSatisfy { A2AClient.isIrisTaskId($0) && $0.count == 30 })
+    @Test("a minted task id is the gateway's grammar with this Iris's own principal as its prefix, and random",
+          arguments: ["iris", "iris-dev"])
+    func taskIds(principal: String) {
+        let ids = (0..<50).map { _ in A2AClient.mintTaskId(principal: principal) }
+        #expect(ids.allSatisfy { $0.hasPrefix(principal + "--") && A2AClient.isOwnTaskId($0, principal: principal) })
+        #expect(ids.allSatisfy { $0.count == principal.count + 26 })
         #expect(Set(ids).count == 50)
-        #expect(!A2AClient.isIrisTaskId("clomp--abcd") && !A2AClient.isIrisTaskId("iris--ABCD"))
+    }
+
+    @Test("each principal accepts only its own task ids, never the other's, nor a malformed one (#1664)")
+    func ownTaskIdsOnly() {
+        let hex = "0123456789abcdef01234567"
+        #expect(A2AClient.isOwnTaskId("iris--" + hex, principal: "iris"))
+        #expect(A2AClient.isOwnTaskId("iris-dev--" + hex, principal: "iris-dev"))
+        #expect(!A2AClient.isOwnTaskId("iris-dev--" + hex, principal: "iris"))
+        #expect(!A2AClient.isOwnTaskId("iris--" + hex, principal: "iris-dev"))
+        // A principal that is a prefix of another's: `iris` never takes `iris--dev`'s task.
+        #expect(!A2AClient.isOwnTaskId("iris--dev--" + hex, principal: "iris"))
+        #expect(!A2AClient.isOwnTaskId("clomp--" + hex, principal: "iris"))
+        #expect(!A2AClient.isOwnTaskId("iris--" + hex.uppercased(), principal: "iris"))
+        #expect(!A2AClient.isOwnTaskId("iris--" + hex.dropLast(), principal: "iris"))
+        #expect(!A2AClient.isOwnTaskId("iris--" + hex + "0", principal: "iris"))
+    }
+
+    @Test("a client refuses to send, get or cancel under another principal's task id, before any request (#1664)")
+    func refusesOthersTaskIds() async throws {
+        let r = try Self.rig([]); defer { r.done() }
+        let theirs = A2AClient.mintTaskId(principal: "iris")
+        await #expect(throws: A2AError.self) { try await r.client.send(to: "clomp", .init(parts: [.text("hi")], taskId: theirs)) }
+        await #expect(throws: A2AError.self) { try await r.client.get(theirs, at: "clomp") }
+        await #expect(throws: A2AError.self) { try await r.client.cancel(theirs, at: "clomp") }
+        #expect(r.gateway.all.isEmpty, "nothing reached the gateway")
     }
 
     // MARK: Stream
@@ -188,7 +214,7 @@ struct A2AClientTests {
     @Test("a forged event, one from another peer and one replayed from another call each end the stream, and nothing after is read")
     func refusedFrames() async throws {
         let stranger = Peer()
-        let other = A2AClient.mintTaskId()
+        let other = A2AClient.mintTaskId(principal: "iris-dev")
         let cases: [(String, (Peer, String, String?) throws -> String, String)] = [
             ("an unknown key", { _, t, c in try stranger.status("completed", final: true, taskId: t, correlationId: c) }, "invalid_signature"),
             ("another task (a replay from another call)", { p, _, c in try p.status("completed", final: true, taskId: other, correlationId: c) },

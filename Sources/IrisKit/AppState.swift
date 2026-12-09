@@ -9065,7 +9065,7 @@ class AppState {
             case .ask(let peer, let text, let filePath):
                 do {
                     let client = try makeClient()
-                    let taskId = A2AClient.mintTaskId()
+                    let taskId = client.mintTaskId()
                     var parts: [A2APart] = [.text(text)]
                     if let filePath {
                         // The owner's own file, never one from Iris's home, a Keychains folder or a credential's shape
@@ -9109,7 +9109,7 @@ class AppState {
                         let isResult = if case .artifactUpdate = envelope.payload { true } else { false }
                         if isResult { results += 1 } else { statuses += 1 }
                         if A2AClient.isTerminal(envelope) || (isResult ? results : statuses) <= A2ARender.eventLimit {
-                            show(A2ARender.event(envelope, peer: peer))
+                            show(A2ARender.event(envelope, peer: peer, principal: client.principal))
                         } else if !noted {
                             noted = true
                             show(A2ARender.header(peer: peer, ["more events not shown, until its end"]))
