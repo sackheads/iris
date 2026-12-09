@@ -358,7 +358,7 @@ struct A2AFileCommandTests {
         #expect(messages(w).filter { $0.content.contains("· file stored ·") }.count == 1, "one line for the file, none per chunk")
         #expect(!messages(w).contains { $0.content.contains(whole.prefix(64).base64EncodedString().prefix(40)) }, "never its bytes")
         let stored = try ArtifactStore(paths: w.paths).read(sha)
-        #expect(stored.data == whole && stored.sidecar.origin.hasPrefix("a2a:clomp:iris--") && stored.sidecar.name == "peer.log")
+        #expect(stored.data == whole && stored.sidecar.origin.hasPrefix("a2a:clomp:iris-dev--") && stored.sidecar.name == "peer.log")
         #expect(try w.state.store.artifacts.hasRef(sha: sha, conversationId: w.cid))
         // #925: a later read of it, by its link or its exchange path, is outside text.
         #expect(IrisEngine.taintSource("read_file", args: ["path": .string(ArtifactURI.string(sha))], fleetCode: false) == .outside)
