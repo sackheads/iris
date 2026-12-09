@@ -85,6 +85,13 @@ struct TokenUsage: Codable, Equatable, Sendable {
         CostWeights.weighted(components, provider: provider, model: model) + delegatedCharges.reduce(0) { $0 + $1.weighted }
     }
 
+    /// #1667: the sentence a budget stop adds when another model's charge in this figure was priced at an estimated rate,
+    /// so a run stopped by a stand-in rate says so; nil when every charge had a known rate.
+    var estimatedRateNote: String? {
+        guard let charge = delegatedCharges.first(where: \.estimated) else { return nil }
+        return "The spend counts \(charge.model) at an estimated rate (\(charge.note ?? "no exact rate is known for it, so a high stand-in rate was used; set its rate in Settings for an accurate charge"))."
+    }
+
     enum CodingKeys: String, CodingKey {
         case promptTokenCount, candidatesTokenCount, totalTokenCount, cacheReadTokenCount, cacheWriteTokenCount
         case cacheWrite1hTokenCount, byModel, turns, turnCount
@@ -1261,6 +1268,9 @@ class AppState {
     /// Per run, per routed model and price tier: the summed usage and whether it was spent over the model's
     /// long-context threshold (#1607), decided per call as it's added, so a total never crosses one.
     @ObservationIgnored private var backgroundRunOtherModels: [UUID: [String: (DelegatedPricing, UsageComponents, Bool)]] = [:]
+    /// #1667: routed guard calls on a run's own conversation, already charged in `backgroundRunOtherModels`, so the run's
+    /// budget doesn't also weigh them at the run's weights.
+    @ObservationIgnored private var backgroundRunRoutedGuardOnRoot: [UUID: TokenUsage] = [:]
     /// Where a routed subagent's tokens are priced. Injectable for tests.
     @ObservationIgnored var priceBook: PriceBook = .shared
     /// #1355: where the OpenAI provider sends its calls, which decides the price family a round is charged at.
@@ -5098,7 +5108,8 @@ class AppState {
     /// `route`: a profile's routed turn (#1429 slice 3). Its rounds are recorded under the route's own provider id and
     /// model, at the route's rate (`PriceBook.routedRate`), as a routed subagent's calls are priced, in place of `model`.
     func updateTokenUsage(for conversationId: UUID, usage: UsageMetadata, onPrimary: Bool = false,
-                          model: (provider: String, model: String)? = nil, turn: UUID? = nil, route: DelegatedPricing? = nil) {
+                          model: (provider: String, model: String)? = nil, turn: UUID? = nil, route: DelegatedPricing? = nil,
+                          chargesRun: Bool = true) {
         if let idx = conversations.firstIndex(where: { $0.id == conversationId }) {
             conversations[idx].tokenUsage.add(usage)
             // A built-in route is named by its family (`"Anthropic"`), as an unrouted turn is, so `CostWeights` and #1470's
@@ -5140,19 +5151,12 @@ class AppState {
         // the run, never by the descendant, so each token lands on exactly one run row.
         // Only into a registered run: a subagent orphaned by a drain can still link a child of
         // its own, under a root nothing will ever drain.
+        guard chargesRun else { return }
         if let run = backgroundRunAncestor[conversationId], activeRuns[run] != nil, !onPrimary,
            let pricing = delegatedPricing[conversationId] {
             // #239 3b: a subagent on another model is priced at its own rate, per model, not at the
             // run's weights.
-            // A call over the model's long-context threshold is summed apart and charged at that price (#1607).
-            let long = priceBook.routedRate(pricing).rates.longContext.map { (usage.promptTokenCount ?? 0) > $0.above } ?? false
-            let key = pricing.providerId + "|" + pricing.model + (long ? "|long" : "")
-            var (_, spent, _) = backgroundRunOtherModels[run]?[key] ?? (pricing, UsageComponents(), long)
-            spent.prompt += usage.promptTokenCount ?? 0
-            spent.output += max(usage.candidatesTokenCount ?? 0, (usage.totalTokenCount ?? 0) - (usage.promptTokenCount ?? 0))
-            spent.cacheRead += usage.cacheReadTokens ?? 0
-            spent.cacheWrite += usage.cacheWriteTokens ?? 0
-            backgroundRunOtherModels[run, default: [:]][key] = (pricing, spent, long)
+            addOtherModelSpend(usage, pricing: pricing, to: run)
         } else if let run = backgroundRunAncestor[conversationId], activeRuns[run] != nil {
             var delegated = backgroundRunDelegatedUsage[run] ?? TokenUsage()
             delegated.promptTokenCount += usage.promptTokenCount ?? 0
@@ -5165,6 +5169,35 @@ class AppState {
         }
     }
     
+    /// `usage` on another model than the run's, charged to `run` at that model's rate (#239 3b). A call over the model's
+    /// long-context threshold is summed apart and charged at that price (#1607).
+    private func addOtherModelSpend(_ usage: UsageMetadata, pricing: DelegatedPricing, to run: UUID) {
+        let long = priceBook.routedRate(pricing).rates.longContext.map { (usage.promptTokenCount ?? 0) > $0.above } ?? false
+        let key = pricing.providerId + "|" + pricing.model + (long ? "|long" : "")
+        var (_, spent, _) = backgroundRunOtherModels[run]?[key] ?? (pricing, UsageComponents(), long)
+        spent.prompt += usage.promptTokenCount ?? 0
+        spent.output += max(usage.candidatesTokenCount ?? 0, (usage.totalTokenCount ?? 0) - (usage.promptTokenCount ?? 0))
+        spent.cacheRead += usage.cacheReadTokens ?? 0
+        spent.cacheWrite += usage.cacheWriteTokens ?? 0
+        backgroundRunOtherModels[run, default: [:]][key] = (pricing, spent, long)
+    }
+
+    /// #1667: a cloud guard call's tokens. One on the primary is charged as before, at the run's weights. One routed to
+    /// a provider of its own (`pricing`) is priced at that provider's rate in the conversation's per-model cost and, in
+    /// an active run, in the run's budget, as a routed subagent's rounds are. On the run's own conversation its tokens
+    /// are also in the totals the budget weighs at the run's weights, so `runUsage` takes them back out there.
+    func chargeGuardUsage(for conversationId: UUID, usage: UsageMetadata, pricing: DelegatedPricing?) {
+        guard let pricing else {
+            updateTokenUsage(for: conversationId, usage: usage, onPrimary: true)
+            return
+        }
+        updateTokenUsage(for: conversationId, usage: usage, onPrimary: true, route: pricing, chargesRun: false)
+        let run = backgroundRunAncestor[conversationId] ?? conversationId
+        guard activeRuns[run] != nil else { return }
+        addOtherModelSpend(usage, pricing: pricing, to: run)
+        if run == conversationId { backgroundRunRoutedGuardOnRoot[run, default: TokenUsage()].add(usage) }
+    }
+
     func clearGoal(for conversationId: UUID) {
         if let idx = conversations.firstIndex(where: { $0.id == conversationId }) {
             // #191: captured before the contract is nilled below. Do not leave a stopped pause's
@@ -6783,6 +6816,7 @@ class AppState {
         // run spends against nobody's row. Callers read `runUsage` before draining.
         backgroundRunDelegatedUsage.removeValue(forKey: conversationId)
         backgroundRunOtherModels.removeValue(forKey: conversationId)
+        backgroundRunRoutedGuardOnRoot.removeValue(forKey: conversationId)
         let wasActive = activeRuns.removeValue(forKey: conversationId) != nil
         jobRunStamps[conversationId] = nil
         // And nothing it spawned goes on working (#323). Cancelling the run's turn reaches a
@@ -6918,6 +6952,14 @@ class AppState {
     /// just that conversation's own usage.
     func runUsage(for runConversationId: UUID) -> TokenUsage {
         var usage = conversations.first(where: { $0.id == runConversationId })?.tokenUsage ?? TokenUsage()
+        if let routed = backgroundRunRoutedGuardOnRoot[runConversationId] {
+            usage.promptTokenCount -= routed.promptTokenCount
+            usage.candidatesTokenCount -= routed.candidatesTokenCount
+            usage.totalTokenCount -= routed.totalTokenCount
+            if let read = routed.cacheReadTokenCount { usage.cacheReadTokenCount = (usage.cacheReadTokenCount ?? 0) - read }
+            if let write = routed.cacheWriteTokenCount { usage.cacheWriteTokenCount = (usage.cacheWriteTokenCount ?? 0) - write }
+            if let write1h = routed.cacheWrite1hTokenCount { usage.cacheWrite1hTokenCount = (usage.cacheWrite1hTokenCount ?? 0) - write1h }
+        }
         if let delegated = backgroundRunDelegatedUsage[runConversationId] {
             usage.promptTokenCount += delegated.promptTokenCount
             usage.candidatesTokenCount += delegated.candidatesTokenCount

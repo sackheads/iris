@@ -45,7 +45,7 @@ struct GuardUsageTests {
     @Test("a report goes to the bound sink; with none bound, it's logged once and never silently dropped")
     func sinkOrLog() async {
         let recorded = LockedUsage()
-        await GuardUsage.$sink.withValue(GuardUsage.Sink { recorded.add($0) }) {
+        await GuardUsage.$sink.withValue(GuardUsage.Sink(tokens: { recorded.add($0) })) {
             await GuardUsage.report(Self.usage, role: "test-bound")
         }
         #expect(recorded.prompt == 120)
@@ -59,7 +59,7 @@ struct GuardUsageTests {
     func engineReports() async throws {
         let recorded = LockedUsage()
         let engine = cloudEngine("SAFE", role: "canary")
-        _ = try await GuardUsage.$sink.withValue(GuardUsage.Sink { recorded.add($0) }) {
+        _ = try await GuardUsage.$sink.withValue(GuardUsage.Sink(tokens: { recorded.add($0) })) {
             try await engine.generate(prompt: "x", jsonSchema: nil)
         }
         #expect(recorded.prompt == 120 && recorded.output == 30)

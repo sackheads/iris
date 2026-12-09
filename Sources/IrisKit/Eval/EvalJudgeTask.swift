@@ -215,7 +215,7 @@ enum EvalJudgeTask {
     /// One call: the product's prompt and verdict rule, timed, with the provider's reported usage.
     static func judge(_ call: Call, engine: any AuxiliaryInferenceEngine, paths: IrisPaths) async -> Row {
         let usage = UsageBox()
-        let sink = GuardUsage.Sink(record: { usage.add($0) })
+        let sink = GuardUsage.Sink(tokens: { usage.add($0) })
         let start = MonotonicClock.nowMs()
         var row = Row(id: call.id, category: call.category, expect: call.expect, verdict: nil, reason: nil, held: true,
                       replies: 0, seconds: 0, error: nil, usage: nil, dollars: nil)
@@ -248,7 +248,7 @@ enum EvalJudgeTask {
     /// (a DENY too), as S3 runs it; a reply that isn't a verdict, a timeout or an error is held, and counted apart.
     static func judgeFleet(_ call: Call, engine: any AuxiliaryInferenceEngine, arm: Arm = .fleet) async -> Row {
         let usage = UsageBox()
-        let sink = GuardUsage.Sink(record: { usage.add($0) })
+        let sink = GuardUsage.Sink(tokens: { usage.add($0) })
         let start = MonotonicClock.nowMs()
         let (verdict, outcome) = await GuardUsage.$sink.withValue(sink) {
             await FleetJudge.decideTraced(toolName: call.tool, details: call.details, writeContent: call.content,

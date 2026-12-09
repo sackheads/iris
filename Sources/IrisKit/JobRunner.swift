@@ -928,7 +928,7 @@ actor JobRunner {
         // closed so `finish` writes the true total in its one write.
         let guardSpend = GuardSpend()
         if posts, stdout != nil {
-            let checked = await GuardUsage.$sink.withValue(GuardUsage.Sink { guardSpend.add($0) }) {
+            let checked = await GuardUsage.$sink.withValue(GuardUsage.Sink(tokens: { guardSpend.add($0) })) {
                 await scriptLineGuard(outcome)
             }
             shown = checked.withoutTier3 ? checked.line + " " + ScriptJobs.withoutTier3Marker : checked.line
@@ -1532,10 +1532,10 @@ actor JobRunner {
             // #689: the row is closed by now, so Vibecop's cloud call is added to it directly.
             let ledger = self.ledger
             let runId = run.id
-            let verdict = await GuardUsage.$sink.withValue(GuardUsage.Sink { usage in
+            let verdict = await GuardUsage.$sink.withValue(GuardUsage.Sink(tokens: { usage in
                 do { try ledger.addUsage(runId: runId, usage: usage) }
                 catch { print("[JobRunner] could not charge a guard call to the run: \(error)") }
-            }) { await verdictOffer(for: blockedCall) }
+            })) { await verdictOffer(for: blockedCall) }
             await attachVerdict(to: card, as: makeCard(verdict), in: destination)
         }
         await close(conversationId, status: card.statusText, forStop: true)

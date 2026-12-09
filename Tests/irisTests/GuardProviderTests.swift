@@ -81,6 +81,15 @@ struct GuardProviderTests {
         #expect(seen.value.count == 1, "nothing sent for a provider with no credentials")
     }
 
+    @Test("the routed canary make builds is priced at its route's provider and model; the primary's canary at none (#1667)")
+    func madeEnginePrices() throws {
+        let (config, suite) = settings(primary: .openai, ref: "gemini/gemini-4-hydrogen"); defer { teardown(suite) }
+        let cloud = CloudAuxiliaryEngine.make(role: CloudAuxiliaryEngine.routedRole, config: config, keychain: keychain)
+        let pricing = try #require(cloud.pricing())
+        #expect(pricing.providerId == "gemini" && pricing.model == "gemini-4-hydrogen" && pricing.family == "gemini")
+        #expect(CloudAuxiliaryEngine.make(role: CloudAuxiliaryEngine.canaryRole, config: config).pricing() == nil)
+    }
+
     @Test("the routed canary make builds sends there and probes there, and never to the primary")
     func madeEngineRoutes() async throws {
         let (config, suite) = settings(primary: .openai, ref: "gemini/gemini-4-hydrogen"); defer { teardown(suite) }
