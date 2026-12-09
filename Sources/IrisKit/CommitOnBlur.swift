@@ -4,13 +4,13 @@ import SwiftUI
 /// value typed or pasted and left there is saved rather than only looking saved.
 struct CommitOnBlur: ViewModifier {
     let commit: () -> Void
-    @FocusState private var focused: Bool
+    @FocusState private var isFocused: Bool
 
     func body(content: Content) -> some View {
         content
-            .focused($focused)
+            .focused($isFocused)
             .onSubmit(commit)
-            .onChange(of: focused) { _, now in if !now { commit() } }
+            .onChange(of: isFocused) { _, now in if !now { commit() } }
             .onDisappear(perform: commit)
     }
 }
