@@ -217,7 +217,8 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
     static let canaryHedgeSeconds: TimeInterval = 20
 
     /// The engine for `role`: the Settings' model and level read at each call, and tier 3's canary alone hedged (#871).
-    static func make(role: String, config: ConfigManager = .shared) -> CloudAuxiliaryEngine {
+    static func make(role: String, config: ConfigManager = .shared, keychain: KeychainManager? = nil,
+                     transport: @escaping RoutedTransport = liveRoutedTransport) -> CloudAuxiliaryEngine {
         var cloud = CloudAuxiliaryEngine()
         cloud.role = role
         cloud.model = { configuredModel(role: role, config: config) }
@@ -238,9 +239,9 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
                 if case .success(let ref)? = guardRef(role: role, config: config) { return ref.model }
                 return nil
             }
-            cloud.send = routedSend(role: role, config: config, fresh: false)
-            cloud.sendFresh = routedSend(role: role, config: config, fresh: true)
-            cloud.healthProbe = healthProbe(routedSend(role: role, config: config, fresh: true))
+            cloud.send = routedSend(role: role, config: config, fresh: false, keychain: keychain, transport: transport)
+            cloud.sendFresh = routedSend(role: role, config: config, fresh: true, keychain: keychain, transport: transport)
+            cloud.healthProbe = healthProbe(routedSend(role: role, config: config, fresh: true, keychain: keychain, transport: transport))
             cloud.healthKey = { config.tier3CloudModelRef.trimmingCharacters(in: .whitespacesAndNewlines) }
         }
         return cloud

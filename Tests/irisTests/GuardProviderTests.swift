@@ -81,6 +81,23 @@ struct GuardProviderTests {
         #expect(seen.value.count == 1, "nothing sent for a provider with no credentials")
     }
 
+    @Test("the routed canary make builds sends there and probes there, and never to the primary")
+    func madeEngineRoutes() async throws {
+        let (config, suite) = settings(primary: .openai, ref: "gemini/gemini-4-hydrogen"); defer { teardown(suite) }
+        let seen = Locked<[String]>([])
+        let transport: CloudAuxiliaryEngine.RoutedTransport = { route, request, model, _ in
+            seen.mutate { $0.append("\(route.providerId)/\(model)") }
+            return Self.reply("SAFE")
+        }
+        let cloud = CloudAuxiliaryEngine.make(role: CloudAuxiliaryEngine.routedRole, config: config, keychain: keychain, transport: transport)
+        #expect(cloud.crossProvider)
+        #expect(try await cloud.generate(prompt: "p", jsonSchema: nil) == "SAFE")
+        #expect(await cloud.healthProbe?("gemini-4-hydrogen") == true)
+        #expect(seen.value == ["gemini/gemini-4-hydrogen", "gemini/gemini-4-hydrogen"])
+        #expect(!CloudAuxiliaryEngine.make(role: CloudAuxiliaryEngine.canaryRole, config: config).crossProvider,
+                "the primary's canary role is unchanged")
+    }
+
     // MARK: the fingerprint
 
     @Test("no ref: the fingerprint is today's, with no fallback")
