@@ -120,3 +120,50 @@ struct FallbackGuardLine: View {
         }
     }
 }
+
+/// #1666: Settings → Vibecop's choice of a provider for its cloud model, as `GuardProviderPicker` is the tier-3
+/// guard's. Nothing is recommended: no cloud model has been measured as Vibecop yet (#1677).
+struct VibecopProviderPicker: View {
+    @Bindable var config: ConfigManager
+
+    /// Whether Vibecop's cloud engine asks the primary provider (no provider of its own chosen).
+    static func onPrimary(_ config: ConfigManager) -> Bool { GuardProviderChoice.parts(config.vibecopCloudModelRef).provider.isEmpty }
+
+    /// What choosing `provider` means for Vibecop, said plainly. Nothing stands in while it's down: each call asks.
+    static func tradeOffs(provider: String) -> String {
+        "The calls Vibecop judges (the command or file operation, and its context) are sent to \(provider), and each verdict "
+            + "is billed to your \(provider) account. If \(provider) can't be reached or refuses, the call asks you instead, "
+            + "and Iris says why once until it's back."
+    }
+
+    private var ref: (provider: String, model: String) { GuardProviderChoice.parts(config.vibecopCloudModelRef) }
+
+    var body: some View {
+        let providers = GuardProviderChoice.providers(config.providerRegistry())
+        let provider = Binding<String>(
+            get: { ref.provider },
+            set: { config.vibecopCloudModelRef = $0.isEmpty ? "" : "\($0)/" })
+        Picker("Judged on", selection: provider) {
+            Text("The primary provider (\(config.primaryProvider))").tag("")
+            ForEach(providers, id: \.id) { entry in
+                Text(entry.isBuiltIn ? entry.name : "\(entry.name) (\(entry.id))").tag(entry.id)
+            }
+            if !ref.provider.isEmpty, !providers.contains(where: { $0.id == ref.provider }) {
+                Text("\(ref.provider) (no credentials)").tag(ref.provider)
+            }
+        }
+        .help("Which provider's model Vibecop asks, with that provider's own credentials.")
+        if !ref.provider.isEmpty {
+            let name = providers.first { $0.id == ref.provider }?.name ?? ref.provider
+            let model = Binding<String>(
+                get: { ref.model },
+                set: { config.vibecopCloudModelRef = "\(ref.provider)/\($0.trimmingCharacters(in: .whitespacesAndNewlines))" })
+            TextField("Vibecop model", text: model, prompt: Text("A model id; the primary provider judges until one is set"))
+            if !ref.model.trimmingCharacters(in: .whitespaces).isEmpty {
+                Text("Not yet measured for Vibecop.").font(.caption).foregroundColor(.secondary)
+            }
+            Text(Self.tradeOffs(provider: name)).font(.caption).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}

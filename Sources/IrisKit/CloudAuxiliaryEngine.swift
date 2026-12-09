@@ -41,7 +41,9 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
     struct GuardRouteRefused: LocalizedError, Equatable {
         let ref: String
         let reason: String
-        var errorDescription: String? { "the tier-3 guard's provider (\(ref)) can't be used: \(reason)" }
+        /// Whose provider it is, as the sentence names it.
+        var guardName = "the tier-3 guard"
+        var errorDescription: String? { "\(guardName)'s provider (\(ref)) can't be used: \(reason)" }
     }
 
     /// #1662: the role of a canary on the guard's own provider (`tier3CloudModelRef`). Its own role, so the engine a
@@ -50,6 +52,12 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
     /// #1662 (Brian: "fall back to the local guard with a notice"): the role the install's local guard runs as when the
     /// guard's own provider is down.
     static let fallbackRole = "canary.fallback"
+    /// #1666: the role of Vibecop's cloud engine on a provider of its own (`vibecopCloudModelRef`). No local guard stands
+    /// in for it: a Vibecop that can't answer asks the person, as any Vibecop failure does.
+    static let vibecopRoutedRole = "vibecop.routed"
+
+    /// Whether `role` is one of Vibecop's.
+    static func isVibecop(_ role: String) -> Bool { role == "vibecop" || role == vibecopRoutedRole }
 
     /// #1662: the routed canary's provider is down, by evidence that doesn't depend on the guarded text: the model isn't
     /// served, or a fixed health probe to the same provider and model failed too. The only error the guard answers by
@@ -145,23 +153,28 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
 
     /// #1662: the guard's own `provider/model` as set, or nil when none is. A provider chosen with no model yet
     /// (`openai/`) is none (the minder's #1668 pass): until a model is typed, the local guard keeps checking.
-    static func activeRefText(_ config: ConfigManager) -> String? {
-        let text = config.tier3CloudModelRef.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func activeRefText(_ config: ConfigManager, role: String = canaryRole) -> String? {
+        let text = (isVibecop(role) ? config.vibecopCloudModelRef : config.tier3CloudModelRef)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         if let slash = text.firstIndex(of: "/"),
            text[text.index(after: slash)...].trimmingCharacters(in: .whitespaces).isEmpty { return nil }
         return text
     }
 
-    /// #1662: the guard's own `provider/model` for `role`, parsed, or nil when it uses the primary provider. Tier 3 only.
+    /// #1662: the guard's own `provider/model` for `role`, parsed, or nil when it uses the primary provider. Tier 3's,
+    /// and (#1666) Vibecop's.
     static func guardRef(role: String, config: ConfigManager) -> Result<ModelRef, GuardRouteRefused>? {
-        guard isTier3(role) else { return nil }
-        guard let text = activeRefText(config) else { return nil }
+        guard isTier3(role) || isVibecop(role) else { return nil }
+        guard let text = activeRefText(config, role: role) else { return nil }
         switch ModelRef.parse(text) {
         case .success(let ref): return .success(ref)
-        case .failure(let error): return .failure(GuardRouteRefused(ref: text, reason: error.message))
+        case .failure(let error): return .failure(GuardRouteRefused(ref: text, reason: error.message, guardName: guardName(role)))
         }
     }
+
+    /// The guard `role` serves, as a refusal names it.
+    static func guardName(_ role: String) -> String { isVibecop(role) ? "Vibecop" : "the tier-3 guard" }
 
     /// Tier 3 runs as "canary"; Settings tests it as "promptGuard" (`ModelLoadPurpose`), and the test
     /// must ask what the guard asks.
@@ -269,7 +282,7 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         }
         // #1662: the guard's own provider, as the fleet judge sends, with that family's stored credentials, resolved at
         // each call so a key removed or a provider moved applies at once.
-        if role == routedRole {
+        if role == routedRole || role == vibecopRoutedRole {
             cloud.crossProvider = true
             cloud.model = {
                 if case .success(let ref)? = guardRef(role: role, config: config) { return ref.model }
@@ -277,10 +290,13 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
             }
             cloud.send = routedSend(role: role, config: config, fresh: false, keychain: keychain, transport: transport)
             cloud.sendFresh = routedSend(role: role, config: config, fresh: true, keychain: keychain, transport: transport)
-            cloud.healthProbe = healthProbe(routedSend(role: role, config: config, fresh: true, keychain: keychain, transport: transport))
-            cloud.healthKey = { activeRefText(config) ?? "" }
-            cloud.providerName = { providerDisplayName(config: config) }
-            cloud.hedgeMonitor = HedgeRateMonitor.routedCanary
+            // Vibecop has no stand-in, so nothing turns on whether its provider is down: no probe.
+            if role == routedRole {
+                cloud.healthProbe = healthProbe(routedSend(role: role, config: config, fresh: true, keychain: keychain, transport: transport))
+                cloud.hedgeMonitor = HedgeRateMonitor.routedCanary
+            }
+            cloud.healthKey = { activeRefText(config, role: role) ?? "" }
+            cloud.providerName = { providerDisplayName(config: config, role: role) }
             cloud.pricing = { routedPricing(role: role, config: config, keychain: keychain) }
         }
         return cloud
@@ -314,8 +330,8 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
     }
 
     /// The guard's provider by the name the person knows: a built-in family's ("Anthropic"), or an endpoint's own.
-    static func providerDisplayName(config: ConfigManager) -> String {
-        guard case .success(let ref)? = guardRef(role: canaryRole, config: config) else { return "the guard's provider" }
+    static func providerDisplayName(config: ConfigManager, role: String = canaryRole) -> String {
+        guard case .success(let ref)? = guardRef(role: role, config: config) else { return "the guard's provider" }
         return config.providerRegistry().first { $0.id == ref.providerId }?.name ?? ref.providerId
     }
 
@@ -335,12 +351,14 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         { request, model in
             guard case .success(let ref)? = guardRef(role: role, config: config) else {
                 if case .failure(let refused)? = guardRef(role: role, config: config) { throw refused }
-                throw GuardRouteRefused(ref: config.tier3CloudModelRef, reason: "it isn't set")
+                throw GuardRouteRefused(ref: isVibecop(role) ? config.vibecopCloudModelRef : config.tier3CloudModelRef,
+                                        reason: "it isn't set", guardName: guardName(role))
             }
             let route: ProviderRoute
             switch config.guardRoute(for: ref, keychain: keychain) {
             case .success(let r): route = r
-            case .failure(let refusal): throw GuardRouteRefused(ref: "\(ref.providerId)/\(ref.model)", reason: refusal.message)
+            case .failure(let refusal):
+                throw GuardRouteRefused(ref: "\(ref.providerId)/\(ref.model)", reason: refusal.message, guardName: guardName(role))
             }
             return try await transport(route, request, model ?? ref.model, fresh)
         }

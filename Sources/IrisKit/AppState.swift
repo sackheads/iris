@@ -6578,12 +6578,18 @@ class AppState {
         }
 
         let activePaths = permissions.paths
-        return await Self.boundedVibecopVerdict(seconds: timeout) {
+        let routedRef = VibecopOutage.activeRef(ConfigManager.shared)
+        let verdict = await Self.boundedVibecopVerdict(seconds: timeout) {
             try await VibecopService.shared.evaluateAction(toolName: toolName, details: details, workspace: workspace, inSandbox: inSandbox,
                                                            callerRole: callerRole, allowedCommands: allowedCommands,
                                                            profileGuidance: profileGuidance, conversationGuidance: conversationGuidance, vibecopEnabled: enabled,
                                                            paths: activePaths)
         }
+        // #1666: a routed Vibecop that didn't answer in time is an outage too (an error has already said its own reason).
+        if verdict == nil, let routedRef {
+            await VibecopOutage.failed(ref: routedRef, reason: "it didn't answer within \(Int(timeout)) s")
+        }
+        return verdict
     }
 
     /// The bound on the Ollama warm-up probe (#353). It asks the Ollama server whether the model is

@@ -117,7 +117,9 @@ extension ModelLEDBar {
             return primaryModelFacts()
         case .vibecop:
             let model: String
-            if config.vibecopEngine == "cloud" {
+            if let routed = VibecopOutage.activeRef(config) {
+                model = routed   // #1666: its own provider's
+            } else if config.vibecopEngine == "cloud" {
                 let chosen = config.vibecopCloudModel.trimmingCharacters(in: .whitespacesAndNewlines)
                 model = chosen.isEmpty ? "the easy model (\(orNotSet(config.getModel(for: .easy))))" : chosen
             } else {

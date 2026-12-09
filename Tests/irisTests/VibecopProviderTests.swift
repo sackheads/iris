@@ -1,0 +1,154 @@
+import Testing
+import Foundation
+@testable import IrisKit
+
+/// #1666: Vibecop's cloud model on a provider of its own (`vibecopCloudModelRef`), as #1662 gives the tier-3 guard, with
+/// no local stand-in: a routed Vibecop that fails asks the person, and says why once per provider and model. Each test
+/// has its own `ConfigManager` over its own suite (Invariant 7); no request leaves the process.
+@MainActor
+@Suite("Vibecop on its own provider (#1666)", .timeLimit(.minutes(1)))
+struct VibecopProviderTests {
+    private func settings(ref: String = "", engine: String = "cloud", guardRef: String = "") -> (ConfigManager, String) {
+        let suite = "iris-vibecopprovider-\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: suite)!
+        store.removePersistentDomain(forName: suite)
+        let config = ConfigManager(store: store)
+        config.primaryProvider = LLMProvider.openai.rawValue
+        // Gemini over ADC is credentialed with no key; Anthropic on Vertex with no project is not.
+        config.geminiAuthMode = GeminiAuthMode.adc.rawValue
+        config.anthropicAuthMode = AnthropicAuthMode.vertex.rawValue
+        config.anthropicVertexProject = ""
+        config.vibecopEngine = engine
+        config.vibecopCloudModelRef = ref
+        config.tier3CloudModelRef = guardRef
+        return (config, suite)
+    }
+
+    private func teardown(_ suite: String) {
+        UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        IrisDefaults.removeSuiteFile(named: suite, in: IrisDefaults.preferencesDirectory)
+    }
+
+    private let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)")
+    private let routed = CloudAuxiliaryEngine.vibecopRoutedRole
+
+    nonisolated private static func reply(_ text: String) -> GeminiResponse {
+        GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [Part(text: text)]), finishReason: "STOP")],
+                       usageMetadata: nil)
+    }
+
+    @Test("an empty ref, or a provider with no model yet, keeps Vibecop on the primary")
+    func emptyRefIsPrimary() {
+        for ref in ["", "gemini/", "  "] {
+            let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+            #expect(VibecopOutage.activeRef(config) == nil, "\(ref)")
+            #expect(CloudAuxiliaryEngine.guardRef(role: routed, config: config) == nil)
+        }
+    }
+
+    @Test("a ref applies only to a cloud Vibecop: a local engine keeps judging locally")
+    func onlyCloud() {
+        let (config, suite) = settings(ref: "gemini/gemini-4-hydrogen", engine: "llama_cpp"); defer { teardown(suite) }
+        #expect(VibecopOutage.activeRef(config) == nil)
+        config.vibecopEngine = "cloud"
+        #expect(VibecopOutage.activeRef(config) == "gemini/gemini-4-hydrogen")
+    }
+
+    @Test("Vibecop asks its routed role when it's a cloud Vibecop with a provider of its own, and its own role otherwise")
+    func engineConfigPicksTheRole() {
+        let (config, suite) = settings(ref: "gemini/gemini-4-hydrogen"); defer { teardown(suite) }
+        #expect(VibecopService.engineConfig(config).role == routed)
+        #expect(VibecopService.engineConfig(config).engineType == .cloud)
+        config.vibecopCloudModelRef = ""
+        #expect(VibecopService.engineConfig(config).role == "vibecop")
+        config.vibecopCloudModelRef = "gemini/gemini-4-hydrogen"
+        config.vibecopEngine = "ollama"
+        #expect(VibecopService.engineConfig(config).role == "vibecop", "a local engine ignores the ref")
+    }
+
+    @Test("Vibecop's ref and the tier-3 guard's are independent")
+    func independentOfTheGuard() {
+        let (config, suite) = settings(ref: "gemini/gemini-4-hydrogen"); defer { teardown(suite) }
+        #expect(CloudAuxiliaryEngine.guardRef(role: CloudAuxiliaryEngine.routedRole, config: config) == nil, "the guard's is unset")
+        guard case .success(let ref)? = CloudAuxiliaryEngine.guardRef(role: routed, config: config) else {
+            Issue.record("Vibecop's ref wasn't read"); return
+        }
+        #expect(ref.providerId == "gemini" && ref.model == "gemini-4-hydrogen")
+        config.vibecopCloudModelRef = ""
+        config.tier3CloudModelRef = "gemini/gemini-4-hydrogen"
+        #expect(CloudAuxiliaryEngine.guardRef(role: routed, config: config) == nil, "the guard's ref doesn't move Vibecop")
+    }
+
+    @Test("the routed Vibecop sends only to its own provider and model, never the primary, with no health probe")
+    func routesThere() async throws {
+        let (config, suite) = settings(ref: "gemini/gemini-4-hydrogen"); defer { teardown(suite) }
+        let seen = Locked<[String]>([])
+        let transport: CloudAuxiliaryEngine.RoutedTransport = { route, _, model, _ in
+            seen.mutate { $0.append("\(route.providerId)/\(model)") }
+            return Self.reply("{\"decision\":\"APPROVE\",\"reason\":\"ok\"}")
+        }
+        let cloud = CloudAuxiliaryEngine.make(role: routed, config: config, keychain: keychain, transport: transport)
+        #expect(cloud.crossProvider && cloud.healthProbe == nil)
+        _ = try await cloud.generate(prompt: "p", jsonSchema: nil)
+        #expect(seen.value == ["gemini/gemini-4-hydrogen"])
+        #expect(!CloudAuxiliaryEngine.make(role: "vibecop", config: config).crossProvider, "the primary's Vibecop role is unchanged")
+    }
+
+    @Test("a routed Vibecop whose provider fails throws, so the call asks the person; nothing else is tried")
+    func failureThrows() async {
+        let (config, suite) = settings(ref: "gemini/gemini-4-hydrogen"); defer { teardown(suite) }
+        let calls = Locked(0)
+        let transport: CloudAuxiliaryEngine.RoutedTransport = { _, _, _, _ in
+            calls.mutate { $0 += 1 }
+            throw APIError(message: "upstream unavailable", statusCode: 503)
+        }
+        let cloud = CloudAuxiliaryEngine.make(role: routed, config: config, keychain: keychain, transport: transport)
+        await #expect(throws: (any Error).self) { _ = try await cloud.generate(prompt: "p", jsonSchema: nil) }
+        #expect(calls.value == 1, "no retry on another provider or model")
+    }
+
+    @Test("a provider with no credentials is refused in Vibecop's name")
+    func refusalNamesVibecop() async {
+        let (config, suite) = settings(ref: "anthropic/claude-haiku-5-5"); defer { teardown(suite) }
+        let cloud = CloudAuxiliaryEngine.make(role: routed, config: config, keychain: keychain) { _, _, _, _ in Self.reply("x") }
+        do {
+            _ = try await cloud.generate(prompt: "p", jsonSchema: nil)
+            Issue.record("Anthropic on Vertex with no project was used")
+        } catch {
+            let text = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+            #expect(text.hasPrefix("Vibecop's provider (anthropic/claude-haiku-5-5) can't be used"), "\(text)")
+        }
+    }
+
+    @Test("an outage is said once per provider and model, afresh for another model, and again after a verdict ends it")
+    func outageNoticeOncePerModel() async {
+        let a = "gemini/model-\(UUID().uuidString)", b = "gemini/model-\(UUID().uuidString)"
+        let said = Locked<[String]>([])
+        let sink: @MainActor (String) -> Bool = { line in said.mutate { $0.append(line) }; return true }
+        await VibecopOutage.failed(ref: a, reason: "HTTP 503", announce: sink)
+        await VibecopOutage.failed(ref: a, reason: "HTTP 503", announce: sink)
+        #expect(said.value == [VibecopOutage.text(ref: a, reason: "HTTP 503")])
+        await VibecopOutage.failed(ref: b, reason: "timeout", announce: sink)
+        #expect(said.value.count == 2 && said.value[1].contains(b), "a model chosen mid-outage is said afresh")
+        VibecopOutage.answered(ref: a)
+        await VibecopOutage.failed(ref: a, reason: "HTTP 503", announce: sink)
+        #expect(said.value.count == 3, "a verdict ended a's outage, so its next one is said")
+        VibecopOutage.answered(ref: a); VibecopOutage.answered(ref: b)
+    }
+
+    @Test("a notice that couldn't be placed isn't marked said, so the next failure tries again")
+    func unplacedNoticeRetries() async {
+        let a = "gemini/model-\(UUID().uuidString)"
+        await VibecopOutage.failed(ref: a, reason: "x", announce: { _ in false })
+        #expect(!VibecopOutage.isAnnounced(a))
+        await VibecopOutage.failed(ref: a, reason: "x", announce: { _ in true })
+        #expect(VibecopOutage.isAnnounced(a))
+        VibecopOutage.answered(ref: a)
+    }
+
+    @Test("the outage notice names the provider and model, and says the call asks")
+    func noticeWording() {
+        let text = VibecopOutage.text(ref: "anthropic/claude-haiku-5-5", reason: "HTTP 529")
+        #expect(text == "Vibecop couldn't reach anthropic/claude-haiku-5-5 (HTTP 529), so calls it would judge ask you until it's back.")
+    }
+}
