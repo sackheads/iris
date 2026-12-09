@@ -6,7 +6,7 @@ struct CommitOnBlur: ViewModifier {
     let commit: () -> Void
     @FocusState private var isFocused: Bool
 
-    func body(content: Content) -> some View {
+    func body(content: Self.Content) -> some View {
         content
             .focused($isFocused)
             .onSubmit(commit)
