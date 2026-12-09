@@ -40,12 +40,18 @@ struct AnthropicDefaultModelsTests {
         }
     }
 
-    /// With no capability row, Haiku 5.5 is sent no thinking object, effort or beta, as Haiku 4.5 was.
-    @Test("Haiku 5.5 has no capability row, so nothing new is sent to it")
-    func haikuIsUnlisted() {
-        #expect(AnthropicCapabilities.effortLevels(model: "claude-haiku-5-5").isEmpty)
-        #expect(AnthropicCapabilities.thinkingDisplay(model: "claude-haiku-5-5") == nil)
-        #expect(!AnthropicCapabilities.takesBindingBeta(model: "claude-haiku-5-5", transport: .direct(apiKey: "k", baseURL: "")))
+    /// #1597 (#1658): Haiku 5.5, the easy default, has a capability row from #1609's API probe. On Anthropic's API it gets
+    /// its efforts, the summarized display and the binding beta; on Vertex, which wasn't probed, it's sent none of them,
+    /// as before the row (`unprobedOnRoute`). Replaces #1609's "no capability row" test, which pinned the state before it.
+    @Test("Haiku 5.5's row applies on Anthropic's API and not on Vertex")
+    func haikuRowOnTheAPIOnly() {
+        let direct = AnthropicTransport.direct(apiKey: "k", baseURL: "")
+        let vertex = AnthropicTransport.vertex(project: "p-1", location: "global", accessToken: "t")
+        #expect(AnthropicCapabilities.effortLevels(model: "claude-haiku-5-5") == AnthropicCapabilities.effortScale)
+        #expect(AnthropicCapabilities.thinkingDisplay(model: "claude-haiku-5-5") == "summarized")
+        #expect(AnthropicCapabilities.takesBindingBeta(model: "claude-haiku-5-5", transport: direct))
+        #expect(!AnthropicCapabilities.takesBindingBeta(model: "claude-haiku-5-5", transport: vertex))
+        #expect(AnthropicCapabilities.unprobedOnRoute(model: "claude-haiku-5-5", transport: vertex))
     }
 }
 
