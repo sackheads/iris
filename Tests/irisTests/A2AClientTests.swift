@@ -73,6 +73,7 @@ struct A2AClientTests {
                 let parts = try A2AWireFrame.parts(from: frame)
                 let envelope = try A2AEnvelope.decode(parts.envelopeBytes)
                 lock.withLock { sentEnvelope = envelope; sentFrame = parts }
+                if let refused = FakeGatewayOwnership.refusal(taskId: envelope.taskId, url: request.url!) { return refused }
                 let json = #"{"jsonrpc":"2.0","id":"\#(id)","result":{"kind":"task","id":"\#(envelope.taskId ?? "")","status":{"state":"submitted"}}}"#
                 return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!,
                         Data(json.utf8))
@@ -96,7 +97,8 @@ struct A2AClientTests {
         func done() { remove(); try? FileManager.default.removeItem(at: dir) }
     }
 
-    private static func rig(_ scripts: [Gateway.Script], signingKey: (@Sendable () throws -> IrisSigningKey)? = nil,
+    private static func rig(_ scripts: [Gateway.Script], principal: String = FakeGatewayOwnership.tokenPrincipal,
+                            signingKey: (@Sendable () throws -> IrisSigningKey)? = nil,
                             limits: A2AClient.Limits = .init(idleSeconds: 30, reconnects: 2, undecidedRetries: 2, backoffSeconds: [0])) throws -> Rig {
         let peer = Peer()
         let gateway = Gateway(scripts)
@@ -105,7 +107,7 @@ struct A2AClientTests {
         let registry = PeerKeyRegistry(paths: IrisPaths(root: dir))
         try registry.enroll(RegisteredKey(profile: peer.profile, keyId: peer.profile, publicKey: peer.key.publicKeyWireString))
         let iris = IrisSigningKey()
-        var client = A2AClient(transport: A2ATransport(baseURL: base, bearerToken: "tok", session: session), principal: "iris-dev",
+        var client = A2AClient(transport: A2ATransport(baseURL: base, bearerToken: "tok", session: session), principal: principal,
                                signingKey: signingKey ?? { iris }, registry: registry)
         client.limits = limits
         client.pause = { _ in }
@@ -169,6 +171,16 @@ struct A2AClientTests {
         #expect(!A2AClient.isOwnTaskId("iris--" + hex.uppercased(), principal: "iris"))
         #expect(!A2AClient.isOwnTaskId("iris--" + hex.dropLast(), principal: "iris"))
         #expect(!A2AClient.isOwnTaskId("iris--" + hex + "0", principal: "iris"))
+    }
+
+    @Test("the fake gateway refuses a task another principal minted with the gateway's own 403, as the live check saw (#1664)")
+    func gatewayOwnership() async throws {
+        let r = try Self.rig([], principal: "iris"); defer { r.done() }
+        await #expect(throws: A2AError.http(status: 403, message: "taskId does not belong to principal iris-dev")) {
+            try await r.client.send(to: "clomp", .init(parts: [.text("hi")]))
+        }
+        #expect(A2AError.http(status: 403, message: "taskId does not belong to principal iris-dev").errorDescription
+                == "The A2A gateway answered HTTP 403: taskId does not belong to principal iris-dev.")
     }
 
     @Test("a client refuses to send, get or cancel under another principal's task id, before any request (#1664)")
