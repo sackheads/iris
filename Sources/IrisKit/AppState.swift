@@ -3236,7 +3236,7 @@ class AppState {
         case notRunCommand, onHost, outsideWorktree, extraMounts, networked
 
         /// What the owner's approval card says: the first condition the call missed, in Iris's own words (the minder's
-        /// wording). It names no setting yet; where to change each is #1673.
+        /// wording). Where to change it, when the owner can, is `guestSandboxFix` (#1673).
         var cardNote: String {
             switch self {
             case .notRunCommand: return "A guest steered this turn. Only commands in the role's sandbox are judged by its rules; this is a different tool."
@@ -3263,6 +3263,40 @@ class AppState {
               !homeWritable(conversationId, workspace: workspace) else { return .extraMounts }
         guard chain.allSatisfy({ NetworkMode.forRun(grant: $0.sandboxGrant, isOwner: isOwner) == .isolated }) else { return .networked }
         return nil
+    }
+
+    /// The menu items the card's fix lines name, as `ChatView` spells them; a test pins that each one still exists.
+    static let guestFixControls = ["Manage Directories...", "Stop Letting the Sandbox Write This Folder", "/jobs delete"]
+
+    /// #1673: where the owner changes what made a guest-steered call miss `extraMounts` or `networked`, one line per
+    /// cause; nil for the other misses, which have nothing to change. Owner-only: it goes on the approval card, never
+    /// into what the model is told, which is the ladder's refusal alone. It names only controls that exist, and says so
+    /// when a cause has none.
+    func guestSandboxFix(_ miss: GuestSandboxMiss, workspace: String?, conversationId: UUID?, isOwner: Bool) -> String? {
+        guard let conversationId else { return nil }
+        let chain = [conversationId, delegationRoot(of: conversationId)].compactMap { id in conversations.first { $0.id == id } }
+        let job = "it comes from the job that ran this conversation, and a job's grant has no edit screen: ask Iris to "
+            + "create the job again without it, or remove the job with /jobs delete."
+        var fixes: [String] = []
+        switch miss {
+        case .extraMounts:
+            if chain.contains(where: { !$0.additionalRoots.isEmpty }) {
+                fixes.append("To remove an added folder, right-click the conversation and choose Manage Directories....")
+            }
+            if chain.contains(where: { !($0.sandboxGrant?.mounts.isEmpty ?? true) }) { fixes.append("A grant's folder: " + job) }
+            if homeWritable(conversationId, workspace: workspace) {
+                fixes.append("To stop the home folder being writable, right-click the conversation and choose Stop Letting the Sandbox Write This Folder.")
+            }
+        case .networked:
+            if chain.contains(where: { $0.sandboxGrant?.network == true }) {
+                fixes.append("The internet access: " + job)
+            } else if isOwner {
+                fixes.append("This run has your own access, which keeps the internet; there's no switch to turn that off for one run.")
+            }
+        case .notRunCommand, .onHost, .outsideWorktree:
+            return nil
+        }
+        return fixes.isEmpty ? nil : fixes.joined(separator: " ")
     }
 
     /// Whether `path` is `root` or inside it once both have their symlinks resolved.
@@ -6125,7 +6159,11 @@ class AppState {
                                                        conversationId: conversationId, personOnly: false); return nil }
         return await enqueueUserApproval(toolName: toolName, details: details, workspace: workspace,
                                          conversationId: conversationId, origin: origin,
-                                         offersAlwaysAllow: offersAlwaysAllow, guestAskNote: guestMiss?.cardNote) ? .person : nil
+                                         offersAlwaysAllow: offersAlwaysAllow,
+                                         guestAskNote: guestMiss.map { miss in
+                                             [miss.cardNote, guestSandboxFix(miss, workspace: workspace, conversationId: conversationId,
+                                                                             isOwner: isOwner)].compactMap { $0 }.joined(separator: " ")
+                                         }) ? .person : nil
     }
 
     /// #1425: the calls an unattended loop's turns couldn't run, once each, per conversation and for the loop's life

@@ -74,7 +74,8 @@ struct GuestSandboxAskReasonTests {
         #expect(Set(all.map(\.cardNote)).count == all.count)
         for m in all {
             #expect(m.cardNote.hasPrefix("A guest steered this turn"))
-            #expect(!m.cardNote.contains("Settings"), "\(m)")
+            // #1673: the note says the cause; where to change it is `guestSandboxFix`'s line, so the two can't drift.
+            for control in AppState.guestFixControls { #expect(!m.cardNote.contains(control), "\(m) names \(control)") }
         }
         // The minder's nit: each note's key phrase is pinned, so an edit can't swap two notes' meanings.
         let key: [AppState.GuestSandboxMiss: String] = [.notRunCommand: "different tool", .onHost: "on your Mac",
@@ -84,6 +85,57 @@ struct GuestSandboxAskReasonTests {
             #expect(miss.cardNote.contains(phrase), "\(miss)")
             for other in all where other != miss { #expect(!other.cardNote.contains(phrase), "\(other) says \(phrase)") }
         }
+    }
+
+    @Test("each cause behind extraMounts or networked names the control that changes it; the other misses name none (#1673)")
+    func fixLines() throws {
+        let w = try world(); defer { w.tearDown() }
+        let i = w.state.conversations.firstIndex { $0.id == w.id }!
+        func fix(_ miss: AppState.GuestSandboxMiss, workspace: String? = nil, isOwner: Bool = false) -> String? {
+            w.state.guestSandboxFix(miss, workspace: workspace ?? w.worktree, conversationId: w.id, isOwner: isOwner)
+        }
+        for miss in [AppState.GuestSandboxMiss.notRunCommand, .onHost, .outsideWorktree] { #expect(fix(miss) == nil, "\(miss)") }
+        w.state.conversations[i].additionalRoots = [w.root.appendingPathComponent("other").path]
+        #expect(fix(.extraMounts)?.contains("Manage Directories...") == true, "an added folder")
+        w.state.conversations[i].additionalRoots = []
+        w.state.conversations[i].sandboxGrant = JobGrant(mounts: [ContainerMount(source: w.root.appendingPathComponent("other").path)], network: false)
+        #expect(fix(.extraMounts)?.contains("/jobs delete") == true, "a grant's folder")
+        w.state.conversations[i].sandboxGrant = JobGrant(mounts: [], network: true)
+        #expect(fix(.networked)?.contains("/jobs delete") == true, "a grant's network")
+        w.state.conversations[i].sandboxGrant = nil
+        #expect(fix(.networked, isOwner: true)?.contains("no switch") == true, "your own access: said plainly, no invented control")
+        #expect(fix(.networked) == nil, "nothing to name")
+        let home = NSHomeDirectory()
+        w.state.conversations[i].workspacePath = home
+        w.state.conversations[i].homeWritableOptIn = home
+        #expect(fix(.extraMounts, workspace: home)?.contains("Stop Letting the Sandbox Write This Folder") == true, "a writable home")
+    }
+
+    @Test("every control a fix line names exists: the menu items in ChatView, the /jobs subcommand (#1673)")
+    func controlsExist() throws {
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/IrisKit")
+        let text = try ["ChatView.swift", "JobsCommand.swift"].map { try String(contentsOf: dir.appendingPathComponent($0), encoding: .utf8) }
+            .joined()
+        for control in AppState.guestFixControls { #expect(text.contains(control), "\(control) isn't in the app") }
+    }
+
+    /// #1673 (the planner's ask): the note is the owner's. The ladder hands the engine an `ApprovalSource?`, a decision
+    /// with no text, so the model is told only the refusal; the note lives on the request, which only the card reads.
+    @Test("the card's note and fix line reach only the owner's card, never what the model is told (#1673)")
+    func modelNeverSeesTheNote() throws {
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/IrisKit")
+        var readers: [String] = [], callers: [String] = []
+        for name in try FileManager.default.contentsOfDirectory(atPath: dir.path) where name.hasSuffix(".swift") {
+            let text = try String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)
+            if text.replacingOccurrences(of: "self.guestAskNote", with: "").contains(".guestAskNote") { readers.append(name) }
+            if text.contains("guestSandboxFix(") { callers.append(name) }
+        }
+        #expect(readers == ["ChatView.swift"], "only the card reads the note: \(readers)")
+        #expect(callers == ["AppState.swift"], "the fix line is built only for the request: \(callers)")
+        let app = try String(contentsOf: dir.appendingPathComponent("AppState.swift"), encoding: .utf8)
+        #expect(app.contains("func requestApprovalSource(") && app.contains("-> ApprovalSource?"), "the ladder returns a decision, not text")
     }
 
     /// Waits for the request the ladder puts up, reads its note, and denies it.
