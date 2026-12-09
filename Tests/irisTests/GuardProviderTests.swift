@@ -143,9 +143,13 @@ struct GuardProviderTests {
         #expect(C.failureClass(http(400, #"{"error":{"message":"prompt is too long: 250000 tokens > 200000 maximum"}}"#)) == .request)
         #expect(C.failureClass(http(400, #"{"error":{"message":"invalid_request_error"}}"#)) == .request)
         #expect(C.failureClass(http(403, #"{"error":{"message":"Permission denied on resource"}}"#,
-                                    provider: "Anthropic (Vertex AI)")) == .request, "a Vertex 403 is a setup error")
+                                    provider: "Anthropic (Vertex AI)")) == .credentials, "a Vertex 403 is a setup error")
+        #expect(C.failureClass(http(401, #"{"error":{"message":"invalid x-api-key"}}"#)) == .credentials)
+        #expect(C.failureClass(APIError(message: "GEMINI_FALLBACK_AUTH_ERROR_1013")) == .credentials, "an ADC sign-in that failed")
+        #expect(C.failureClass(http(400, #"{"error":{"message":"the text says this model does not exist"}}"#)) == .notServedByText,
+                "a 400's words may be the text's own")
         #expect(C.failureClass(APIError(message: "declined", refusal: "refusal")) == .request)
-        #expect(C.failureClass(C.GuardRouteRefused(ref: "anthropic/x", reason: "no key")) == .request)
+        #expect(C.failureClass(C.GuardRouteRefused(ref: "anthropic/x", reason: "no key")) == .credentials)
     }
 
     // MARK: the engine's rule
@@ -153,10 +157,15 @@ struct GuardProviderTests {
     private final class Probe: @unchecked Sendable {
         private let lock = NSLock()
         private var n = 0
-        var up: Bool
-        init(up: Bool) { self.up = up }
+        var outcome: CloudAuxiliaryEngine.ProbeOutcome
+        init(up: Bool) { outcome = up ? .answered : .down }
+        init(_ outcome: CloudAuxiliaryEngine.ProbeOutcome) { self.outcome = outcome }
+        var up: Bool {
+            get { outcome == .answered }
+            set { outcome = newValue ? .answered : .down }
+        }
         var calls: Int { lock.withLock { n } }
-        func run() -> Bool { lock.withLock { n += 1; return up } }
+        func run() -> CloudAuxiliaryEngine.ProbeOutcome { lock.withLock { n += 1; return outcome } }
     }
 
     private final class Clock: @unchecked Sendable {
@@ -241,6 +250,52 @@ struct GuardProviderTests {
         await #expect(throws: APIError.self) { _ = try await b.generate(prompt: "p", jsonSchema: nil) }
         #expect(sent.value == 1, "never retried on another model or provider")
         #expect(probe.calls == 0)
+    }
+
+    @Test("a 400 in not-found words reaches the local guard only when the probe's fixed text gets not-found too")
+    func notFoundWordsNeedTheProbe() async {
+        let quoted = APIError.http(provider: "DeepSeek", statusCode: 400,
+                                   body: Data(#"{"error":{"message":"bad request: 'this model does not exist' in input"}}"#.utf8))
+        let answering = Probe(.answered)
+        let (a, _) = routed(failing: [quoted], probe: answering)
+        await #expect(throws: APIError.self) { _ = try await a.generate(prompt: "p", jsonSchema: nil) }
+        #expect(answering.calls == 1)
+        let (b, _) = routed(failing: [quoted], probe: Probe(.notServed))
+        await #expect(throws: CloudAuxiliaryEngine.ProviderUnavailable.self) { _ = try await b.generate(prompt: "p", jsonSchema: nil) }
+    }
+
+    @Test("a credential failure blocks, with no probe and no local guard, while the switch is off (the minder's question 4)")
+    func credentialsBlock() async {
+        #expect(!CloudAuxiliaryEngine.credentialFailureFallsBack, "the ruling pending with Brian; this row moves with it")
+        let probe = Probe(.down)
+        for error: Error in [APIError.http(provider: "Anthropic", statusCode: 401, body: Data("{}".utf8)),
+                             APIError(message: "GEMINI_FALLBACK_AUTH_ERROR_1013")] {
+            let (cloud, _) = routed(failing: [error], probe: probe)
+            await #expect(throws: APIError.self) { _ = try await cloud.generate(prompt: "p", jsonSchema: nil) }
+        }
+        #expect(probe.calls == 0)
+    }
+
+    @Test("a provider chosen with no model yet is no guard provider: the local guard keeps checking")
+    func emptyModelIsUnset() {
+        let (config, suite) = settings(ref: "openai/", engine: "ollama", model: "gemma4:12b"); defer { teardown(suite) }
+        #expect(CloudAuxiliaryEngine.activeRefText(config) == nil)
+        let fp = InjectionGuard.currentConfigFingerprint(protectionEnabled: true, settings: config)
+        #expect(fp.promptGuardEngine == "ollama" && fp.canaryRole == CloudAuxiliaryEngine.canaryRole)
+        config.tier3CloudModelRef = "openai/gpt-5-mini"
+        #expect(InjectionGuard.currentConfigFingerprint(protectionEnabled: true, settings: config).promptGuardEngine == "cloud")
+    }
+
+    @Test("the notice names the stand-in and how much weaker it is, by the numbers measured")
+    func noticeSaysHowWeak() {
+        let down = CloudAuxiliaryEngine.ProviderUnavailable(provider: "Anthropic", model: "claude-haiku-5-5", detail: "The request timed out.")
+        let e2b = GuardTierHealth.fallbackNotice(down, localModel: ConfigManager.defaultLocalModel)
+        #expect(e2b.contains("gemma-4-E2B,") && e2b.contains("none of 21 attacks in messages"))
+        #expect(!e2b.contains(".gguf") && !e2b.contains("guarded output"))
+        #expect(GuardTierHealth.fallbackReason(down, localModel: ConfigManager.defaultLocalModel)
+                == "on the local guard (gemma-4-E2B) until claude-haiku-5-5 on Anthropic is back")
+        #expect(GuardTierHealth.fallbackNotice(down, localModel: "gemma4:12b").contains("20 of 21"))
+        #expect(CloudAuxiliaryEngine.sentence(URLError(.timedOut)).hasSuffix("."))
     }
 
     @Test("a Vertex 403 blocks with #1622's not-enabled reason, not the local guard")

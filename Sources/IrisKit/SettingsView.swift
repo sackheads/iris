@@ -766,6 +766,11 @@ struct SettingsView: View {
                                     }
                                 }
                             }
+                        } else if config.promptGuardEngine == "cloud" && CloudAuxiliaryEngine.activeRefText(config) != nil {
+                            // #1668 (dev-2's review): with a provider chosen above, the primary's cloud canary judges nothing,
+                            // so its model, its mismatch warning and its Test aren't shown; the stand-in is named above.
+                            Text("With a provider chosen under Checked by, Cloud here isn't used. The local guard that stands in is named above.")
+                                .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                         } else if config.promptGuardEngine == "cloud" {
                             // #800: its own field; Vibecop's cloud model is only the fallback.
                             let effective = CloudAuxiliaryEngine.effectiveModel(role: CloudAuxiliaryEngine.canaryRole, config: config)

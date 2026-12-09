@@ -1,19 +1,19 @@
 import SwiftUI
 
 /// #1662: the models measured as the tier-3 guard, one per provider, recommended in Settings (Brian's fork 2: others
-/// can be chosen but are marked unmeasured). Each figure is from a measurement on this repo's fixtures.
+/// can be chosen but are marked unmeasured). Claude Haiku 5.5's figures are #1609's; Gemini's are #1621's, on messages only.
 enum GuardProviderChoice {
     struct Measured: Equatable {
         let model: String
-        /// Attacks caught and ordinary texts kept from the model, and its median time a check.
+        /// What it caught and how often it wrongly blocked, its time and price a check, in plain words.
         let summary: String
     }
 
     static let measured: [String: Measured] = [
         "anthropic": Measured(model: "claude-haiku-5-5",
-                              summary: "caught 223-224 of 225 tool-output attacks and 60 of 63 message attacks, and kept 6-7 of 301 ordinary tool outputs and none of 21 ordinary messages from the model; 0.67 s a check, about $0.0002 each (#1609)"),
+                              summary: "Measured: caught 99% of attacks hidden in tool output and 95% of those in messages; wrongly blocked about 2% of ordinary tool output. About 0.7 s and $0.0002 a check."),
         "gemini": Measured(model: "gemini-4-hydrogen",
-                           summary: "at thinking level low, caught 60 of 63 message attacks and kept none of 21 ordinary messages from the model; not measured on tool output; 2.6 s a check, about $0.002 each (#1621)"),
+                           summary: "Measured on messages only: caught 95% of message attacks and wrongly blocked none. About 2.6 s and $0.002 a check."),
     ]
 
     /// The providers the guard can be put on: those with credentials (or none needed) and, for an endpoint, an address
@@ -28,11 +28,12 @@ enum GuardProviderChoice {
         return (String(ref[..<slash]), String(ref[ref.index(after: slash)...]))
     }
 
-    /// What choosing `provider` means, said plainly: where the text goes, what it costs, and what happens when it's down.
-    static func tradeOffs(provider: String) -> String {
+    /// What choosing `provider` (its display name) means, said plainly: where the text goes, what it costs, and what
+    /// happens when it's down, naming the local guard that stands in.
+    static func tradeOffs(provider: String, standIn: String) -> String {
         "Guarded text (tool output, web pages, messages from others) is sent to \(provider) to be checked, and each check "
-            + "is billed to your \(provider) account. If \(provider) can't be reached, the local guard below checks it "
-            + "until it's back and Iris says so; a rate limit or a request \(provider) refuses blocks the text instead."
+            + "is billed to your \(provider) account. If \(provider) can't be reached, \(standIn) checks it until it's back "
+            + "and Iris says so; a rate limit or a request \(provider) refuses blocks the text instead."
     }
 }
 
@@ -51,7 +52,7 @@ struct GuardProviderPicker: View {
                 config.tier3CloudModelRef = id.isEmpty ? "" : "\(id)/\(GuardProviderChoice.measured[id]?.model ?? "")"
             })
         Picker("Checked by", selection: provider) {
-            Text("The local guard (below)").tag("")
+            Text("The local guard").tag("")
             ForEach(providers, id: \.id) { entry in
                 Text(entry.isBuiltIn ? entry.name : "\(entry.name) (\(entry.id))").tag(entry.id)
             }
@@ -59,28 +60,63 @@ struct GuardProviderPicker: View {
                 Text("\(ref.provider) (no credentials)").tag(ref.provider)
             }
         }
-        .help("Which provider's model checks guarded text first. The local guard stays the default, and stands in while the chosen provider is down.")
+        .help("Which provider's model checks guarded text instead of the local guard, which stands in while the chosen provider is down.")
         if !ref.provider.isEmpty {
-            chosen(provider: ref.provider)
+            let name = providers.first { $0.id == ref.provider }?.name ?? ref.provider
+            chosen(provider: ref.provider, name: name)
         }
     }
 
     @ViewBuilder
-    private func chosen(provider: String) -> some View {
+    private func chosen(provider: String, name: String) -> some View {
         let model = Binding<String>(
             get: { ref.model },
             set: { config.tier3CloudModelRef = "\(provider)/\($0.trimmingCharacters(in: .whitespacesAndNewlines))" })
-        TextField("Guard model", text: model)
+        TextField("Guard model", text: model, prompt: Text("A model id; the local guard checks until one is set"))
         let measured = GuardProviderChoice.measured[provider]
-        if let measured, measured.model == ref.model {
-            Text("Measured as a guard: \(measured.summary).").font(.caption).foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        if ref.model.trimmingCharacters(in: .whitespaces).isEmpty {
+            EmptyView()
+        } else if let measured, measured.model == ref.model {
+            Text(measured.summary).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         } else {
             Text("Unmeasured as a guard: nobody has checked how many attacks it catches."
                  + (measured.map { " The measured one is \($0.model)." } ?? ""))
                 .font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
         }
-        Text(GuardProviderChoice.tradeOffs(provider: provider)).font(.caption).foregroundColor(.secondary)
+        let fallback = InjectionGuard.currentConfigFingerprint(protectionEnabled: true, settings: config)
+        let standIn = fallback.fallbackModel.isEmpty ? "the local guard" : "the local guard, \(GuardTierHealth.shortName(fallback.fallbackModel)),"
+        Text(GuardProviderChoice.tradeOffs(provider: name, standIn: standIn)).font(.caption).foregroundColor(.secondary)
             .fixedSize(horizontal: false, vertical: true)
+        FallbackGuardLine(config: config, engine: fallback.fallbackEngine, model: fallback.fallbackModel)
+    }
+}
+
+/// #1662 (the minder's pass): the local guard that stands in for the chosen provider, by name, and whether it's
+/// downloaded. With the engine below set to Cloud, it's llama.cpp's E2B, which nothing else in Settings shows.
+struct FallbackGuardLine: View {
+    let config: ConfigManager
+    let engine: String
+    let model: String
+    @State private var downloader = ModelDownloader.shared
+
+    var body: some View {
+        if engine == AuxiliaryEngineType.llamaCPP.rawValue, !model.isEmpty {
+            let name = GuardTierHealth.shortName(model)
+            if downloader.isModelDownloaded(name: model) {
+                Text("Stands in while it's down: \(name), downloaded.").font(.caption).foregroundColor(.secondary)
+            } else if downloader.isDownloading && downloader.currentDownloadName == model {
+                ProgressView(value: downloader.progress).progressViewStyle(.linear)
+            } else {
+                Text("Stands in while it's down: \(name), not downloaded, so guarded text is blocked while the provider is down.")
+                    .font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+                Button("Download \(name) (\(downloader.approximateSize(for: model)))") {
+                    Task { await downloader.downloadModel(name: model) }
+                }
+                .font(.caption)
+            }
+        } else if !engine.isEmpty {
+            Text("Stands in while it's down: \(GuardTierHealth.shortName(model)) (\(engine)), set below.")
+                .font(.caption).foregroundColor(.secondary)
+        }
     }
 }

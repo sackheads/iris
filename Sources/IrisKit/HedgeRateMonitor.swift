@@ -8,6 +8,8 @@ import Foundation
 final class HedgeRateMonitor: @unchecked Sendable {
     /// The one the product's canary engine reports to, for the life of the process.
     static let canary = HedgeRateMonitor()
+    /// #1662: the canary on the guard's own provider, counted apart, so one provider's slow spell isn't read as the other's.
+    static let routedCanary = HedgeRateMonitor()
 
     /// The share of recent calls past which it warns.
     static let warnAbove = 0.05
