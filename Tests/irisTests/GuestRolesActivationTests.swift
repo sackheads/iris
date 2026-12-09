@@ -369,6 +369,9 @@ struct GuestRolesActivationTests {
         await engine.processInput("go", source: "UI", conversationId: w.guest)
         #expect(await eventually { self.text(w.app, w.reviewer).contains("push my branch") })
         #expect(w.app.conversations.first { $0.id == w.reviewer }?.hasUntrustedToolOutput == true, "the guest's text taints the role conversation")
+        // The message lands before the role turn it starts ends. While that turn runs it's guest-steered, and a granted
+        // guest's write takes #1642's lift instead, so the check below waits for the turn to end (the CI flake on #1658).
+        #expect(await eventually { !w.app.isGuestOriginTurn(w.reviewer) }, "the role turn the guest started has ended")
         func call(_ action: VCSTool.Action) -> FunctionCall {
             FunctionCall(name: VCSTool.name, args: ["action": .string(action.rawValue), "repo": .string("o/r"), "pr": .int(1)], id: "c1")
         }
