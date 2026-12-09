@@ -956,9 +956,13 @@ public struct InjectionGuard {
         // neither cache, so the provider judges it once it's back.
         if fallback.fellBack, tier3 != .error {
             if let kept, let keptKey { kept.forget(keptKey) }
-            if tier3 == .malicious {
-                return Verdict(outcome: .blocked(marker: "[CONTENT BLOCKED BY TIER 3 CANARY GUARD]"), cacheable: false,
-                               unjudged: unjudged, tier2: tier2.logName)
+            switch tier3 {
+            case .malicious:
+                return Verdict(outcome: .blocked(marker: tier3Marker(nil)), cacheable: false, unjudged: unjudged, tier2: tier2.logName)
+            case .withheld(let why):
+                return Verdict(outcome: .blocked(marker: tier3Marker(why)), cacheable: false, unjudged: unjudged, tier2: tier2.logName)
+            default:
+                break
             }
             let shown = display(clean, markersMayCarry: attemptingFidelity)
             return Verdict(outcome: .passed(clean: shown.text), cacheable: false, unjudged: unjudged, tier2: tier2.logName,
