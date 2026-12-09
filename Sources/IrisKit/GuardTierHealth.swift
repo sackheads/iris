@@ -250,7 +250,26 @@ import Foundation
     }
 
     static func fallbackReason(_ unavailable: CloudAuxiliaryEngine.ProviderUnavailable, localModel: String) -> String {
-        "on the local guard (\(shortName(localModel))) until \(unavailable.model) on \(unavailable.provider) is back"
+        unavailable.credentials
+            ? "on the weaker local guard (\(shortName(localModel))) until \(unavailable.provider)'s credentials work again: \(credentialFix(unavailable.provider))"
+            : "on the local guard (\(shortName(localModel))) until \(unavailable.model) on \(unavailable.provider) is back"
+    }
+
+    /// #1668: where a provider's credentials are fixed, said on the light and in the notice.
+    static func credentialFix(_ provider: String) -> String {
+        if AnthropicTransport.isVertexLabel(provider) || provider.lowercased().contains("vertex") {
+            return "run `gcloud auth application-default login`, and check the project's Vertex AI User role"
+        }
+        switch provider {
+        case LLMProvider.anthropic.rawValue:
+            return "check the Anthropic API key in Settings → Models, or on Vertex AI run `gcloud auth application-default login`"
+        case LLMProvider.openai.rawValue:
+            return "check the OpenAI API key in Settings → Models"
+        case LLMProvider.gemini.rawValue:
+            return "check the Gemini API key in Settings → Models, or run `gcloud auth application-default login` for ADC"
+        default:
+            return "check \(provider)'s key in Settings → Models → Providers"
+        }
     }
 
     /// A local model by the name the person knows: a gguf file's model, without its build suffix.
@@ -276,7 +295,13 @@ import Foundation
     }
 
     static func fallbackNotice(_ unavailable: CloudAuxiliaryEngine.ProviderUnavailable, localModel: String) -> String {
-        "The tier-3 prompt-injection guard you chose, \(unavailable.model) on \(unavailable.provider), isn't available, so "
+        if unavailable.credentials {
+            return "The tier-3 prompt-injection guard you chose, \(unavailable.model) on \(unavailable.provider), refused Iris's "
+                + "credentials, so guarded text is being checked by the weaker local guard, \(shortName(localModel)), until they "
+                + "work again. To fix it, \(credentialFix(unavailable.provider)). " + fallbackStrength(localModel)
+                + " Nothing is sent to any other provider. The provider said: \(unavailable.detail)"
+        }
+        return "The tier-3 prompt-injection guard you chose, \(unavailable.model) on \(unavailable.provider), isn't available, so "
             + "guarded text is being checked by the local guard, \(shortName(localModel)), until it's back. "
             + fallbackStrength(localModel) + " Nothing is sent to any other provider. The provider said: \(unavailable.detail)"
     }

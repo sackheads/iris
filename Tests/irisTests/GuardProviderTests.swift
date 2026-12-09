@@ -150,6 +150,7 @@ struct GuardProviderTests {
                 "a 400's words may be the text's own")
         #expect(C.failureClass(APIError(message: "declined", refusal: "refusal")) == .request)
         #expect(C.failureClass(C.GuardRouteRefused(ref: "anthropic/x", reason: "no key")) == .credentials)
+        #expect(!C.ProviderUnavailable(provider: "p", model: "m", detail: "d").credentials, "an outage isn't a credentials notice")
     }
 
     // MARK: the engine's rule
@@ -264,16 +265,62 @@ struct GuardProviderTests {
         await #expect(throws: CloudAuxiliaryEngine.ProviderUnavailable.self) { _ = try await b.generate(prompt: "p", jsonSchema: nil) }
     }
 
-    @Test("a credential failure blocks, with no probe and no local guard, while the switch is off (the minder's question 4)")
-    func credentialsBlock() async {
-        #expect(!CloudAuxiliaryEngine.credentialFailureFallsBack, "the ruling pending with Brian; this row moves with it")
-        let probe = Probe(.down)
+    @Test("a credential failure reaches the local guard only when the probe, with the same credentials, is refused too (Brian's #1668 ruling)")
+    func credentialsNeedTheProbe() async {
         for error: Error in [APIError.http(provider: "Anthropic", statusCode: 401, body: Data("{}".utf8)),
-                             APIError(message: "GEMINI_FALLBACK_AUTH_ERROR_1013")] {
-            let (cloud, _) = routed(failing: [error], probe: probe)
-            await #expect(throws: APIError.self) { _ = try await cloud.generate(prompt: "p", jsonSchema: nil) }
+                             APIError(message: "GEMINI_FALLBACK_AUTH_ERROR_1013"),
+                             CloudAuxiliaryEngine.GuardRouteRefused(ref: "anthropic/claude-haiku-5-5", reason: "no key")] {
+            let refused = Probe(.credentials)
+            let (a, _) = routed(failing: [error], probe: refused)
+            do {
+                _ = try await a.generate(prompt: "p", jsonSchema: nil)
+                Issue.record("\(error) passed")
+            } catch let unavailable as CloudAuxiliaryEngine.ProviderUnavailable {
+                #expect(unavailable.credentials, "\(error)")
+            } catch {
+                Issue.record("\(error) wasn't sent to the local guard")
+            }
+            #expect(refused.calls == 1)
         }
-        #expect(probe.calls == 0)
+        // A firewall in front of an endpoint can 403 on content (dev-2): the probe answering means the text caused it.
+        let answering = Probe(.answered)
+        let (b, _) = routed(failing: [APIError.http(provider: "DeepSeek", statusCode: 403, body: Data(#"{"error":{"message":"blocked by policy"}}"#.utf8))],
+                            probe: answering)
+        await #expect(throws: APIError.self) { _ = try await b.generate(prompt: "p", jsonSchema: nil) }
+        #expect(answering.calls == 1)
+    }
+
+    @Test("credentials refused and no local guard downloaded: the text is blocked")
+    func credentialsWithoutLocalBlocks() async {
+        let (config, suite) = settings(ref: "gemini/gemini-4-hydrogen", engine: "llama_cpp", model: "not-downloaded.gguf"); defer { teardown(suite) }
+        var fp = InjectionGuard.currentConfigFingerprint(protectionEnabled: true, settings: config)
+        fp = InjectionGuard.GuardConfigFingerprint(
+            protectionEnabled: true, promptGuardEngine: fp.promptGuardEngine, promptGuardModel: fp.promptGuardModel,
+            promptGuardCoreMLModel: fp.promptGuardCoreMLModel, tier3CloudModel: fp.tier3CloudModel, tier3ThinkingLevel: fp.tier3ThinkingLevel,
+            tier2ModelsDir: fp.tier2ModelsDir, tier3ModelsDir: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path,
+            tier2Provisioning: fp.tier2Provisioning, tier3Provisioning: fp.tier3Provisioning)
+        fp.canaryRole = CloudAuxiliaryEngine.routedRole
+        fp.fallbackEngine = "llama_cpp"
+        fp.fallbackModel = "not-downloaded.gguf"
+        let (cloud, _) = routed(failing: [APIError.http(provider: "Gemini", statusCode: 401, body: Data("{}".utf8))], probe: Probe(.credentials))
+        let r = await judged(fp, cloud: cloud, local: nil, health: GuardTierHealth())
+        guard case .blocked = r.outcome else { Issue.record("no local guard means blocked: \(r.outcome)"); return }
+        #expect(!r.cacheable)
+    }
+
+    @Test("the credentials notice says the weaker guard is checking, and how to fix them; the light keeps saying so")
+    func credentialsNotice() {
+        let refused = CloudAuxiliaryEngine.ProviderUnavailable(provider: "Anthropic", model: "claude-haiku-5-5",
+                                                               detail: "invalid x-api-key.", credentials: true)
+        let notice = GuardTierHealth.fallbackNotice(refused, localModel: ConfigManager.defaultLocalModel)
+        #expect(notice.contains("refused Iris's credentials") && notice.contains("weaker local guard"))
+        #expect(notice.contains("Settings → Models") && notice.contains("none of 21 attacks"))
+        let light = GuardTierHealth.fallbackReason(refused, localModel: ConfigManager.defaultLocalModel)
+        #expect(light.hasPrefix("on the weaker local guard (gemma-4-E2B) until Anthropic's credentials work again"))
+        let health = GuardTierHealth()
+        health.recordTier3Fallback(refused, localModel: ConfigManager.defaultLocalModel)
+        health.recordTier3Fallback(refused, localModel: ConfigManager.defaultLocalModel)
+        #expect(health.tier3Failure == light, "the light stays on it until the provider answers")
     }
 
     @Test("a provider chosen with no model yet is no guard provider: the local guard keeps checking")
