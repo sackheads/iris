@@ -59,13 +59,14 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         let model: String
         /// Why, in the provider's words or ours.
         let detail: String
+        /// #1668 (Brian: "Fall back, loudly"): the credentials failed, not the provider, so the notice says how to fix them.
+        var credentials = false
         var errorDescription: String? { "the guard's provider is unavailable (\(provider), \(model)): \(detail)" }
     }
 
     /// #1662: what a failed call to the guard's own provider says about the provider, for the fallback rule. Only
     /// `notServed` leads to the local guard by itself; `availability` and `notServedByText` need the health probe to
-    /// agree; `credentials` follows `credentialFailureFallsBack`; the rest are failures the text itself can cause, so
-    /// they block.
+    /// agree, as `credentials` does (Brian's #1668 ruling); the rest are failures the text itself can cause, so they block.
     enum FailureClass: Equatable {
         /// Unreachable, a timeout, a 5xx other than overloaded: the provider may be down; the probe decides.
         case availability
@@ -77,15 +78,12 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         /// 429 or 529: retried with a bounded backoff, then blocked. A big page fanning out can rate-limit the
         /// person's own account, so a rate limit is never a reason to judge on the weaker local guard.
         case rateLimited
-        /// A 401 or 403, an ADC sign-in that failed, a provider with no credentials: a setup problem the text can't cause.
+        /// A 401 or 403, an ADC sign-in that failed, a provider with no credentials. Falls back only when the probe, sent
+        /// with the same credentials, fails the same way: a firewall in front of an endpoint can 403 on content (dev-2).
         case credentials
         /// Anything else: a 400 the text can trigger (too long, invalid), a content refusal, an unreadable reply.
         case request
     }
-
-    /// #1668 (the minder's question 4, with Brian): whether a credential failure (an expired ADC sign-in, a revoked or
-    /// deleted key, a Vertex 403) sends checks to the local guard. False blocks them, with the fix named on the P3 light.
-    static let credentialFailureFallsBack = false
 
     static func failureClass(_ error: Error) -> FailureClass {
         if let url = error as? URLError { return url.code == .cancelled ? .request : .availability }
@@ -109,6 +107,8 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         case down
         /// The fixed text got a not-found too, so the provider doesn't serve the model.
         case notServed
+        /// The fixed text was refused for its credentials too, so they, not the text, are the problem (#1668).
+        case credentials
     }
 
     /// Retries after a 429 or 529 before the text is blocked, and the longest wait between them, whatever the
@@ -295,6 +295,7 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
                 switch failureClass(error) {
                 case .availability: return .down
                 case .notServed, .notServedByText: return .notServed
+                case .credentials: return .credentials
                 default: return .answered
                 }
             }
@@ -431,8 +432,12 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
                 case .availability where await probe(model) == .down:
                     throw ProviderUnavailable(provider: providerName(), model: named,
                                               detail: Self.sentence(error) + " A short check with fixed text failed too.")
-                case .credentials where Self.credentialFailureFallsBack:
-                    throw ProviderUnavailable(provider: providerName(), model: named, detail: Self.sentence(error))
+                case .credentials where await probe(model) == .credentials:
+                    // #1668 (Brian: "Fall back, loudly: Credential failures fall back to the local guard when the test call
+                    // confirms it's the credentials, with a notice that stays visible").
+                    throw ProviderUnavailable(provider: providerName(), model: named,
+                                              detail: Self.sentence(error) + " A short check with fixed text was refused too.",
+                                              credentials: true)
                 default:
                     if let api = error as? APIError, Self.isVertexForbidden(api) {
                         let project = vertexProject().trimmingCharacters(in: .whitespacesAndNewlines)
