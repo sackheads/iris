@@ -765,6 +765,8 @@ struct ToolApprovalRequest: Identifiable {
     /// #1428: set when this call is a one-off Always Allow won't save (a chain it can't generalise, or a `cd` out of
     /// the workspace), so the dialog can say why there is only Allow once.
     let alwaysAllowWithheldNote: String?
+    /// #1652: on a guest-steered turn, which of #1088 S4's conditions made this ask instead of being judged.
+    let guestAskNote: String?
     /// #1397 part 2: set on the ask to read a `local` library's note with no on-device check, naming what
     /// "until Iris restarts" covers. Its card offers that button, and `resolveApproval` records it.
     let guardBypass: GuardBypassScope?
@@ -776,9 +778,11 @@ struct ToolApprovalRequest: Identifiable {
 
     init(id: UUID, toolName: String, details: String, workspace: String?, conversationId: UUID?, origin: String,
          humanOnly: Bool = false, offersAlwaysAllow: Bool = true, offersConversationAllow: Bool = false,
-         guardBypass: GuardBypassScope? = nil, requestedAt: Date = Date(), continuation: CheckedContinuation<Bool, Never>) {
+         guardBypass: GuardBypassScope? = nil, guestAskNote: String? = nil, requestedAt: Date = Date(),
+         continuation: CheckedContinuation<Bool, Never>) {
         self.id = id
         self.guardBypass = guardBypass
+        self.guestAskNote = guestAskNote
         self.requestedAt = requestedAt
         self.toolName = toolName
         self.details = details
@@ -3223,13 +3227,42 @@ class AppState {
     /// the executor decides it, for the conversation and its root alike. Anything unknown fails closed: it asks.
     func guestSandboxCommandJudged(toolName: String, inSandbox: Bool, workspace: String?, conversationId: UUID?,
                                    isOwner: Bool) -> Bool {
-        guard toolName == "run_command", inSandbox, let conversationId, let workspace else { return false }
+        guestSandboxCommandMiss(toolName: toolName, inSandbox: inSandbox, workspace: workspace, conversationId: conversationId,
+                                isOwner: isOwner) == nil
+    }
+
+    /// #1652: which of S4's conditions a guest-steered call failed, so the card can say why it asks. nil when all hold.
+    enum GuestSandboxMiss: Equatable, Sendable {
+        case notRunCommand, onHost, outsideWorktree, extraMounts, networked
+
+        /// What the owner's approval card says. Iris's own words, naming no setting the agent could change.
+        var cardNote: String {
+            let lead = "A guest steered this turn, so this asks you: "
+            switch self {
+            case .notRunCommand: return lead + "only a command in the role's own sandbox is judged by its rules, and this is another tool."
+            case .onHost: return lead + "it would run on this Mac, not in the role's sandbox."
+            case .outsideWorktree: return lead + "it would run outside the role's own folder."
+            case .extraMounts: return lead + "the role's sandbox has other folders in reach besides its own."
+            case .networked: return lead + "the role's sandbox would have internet access for this run."
+            }
+        }
+    }
+
+    /// The first of S4's conditions this call fails, in the order they're checked; nil when it's judged like the role's
+    /// own turn. The one predicate `guestSandboxCommandJudged` and the card's note both read.
+    func guestSandboxCommandMiss(toolName: String, inSandbox: Bool, workspace: String?, conversationId: UUID?,
+                                 isOwner: Bool) -> GuestSandboxMiss? {
+        guard toolName == "run_command" else { return .notRunCommand }
+        guard inSandbox else { return .onHost }
+        guard let conversationId, let workspace else { return .outsideWorktree }
         let chain = [conversationId, delegationRoot(of: conversationId)].compactMap { id in conversations.first { $0.id == id } }
-        guard chain.count == 2, let worktree = chain[1].workspacePath, Self.resolvedPath(workspace, isInside: worktree) else { return false }
+        guard chain.count == 2, let worktree = chain[1].workspacePath, Self.resolvedPath(workspace, isInside: worktree) else {
+            return .outsideWorktree
+        }
         guard chain.allSatisfy({ $0.additionalRoots.isEmpty && ($0.sandboxGrant?.mounts.isEmpty ?? true) }),
-              !homeWritable(conversationId, workspace: workspace),
-              chain.allSatisfy({ NetworkMode.forRun(grant: $0.sandboxGrant, isOwner: isOwner) == .isolated }) else { return false }
-        return true
+              !homeWritable(conversationId, workspace: workspace) else { return .extraMounts }
+        guard chain.allSatisfy({ NetworkMode.forRun(grant: $0.sandboxGrant, isOwner: isOwner) == .isolated }) else { return .networked }
+        return nil
     }
 
     /// Whether `path` is `root` or inside it once both have their symlinks resolved.
@@ -6016,9 +6049,9 @@ class AppState {
         // #1088 S4 (F2 (a), Brian): a guest-steered command in the role's own worktree, in the sandbox with nothing else
         // mounted and the network off, is judged like the role's own turn: its saved rules, Vibecop's APPROVE and the
         // role's guidance all count. Anywhere else a guest's turn asks, as #1141/#1151 made it.
-        let guestJudged = guestOrigin && guestSandboxCommandJudged(toolName: toolName, inSandbox: inSandbox, workspace: workspace,
-                                                                  conversationId: conversationId, isOwner: isOwner)
-        let guestAsks = guestOrigin && !guestJudged
+        let guestMiss = guestOrigin ? guestSandboxCommandMiss(toolName: toolName, inSandbox: inSandbox, workspace: workspace,
+                                                              conversationId: conversationId, isOwner: isOwner) : nil
+        let guestAsks = guestOrigin && guestMiss != nil
         // #1425 fork 2: on an unattended loop's turn, Always-allow prefixes and directory rules count only while the
         // conversation hasn't read outside text; once it has, only exact rules do, as for a job run.
         // A delegate counts as tainted when it or the turn's root conversation has read outside text.
@@ -6092,7 +6125,7 @@ class AppState {
                                                        conversationId: conversationId, personOnly: false); return nil }
         return await enqueueUserApproval(toolName: toolName, details: details, workspace: workspace,
                                          conversationId: conversationId, origin: origin,
-                                         offersAlwaysAllow: offersAlwaysAllow) ? .person : nil
+                                         offersAlwaysAllow: offersAlwaysAllow, guestAskNote: guestMiss?.cardNote) ? .person : nil
     }
 
     /// #1425: the calls an unattended loop's turns couldn't run, once each, per conversation and for the loop's life
@@ -6605,7 +6638,7 @@ class AppState {
     func enqueueUserApproval(toolName: String, details: String, workspace: String?,
                              conversationId: UUID?, origin: String, humanOnly: Bool = false,
                              offersAlwaysAllow: Bool = true, offersConversationAllow: Bool = false,
-                             guardBypass: GuardBypassScope? = nil) async -> Bool {
+                             guardBypass: GuardBypassScope? = nil, guestAskNote: String? = nil) async -> Bool {
         // If our task was already cancelled (e.g. a subagent torn down while we were suspended
         // in the Vibecop/timeout window), do NOT enqueue a request nobody will resolve — the
         // teardown's denyPendingApprovals already ran and would miss a late append.
@@ -6627,7 +6660,7 @@ class AppState {
                     id: requestId, toolName: toolName, details: details, workspace: workspace,
                     conversationId: conversationId, origin: origin, humanOnly: humanOnly,
                     offersAlwaysAllow: offersAlwaysAllow, offersConversationAllow: offersConversationAllow,
-                    guardBypass: guardBypass, continuation: continuation))
+                    guardBypass: guardBypass, guestAskNote: guestAskNote, continuation: continuation))
             }
         } onCancel: {
             Task { @MainActor [weak self] in self?.denyApproval(id: requestId) }

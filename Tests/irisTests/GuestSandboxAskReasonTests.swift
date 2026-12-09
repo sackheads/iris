@@ -1,0 +1,111 @@
+import Testing
+import Foundation
+@testable import IrisKit
+
+/// #1652: when a guest-steered call asks instead of being judged like the role's own turn (#1088 S4), the owner's card says
+/// which condition failed. The reason is the one predicate S4 evaluates (`guestSandboxCommandMiss`), never re-derived.
+@MainActor
+@Suite("a guest-steered call that asks says which S4 condition failed (#1652)", .serialized, .timeLimit(.minutes(1)))
+struct GuestSandboxAskReasonTests {
+    private struct World {
+        let state: AppState
+        let id: UUID
+        let worktree: String
+        let root: URL
+        func tearDown() { try? FileManager.default.removeItem(at: root) }
+    }
+
+    private func world(guest: Bool = true) throws -> World {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1652-\(UUID().uuidString)").resolvingSymlinksInPath()
+        let paths = IrisPaths(root: root.appendingPathComponent("home"))
+        try paths.ensureDirectories()
+        let worktree = root.appendingPathComponent("worktree")
+        try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+        let state = AppState(store: try ConversationStore.inMemory(), tier2Provisioning: .provisioned, tier3Provisioning: .provisioned,
+                             createIfEmpty: false, emitLaunchNotices: false)
+        state.permissions = PermissionManager(paths: paths)
+        state.workspaceTrust = WorkspaceIrisTrust(paths: paths)
+        let id = state.createNewConversation(isBackground: false, select: false)
+        let i = state.conversations.firstIndex { $0.id == id }!
+        state.conversations[i].role = "builder"
+        state.conversations[i].workspacePath = worktree.path
+        if guest { state.markGuestOriginTurn(id) }
+        return World(state: state, id: id, worktree: worktree.path, root: root)
+    }
+
+    private func miss(_ w: World, tool: String = "run_command", inSandbox: Bool = true, workspace: String? = nil,
+                      isOwner: Bool = false) -> AppState.GuestSandboxMiss? {
+        w.state.guestSandboxCommandMiss(toolName: tool, inSandbox: inSandbox, workspace: workspace ?? w.worktree,
+                                        conversationId: w.id, isOwner: isOwner)
+    }
+
+    @Test("each failing condition names itself; a judged call has no reason")
+    func eachCondition() throws {
+        let w = try world(); defer { w.tearDown() }
+        #expect(miss(w) == nil, "judged: no reason")
+        #expect(miss(w, tool: "read_file") == .notRunCommand)
+        #expect(miss(w, inSandbox: false) == .onHost)
+        #expect(miss(w, workspace: w.root.path) == .outsideWorktree)
+        let i = w.state.conversations.firstIndex { $0.id == w.id }!
+        w.state.conversations[i].additionalRoots = [w.root.appendingPathComponent("other").path]
+        #expect(miss(w) == .extraMounts)
+        w.state.conversations[i].additionalRoots = []
+        w.state.conversations[i].sandboxGrant = JobGrant(mounts: [ContainerMount(source: w.root.appendingPathComponent("other").path)], network: false)
+        #expect(miss(w) == .extraMounts, "a grant's mount")
+        w.state.conversations[i].sandboxGrant = JobGrant(mounts: [], network: true)
+        #expect(miss(w) == .networked)
+        w.state.conversations[i].sandboxGrant = nil
+        #expect(miss(w, isOwner: true) == .networked, "an owner's binding has the default network")
+        // The Bool S4 reads is the same predicate.
+        #expect(w.state.guestSandboxCommandJudged(toolName: "run_command", inSandbox: false, workspace: w.worktree,
+                                                  conversationId: w.id, isOwner: false) == false)
+    }
+
+    @Test("the notes differ, say a guest steered it, and name no setting")
+    func notes() {
+        let all: [AppState.GuestSandboxMiss] = [.notRunCommand, .onHost, .outsideWorktree, .extraMounts, .networked]
+        #expect(Set(all.map(\.cardNote)).count == all.count)
+        for m in all {
+            #expect(m.cardNote.hasPrefix("A guest steered this turn"))
+            #expect(!m.cardNote.contains("Settings"), "\(m)")
+        }
+    }
+
+    /// Waits for the request the ladder puts up, reads its note, and denies it.
+    private func cardNote(_ w: World, inSandbox: Bool) async throws -> (asked: Bool, note: String?) {
+        let state = w.state
+        final class Done { var value = false }
+        let done = Done()
+        let task = Task { @MainActor in
+            let source = await state.requestApprovalSource(toolName: "run_command", details: "make deploy", workspace: w.worktree,
+                                                           conversationId: w.id, inSandbox: inSandbox, vibecopEnabled: false, isOwner: false)
+            done.value = true
+            return source
+        }
+        var asked = false, note: String?
+        for _ in 0..<400 where !done.value {
+            if let request = state.pendingApprovals.first(where: { $0.conversationId == w.id }) {
+                asked = true
+                note = request.guestAskNote
+                state.resolveApproval(id: request.id, .deny)
+                break
+            }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        _ = try await value(of: task)
+        return (asked, note)
+    }
+
+    @Test("through the ladder: a guest-steered host command's card says why; a judged sandbox one asks with no guest note")
+    func throughTheLadder() async throws {
+        let w = try world(); defer { w.tearDown() }
+        let host = try await cardNote(w, inSandbox: false)
+        #expect(host.asked && host.note == AppState.GuestSandboxMiss.onHost.cardNote, "\(String(describing: host.note))")
+        let judged = try await cardNote(w, inSandbox: true)
+        #expect(judged.asked, "Vibecop is off and no rule matches, so a judged call still asks, as on the role's own turn")
+        #expect(judged.note == nil, "judged: no guest note")
+        let own = try world(guest: false); defer { own.tearDown() }
+        let ownCall = try await cardNote(own, inSandbox: false)
+        #expect(ownCall.asked && ownCall.note == nil, "the owner's own turn never shows it")
+    }
+}
