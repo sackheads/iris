@@ -265,29 +265,36 @@ actor OllamaEngine: AuxiliaryInferenceEngine {
                           userInfo: [NSLocalizedDescriptionKey: "Pull failed (HTTP \(httpResponse.statusCode)): \(errorBody)"])
         }
         
-        try await readPullStream(bytes.lines, onProgress: onProgress)
+        try await readPullStream(bytes.lines, model: name, onProgress: onProgress)
     }
 
-    /// #1644: a pull Ollama didn't finish. Its own words when it gave some.
+    /// #1644: a pull Ollama didn't finish. Its own words when it gave some, and the model, by name (#1680).
     struct PullFailed: LocalizedError, Equatable {
+        let model: String
         let message: String
-        var errorDescription: String? { "Ollama couldn't pull the model: \(message)" }
+        /// #1680: the stream ended without an error and without a `success` status. Some older Ollama versions end a good
+        /// pull that way, so a caller may check whether the model is installed before calling it a failure; an error
+        /// line never is.
+        var endedWithoutSuccess = false
+        var errorDescription: String? { "Ollama couldn't pull \(model): \(message)" }
     }
 
     /// Ollama's pull stream (NDJSON): each line a `status`, or an `error` that ends it. Ollama answers 200 and then reports
     /// a failure (a model it can't find, a full disk) as an `{"error": …}` line, so the status code alone said success
     /// (#1644). Only a `success` status counts: an error line, or a stream that ends without one, throws.
-    static func readPullStream<Lines: AsyncSequence>(_ lines: Lines, onProgress: @Sendable (String) -> Void) async throws
+    static func readPullStream<Lines: AsyncSequence>(_ lines: Lines, model: String, onProgress: @Sendable (String) -> Void) async throws
         where Lines.Element == String {
         var succeeded = false
         for try await line in lines {
             guard let lineData = line.data(using: .utf8) else { continue }
-            if let error = parsePullError(from: lineData) { throw PullFailed(message: error) }
+            if let error = parsePullError(from: lineData) { throw PullFailed(model: model, message: error) }
             guard let status = parsePullStatus(from: lineData) else { continue }
             if status == "success" { succeeded = true }
             onProgress(status)
         }
-        guard succeeded else { throw PullFailed(message: "the download ended before Ollama said it was done") }
+        guard succeeded else {
+            throw PullFailed(model: model, message: "the download ended before Ollama said it was done", endedWithoutSuccess: true)
+        }
     }
 
     /// The `error` of one pull-stream line, or nil.

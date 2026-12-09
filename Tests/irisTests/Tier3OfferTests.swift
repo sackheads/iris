@@ -91,6 +91,37 @@ struct Tier3OfferTests {
         }
     }
 
+    @Test("a pull that ends without success sets the guard when Ollama lists the model, and fails when it doesn't (#1680)")
+    func endedWithoutSuccessChecksTheList() async throws {
+        let ended = OllamaEngine.PullFailed(model: "gemma4:12b", message: "the download ended before Ollama said it was done",
+                                            endedWithoutSuccess: true)
+        try await withConfig { config in
+            try await Tier3Offer.accept(needsPull: true, config: config, pull: { _, _ in throw ended },
+                                        unload: { _ in }, installed: { ["gemma4:12b"] }, onProgress: { _ in })
+            #expect(config.promptGuardEngine == "ollama" && config.promptGuardModel == "gemma4:12b")
+        }
+        await withConfig { config in
+            await #expect(throws: ended) {
+                try await Tier3Offer.accept(needsPull: true, config: config, pull: { _, _ in throw ended },
+                                            unload: { _ in Issue.record("nothing is unloaded") }, installed: { [] }, onProgress: { _ in })
+            }
+            #expect(config.promptGuardEngine == "llama_cpp")
+        }
+    }
+
+    @Test("an error line from Ollama fails the offer even when the model is listed (#1680)")
+    func errorLineFailsEvenIfListed() async {
+        let error = OllamaEngine.PullFailed(model: "gemma4:12b", message: "no space left on device")
+        await withConfig { config in
+            await #expect(throws: error) {
+                try await Tier3Offer.accept(needsPull: true, config: config, pull: { _, _ in throw error },
+                                            unload: { _ in Issue.record("nothing is unloaded") }, installed: { ["gemma4:12b"] },
+                                            onProgress: { _ in })
+            }
+            #expect(config.promptGuardEngine == "llama_cpp")
+        }
+    }
+
     @Test("the words say what it costs and that Iris installs nothing")
     func words() {
         #expect(Tier3Offer.offerText(needsPull: true).contains("20 seconds or more") && Tier3Offer.offerText(needsPull: true).contains("about 15 seconds"))
