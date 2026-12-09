@@ -52,8 +52,9 @@ enum Tier3Offer: Equatable {
 
     /// Accepting the offer: pulls the model when it's missing, then points tier 3 at it. The setting changes only
     /// once the model is there, so a pull that fails or is stopped leaves E2B (or whatever was set) in place.
-    /// The canary already loaded this launch is let go (dev-2's review): `getEngine` keeps a role's first engine, so a
-    /// rerun of the wizard would otherwise go on judging with the old model until a relaunch.
+    /// Every canary loaded this launch is let go (dev-2's review, #1648): `getEngine` keeps a role's first engine, so a
+    /// rerun of the wizard would otherwise go on judging with the old model until a relaunch, a library's on-device
+    /// role (`canary.local`) included.
     @MainActor
     static func accept(needsPull: Bool, config: ConfigManager,
                        pull: (String, @escaping @Sendable (String) -> Void) async throws -> Void = OllamaEngine.pullModel,
@@ -74,7 +75,7 @@ enum Tier3Offer: Equatable {
         guard isInstalled(await installed()) else { throw NotInstalled() }
         config.promptGuardEngine = AuxiliaryEngineType.ollama.rawValue
         config.promptGuardModel = model
-        await unload(CloudAuxiliaryEngine.canaryRole)
+        for role in InjectionGuard.canaryRoles { await unload(role) }
     }
 
     /// The offer's own words: what it catches, and the cost, stated as measured on this kind of Mac (#1621).
