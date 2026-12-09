@@ -30,11 +30,11 @@ struct A2AIdentitySection: View {
                 // saved by leaving the field. The note below says it isn't saved yet.
                 .onSubmit { commitPrincipal() }
                 .help("The name this Iris signs as, and its key id: lowercase letters, digits and single dashes, at most 32, not ending in a dash.")
-            if !A2AIdentity.isValidPrincipal(principalDraft) {
+            if Self.committablePrincipal(principalDraft) == nil {
                 Text("Lowercase letters, digits and single dashes, at most 32 characters, not ending in a dash. Still signing as \(config.a2aPrincipal).")
                     .font(.caption).foregroundColor(.orange)
-            } else if UnsavedDraft.note(draft: principalDraft, saved: config.a2aPrincipal) != nil {
-                Text(verbatim: UnsavedDraft.principalNote(principalDraft, saved: config.a2aPrincipal)).font(.caption).foregroundColor(.orange)
+            } else if let name = Self.committablePrincipal(principalDraft), name != config.a2aPrincipal {
+                Text(verbatim: UnsavedDraft.principalNote(name, saved: config.a2aPrincipal)).font(.caption).foregroundColor(.orange)
             }
             switch shown {
             case .hidden:
@@ -65,8 +65,16 @@ struct A2AIdentitySection: View {
     }
 
     private func commitPrincipal() {
-        guard A2AIdentity.isValidPrincipal(principalDraft) else { return }
-        config.a2aPrincipal = principalDraft
+        guard let name = Self.committablePrincipal(principalDraft) else { return }
+        principalDraft = name
+        config.a2aPrincipal = name
+    }
+
+    /// The draft as a principal, trimmed of the spaces and line break a copied name brings with it (the minder's #1671
+    /// pass), or nil when it isn't one.
+    nonisolated static func committablePrincipal(_ draft: String) -> String? {
+        let name = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return A2AIdentity.isValidPrincipal(name) ? name : nil
     }
 
     private func show() { shown = Self.shown(marker: { store.readMarker() }, principal: config.a2aPrincipal) { try store.loadOrCreate() } }
