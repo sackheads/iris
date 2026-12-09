@@ -15,7 +15,7 @@ public struct InjectionGuard {
     /// a local model file that can simply be missing; `cloud`, `ollama`, and `mlx` are server-side
     /// or externally-managed engines, so they are always `.provisioned` here — a real failure from
     /// one of those still fails closed exactly as before this predicate existed.
-    public enum Tier3Provisioning: Equatable {
+    public enum Tier3Provisioning: Equatable, Sendable {
         case provisioned
         case unprovisioned(modelName: String)
     }
@@ -24,7 +24,7 @@ public struct InjectionGuard {
     /// #202's `Tier3Provisioning`). Unlike tier 3, tier 2 has a third state: the config field can
     /// simply be empty (`.notConfigured`). The guard skips tier 2 for both, but since #781 an empty
     /// field is the default and reads as off: no "not downloaded" notice, and a neutral P2 light.
-    public enum Tier2Provisioning: Equatable {
+    public enum Tier2Provisioning: Equatable, Sendable {
         case provisioned
         case unprovisioned(modelName: String)
         case notConfigured
@@ -334,7 +334,7 @@ public struct InjectionGuard {
     /// that can silently drift from `cacheKey` itself. `tier2ModelsDir`/`tier3ModelsDir` are the
     /// RESOLVED directories (post `?? IrisPaths.default.modelsDir`), not the raw overrides, so two
     /// equal fingerprints really did resolve to the same filesystem snapshot.
-    public struct GuardConfigFingerprint: Equatable {
+    public struct GuardConfigFingerprint: Equatable, Sendable {
         let protectionEnabled: Bool
         let promptGuardEngine: String
         let promptGuardModel: String
@@ -1455,7 +1455,8 @@ public struct InjectionGuard {
                     await MainActor.run { GuardTierHealth.current.recordTier3Failure(reason, engine: engineTypeString, role: role) }
                     return .error
                 }
-                await MainActor.run { GuardTierHealth.current.recordTier3Fallback(unavailable, localModel: local.promptGuardModel) }
+                let localModel = local.promptGuardModel
+                await MainActor.run { GuardTierHealth.current.recordTier3Fallback(unavailable, localModel: localModel) }
                 Self.tier3FallbackFlag?.mark()
                 return await executeTier3Canary(input, source: source, protectionEnabled: protectionEnabled, config: local)
             } else if let refused = error as? CloudAuxiliaryEngine.GuardRouteRefused {
