@@ -111,6 +111,9 @@ it: a guest never gets an address a role session could message first.
   only to `127.0.0.1` wasn't measured. A guest's turn can't move that worktree, since `set_workspace` is owner-only.
   A guest-steered call outside that exception asks, and its approval card says which condition it missed: not a
   `run_command`, on this Mac rather than in the sandbox, outside the worktree, something else mounted, or networked (#1652).
+  For the last two it also says where to change the cause: the conversation's **Manage Directories...**, **Stop Letting
+  the Sandbox Write This Folder**, or, for a job's grant, which has no edit screen, re-creating the job or `/jobs delete`
+  (#1673). The model never sees the card's text, only the refusal.
   That turn is not offered, and a call that arrives anyway is refused at dispatch for, every tool the tool class
   table (`ToolClassTable`, #1015 gap A) calls owner-only: the Google tools (mail, Drive, Docs, Sheets, calendar,
   tasks), `github_approve`, `list_jobs` and `get_job_run` (#1195), the session roster (`list_sessions`,
