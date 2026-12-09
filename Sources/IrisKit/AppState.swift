@@ -3281,7 +3281,7 @@ class AppState {
         switch miss {
         case .extraMounts:
             if chain.contains(where: { !$0.additionalRoots.isEmpty }) {
-                fixes.append("To remove an added folder, right-click the conversation and choose Manage Directories....")
+                fixes.append("To remove an added folder, right-click the conversation and use Manage Directories...")
             }
             if chain.contains(where: { !($0.sandboxGrant?.mounts.isEmpty ?? true) }) { fixes.append("A grant's folder: " + job) }
             if homeWritable(conversationId, workspace: workspace) {
