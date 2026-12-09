@@ -234,7 +234,7 @@ import Foundation
     }
 
     /// #1662: the roles whose state is tier 3's own light: the canary, and the one on the guard's own provider.
-    static func isMainCanary(_ role: String) -> Bool {
+    nonisolated static func isMainCanary(_ role: String) -> Bool {
         role == CloudAuxiliaryEngine.canaryRole || role == CloudAuxiliaryEngine.routedRole
     }
 
