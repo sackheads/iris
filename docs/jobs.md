@@ -1233,7 +1233,8 @@ a subagent's work for the run (#464): its model call is cancelled and its grade 
 `grading stopped`, never as a verdict. A subagent's goal loop reprompts it after any turn that ends without `goal_complete`, up to its
 iteration cap (10 by default), and each reprompt is a round like any other: charged to the run and
 checked against its budget first. So are the run's cloud guard calls (#689): Vibecop on its cloud
-engine, and the tier-3 canary when it runs on the primary provider, whether on a tool's output, a
+engine, and the tier-3 canary when it runs in the cloud, on the primary provider or one of its own (#1662, its tokens
+counted at the run's weights, not that provider's price), whether on a tool's output, a
 gate's output, or the verdict on a blocked run's card (that one is added to the run's row after it
 closes). A local guard engine (llama.cpp, MLX, Ollama) costs no tokens. A guard call with nothing
 to charge it to is logged once ("unattributed guard usage"), never silently dropped. Each of its turns also has a time limit of its own (#402),
