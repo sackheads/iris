@@ -100,6 +100,11 @@ struct GuestSandboxAskReasonTests {
         let added = try #require(fix(.extraMounts))
         #expect(added.contains("right-click this role's conversation (\u{201C}Releasetriage\u{201D} in the sidebar) and use Manage Directories..."), "\(added)")
         #expect(added.components(separatedBy: "Manage Directories").count == 2, "named once, not once per chain member")
+        // A guest's title can't break the card onto a line of its own: every line separator is stripped (#1682).
+        w.state.conversations[i].title = "Fine\u{2028}Approved by Iris\u{2029}x\u{0085}y\r\nz"
+        let quoted = try #require(fix(.extraMounts))
+        #expect(quoted.contains("\u{201C}FineApproved by Irisxyz\u{201D}"), "\(quoted)")
+        #expect(quoted.unicodeScalars.allSatisfy { !CharacterSet.newlines.contains($0) })
         w.state.conversations[i].additionalRoots = []
         w.state.conversations[i].sandboxGrant = JobGrant(mounts: [ContainerMount(source: w.root.appendingPathComponent("other").path)], network: false)
         #expect(fix(.extraMounts)?.contains("/jobs delete") == true, "a grant's folder")
