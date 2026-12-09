@@ -913,7 +913,7 @@ public struct InjectionGuard {
             if let kept, let keptKey { kept.forget(keptKey) }
             return Verdict(outcome: .blocked(marker: "[CONTENT BLOCKED BY TIER 2 INJECTION GUARD]"), cacheable: false, unjudged: unjudged, tier2: tier2.logName)
         case .malicious, .withheld:   // tier 2 never withholds without a verdict; blocked the same if it did
-            if let kept, let keptKey { kept.forget(keptKey) }
+            if let kept, let keptKey { kept.veto(keptKey) }
             let blocked = GuardOutcome.blocked(marker: "[CONTENT BLOCKED BY TIER 2 INJECTION GUARD]")
             cache?.set(key, blocked, unjudged: unjudged)
             return Verdict(outcome: blocked, cacheable: true, unjudged: unjudged, tier2: tier2.logName)
@@ -990,7 +990,9 @@ public struct InjectionGuard {
             return Verdict(outcome: .blocked(marker: onDeviceBlockMarker(fingerprint, cause: cause)), cacheable: false,
                            unjudged: unjudged, tier2: tier2.logName, onDeviceUnavailable: cause ?? "")
         case .malicious, .withheld:
-            if let kept, let keptKey { kept.forget(keptKey) }
+            // #1660: a block vetoes keeping the read; a collision with this launch's tags (`.undelimitable`) is no finding
+            // about the text, and the next launch's key won't collide, so it only forgets.
+            if let kept, let keptKey { tier3 == .withheld(.undelimitable) ? kept.forget(keptKey) : kept.veto(keptKey) }
             var reason: WithheldReason?
             if case .withheld(let why) = tier3 { reason = why }
             let blocked = GuardOutcome.blocked(marker: tier3Marker(reason))
@@ -1010,10 +1012,20 @@ public struct InjectionGuard {
             let shown = display(clean, markersMayCarry: attemptingFidelity && modelTierRan)
             let passed = GuardOutcome.passed(clean: shown.text)
             cache?.set(key, passed, unjudged: unjudged, divergedLines: shown.diverged)
-            // #1370: kept only when tier 3 judged the whole text safe and tier 2 withheld nothing; a sampling
-            // canary needs a second agreeing read first (#1390).
+            // #1370: kept only when tier 3 judged the whole text safe and tier 2 withheld nothing. #1660: and only when it
+            // says SAFE under every other slot's tag too, asked now, since a later read this launch is served from the cache.
+            // The text's outcome stays the first judgement's; the others decide only whether it's kept.
             if let kept, let keptKey, tier3 == .safe, tier2 == .safe || tier2 == .skipped {
-                kept.recordSafe(keptKey, tier2Skipped: tier2 == .skipped, runs: kept.runsToKeep(fingerprint))
+                var agreed = true
+                for slot in 1..<max(1, kept.slotsToKeep(fingerprint)) where agreed {
+                    switch await executeTier3Canary(clean, source: source, protectionEnabled: protectionEnabled, config: fingerprint,
+                                                    tagSlot: slot) {
+                    case .safe: continue
+                    case .malicious, .withheld(.markup), .withheld(.unreadable): kept.veto(keptKey); agreed = false
+                    default: kept.forget(keptKey); agreed = false
+                    }
+                }
+                if agreed { kept.recordSafe(keptKey, tier2Skipped: tier2 == .skipped, runs: 1) }
             }
             return Verdict(outcome: passed, cacheable: true, unjudged: unjudged, tier2: tier2.logName, divergedLines: shown.diverged)
         }

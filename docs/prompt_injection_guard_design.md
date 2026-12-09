@@ -132,10 +132,13 @@ Tier 3 cloud canary re-sanitizing the static 32-byte `USER.md` on every turn, 0.
 
 **Across launches (#1370, #1398).** A `read_file` of a note in `memory/library/` or `memory/artifacts/`, or
 under an external library root in Settings → Security → Libraries (#1397), also keeps a SAFE verdict in
-`config/guard-verdicts.json` (`GuardVerdictStore`), so a note pays the canary once per version, not once per
-launch. Only a whole pass tier 3 judged SAFE, with tier 2 withholding nothing, is kept. A sampling canary
-(Ollama, cloud) has to say SAFE on two reads in a row before it is kept, and a block or error between them
-keeps nothing; llama.cpp's greedy canary keeps its first (#1390). The key is the cache key above plus
+`config/guard-verdicts.json` (`GuardVerdictStore`), so a note pays the canary twice per version, not once per
+launch. Only a whole pass tier 3 judged SAFE, with tier 2 withholding nothing, is kept, and only when the canary
+also says SAFE under a second delimiter tag, asked in the same read (#1660). Every engine's verdict can flip with
+the tag, llama.cpp's included; on E2B one text in 25 of v5's benign set and 8 of its 225 attacks passed under one tag
+and not the other. The read itself gets the first tag's verdict. A block or withheld read under either tag vetoes
+the version, kept like a verdict for 30 days, so no later SAFE keeps it; an error, or a text that holds this
+launch's tags, keeps nothing. The key is the cache key above plus
 `GuardVersion`: the canary prompts, the strip's rules, the build, and the tier-2 and tier-3 models'
 identity (an Ollama digest, a model file's size and date; MLX has none, so it keeps nothing). A note's edit,
 a settings or mode change, any of those, or 30 days since the judgement makes it judged again. What is kept is
