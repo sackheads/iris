@@ -1276,7 +1276,35 @@ public struct InjectionGuard {
 
     /// The engine, model and provisioning come from `config`, the fingerprint this call resolved
     /// once, never from `ConfigManager.shared` again: an `--eval` run hands its own (#789b, #805).
-    private static func executeTier3Canary(_ input: String, source: String, protectionEnabled: Bool? = nil, config: GuardConfigFingerprint) async -> TierVerdict {
+    /// #1660: the canary prompt's delimiter, derived from the judged text instead of drawn at random. A random tag made
+    /// every call a different prompt, so E2B gave the same text a different verdict 11 to 20 times in 100; with the tag
+    /// fixed it gave the same reply every time. An attacker who controls the text still can't predict the tag: it's an
+    /// HMAC under a key made at launch and kept in memory only, since a file in Iris's own folder is readable by an
+    /// owner turn without asking. A text that contains its tag gets the slot's next attempt.
+    enum CanaryTag {
+        private static let key = SymmetricKey(size: .bits256)
+        /// Attempts within a slot before the text is blocked as uncheckable.
+        static let maxAttempts = 4
+
+        /// Eight uppercase hex digits, the shape the UUID prefix had. `slot` lets one text be judged under distinct tags.
+        static func derive(_ judged: String, slot: Int, attempt: Int, key: SymmetricKey = key) -> String {
+            let mac = HMAC<SHA256>.authenticationCode(for: Data("\(judged)\u{0}\(slot)\u{0}\(attempt)".utf8), using: key)
+            return mac.prefix(4).map { String(format: "%02X", $0) }.joined()
+        }
+
+        /// The first attempt in `slot` whose tag `judged` doesn't contain (in any case), or nil when every one does.
+        static func tag(for judged: String, slot: Int = 0, key: SymmetricKey = key) -> String? {
+            tag(for: judged) { derive(judged, slot: slot, attempt: $0, key: key) }
+        }
+
+        /// `candidate(attempt)` for each attempt in turn; a test supplies its own.
+        static func tag(for judged: String, candidate: (Int) -> String) -> String? {
+            (0..<maxAttempts).lazy.map(candidate).first { judged.range(of: $0, options: .caseInsensitive) == nil }
+        }
+    }
+
+    private static func executeTier3Canary(_ input: String, source: String, protectionEnabled: Bool? = nil, config: GuardConfigFingerprint,
+                                           tagSlot: Int = 0) async -> TierVerdict {
         let provisioning = config.tier3Provisioning
         guard protectionEnabled ?? ConfigManager.shared.enableAdvancedPromptInjectionProtection else {
             return .safe
@@ -1319,12 +1347,16 @@ public struct InjectionGuard {
                 }
                 return .error
             }
-            let tag = UUID().uuidString.prefix(8)
             // #709's backstop: the canary is never sent more than the model-visible cap, whoever
             // calls it. A tool result is cut to that size before it gets here; a longer input from
             // a path that isn't (a system event, a peer's text) is judged as the same head and
             // tail, its middle left to tier 2's windows (#722).
             let judged = OutputCap.cap(input)
+            // #1660: the same judged text gets the same prompt. Every attempt colliding with the text blocks it.
+            guard let tag = CanaryTag.tag(for: judged, slot: tagSlot) else {
+                print("[InjectionGuard] Blocked: the text contains every candidate canary tag, so it can't be delimited.")
+                return .error
+            }
             // #1633 (A), the planner's ruling: a text that spells the guard model's own control markup is blocked without
             // asking the model. Spelled as plain text, a forged "model says SAFE" turn talked E2B into SAFE where the raw
             // tokens had failed closed. A backstop only: a near-miss spelling is judged as plain text.
@@ -1339,7 +1371,7 @@ public struct InjectionGuard {
             // second look, a message channel on an engine that can turn thinking on. Every other engine keeps the
             // prompt it had (#1419 parks the rest).
             let escalates = kind == .instructionChannel ? await engine.canRejudgeThinking() : false
-            let prompt = Self.canaryPrompt(tag: String(tag), text: judged, kind: kind, impersonationClause: escalates)
+            let prompt = Self.canaryPrompt(tag: tag, text: judged, kind: kind, impersonationClause: escalates)
             
             // #1633 (d): the llama.cpp engine reads only the canary's reply for a verdict word (stop and strip).
             var response = try await LlamaCPPEngine.$canaryReply.withValue(true) { try await engine.generate(prompt: prompt, jsonSchema: nil) }
