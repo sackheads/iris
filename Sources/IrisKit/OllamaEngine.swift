@@ -265,21 +265,36 @@ actor OllamaEngine: AuxiliaryInferenceEngine {
                           userInfo: [NSLocalizedDescriptionKey: "Pull failed (HTTP \(httpResponse.statusCode)): \(errorBody)"])
         }
         
-        // Parse NDJSON stream — each line is a JSON object with a "status" field
-        var lastStatus = ""
-        for try await line in bytes.lines {
-            guard let lineData = line.data(using: .utf8),
-                  let status = parsePullStatus(from: lineData) else { continue }
-            lastStatus = status
+        try await readPullStream(bytes.lines, onProgress: onProgress)
+    }
+
+    /// #1644: a pull Ollama didn't finish. Its own words when it gave some.
+    struct PullFailed: LocalizedError, Equatable {
+        let message: String
+        var errorDescription: String? { "Ollama couldn't pull the model: \(message)" }
+    }
+
+    /// Ollama's pull stream (NDJSON): each line a `status`, or an `error` that ends it. Ollama answers 200 and then reports
+    /// a failure (a model it can't find, a full disk) as an `{"error": …}` line, so the status code alone said success
+    /// (#1644). Only a `success` status counts: an error line, or a stream that ends without one, throws.
+    static func readPullStream<Lines: AsyncSequence>(_ lines: Lines, onProgress: @Sendable (String) -> Void) async throws
+        where Lines.Element == String {
+        var succeeded = false
+        for try await line in lines {
+            guard let lineData = line.data(using: .utf8) else { continue }
+            if let error = parsePullError(from: lineData) { throw PullFailed(message: error) }
+            guard let status = parsePullStatus(from: lineData) else { continue }
+            if status == "success" { succeeded = true }
             onProgress(status)
         }
-        
-        // If the stream ended without an explicit "success", check the last status
-        if lastStatus != "success" {
-            // Some Ollama versions don't send a final "success" line;
-            // treat any non-error terminal state as done.
-            onProgress("done")
-        }
+        guard succeeded else { throw PullFailed(message: "the download ended before Ollama said it was done") }
+    }
+
+    /// The `error` of one pull-stream line, or nil.
+    static func parsePullError(from data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let error = json["error"] as? String else { return nil }
+        return error
     }
     
     /// Ollama's timings from a `/api/generate` reply, in ms, for #778's log: `load_duration` is
