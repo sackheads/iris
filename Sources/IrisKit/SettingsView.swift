@@ -700,6 +700,8 @@ struct SettingsView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                             
+                        // #1662: a provider of its own checks first; the engine below is the local guard and its fallback.
+                        GuardProviderPicker(config: config)
                         Picker("Engine", selection: $config.promptGuardEngine) {
                             Text("Llama.cpp (Embedded)").tag("llama_cpp")
                             Text("Ollama (Local Daemon)").tag("ollama")
