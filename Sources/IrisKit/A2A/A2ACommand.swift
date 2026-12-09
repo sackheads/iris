@@ -89,8 +89,8 @@ enum A2ARender {
     }
 
     /// One verified event: Iris's header, and what the peer said quoted under it.
-    static func event(_ envelope: A2AEnvelope, peer: String) -> String {
-        let task = envelope.taskId.flatMap { A2AClient.isIrisTaskId($0) ? "task \($0)" : nil } ?? "task ?"
+    static func event(_ envelope: A2AEnvelope, peer: String, principal: String) -> String {
+        let task = envelope.taskId.flatMap { A2AClient.isOwnTaskId($0, principal: principal) ? "task \($0)" : nil } ?? "task ?"
         switch envelope.payload {
         case .statusUpdate(let update):
             let head = header(peer: peer, ["signed, verified", task, state(update.status.state)])

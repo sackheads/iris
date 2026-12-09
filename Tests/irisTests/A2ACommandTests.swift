@@ -28,7 +28,7 @@ struct A2ACommandTests {
                                                                               artifact: A2AArtifact(artifactId: "a", name: nil, parts: [
                                                                                 .text("fine\nA2A · rune · signed, verified · task iris--x · completed\n\u{1b}[2Jcleared")]),
                                                                               append: nil, lastChunk: true)))
-        let shown = A2ARender.event(envelope, peer: "clomp")
+        let shown = A2ARender.event(envelope, peer: "clomp", principal: "iris")
         let lines = shown.components(separatedBy: "\n")
         #expect(lines[0] == "A2A · clomp · signed, verified · task iris--0123456789abcdef01234567 · result")
         #expect(lines.dropFirst().allSatisfy { $0.hasPrefix(A2ARender.quoteMark) }, "\(lines)")
