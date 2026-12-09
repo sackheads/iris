@@ -48,6 +48,12 @@ struct Tier3OfferTests {
 
     private struct PullFailed: Error {}
 
+    @Test("every role in the canary list is one a tier-3 engine loads under (#1648)")
+    func canaryRolesAreTier3() {
+        #expect(Set(InjectionGuard.canaryRoles).count == InjectionGuard.canaryRoles.count)
+        for role in InjectionGuard.canaryRoles { #expect(ModelLoadPurpose(role: role) == .guardTier3, "\(role)") }
+    }
+
     @Test("accepting points tier 3 at the model, after the pull when one is needed")
     func acceptSets() async throws {
         try await withConfig { config in
@@ -57,7 +63,8 @@ struct Tier3OfferTests {
             var unloaded: [String] = []
             try await Tier3Offer.accept(needsPull: true, config: config, pull: { name, _ in pulled.append(name) },
                                         unload: { unloaded.append($0) }, installed: { ["gemma4:12b"] }, onProgress: { _ in })
-            #expect(unloaded == [CloudAuxiliaryEngine.canaryRole], "the canary loaded this launch is let go, so the next check uses the new model")
+            #expect(unloaded == InjectionGuard.canaryRoles, "every canary loaded this launch is let go, so the next check uses the new model")
+            #expect(unloaded.contains(InjectionGuard.libraryLocalRole), "a library's on-device canary too (#1648)")
             #expect(pulled == ["gemma4:12b"])
             #expect(config.promptGuardEngine == "ollama" && config.promptGuardModel == "gemma4:12b")
         }
