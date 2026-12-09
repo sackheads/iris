@@ -9096,8 +9096,10 @@ class AppState {
                 do { show(A2ARender.card(try await makeClient().agentCard(peer), peer: peer)) }
                 catch { show(A2ARender.failure(error, peer: peer)) }
             case .ask(let peer, let text, let filePath):
+                var principal: String?
                 do {
                     let client = try makeClient()
+                    principal = client.principal
                     let taskId = client.mintTaskId()
                     var parts: [A2APart] = [.text(text)]
                     if let filePath {
@@ -9152,7 +9154,7 @@ class AppState {
                 } catch is CancellationError {
                     show(A2ARender.header(peer: peer, ["stopped by you"]))
                 } catch {
-                    show(A2ARender.failure(error, peer: peer))
+                    show(A2ARender.failure(error, peer: peer, principal: principal))
                 }
             case .help, .invalid: break
             }

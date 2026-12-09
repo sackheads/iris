@@ -27,9 +27,9 @@ struct A2AIdentitySection: View {
                 .font(.caption).foregroundColor(.secondary)
             TextField("Principal", text: $principalDraft)
                 .onSubmit { commitPrincipal() }
-                .help("The name this Iris signs as, and its key id: lowercase letters, digits and dashes, at most 32.")
-            if SessionRoles.normalizedName(principalDraft) != principalDraft {
-                Text("Lowercase letters, digits and dashes, at most 32 characters. Still signing as \(config.a2aPrincipal).")
+                .help("The name this Iris signs as, and its key id: lowercase letters, digits and single dashes, at most 32, not ending in a dash.")
+            if !A2AIdentity.isValidPrincipal(principalDraft) {
+                Text("Lowercase letters, digits and single dashes, at most 32 characters, not ending in a dash. Still signing as \(config.a2aPrincipal).")
                     .font(.caption).foregroundColor(.orange)
             }
             switch shown {
@@ -61,7 +61,7 @@ struct A2AIdentitySection: View {
     }
 
     private func commitPrincipal() {
-        guard SessionRoles.normalizedName(principalDraft) == principalDraft else { return }
+        guard A2AIdentity.isValidPrincipal(principalDraft) else { return }
         config.a2aPrincipal = principalDraft
     }
 

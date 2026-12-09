@@ -184,6 +184,34 @@ struct A2AClientTests {
                 == "The A2A gateway answered HTTP 403: taskId does not belong to principal iris-dev.")
     }
 
+    @Test("a principal can't hold a double or trailing dash, so no principal's ids read as another's at the gateway's first `--` (#1664)")
+    func principalGrammar() {
+        for good in ["iris", "iris-dev", "a2", "build-01-x"] { #expect(A2AIdentity.isValidPrincipal(good), "\(good)") }
+        for bad in ["iris--dev", "iris-", "-iris", "Iris", "iris dev", "", String(repeating: "a", count: 33)] {
+            #expect(!A2AIdentity.isValidPrincipal(bad), "\(bad)")
+        }
+        let name = "iris-1664-\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: name)!
+        defer { store.removePersistentDomain(forName: name); IrisDefaults.removeSuiteFile(named: name, in: IrisDefaults.preferencesDirectory) }
+        let config = ConfigManager(store: store)
+        let before = config.a2aPrincipal
+        config.a2aPrincipal = "iris--dev"
+        #expect(config.a2aPrincipal == before, "refused, the old one kept")
+        store.set("iris--dev", forKey: "A2A_PRINCIPAL")
+        #expect(ConfigManager(store: store).a2aPrincipal == A2AIdentity.defaultPrincipal(), "a saved one that can't be is the default")
+    }
+
+    @Test("the ownership 403 says the token is for another principal than the one this Iris signs as (#1664, dev-1's nit)")
+    func tokenMismatchHint() {
+        let refused = A2AError.http(status: 403, message: "taskId does not belong to principal iris")
+        let shown = A2ARender.failure(refused, peer: "clomp", principal: "iris-dev")
+        #expect(shown.contains("The gateway token is for iris, but this Iris signs as iris-dev"), "\(shown)")
+        #expect(A2ARender.tokenMismatch(refused, principal: "iris") == nil, "same name: no claim of a mismatch")
+        #expect(A2ARender.tokenMismatch(A2AError.http(status: 403, message: "taskId does not belong to principal Bad Name"), principal: "iris") == nil)
+        #expect(A2ARender.tokenMismatch(A2AError.http(status: 500, message: "taskId does not belong to principal iris"), principal: "iris-dev") == nil)
+        #expect(!A2ARender.failure(refused, peer: "clomp").contains("token is for"), "no principal given: no hint")
+    }
+
     @Test("a client refuses to send, get or cancel under another principal's task id, before any request (#1664)")
     func refusesOthersTaskIds() async throws {
         let r = try Self.rig([]); defer { r.done() }
