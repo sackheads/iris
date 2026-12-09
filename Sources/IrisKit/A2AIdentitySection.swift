@@ -31,6 +31,8 @@ struct A2AIdentitySection: View {
             if !A2AIdentity.isValidPrincipal(principalDraft) {
                 Text("Lowercase letters, digits and single dashes, at most 32 characters, not ending in a dash. Still signing as \(config.a2aPrincipal).")
                     .font(.caption).foregroundColor(.orange)
+            } else if let unsaved = UnsavedDraft.note(draft: principalDraft, saved: config.a2aPrincipal) {
+                Text(verbatim: unsaved).font(.caption).foregroundColor(.orange)
             }
             switch shown {
             case .hidden:
