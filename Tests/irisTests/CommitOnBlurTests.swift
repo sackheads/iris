@@ -67,14 +67,16 @@ struct CommitOnBlurTests {
     }
 
     /// Focus loss needs a key window, which a test can't have without taking the screen; the wiring is pinned in the source.
-    @Test("both A2A fields save on blur, and the modifier commits on Return, focus loss and disappear")
+    @Test("the URL saves on blur; the principal on Return only, since peers pinned it; the modifier commits on Return, focus loss and disappear")
     func wiring() throws {
         let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/IrisKit")
         let read = { (f: String) in try String(contentsOf: dir.appendingPathComponent(f), encoding: .utf8) }
         let gateway = try read("A2AGatewaySection.swift"), identity = try read("A2AIdentitySection.swift"), modifier = try read("CommitOnBlur.swift")
         #expect(gateway.contains(".commitsOnBlur { commitURL() }") && !gateway.contains(".onSubmit { commitURL() }"))
-        #expect(identity.contains(".commitsOnBlur { commitPrincipal() }") && !identity.contains(".onSubmit { commitPrincipal() }"))
+        #expect(identity.contains(".onSubmit { commitPrincipal() }") && !identity.contains(".commitsOnBlur { commitPrincipal() }"),
+                "a half-typed principal is never saved by leaving the field (dev-3's review)")
+        #expect(UnsavedDraft.principalNote("iri", saved: "iris").contains("press Return to sign as iri"))
         #expect(modifier.contains(".onSubmit(commit)") && modifier.contains("if !now { commit() }") && modifier.contains(".onDisappear(perform: commit)"))
     }
 }

@@ -24,4 +24,9 @@ enum UnsavedDraft {
     static func note(draft: String, saved: String) -> String? {
         draft.trimmingCharacters(in: .whitespacesAndNewlines) == saved ? nil : "Not saved yet: press Return or leave the field to save it."
     }
+
+    /// The principal saves on Return only: every peer pinned the old one, so the note says what Return changes.
+    static func principalNote(_ draft: String, saved: String) -> String {
+        "Not saved yet: press Return to sign as \(draft). Every peer that pinned \(saved) will have to pin the new name."
+    }
 }
