@@ -9,10 +9,11 @@ enum ModelLoadPurpose: Sendable, Equatable {
     case other(String)
 
     /// The purpose of an `AuxiliaryModelManager` role. The guard runs tier 3 as "canary"; Settings
-    /// and the Setup Wizard test the same model as "promptGuard".
+    /// and the Setup Wizard test the same model as "promptGuard". Tier 3's roles are one list,
+    /// `InjectionGuard.canaryRoles`, the same one a model change unloads (#1648, dev-2's review).
     init(role: String) {
         switch role {
-        case "canary", "canary.cloud", "canary.local", "canary.routed", "canary.fallback", "promptGuard": self = .guardTier3
+        case _ where InjectionGuard.canaryRoles.contains(role): self = .guardTier3
         case "vibecop": self = .vibecop
         case "vision": self = .vision
         default: self = .other(role)

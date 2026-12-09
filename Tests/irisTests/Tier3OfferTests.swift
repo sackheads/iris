@@ -48,10 +48,12 @@ struct Tier3OfferTests {
 
     private struct PullFailed: Error {}
 
-    @Test("every role in the canary list is one a tier-3 engine loads under (#1648)")
+    @Test("tier 3's roles are one list: each is a tier-3 role, and a role off it isn't (#1648)")
     func canaryRolesAreTier3() {
         #expect(Set(InjectionGuard.canaryRoles).count == InjectionGuard.canaryRoles.count)
         for role in InjectionGuard.canaryRoles { #expect(ModelLoadPurpose(role: role) == .guardTier3, "\(role)") }
+        // A tier-3 role exists only by being on the list, so the list a model change unloads can't miss one.
+        for role in ["canary.other", "vibecop", "vision", ""] { #expect(ModelLoadPurpose(role: role) != .guardTier3, "\(role)") }
     }
 
     @Test("accepting points tier 3 at the model, after the pull when one is needed")
