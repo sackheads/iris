@@ -438,6 +438,7 @@ struct A2AFileCommandTests {
                 let frame = try JSONSerialization.data(withJSONObject: try #require((body["params"] as? [String: Any])?["frame"]))
                 let envelope = try A2AEnvelope.decode(try A2AWireFrame.parts(from: frame).envelopeBytes)
                 lock.withLock { _sent = envelope }
+                if let refused = FakeGatewayOwnership.refusal(taskId: envelope.taskId, url: request.url!) { return refused }
                 return reply("application/json", #"{"jsonrpc":"2.0","id":"\#(id)","result":{"kind":"task","id":"\#(envelope.taskId ?? "")","status":{"state":"submitted"}}}"#)
             default:
                 let envelope = try #require(sent)
