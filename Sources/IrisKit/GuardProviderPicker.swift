@@ -131,9 +131,9 @@ struct VibecopProviderPicker: View {
 
     /// What choosing `provider` means for Vibecop, said plainly. Nothing stands in while it's down: each call asks.
     static func tradeOffs(provider: String) -> String {
-        "The calls Vibecop judges (the command or file operation, and its context) are sent to \(provider), and each verdict "
-            + "is billed to your \(provider) account. If \(provider) can't be reached or refuses, the call asks you instead, "
-            + "and Iris says why once until it's back."
+        "The calls Vibecop judges are sent to \(provider): the command or file operation, your workspace path, and any "
+            + "guidance you've written for Vibecop. Each verdict is billed to your \(provider) account. If \(provider) can't be "
+            + "reached or refuses, the call asks you instead, and Iris says why once, until it answers again."
     }
 
     private var ref: (provider: String, model: String) { GuardProviderChoice.parts(config.vibecopCloudModelRef) }

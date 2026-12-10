@@ -143,7 +143,7 @@ struct VibecopProviderTests {
         let sink: @MainActor (String) -> Bool = { line in said.mutate { $0.append(line) }; return true }
         await VibecopOutage.failed(ref: a, reason: "HTTP 503", announce: sink)
         await VibecopOutage.failed(ref: a, reason: "HTTP 503", announce: sink)
-        #expect(said.value == [VibecopOutage.text(ref: a, reason: "HTTP 503")])
+        #expect(said.value == [VibecopOutage.text(named: a, reason: "HTTP 503")])
         await VibecopOutage.failed(ref: b, reason: "timeout", announce: sink)
         #expect(said.value.count == 2 && said.value[1].contains(b), "a model chosen mid-outage is said afresh")
         VibecopOutage.answered(ref: a)
@@ -191,6 +191,23 @@ struct VibecopProviderTests {
         VibecopOutage.answered(ref: ref)
     }
 
+    @Test("the notice names the model and provider as the person knows them, as #1668's does (the minder's pass)")
+    func noticeUsesDisplayNames() {
+        let (config, suite) = settings(ref: "gemini/gemini-4-hydrogen"); defer { teardown(suite) }
+        let name = config.providerRegistry().first { $0.id == "gemini" }?.name ?? "gemini"
+        #expect(VibecopOutage.displayName("gemini/gemini-4-hydrogen", config: config) == "gemini-4-hydrogen on \(name)")
+        #expect(VibecopOutage.displayName("nope/m", config: config) == "m on nope", "an unknown provider keeps its id")
+    }
+
+    @Test("a routed Vibecop call is priced at its route, as #1688 prices the canary's (dev-1's review)")
+    func routedVibecopIsPriced() throws {
+        let (config, suite) = settings(ref: "gemini/gemini-4-hydrogen"); defer { teardown(suite) }
+        let cloud = CloudAuxiliaryEngine.make(role: routed, config: config, keychain: keychain)
+        let pricing = try #require(cloud.pricing())
+        #expect(pricing.providerId == "gemini" && pricing.model == "gemini-4-hydrogen")
+        #expect(CloudAuxiliaryEngine.make(role: "vibecop", config: config).pricing() == nil, "the primary's Vibecop is the run's weights")
+    }
+
     @Test("a notice that couldn't be placed isn't marked said, so the next failure tries again")
     func unplacedNoticeRetries() async {
         let a = "gemini/model-\(UUID().uuidString)"
@@ -203,8 +220,8 @@ struct VibecopProviderTests {
 
     @Test("the outage notice names the provider and model, and says the call asks")
     func noticeWording() {
-        let text = VibecopOutage.text(ref: "anthropic/claude-haiku-5-5", reason: "HTTP 529")
+        let text = VibecopOutage.text(named: "claude-haiku-5-5 on Anthropic", reason: "HTTP 529")
         // dev-1's review: a refusal or a 4xx comes from a model that did answer, so the notice doesn't say "couldn't reach".
-        #expect(text == "Vibecop couldn't get a verdict from anthropic/claude-haiku-5-5 (HTTP 529), so calls it would judge ask you until it answers again.")
+        #expect(text == "Vibecop couldn't get a verdict from claude-haiku-5-5 on Anthropic (HTTP 529), so calls it would judge ask you until it answers again.")
     }
 }
