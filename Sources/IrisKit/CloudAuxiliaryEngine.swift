@@ -292,7 +292,12 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
             cloud.sendFresh = routedSend(role: role, config: config, fresh: true, keychain: keychain, transport: transport)
             // Vibecop has no stand-in, so nothing turns on whether its provider is down: no probe.
             if role == routedRole {
-                cloud.healthProbe = healthProbe(routedSend(role: role, config: config, fresh: true, keychain: keychain, transport: transport))
+                // #1689: the probe's own tokens are the guard's spend too, priced like the call it stands beside.
+                cloud.healthProbe = healthProbe(routedSend(role: role, config: config, fresh: true, keychain: keychain, transport: transport),
+                                                report: { usage in
+                                                    await GuardUsage.report(usage, role: role,
+                                                                            pricing: routedPricing(role: role, config: config, keychain: keychain))
+                                                })
                 cloud.hedgeMonitor = HedgeRateMonitor.routedCanary
             }
             cloud.healthKey = { activeRefText(config, role: role) ?? "" }
@@ -310,13 +315,16 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         return DelegatedPricing(route: route, endpoints: config.subagentEndpoints, openAIBaseURL: config.openAIBaseURL)
     }
 
-    /// #1662: a probe over `send`, its text fixed, so what it gets says something about the provider, not the text.
-    static func healthProbe(_ send: @escaping Send) -> @Sendable (String?) async -> ProbeOutcome {
+    /// #1662: a probe over `send`, its text fixed, so what it gets says something about the provider, not the text. An
+    /// answer's usage goes to `report` (#1689).
+    static func healthProbe(_ send: @escaping Send,
+                            report: @escaping @Sendable (UsageMetadata?) async -> Void = { _ in }) -> @Sendable (String?) async -> ProbeOutcome {
         { model in
             let request = GeminiRequest(contents: [Content(role: "user", parts: [Part(text: healthProbeText)])],
                                         systemInstruction: nil, tools: nil)
             do {
-                _ = try await send(request, model)
+                let response = try await send(request, model)
+                await report(response.usageMetadata)
                 return .answered
             } catch {
                 switch failureClass(error) {

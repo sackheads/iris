@@ -928,7 +928,7 @@ actor JobRunner {
         // closed so `finish` writes the true total in its one write.
         let guardSpend = GuardSpend()
         if posts, stdout != nil {
-            let checked = await GuardUsage.$sink.withValue(GuardUsage.Sink(tokens: { guardSpend.add($0) })) {
+            let checked = await GuardUsage.$sink.withValue(guardSpend.sink) {
                 await scriptLineGuard(outcome)
             }
             shown = checked.withoutTier3 ? checked.line + " " + ScriptJobs.withoutTier3Marker : checked.line
@@ -1532,8 +1532,9 @@ actor JobRunner {
             // #689: the row is closed by now, so Vibecop's cloud call is added to it directly.
             let ledger = self.ledger
             let runId = run.id
-            let verdict = await GuardUsage.$sink.withValue(GuardUsage.Sink(tokens: { usage in
-                do { try ledger.addUsage(runId: runId, usage: usage) }
+            // #1676: a routed call is priced at its route's rate on the row, as #1667 prices a conversation's.
+            let verdict = await GuardUsage.$sink.withValue(GuardUsage.Sink(record: { usage, pricing in
+                do { try ledger.addUsage(runId: runId, usage: usage, pricing: pricing) }
                 catch { print("[JobRunner] could not charge a guard call to the run: \(error)") }
             })) { await verdictOffer(for: blockedCall) }
             await attachVerdict(to: card, as: makeCard(verdict), in: destination)
@@ -2785,22 +2786,43 @@ struct JobLimits: Equatable, Sendable {
     }
 }
 
-/// A script run's guard usage, gathered from a `@Sendable` sink (#689, #698).
+/// A script run's guard usage, gathered from a `@Sendable` sink (#689, #698). A call routed to a provider of its own is
+/// priced at that provider's rate on the row (`delegatedCharges`), as a conversation's is (#1667, #1676); the rest are the
+/// run's own tokens.
 final class GuardSpend: @unchecked Sendable {
     private let lock = NSLock()
-    private var items: [UsageMetadata] = []
-    func add(_ usage: UsageMetadata) { lock.withLock { items.append(usage) } }
-    /// Everything reported, as the run's tokens.
+    private var items: [(usage: UsageMetadata, pricing: DelegatedPricing?)] = []
+    let priceBook: PriceBook
+    init(priceBook: PriceBook = .shared) { self.priceBook = priceBook }
+    func add(_ usage: UsageMetadata, pricing: DelegatedPricing? = nil) { lock.withLock { items.append((usage, pricing)) } }
+    /// The sink to bind around the run's guard calls, keeping each call's route.
+    var sink: GuardUsage.Sink { GuardUsage.Sink(record: { [self] usage, pricing in add(usage, pricing: pricing) }) }
+    /// The run's tokens: the primary's calls counted, the routed ones priced per model.
     var total: TokenUsage {
         lock.withLock {
-            items.reduce(into: TokenUsage()) { t, u in
-                t.promptTokenCount += u.promptTokenCount ?? 0
-                t.candidatesTokenCount += u.candidatesTokenCount ?? 0
-                t.totalTokenCount += u.totalTokenCount ?? 0
-                if let r = u.cacheReadTokens { t.cacheReadTokenCount = (t.cacheReadTokenCount ?? 0) + r }
-                if let w = u.cacheWriteTokens { t.cacheWriteTokenCount = (t.cacheWriteTokenCount ?? 0) + w }
-                if let w = u.cacheWrite1hTokens { t.cacheWrite1hTokenCount = (t.cacheWrite1hTokenCount ?? 0) + w }
-            }
+            var t = TokenUsage()
+            for item in items where item.pricing == nil { t.add(item.usage) }
+            t.delegatedCharges = Self.charges(items.compactMap { item in item.pricing.map { (item.usage, $0) } }, priceBook: priceBook)
+            return t
+        }
+    }
+
+    /// Routed calls summed per provider, model and price tier, and priced as a routed subagent's are. A script run has
+    /// no model budget, so there's no primary model to convert to: its weight is the route's own.
+    static func charges(_ priced: [(UsageMetadata, DelegatedPricing)], priceBook: PriceBook) -> [DelegatedCharge] {
+        var spent: [String: (pricing: DelegatedPricing, usage: UsageComponents, long: Bool)] = [:]
+        for (usage, pricing) in priced {
+            let long = priceBook.routedRate(pricing).rates.longContext.map { (usage.promptTokenCount ?? 0) > $0.above } ?? false
+            let key = pricing.providerId + "|" + pricing.model + (long ? "|long" : "")
+            var entry = spent[key] ?? (pricing, UsageComponents(), long)
+            entry.usage.prompt += usage.promptTokenCount ?? 0
+            entry.usage.output += max(usage.candidatesTokenCount ?? 0, (usage.totalTokenCount ?? 0) - (usage.promptTokenCount ?? 0))
+            entry.usage.cacheRead += usage.cacheReadTokens ?? 0
+            entry.usage.cacheWrite += usage.cacheWriteTokens ?? 0
+            spent[key] = entry
+        }
+        return spent.keys.sorted().compactMap { key in
+            spent[key].map { priceBook.charge($0.usage, pricing: $0.pricing, longContext: $0.long, primaryProvider: nil, primaryModel: nil) }
         }
     }
 }
