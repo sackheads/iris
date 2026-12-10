@@ -66,6 +66,22 @@ struct VibecopProviderTests {
         #expect(VibecopService.engineConfig(config).role == "vibecop", "a local engine ignores the ref")
     }
 
+    @Test("the routed role loads as Vibecop, not as an unknown role (dev-2's review)")
+    func routedRoleIsVibecop() {
+        #expect(ModelLoadPurpose(role: routed) == .vibecop)
+        #expect(ModelLoadPurpose(role: "vibecop") == .vibecop)
+    }
+
+    @Test("every Vibecop Test button asks what Vibecop asks: the wizard's and Settings' (dev-2's review)")
+    func testButtonsUseEngineConfig() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/IrisKit")
+        for file in ["SetupWizardView.swift", "SettingsView.swift"] {
+            let text = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
+            #expect(!text.contains("AuxiliaryModelConfig(role: \"vibecop\""), "\(file) builds the plain role by hand")
+        }
+    }
+
     @Test("Vibecop's ref and the tier-3 guard's are independent")
     func independentOfTheGuard() {
         let (config, suite) = settings(ref: "gemini/gemini-4-hydrogen"); defer { teardown(suite) }
@@ -149,6 +165,7 @@ struct VibecopProviderTests {
     @Test("the outage notice names the provider and model, and says the call asks")
     func noticeWording() {
         let text = VibecopOutage.text(ref: "anthropic/claude-haiku-5-5", reason: "HTTP 529")
-        #expect(text == "Vibecop couldn't reach anthropic/claude-haiku-5-5 (HTTP 529), so calls it would judge ask you until it's back.")
+        // dev-1's review: a refusal or a 4xx comes from a model that did answer, so the notice doesn't say "couldn't reach".
+        #expect(text == "Vibecop couldn't get a verdict from anthropic/claude-haiku-5-5 (HTTP 529), so calls it would judge ask you until it answers again.")
     }
 }

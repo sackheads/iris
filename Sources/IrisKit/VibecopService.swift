@@ -8,7 +8,7 @@ enum VibecopOutage {
     private static let announced = OSAllocatedUnfairLock(initialState: Set<String>())
 
     static func text(ref: String, reason: String) -> String {
-        "Vibecop couldn't reach \(ref) (\(reason)), so calls it would judge ask you until it's back."
+        "Vibecop couldn't get a verdict from \(ref) (\(reason)), so calls it would judge ask you until it answers again."
     }
 
     /// The routed ref Vibecop's next call uses, or nil when it judges on the primary or a local engine.

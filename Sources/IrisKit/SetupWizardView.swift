@@ -353,9 +353,9 @@ struct VibecopStepView: View {
                                 Button("Test Model") {
                                 Task {
                                     do {
-                                        let engineType = AuxiliaryEngineType(rawValue: config.vibecopEngine) ?? .llamaCPP
-                                        let auxConfig = AuxiliaryModelConfig(role: "vibecop", engineType: engineType, modelPathOrName: config.vibecopModel)
-                                        let engine = try await AuxiliaryModelManager.shared.getEngine(for: "vibecop", config: auxConfig)
+                                        // #1666 (dev-2's review): what Vibecop asks, on its own provider when it has one.
+                                        let auxConfig = VibecopService.engineConfig(config)
+                                        let engine = try await AuxiliaryModelManager.shared.getEngine(for: auxConfig.role, config: auxConfig)
                                         _ = try await engine.generate(prompt: "Hello", jsonSchema: nil)
                                         testStatus = "✅ Success"
                                     } catch {
@@ -383,9 +383,9 @@ struct VibecopStepView: View {
                             Button("Test Model") {
                                 Task {
                                     do {
-                                        let engineType = AuxiliaryEngineType(rawValue: config.vibecopEngine) ?? .llamaCPP
-                                        let auxConfig = AuxiliaryModelConfig(role: "vibecop", engineType: engineType, modelPathOrName: config.vibecopModel)
-                                        let engine = try await AuxiliaryModelManager.shared.getEngine(for: "vibecop", config: auxConfig)
+                                        // #1666 (dev-2's review): what Vibecop asks, on its own provider when it has one.
+                                        let auxConfig = VibecopService.engineConfig(config)
+                                        let engine = try await AuxiliaryModelManager.shared.getEngine(for: auxConfig.role, config: auxConfig)
                                         _ = try await engine.generate(prompt: "Hello", jsonSchema: nil)
                                         testStatus = "✅ Success"
                                     } catch {

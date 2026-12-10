@@ -14,7 +14,7 @@ enum ModelLoadPurpose: Sendable, Equatable {
     init(role: String) {
         switch role {
         case _ where InjectionGuard.canaryRoles.contains(role): self = .guardTier3
-        case "vibecop": self = .vibecop
+        case _ where CloudAuxiliaryEngine.isVibecop(role): self = .vibecop   // #1666: its routed role too
         case "vision": self = .vision
         default: self = .other(role)
         }
