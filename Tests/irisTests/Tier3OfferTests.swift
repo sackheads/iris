@@ -158,11 +158,46 @@ struct UnofferedGuardModelTests {
                 "an existing setting stays selectable, never migrated")
         let note = Tier3Offer.unofferedNote(current: gguf12B) ?? ""
         // The review-minder's wording: what it holds back, the trade-off it's kept for, and the replacement. No issue number.
-        #expect(note.contains("holds back a lot of ordinary text") && note.contains("messages from other sessions"), "why it isn't offered")
+        #expect(note.contains("holds back a lot of ordinary text") && note.contains("about 1 in 6 ordinary tool results"), "why it isn't offered, as measured (#1657)")
         #expect(note.contains("catch more attacks than Gemma 4 E2B") && note.contains("leaves it as you set it"), "kept, and why")
-        #expect(note.contains("Gemma 4 12B through Ollama") && note.contains("24 GB or more"), "the replacement")
+        #expect(note.contains("Gemma 4 12B through Ollama") && note.contains("24 GB or more") && note.contains("button below"), "the replacement")
         #expect(!note.contains("#"), "nothing a user can't act on")
         #expect(Tier3Offer.unofferedNote(current: ConfigManager.defaultLocalModel) == nil)
+    }
+
+    @Test("the button's flow: the memory floor, then Ollama, then the wizard's accept; a failure leaves the guard as it was (#1659)")
+    func setUpFromNote() async {
+        let suite = "iris-1659-\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: suite)!
+        defer {
+            store.removePersistentDomain(forName: suite)
+            IrisDefaults.removeSuiteFile(named: suite, in: IrisDefaults.preferencesDirectory)
+        }
+        let config = ConfigManager(store: store)
+        config.promptGuardEngine = AuxiliaryEngineType.llamaCPP.rawValue
+        config.promptGuardModel = gguf12B
+        let accepted = Locked<[Bool]>([])
+        func run(_ offer: Tier3Offer, failing: Bool = false) async -> Tier3Offer.SetUpResult {
+            await Tier3Offer.setUpFromNote(config: config, current: { offer }, accept: { needsPull, _ in
+                accepted.mutate { $0.append(needsPull) }
+                if failing { throw Tier3Offer.NotInstalled() }
+            })
+        }
+        #expect(await run(.notOffered) == .notEnoughMemory)
+        #expect(await run(.installSteps) == .needsOllama)
+        #expect(accepted.value.isEmpty, "nothing pulled or switched below the floor or without Ollama")
+        if case .failed = await run(.offer(needsPull: true), failing: true) {} else { Issue.record("a failed pull is a failure") }
+        #expect(config.promptGuardEngine == "llama_cpp" && config.promptGuardModel == gguf12B, "a failure leaves the guard as it was")
+        #expect(await run(.offer(needsPull: false)) == .done)
+        #expect(accepted.value == [true, false], "the offer's own pull decision reaches accept")
+    }
+
+    @Test("the button shows only for an install on a model no longer offered (#1659)")
+    func buttonOnlyOnTheGguf() {
+        #expect(Tier3Offer.offersOllamaButton(engine: "llama_cpp", model: gguf12B))
+        #expect(!Tier3Offer.offersOllamaButton(engine: "llama_cpp", model: ConfigManager.defaultLocalModel))
+        #expect(!Tier3Offer.offersOllamaButton(engine: "ollama", model: Tier3Offer.model))
+        #expect(!Tier3Offer.offersOllamaButton(engine: "cloud", model: gguf12B), "a cloud guard with a stale model name isn't on the gguf")
     }
 
     @Test("the download list still knows the file (Vibecop offers it) and the Ollama offer's model is unchanged")

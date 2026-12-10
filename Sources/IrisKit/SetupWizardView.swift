@@ -539,7 +539,7 @@ struct SecurityStepView: View {
                                          : "Gemma 4 12B (~\(downloader.approximateSize(for: name)))").tag(name)
                                 }
                             }
-                            UnofferedGuardNote(model: config.promptGuardModel)
+                            UnofferedGuardNote(model: config.promptGuardModel, config: config)
                             
                             let isTier3Downloaded = downloader.isModelDownloaded(name: config.promptGuardModel)
                             
