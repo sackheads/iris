@@ -152,6 +152,45 @@ struct VibecopProviderTests {
         VibecopOutage.answered(ref: a); VibecopOutage.answered(ref: b)
     }
 
+    private final class Flaky: AuxiliaryInferenceEngine, @unchecked Sendable {
+        private let lock = NSLock()
+        private var replies: [String?]
+        init(_ replies: [String?]) { self.replies = replies }
+        func loadModel(config: AuxiliaryModelConfig) async throws {}
+        func unloadModel() async {}
+        func generate(prompt: String, jsonSchema: String?) async throws -> String {
+            let next = lock.withLock { replies.isEmpty ? nil : replies.removeFirst() }
+            guard let next else { throw APIError(message: "upstream unavailable", statusCode: 503) }
+            return next
+        }
+    }
+
+    @Test("through evaluateAction: a failure is said, a verdict ends the outage, and the next failure is said again (dev-1's review)")
+    func outageEndsOnAVerdict() async throws {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        let health = GuardTierHealth()
+        let said = Locked<[String]>([])
+        health.announce = { line in said.mutate { $0.append(line) }; return true }
+        let verdict = "{\"decision\":\"ESCALATE\",\"reason\":\"r\"}"
+        let engine = Flaky([nil, verdict, nil])
+        func ask() async {
+            _ = try? await GuardTierHealth.$scoped.withValue(health) {
+                try await AuxiliaryModelManager.$scopedEngines.withValue([routed: engine]) {
+                    try await VibecopService.shared.evaluateAction(toolName: "run_command", details: "ls", workspace: nil,
+                                                                   vibecopEnabled: true, settings: config)
+                }
+            }
+        }
+        await ask()
+        #expect(said.value.count == 1, "the first failure is said")
+        await ask()
+        #expect(said.value.count == 1, "a verdict says nothing")
+        await ask()
+        #expect(said.value.count == 2, "the verdict ended the outage, so the next failure is said again")
+        VibecopOutage.answered(ref: ref)
+    }
+
     @Test("a notice that couldn't be placed isn't marked said, so the next failure tries again")
     func unplacedNoticeRetries() async {
         let a = "gemini/model-\(UUID().uuidString)"
