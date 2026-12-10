@@ -712,6 +712,11 @@ class ConfigManager: @unchecked Sendable {
         didSet { store.set(tier3CloudModelRef, forKey: "PROMPT_GUARD_CLOUD_MODEL_REF") }
     }
 
+    /// #1661 (the minder's pass): the Haiku guard offer was put aside with Not Now; it shows as one line from then on.
+    var cloudGuardOfferDismissed: Bool {
+        didSet { store.set(cloudGuardOfferDismissed, forKey: "CLOUD_GUARD_OFFER_DISMISSED") }
+    }
+
     /// The thinking levels a Cloud tier 3 can ask for. The bake-off measured these two (#783).
     /// The local guard model a fresh install uses for tier 3 and Vibecop: what the Setup Wizard offers first.
     static let defaultLocalModel = "gemma-4-E2B-it-Q4_K_M.gguf"
@@ -1065,6 +1070,7 @@ class ConfigManager: @unchecked Sendable {
         self.promptGuardModel = savedPromptModel.isEmpty ? Self.defaultLocalModel : savedPromptModel
         self.tier3CloudModel = saved.string(forKey: "PROMPT_GUARD_CLOUD_MODEL") ?? ""
         self.tier3CloudModelRef = saved.string(forKey: "PROMPT_GUARD_CLOUD_MODEL_REF") ?? ""
+        self.cloudGuardOfferDismissed = saved.bool(forKey: "CLOUD_GUARD_OFFER_DISMISSED")
         let savedThinking = saved.string(forKey: "PROMPT_GUARD_THINKING_LEVEL") ?? ""
         self.tier3ThinkingLevel = Self.tier3ThinkingLevels.contains(savedThinking) ? savedThinking : ""
         self.tier3Hedge = saved.object(forKey: "PROMPT_GUARD_HEDGE") as? Bool ?? true

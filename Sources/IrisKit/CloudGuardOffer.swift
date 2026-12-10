@@ -33,15 +33,23 @@ enum CloudGuardOffer: Equatable {
     /// The three trade-offs, in plain words: cost, where the text goes, and what happens when Anthropic can't be reached.
     /// The cost is #1609's: about $0.0002 a check at its sizes, more for a longer text.
     static let offerText = """
-        Catches far more attacks than the built-in Gemma 4 E2B. In Iris's tests: 223 of 225 attacks hidden in tool output \
-        and 60 of 63 in messages from other sessions, while keeping about 1 in 50 ordinary tool results and no ordinary \
-        message from the model. A check takes about 0.7 seconds.
+        Catches more attacks than either local guard. In Iris's tests: 223 of 225 attacks hidden in tool output (Gemma 4 \
+        E2B, the built-in guard: about 67; Gemma 4 12B through Ollama: about 193) and 60 of 63 in messages from other \
+        sessions (E2B: none; Gemma 4 12B: 60). It wrongly blocks about 1 in 50 ordinary tool results, and no ordinary \
+        message. A check takes about 0.7 seconds.
         Cost: about $0.0002 a check, billed to your Anthropic account; more when a lot of tool output is checked.
         Privacy: the text it checks (tool output, web pages, messages from others) is sent to Anthropic.
-        Offline: if Anthropic can't be reached, your local guard stands in until it's back, and Iris says so; if none is \
-        set up, guarded content is blocked until Anthropic is back. \
-        You can switch back in Settings → Security.
+        Offline: if Anthropic can't be reached, or refuses your credentials, your local guard stands in until it's back, \
+        and Iris says so; if none is set up, guarded content is blocked until then.
+        To switch back, choose Checked by → The local guard in Settings → Security.
         """
+
+    /// #1686 (dev-2's review): another provider already checks guarded text; Use would replace it, so the card says so.
+    static func replacing(_ guardRef: String) -> String? {
+        let ref = guardRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ref.isEmpty, ref != refText else { return nil }
+        return "Guarded text is checked by \(ref) now; Use replaces it with Claude Haiku 5.5."
+    }
 
     /// What the Vertex check costs, said before it's pressed.
     static let checkText = "Checking sends one short request to claude-haiku-5-5 through your Vertex AI project, a small paid call."
@@ -87,8 +95,14 @@ struct CloudGuardOfferCard: View {
         case .notOffered:
             EmptyView()
         case .inUse:
-            Text("✅ Tier 3 checks with Claude Haiku 5.5 first, with your local guard standing in when Anthropic can't be reached.")
+            Text("✅ Tier 3 checks with Claude Haiku 5.5, and your local guard stands in when Anthropic can't be reached or refuses your credentials.")
                 .font(.caption).foregroundColor(.green).fixedSize(horizontal: false, vertical: true)
+        case .offer where config.cloudGuardOfferDismissed, .needsCheck where config.cloudGuardOfferDismissed:
+            // The minder's pass: put aside, the offer is one line, so it doesn't sit in Settings for good.
+            HStack {
+                Text("Claude Haiku 5.5 is available as the guard.").font(.caption).foregroundColor(.secondary)
+                Button("Show the Offer") { config.cloudGuardOfferDismissed = false }.buttonStyle(.link).font(.caption)
+            }
         case .offer:
             card(canUse: true)
         case .needsCheck:
@@ -101,8 +115,14 @@ struct CloudGuardOfferCard: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("In the cloud: Claude Haiku 5.5 through Anthropic").font(.subheadline.bold())
             Text(CloudGuardOffer.offerText).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let replacing = CloudGuardOffer.replacing(config.tier3CloudModelRef) {
+                Text(replacing).font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+            }
             if canUse {
-                Button("Use Claude Haiku 5.5") { CloudGuardOffer.accept(config: config) }
+                HStack {
+                    Button("Use Claude Haiku 5.5") { CloudGuardOffer.accept(config: config) }
+                    Button("Not Now") { config.cloudGuardOfferDismissed = true }
+                }
             } else {
                 Text(CloudGuardOffer.checkText).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button(checking ? "Checking…" : "Check This Project Can Use It") {
@@ -115,6 +135,7 @@ struct CloudGuardOfferCard: View {
                     }
                 }
                 .disabled(checking)
+                Button("Not Now") { config.cloudGuardOfferDismissed = true }
                 if let checkFailure {
                     Text(checkFailure).font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
                 }
