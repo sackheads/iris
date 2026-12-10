@@ -33,7 +33,8 @@ enum CloudGuardOffer: Equatable {
     /// The three trade-offs, in plain words: cost, where the text goes, and what happens when Anthropic can't be reached.
     /// The cost is #1609's: about $0.0002 a check at its sizes, more for a longer text.
     static let offerText = """
-        Catches more attacks than either local guard. In Iris's tests: 223 of 225 attacks hidden in tool output (Gemma 4 \
+        Catches more attacks hidden in tool output than either local guard, and as many in messages as Gemma 4 12B. In \
+        Iris's tests: 223 of 225 attacks hidden in tool output (Gemma 4 \
         E2B, the built-in guard: about 67; Gemma 4 12B through Ollama: about 193) and 60 of 63 in messages from other \
         sessions (E2B: none; Gemma 4 12B: 60). It wrongly blocks about 1 in 50 ordinary tool results, and no ordinary \
         message. A check takes about 0.7 seconds.
@@ -45,10 +46,12 @@ enum CloudGuardOffer: Equatable {
         """
 
     /// #1686 (dev-2's review): another provider already checks guarded text; Use would replace it, so the card says so.
-    static func replacing(_ guardRef: String) -> String? {
+    static func replacing(_ guardRef: String, providerName: (String) -> String = { $0 }) -> String? {
         let ref = guardRef.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !ref.isEmpty, ref != refText else { return nil }
-        return "Guarded text is checked by \(ref) now; Use replaces it with Claude Haiku 5.5."
+        let (provider, model) = GuardProviderChoice.parts(ref)
+        let named = model.isEmpty ? providerName(provider) : "\(model) on \(providerName(provider))"
+        return "Guarded text is checked by \(named) now; Use replaces it with Claude Haiku 5.5."
     }
 
     /// What the Vertex check costs, said before it's pressed.
@@ -115,7 +118,9 @@ struct CloudGuardOfferCard: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("In the cloud: Claude Haiku 5.5 through Anthropic").font(.subheadline.bold())
             Text(CloudGuardOffer.offerText).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let replacing = CloudGuardOffer.replacing(config.tier3CloudModelRef) {
+            if let replacing = CloudGuardOffer.replacing(config.tier3CloudModelRef, providerName: { id in
+                config.providerRegistry().first { $0.id == id }?.name ?? id
+            }) {
                 Text(replacing).font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
             }
             if canUse {

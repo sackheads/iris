@@ -96,11 +96,13 @@ struct CloudGuardOfferTests {
         #expect(CloudGuardOffer.offerText.contains("or refuses your credentials"))
         #expect(CloudGuardOffer.offerText.contains("Checked by → The local guard"))
         #expect(CloudGuardOffer.offerText.contains("Gemma 4 12B"), "compared with both local guards, since the 12B is offered too")
+        #expect(CloudGuardOffer.offerText.contains("as many in messages as Gemma 4 12B"), "60 of 63 each: not 'more'")
     }
 
     @Test("with another provider already checking, the card says Use replaces it (dev-2's #1686 review)")
     func saysWhatItReplaces() {
-        #expect(CloudGuardOffer.replacing("gemini/gemini-4-hydrogen") == "Guarded text is checked by gemini/gemini-4-hydrogen now; Use replaces it with Claude Haiku 5.5.")
+        #expect(CloudGuardOffer.replacing("gemini/gemini-4-hydrogen", providerName: { $0 == "gemini" ? "Gemini" : $0 })
+                == "Guarded text is checked by gemini-4-hydrogen on Gemini now; Use replaces it with Claude Haiku 5.5.")
         #expect(CloudGuardOffer.replacing("") == nil)
         #expect(CloudGuardOffer.replacing("anthropic/claude-haiku-5-5") == nil)
     }
