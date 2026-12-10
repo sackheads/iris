@@ -10,7 +10,7 @@ import Foundation
 struct GuardSpendRouteTests {
     private let deepseek = DelegatedPricing(providerId: "deepseek", model: "deepseek-v4-pro", family: "deepseek")
 
-    private static func usage(prompt: Int, output: Int) -> UsageMetadata {
+    nonisolated private static func usage(prompt: Int, output: Int) -> UsageMetadata {
         UsageMetadata(promptTokenCount: prompt, candidatesTokenCount: output, totalTokenCount: prompt + output)
     }
 
