@@ -247,13 +247,14 @@ final class VibecopService: @unchecked Sendable {
     func evaluateAction(toolName: String, details: String, workspace: String?, inSandbox: Bool = false,
                         callerRole: VibecopCallerRole = .agent, allowedCommands: [String] = [],
                         profileGuidance: String? = nil, conversationGuidance: String? = nil,
-                        vibecopEnabled: Bool? = nil, paths: IrisPaths = .default) async throws -> VibecopDecision? {
+                        vibecopEnabled: Bool? = nil, paths: IrisPaths = .default,
+                        settings: ConfigManager = .shared) async throws -> VibecopDecision? {
         guard vibecopEnabled ?? ConfigManager.shared.enableVibecop else { return nil }
         
         let manager = AuxiliaryModelManager.shared
         
-        let routedRef = VibecopOutage.activeRef(ConfigManager.shared)
-        let config = Self.engineConfig(ConfigManager.shared)
+        let routedRef = VibecopOutage.activeRef(settings)
+        let config = Self.engineConfig(settings)
         let engine = try await manager.getEngine(for: config.role, config: config)
         
         let prompt = Self.prompt(toolName: toolName, details: details, workspace: workspace, inSandbox: inSandbox,
