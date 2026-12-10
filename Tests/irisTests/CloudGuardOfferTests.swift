@@ -89,6 +89,32 @@ struct CloudGuardOfferTests {
         #expect(CloudGuardOffer.checkText.contains("paid"))
     }
 
+    @Test("the offer's words match #1668's: no \"kept from the model\", no \"first\", and the credential fallback (the minder's #1686 pass)")
+    func wordsMatchTheGuardCard() {
+        #expect(!CloudGuardOffer.offerText.contains("from the model"))
+        #expect(CloudGuardOffer.offerText.contains("wrongly blocks about 1 in 50"))
+        #expect(CloudGuardOffer.offerText.contains("or refuses your credentials"))
+        #expect(CloudGuardOffer.offerText.contains("Checked by → The local guard"))
+        #expect(CloudGuardOffer.offerText.contains("Gemma 4 12B"), "compared with both local guards, since the 12B is offered too")
+    }
+
+    @Test("with another provider already checking, the card says Use replaces it (dev-2's #1686 review)")
+    func saysWhatItReplaces() {
+        #expect(CloudGuardOffer.replacing("gemini/gemini-4-hydrogen") == "Guarded text is checked by gemini/gemini-4-hydrogen now; Use replaces it with Claude Haiku 5.5.")
+        #expect(CloudGuardOffer.replacing("") == nil)
+        #expect(CloudGuardOffer.replacing("anthropic/claude-haiku-5-5") == nil)
+    }
+
+    @Test("Not Now is remembered, so the offer stays one line across launches")
+    func dismissalPersists() {
+        let (config, suite) = settings(); defer { teardown(suite) }
+        #expect(!config.cloudGuardOfferDismissed)
+        config.cloudGuardOfferDismissed = true
+        let relaunched = ConfigManager(store: UserDefaults(suiteName: suite)!)
+        #expect(relaunched.cloudGuardOfferDismissed)
+        #expect(relaunched.tier3CloudModelRef == "", "putting the offer aside changes no guard")
+    }
+
     @Test("the Ollama offer is decided as before, beside it")
     func ollamaUnaffected() {
         #expect(Tier3Offer.decide(physicalMemory: 32 << 30, ollama: .reachable(installed: [])) == .offer(needsPull: true))
