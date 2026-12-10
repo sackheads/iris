@@ -716,7 +716,7 @@ struct SettingsView: View {
                         if config.promptGuardEngine == "llama_cpp" {
                             TextField("GGUF Model", text: $config.promptGuardModel)
                             // I-100: a model no longer offered as the guard says so, and keeps working as set.
-                            UnofferedGuardNote(model: config.promptGuardModel)
+                            UnofferedGuardNote(model: config.promptGuardModel, config: config)
                                 .help(IrisPaths.standard.agentFacing("The GGUF model file name for the Tier 3 Canary (must be in ~/.iris/models/)"))
                             
                             let isDownloaded = downloader.isModelDownloaded(name: config.promptGuardModel)

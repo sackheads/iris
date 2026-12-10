@@ -102,9 +102,10 @@ enum Tier3Offer: Equatable {
         as it is. Iris doesn't install Ollama for you.
         """
 
-    /// I-100: tier-3 guard models Iris no longer offers on the `llama_cpp` engine. The Gemma 4 12B file fails closed on
-    /// ordinary text there until #1633 is fixed, so the wizard stops listing it. An install already set to it keeps it:
-    /// it stays listed for that install, and nothing migrates it.
+    /// I-100: tier-3 guard models Iris no longer offers on the `llama_cpp` engine. The Gemma 4 12B file still fails closed on
+    /// about 50 of v5's 301 ordinary tool outputs after #1633's (d) reply reading (dev-2's #1655 run), so the wizard doesn't
+    /// list it; whether to offer it again is the owner's (#1657). An install already set to it keeps it: it stays listed
+    /// for that install, and nothing migrates it.
     static let unofferedLlamaGuardModels: Set<String> = ["gemma-4-12B-it-Q4_K_M.gguf"]
 
     /// The tier-3 models the wizard lists on `llama_cpp` for an install whose tier 3 is `current`.
@@ -117,19 +118,89 @@ enum Tier3Offer: Equatable {
     static func unofferedNote(current: String) -> String? {
         guard unofferedLlamaGuardModels.contains(current) else { return nil }
         return "Iris no longer offers this model as the guard. On the Llama.cpp engine it holds back a lot of ordinary text: "
-            + "some tool output, and messages from other sessions. It does catch more attacks than Gemma 4 E2B, so Iris leaves "
-            + "it as you set it. Gemma 4 12B through Ollama catches as many with almost no ordinary text held back, and the "
-            + "Setup Wizard offers it on a Mac with 24 GB or more."
+            + "about 1 in 6 ordinary tool results in Iris's tests. It does catch more attacks than Gemma 4 E2B, so Iris leaves "
+            + "it as you set it. Gemma 4 12B through Ollama catches as many with almost no ordinary text held back, on a Mac "
+            + "with 24 GB or more; the button below sets it up."
     }
 }
 
-/// I-100's line under the tier-3 model, shown only for a model no longer offered. Its own view, so the Settings and wizard
-/// bodies it sits in stay within what the type checker manages.
+extension Tier3Offer {
+    /// #1659: whether the note offers the Ollama 12B button: only to an install on a llama.cpp guard Iris no longer offers.
+    static func offersOllamaButton(engine: String, model: String) -> Bool {
+        engine == AuxiliaryEngineType.llamaCPP.rawValue && unofferedLlamaGuardModels.contains(model)
+    }
+
+    /// #1659: what pressing the note's button came to.
+    enum SetUpResult: Equatable {
+        /// Below the memory floor: nothing was asked of Ollama.
+        case notEnoughMemory
+        /// Ollama doesn't answer: its install steps, and nothing changed.
+        case needsOllama
+        /// Tier 3 now uses the Ollama 12B.
+        case done
+        /// The pull or the check failed; the guard is as it was.
+        case failed(String)
+    }
+
+    /// #1659: the note's button, on click only. The memory floor and the Ollama check (`current`), then the wizard's own
+    /// accept (pull if needed, check it's installed, switch, let go of every loaded canary). Iris never installs Ollama,
+    /// and a failure leaves the guard as it was.
+    @MainActor
+    static func setUpFromNote(config: ConfigManager, current: () async -> Tier3Offer = Tier3Offer.current,
+                              accept: (Bool, ConfigManager) async throws -> Void = { needsPull, config in
+                                  try await Tier3Offer.accept(needsPull: needsPull, config: config) { _ in }
+                              }) async -> SetUpResult {
+        switch await current() {
+        case .notOffered: return .notEnoughMemory
+        case .installSteps: return .needsOllama
+        case .offer(let needsPull):
+            do {
+                try await accept(needsPull, config)
+                return .done
+            } catch {
+                return .failed(error.localizedDescription)
+            }
+        }
+    }
+}
+
+/// I-100's line under the tier-3 model, shown only for a model no longer offered, with #1659's button to the Ollama 12B.
+/// Its own view, so the Settings and wizard bodies it sits in stay within what the type checker manages.
 struct UnofferedGuardNote: View {
     let model: String
+    var config: ConfigManager = .shared
+    @State private var working = false
+    @State private var result: Tier3Offer.SetUpResult?
+
     var body: some View {
         if let note = Tier3Offer.unofferedNote(current: model) {
             Text(note).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            if Tier3Offer.offersOllamaButton(engine: config.promptGuardEngine, model: model) { button }
+        }
+    }
+
+    @ViewBuilder
+    private var button: some View {
+        Button(working ? "Setting Up…" : "Set Up Gemma 4 12B through Ollama") {
+            working = true
+            Task {
+                result = await Tier3Offer.setUpFromNote(config: config)
+                working = false
+            }
+        }
+        .disabled(working)
+        .help("Downloads about 8 GB through Ollama if it doesn't have the model, then points tier 3 at it. Iris doesn't install Ollama.")
+        switch result {
+        case .notEnoughMemory?:
+            Text("This Mac has less than 24 GB of memory, so Iris doesn't set up Gemma 4 12B here; your guard stays as it is.")
+                .font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+        case .needsOllama?:
+            Text(Tier3Offer.installStepsText).font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+        case .failed(let why)?:
+            Text("Couldn't set it up: \(why). Your guard stays as it is.")
+                .font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+        case .done?, nil:
+            EmptyView()
         }
     }
 }
