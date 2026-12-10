@@ -1237,8 +1237,8 @@ engine, and the tier-3 canary when it runs in the cloud, on the primary provider
 a provider of its own is charged at that provider's and model's rate, as a routed subagent is (#1667), and a model with
 no known rate is counted at a high stand-in rate, which a stop it causes names; a check the local guard answered while
 that provider was down costs nothing. This holds whether on a tool's output, a
-gate's output, or the verdict on a blocked run's card (that one is added to the run's row after it
-closes). A local guard engine (llama.cpp, MLX, Ollama) costs no tokens. A guard call with nothing
+gate's output, a script job's posted line, or the verdict on a blocked run's card (that one is added to the run's row after it
+closes), and for the short fixed-text check a routed canary sends to test whether its provider is down (#1676, #1689). A local guard engine (llama.cpp, MLX, Ollama) costs no tokens. A guard call with nothing
 to charge it to is logged once ("unattributed guard usage"), never silently dropped. Each of its turns also has a time limit of its own (#402),
 restarted every turn: 15 minutes by default (Settings → Advanced → Agent Limits → Subagent turn timeout),
 past which the subagent ends `timed out`. That is longer than the run's own 10 minutes by default, so in a run
