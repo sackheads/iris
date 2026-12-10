@@ -508,7 +508,31 @@ extension JobLedger {
     /// #313) report the running total, and their writes can land out of order.
     /// Adds a guard call's tokens to a run that may already be closed (#689): Vibecop's verdict on
     /// a blocked run's card is taken after the run's row is finished, and is still the run's spend.
-    func addUsage(runId: UUID, usage: UsageMetadata) throws {
+    /// #1676: a call routed to a provider of its own (`pricing`) is priced at that provider's rate and merged into the row's
+    /// `delegatedCharges` per model, as `GuardSpend` prices a script run's; the row's own tokens are the primary's.
+    func addUsage(runId: UUID, usage: UsageMetadata, pricing: DelegatedPricing? = nil, priceBook: PriceBook = .shared) throws {
+        if let pricing {
+            let charge = GuardSpend.charges([(usage, pricing)], priceBook: priceBook)
+            try writer.write { db in
+                var stored = DelegatedCharge.decode(try String.fetchOne(db, sql: "SELECT delegatedCharges FROM job_runs WHERE id = ?",
+                                                                       arguments: [runId.uuidString]))
+                for c in charge {
+                    if let i = stored.firstIndex(where: { $0.providerId == c.providerId && $0.model == c.model }) {
+                        stored[i].prompt += c.prompt
+                        stored[i].output += c.output
+                        stored[i].cacheRead += c.cacheRead
+                        stored[i].cacheWrite += c.cacheWrite
+                        stored[i].weighted += c.weighted
+                        stored[i].estimated = stored[i].estimated || c.estimated
+                    } else {
+                        stored.append(c)
+                    }
+                }
+                try db.execute(sql: "UPDATE job_runs SET delegatedCharges = ? WHERE id = ?",
+                               arguments: [DelegatedCharge.encode(stored), runId.uuidString])
+            }
+            return
+        }
         try writer.write { db in
             try db.execute(sql: """
                 UPDATE job_runs SET promptTokens = promptTokens + ?, candidateTokens = candidateTokens + ?,
