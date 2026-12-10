@@ -26,8 +26,9 @@ enum UnsavedDraft {
     }
 
     /// A secret field saves only on Return or its button, since a token isn't shown back: nil when nothing is typed.
-    static func tokenNote(_ draft: String) -> String? {
-        draft.isEmpty ? nil : "Not saved yet: press Return or Save Token."
+    /// `button` is the field's own Save button, as its label spells it.
+    static func tokenNote(_ draft: String, button: String = "Save Token") -> String? {
+        draft.isEmpty ? nil : "Not saved yet: press Return or \(button)."
     }
 
     /// The principal saves on Return only: every peer pinned the old one, so the note says what Return changes.

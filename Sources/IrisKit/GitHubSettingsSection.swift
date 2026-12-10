@@ -44,6 +44,10 @@ struct GitHubSettingsSection: View {
             SecureField("Personal access token", text: $tokenDraft)
                 .disabled(!editable)
                 .onSubmit(saveToken)
+            // #1679: a token of dots looks saved; one that isn't says so until Return or Save token.
+            if let unsaved = UnsavedDraft.tokenNote(tokenDraft, button: "Save token") {
+                Text(verbatim: unsaved).font(.caption).foregroundColor(.orange)
+            }
             Text("Token: " + model.tokenHint).font(.caption).foregroundColor(.secondary)
             HStack {
                 Button("Save token", action: saveToken)

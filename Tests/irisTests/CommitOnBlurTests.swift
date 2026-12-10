@@ -41,6 +41,8 @@ struct CommitOnBlurTests {
         // The minder's #1671 pass: a typed token that isn't saved says so; an empty field doesn't.
         #expect(UnsavedDraft.tokenNote("tok-1") == "Not saved yet: press Return or Save Token.")
         #expect(UnsavedDraft.tokenNote("") == nil)
+        // #1679: the GitHub token's note names that section's own button.
+        #expect(UnsavedDraft.tokenNote("ghp_x", button: "Save token") == "Not saved yet: press Return or Save token.")
     }
 
     @Observable final class Probe {
@@ -78,6 +80,10 @@ struct CommitOnBlurTests {
         let gateway = try read("A2AGatewaySection.swift"), identity = try read("A2AIdentitySection.swift"), modifier = try read("CommitOnBlur.swift")
         #expect(gateway.contains(".commitsOnBlur { commitURL() }") && !gateway.contains(".onSubmit { commitURL() }"))
         #expect(gateway.contains("UnsavedDraft.tokenNote(tokenDraft)"), "the token field shows its unsaved note")
+        // #1679: the GitHub token field shows it too, naming a button that exists in that section.
+        let github = try read("GitHubSettingsSection.swift")
+        #expect(github.contains("UnsavedDraft.tokenNote(tokenDraft, button: \"Save token\")"), "the GitHub token field shows its unsaved note")
+        #expect(github.contains("Button(\"Save token\""), "the button the note names is that section's own")
         #expect(identity.contains(".onSubmit { commitPrincipal() }") && !identity.contains(".commitsOnBlur { commitPrincipal() }"),
                 "a half-typed principal is never saved by leaving the field (dev-3's review)")
         #expect(UnsavedDraft.principalNote("iri", saved: "iris").contains("press Return to sign as iri"))
