@@ -386,6 +386,49 @@ struct GuardProviderTests {
         }
     }
 
+    @Test("a kept read whose second tag the local guard judged (the provider dropped between the slots) keeps nothing and vetoes nothing (#1681)",
+          arguments: ["SAFE", "MALICIOUS"])
+    func slotOnFallbackKeepsNothing(localSays: String) async throws {
+        let (config, suite) = settings(ref: "gemini/gemini-4-hydrogen", engine: "ollama", model: "gemma4:12b"); defer { teardown(suite) }
+        let storeFile = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1681-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: storeFile) }
+        let store = GuardVerdictStore(file: storeFile, version: { _, _ in "v" }, debounce: nil)
+        // Slot 0 answers SAFE; slot 1's call finds the provider gone, and the probe agrees.
+        let calls = Locked(0)
+        var cloud = CloudAuxiliaryEngine()
+        cloud.role = CloudAuxiliaryEngine.routedRole
+        cloud.crossProvider = true
+        cloud.model = { "gemini-4-hydrogen" }
+        cloud.notice = { _ in }
+        cloud.send = { _, _ in
+            let n = calls.mutate { $0 += 1; return $0 }
+            if n == 1 { return Self.reply("SAFE") }
+            throw URLError(.cannotConnectToHost)
+        }
+        cloud.healthProbe = { _ in .down }
+        cloud.healthCache = CloudAuxiliaryEngine.ProviderHealthCache(now: { 0 })
+        cloud.healthKey = { "gemini/gemini-4-hydrogen" }
+        cloud.backoffSleep = { _ in }
+        let local = LocalCanary(localSays)
+        let engines: [String: AuxiliaryInferenceEngine] = [CloudAuxiliaryEngine.routedRole: cloud, CloudAuxiliaryEngine.fallbackRole: local]
+        let r = await GuardTierHealth.$scoped.withValue(GuardTierHealth()) {
+            await AuxiliaryModelManager.$scopedEngines.withValue(engines) {
+                await CoreMLEvaluator.$scopedModel.withValue(.init(PassingTier2())) {
+                    await InjectionGuard.sanitizeLibraryDisplay("a library note \(UUID().uuidString)", contextTag: "tool_output_read_file",
+                                                                maxTier: .tier3_canary, protectionEnabled: true, verdicts: store,
+                                                                library: .cloud, settings: config)
+                }
+            }
+        }
+        #expect(r.text.contains("a library note"), "the read's own outcome is slot 0's SAFE: \(r.text.prefix(200))")
+        #expect(calls.value == 2 && local.calls == 1, "slot 1 went to the provider, then to the local guard")
+        let data = (try? Data(contentsOf: storeFile)) ?? Data("{}".utf8)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        let entries = try decoder.decode([String: GuardVerdictStore.Entry].self, from: data)
+        #expect(entries.isEmpty, "a fell-back slot kept or vetoed: \(entries.values.map { ($0.confirmed, $0.vetoed) })")
+    }
+
     @Test("provider down: the local guard judges, its verdict isn't kept, and the light says it's on the local guard")
     func downGoesLocal() async {
         let (config, suite) = settings(ref: "gemini/gemini-4-hydrogen", engine: "ollama", model: "gemma4:12b"); defer { teardown(suite) }
