@@ -7,8 +7,16 @@ import os
 enum VibecopOutage {
     private static let announced = OSAllocatedUnfairLock(initialState: Set<String>())
 
-    static func text(ref: String, reason: String) -> String {
-        "Vibecop couldn't get a verdict from \(ref) (\(reason)), so calls it would judge ask you until it answers again."
+    /// `named` is the model and provider as the person knows them ("claude-haiku-5-5 on Anthropic"), as #1668's notice says.
+    static func text(named: String, reason: String) -> String {
+        "Vibecop couldn't get a verdict from \(named) (\(reason)), so calls it would judge ask you until it answers again."
+    }
+
+    /// `ref` (`provider/model`) by the names the person knows: the model, on the provider's display name.
+    static func displayName(_ ref: String, config: ConfigManager) -> String {
+        let (provider, model) = GuardProviderChoice.parts(ref)
+        let name = config.providerRegistry().first { $0.id == provider }?.name ?? provider
+        return model.isEmpty ? name : "\(model) on \(name)"
     }
 
     /// The routed ref Vibecop's next call uses, or nil when it judges on the primary or a local engine.
@@ -18,10 +26,10 @@ enum VibecopOutage {
     }
 
     /// Says `ref`'s outage unless it has been said; marked said only once a notice was placed.
-    static func failed(ref: String, reason: String,
+    static func failed(ref: String, named: String? = nil, reason: String,
                        announce: (@MainActor (String) -> Bool)? = nil) async {
         guard !announced.withLock({ $0.contains(ref) }) else { return }
-        let line = text(ref: ref, reason: reason)
+        let line = text(named: named ?? ref, reason: reason)
         let placed = await MainActor.run { (announce ?? GuardTierHealth.current.announce)?(line) ?? false }
         if placed { announced.withLock { _ = $0.insert(ref) } }
     }
@@ -289,7 +297,7 @@ final class VibecopService: @unchecked Sendable {
             Self.trackLatency(model: config.modelPathOrName, durationMs: durationMs, success: false)
             if let routedRef, !(error is CancellationError) {
                 let reason = (error as? LocalizedError)?.errorDescription ?? (error as? APIError)?.message ?? "\(error)"
-                await VibecopOutage.failed(ref: routedRef, reason: reason)
+                await VibecopOutage.failed(ref: routedRef, named: VibecopOutage.displayName(routedRef, config: settings), reason: reason)
             }
             throw error
         }

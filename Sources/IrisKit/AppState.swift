@@ -6587,7 +6587,8 @@ class AppState {
         }
         // #1666: a routed Vibecop that didn't answer in time is an outage too (an error has already said its own reason).
         if verdict == nil, let routedRef {
-            await VibecopOutage.failed(ref: routedRef, reason: "it didn't answer within \(Int(timeout)) s")
+            await VibecopOutage.failed(ref: routedRef, named: VibecopOutage.displayName(routedRef, config: ConfigManager.shared),
+                                       reason: "it didn't answer within \(Int(timeout)) s")
         }
         return verdict
     }
