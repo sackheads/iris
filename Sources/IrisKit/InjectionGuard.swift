@@ -1018,8 +1018,15 @@ public struct InjectionGuard {
             if let kept, let keptKey, tier3 == .safe, tier2 == .safe || tier2 == .skipped {
                 var agreed = true
                 for slot in 1..<max(1, kept.slotsToKeep(fingerprint)) where agreed {
-                    switch await executeTier3Canary(clean, source: source, protectionEnabled: protectionEnabled, config: fingerprint,
-                                                    tagSlot: slot) {
+                    // #1662 (dev-2's and dev-3's #1681 review): the provider can drop between the slots, and a slot the local
+                    // guard judged in its place is no judgement by the chosen guard, either way: it neither keeps nor vetoes.
+                    let slotFallback = Tier3FallbackFlag()
+                    let verdict = await $tier3FallbackFlag.withValue(slotFallback) {
+                        await executeTier3Canary(clean, source: source, protectionEnabled: protectionEnabled, config: fingerprint,
+                                                 tagSlot: slot)
+                    }
+                    if slotFallback.fellBack { kept.forget(keptKey); agreed = false; break }
+                    switch verdict {
                     case .safe: continue
                     case .malicious, .withheld(.markup), .withheld(.unreadable): kept.veto(keptKey); agreed = false
                     default: kept.forget(keptKey); agreed = false
