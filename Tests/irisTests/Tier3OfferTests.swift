@@ -67,6 +67,7 @@ struct Tier3OfferTests {
                                         unload: { unloaded.append($0) }, installed: { ["gemma4:12b"] }, onProgress: { _ in })
             #expect(unloaded == InjectionGuard.canaryRoles, "every canary loaded this launch is let go, so the next check uses the new model")
             #expect(unloaded.contains(InjectionGuard.libraryLocalRole), "a library's on-device canary too (#1648)")
+            #expect(unloaded.contains(CloudAuxiliaryEngine.fallbackRole), "and the local guard that stands in for a routed one (#1662)")
             #expect(pulled == ["gemma4:12b"])
             #expect(config.promptGuardEngine == "ollama" && config.promptGuardModel == "gemma4:12b")
         }
