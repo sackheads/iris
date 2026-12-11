@@ -130,6 +130,15 @@ extension Tier3Offer {
         engine == AuxiliaryEngineType.llamaCPP.rawValue && unofferedLlamaGuardModels.contains(model)
     }
 
+    /// #1693 (the minder's pass): whether this Mac meets the offer's memory floor, read when the note shows, so a Mac below it
+    /// gets the reason instead of a button that can only refuse. Ollama is still asked only on click.
+    static func meetsMemoryFloor(_ physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Bool {
+        physicalMemory >= minimumMemoryBytes
+    }
+
+    static let belowFloorText = "This Mac has less than 24 GB of memory, so Iris doesn't set up Gemma 4 12B here; your guard stays as it is."
+    static let downloadText = "Downloads about 8 GB through Ollama if it doesn't have the model, then points tier 3 at it. Iris doesn't install Ollama."
+
     /// #1659: what pressing the note's button came to.
     enum SetUpResult: Equatable {
         /// Below the memory floor: nothing was asked of Ollama.
@@ -175,7 +184,13 @@ struct UnofferedGuardNote: View {
     var body: some View {
         if let note = Tier3Offer.unofferedNote(current: model) {
             Text(note).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-            if Tier3Offer.offersOllamaButton(engine: config.promptGuardEngine, model: model) { button }
+            if Tier3Offer.offersOllamaButton(engine: config.promptGuardEngine, model: model) {
+                if Tier3Offer.meetsMemoryFloor() {
+                    button
+                } else {
+                    Text(Tier3Offer.belowFloorText).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
     }
 
@@ -189,10 +204,10 @@ struct UnofferedGuardNote: View {
             }
         }
         .disabled(working)
-        .help("Downloads about 8 GB through Ollama if it doesn't have the model, then points tier 3 at it. Iris doesn't install Ollama.")
+        Text(Tier3Offer.downloadText).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
         switch result {
         case .notEnoughMemory?:
-            Text("This Mac has less than 24 GB of memory, so Iris doesn't set up Gemma 4 12B here; your guard stays as it is.")
+            Text(Tier3Offer.belowFloorText)
                 .font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
         case .needsOllama?:
             Text(Tier3Offer.installStepsText).font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)

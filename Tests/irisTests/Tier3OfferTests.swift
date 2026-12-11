@@ -198,6 +198,10 @@ struct UnofferedGuardModelTests {
         #expect(!Tier3Offer.offersOllamaButton(engine: "llama_cpp", model: ConfigManager.defaultLocalModel))
         #expect(!Tier3Offer.offersOllamaButton(engine: "ollama", model: Tier3Offer.model))
         #expect(!Tier3Offer.offersOllamaButton(engine: "cloud", model: gguf12B), "a cloud guard with a stale model name isn't on the gguf")
+        // The minder's #1693 pass: below the floor the note gives the reason, not a button; the download size is said up front.
+        #expect(!Tier3Offer.meetsMemoryFloor(16 << 30) && Tier3Offer.meetsMemoryFloor(24 << 30))
+        #expect(Tier3Offer.belowFloorText.contains("less than 24 GB"))
+        #expect(Tier3Offer.downloadText.contains("about 8 GB") && Tier3Offer.downloadText.contains("doesn't install Ollama"))
     }
 
     @Test("the download list still knows the file (Vibecop offers it) and the Ollama offer's model is unchanged")
