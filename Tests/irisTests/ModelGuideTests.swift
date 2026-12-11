@@ -81,10 +81,11 @@ struct ModelGuideTests {
     @Test("the line names the shown axes in order, marks provisional grades, and ends with the cost tier")
     func line() throws {
         let guide = try #require(ModelGuide.parse(Self.sample))
-        #expect(ModelGuide.line(try #require(guide.models["google/gemini-4-hydrogen"])) == "sw A · term A · tools A · long A? · grunt B? · $$")
+        #expect(ModelGuide.line(try #require(guide.models["google/gemini-4-hydrogen"])) == "sw A · shell A · tools A · long A? · quick B? · $$")
         #expect(ModelGuide.line(try #require(guide.models["openai/gpt-6.1-sol"])) == "sw A? · $$$", "a provisional entry marks every grade")
         let detail = ModelGuide.detail(try #require(guide.models["google/gemini-4-hydrogen"]))
-        #expect(detail.contains("Effort: Keep it high.") && detail.contains("provisional"))
+        #expect(detail.hasPrefix(ModelGuide.legend), "the legend first, where the line is hovered (the minder's review)")
+        #expect(detail.contains("Effort: Keep it high.") && ModelGuide.legend.contains("S (best) to C"))
     }
 
     @Test("only the app fetches; a fetch caches and is fresh for a day")
