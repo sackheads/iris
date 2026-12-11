@@ -509,11 +509,20 @@ extension JobLedger {
     /// Adds a guard call's tokens to a run that may already be closed (#689): Vibecop's verdict on
     /// a blocked run's card is taken after the run's row is finished, and is still the run's spend.
     /// #1676: a call routed to a provider of its own (`pricing`) is priced at that provider's rate and merged into the row's
-    /// `delegatedCharges` per model, as `GuardSpend` prices a script run's; the row's own tokens are the primary's.
-    func addUsage(runId: UUID, usage: UsageMetadata, pricing: DelegatedPricing? = nil, priceBook: PriceBook = .shared) throws {
+    /// `delegatedCharges` per model, as `GuardSpend` prices a script run's; the row's own tokens are the primary's. It's
+    /// weighed against the row's own provider and model (dev-3's #1692 review), the unit its tokens are weighed in, or the
+    /// install's primary for a row that has none.
+    func addUsage(runId: UUID, usage: UsageMetadata, pricing: DelegatedPricing? = nil, priceBook: PriceBook = .shared,
+                  fallbackPrimary: (provider: String, model: String)? = nil) throws {
         if let pricing {
-            let charge = GuardSpend.charges([(usage, pricing)], priceBook: priceBook)
             try writer.write { db in
+                let row = try Row.fetchOne(db, sql: "SELECT provider, model FROM job_runs WHERE id = ?", arguments: [runId.uuidString])
+                let stamped: (provider: String, model: String)? = {
+                    guard let provider: String = row?["provider"], let model: String = row?["model"] else { return nil }
+                    return (provider, model)
+                }()
+                let charge = GuardSpend.charges([(usage, pricing)], priceBook: priceBook,
+                                                primary: stamped ?? fallbackPrimary ?? GuardSpend.installPrimary())
                 var stored = DelegatedCharge.decode(try String.fetchOne(db, sql: "SELECT delegatedCharges FROM job_runs WHERE id = ?",
                                                                        arguments: [runId.uuidString]))
                 for c in charge {

@@ -2793,7 +2793,19 @@ final class GuardSpend: @unchecked Sendable {
     private let lock = NSLock()
     private var items: [(usage: UsageMetadata, pricing: DelegatedPricing?)] = []
     let priceBook: PriceBook
-    init(priceBook: PriceBook = .shared) { self.priceBook = priceBook }
+    /// What a routed call is weighed against (dev-3's #1692 review). A script run has no model of its own, so it's the
+    /// install's primary and the easy tier, where the guard would have run on the primary. With none, `charge` would
+    /// weigh against the snapshot's cheapest model and over-count it many times against the daily budgets.
+    let primary: (provider: String, model: String)
+    init(priceBook: PriceBook = .shared, primary: (provider: String, model: String)? = nil) {
+        self.priceBook = priceBook
+        self.primary = primary ?? GuardSpend.installPrimary()
+    }
+
+    /// The install's primary provider and its easy-tier model.
+    static func installPrimary(_ config: ConfigManager = .shared) -> (provider: String, model: String) {
+        (config.primaryProvider, config.getModel(for: .easy))
+    }
     func add(_ usage: UsageMetadata, pricing: DelegatedPricing? = nil) { lock.withLock { items.append((usage, pricing)) } }
     /// The sink to bind around the run's guard calls, keeping each call's route.
     var sink: GuardUsage.Sink { GuardUsage.Sink(record: { [self] usage, pricing in add(usage, pricing: pricing) }) }
@@ -2802,14 +2814,16 @@ final class GuardSpend: @unchecked Sendable {
         lock.withLock {
             var t = TokenUsage()
             for item in items where item.pricing == nil { t.add(item.usage) }
-            t.delegatedCharges = Self.charges(items.compactMap { item in item.pricing.map { (item.usage, $0) } }, priceBook: priceBook)
+            t.delegatedCharges = Self.charges(items.compactMap { item in item.pricing.map { (item.usage, $0) } }, priceBook: priceBook,
+                                              primary: primary)
             return t
         }
     }
 
-    /// Routed calls summed per provider, model and price tier, and priced as a routed subagent's are. A script run has
-    /// no model budget, so there's no primary model to convert to: its weight is the route's own.
-    static func charges(_ priced: [(UsageMetadata, DelegatedPricing)], priceBook: PriceBook) -> [DelegatedCharge] {
+    /// Routed calls summed per provider, model and price tier, and priced as a routed subagent's are: weighted in
+    /// `primary`'s tokens, the unit the row's own tokens are weighed in.
+    static func charges(_ priced: [(UsageMetadata, DelegatedPricing)], priceBook: PriceBook,
+                        primary: (provider: String, model: String)) -> [DelegatedCharge] {
         var spent: [String: (pricing: DelegatedPricing, usage: UsageComponents, long: Bool)] = [:]
         for (usage, pricing) in priced {
             let long = priceBook.routedRate(pricing).rates.longContext.map { (usage.promptTokenCount ?? 0) > $0.above } ?? false
@@ -2822,7 +2836,8 @@ final class GuardSpend: @unchecked Sendable {
             spent[key] = entry
         }
         return spent.keys.sorted().compactMap { key in
-            spent[key].map { priceBook.charge($0.usage, pricing: $0.pricing, longContext: $0.long, primaryProvider: nil, primaryModel: nil) }
+            spent[key].map { priceBook.charge($0.usage, pricing: $0.pricing, longContext: $0.long, primaryProvider: primary.provider,
+                                              primaryModel: primary.model) }
         }
     }
 }
