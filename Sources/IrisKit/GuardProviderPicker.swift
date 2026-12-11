@@ -133,7 +133,7 @@ struct VibecopProviderPicker: View {
     static func tradeOffs(provider: String) -> String {
         "The calls Vibecop judges are sent to \(provider): the command or file operation, your workspace path, and any "
             + "guidance you've written for Vibecop. Each verdict is billed to your \(provider) account. If \(provider) can't be "
-            + "reached, Iris's default local model (Gemma 4 E2B) judges instead if it's downloaded, and the Vibecop light says so until it answers "
+            + "reached, your local Vibecop model (if it's a downloaded llama.cpp model) or Iris's default, Gemma 4 E2B, judges instead, and the Vibecop light says so until it answers "
             + "again; otherwise, or if it refuses or doesn't answer in time, the call asks you."
     }
 

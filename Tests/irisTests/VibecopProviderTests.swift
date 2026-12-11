@@ -326,6 +326,18 @@ struct VibecopProviderTests {
         VibecopOutage.answered(ref: ref)
     }
 
+    @Test("the stand-in is the person's own llama.cpp Vibecop model when it's a .gguf, else the default; an Ollama pick isn't guessed at (I-162)")
+    func standInPrefersThePickedGGUF() {
+        let (config, suite) = settings(); defer { teardown(suite) }
+        config.vibecopModel = "my-vibecop-q4.gguf"
+        #expect(VibecopOutage.preferredStandIn(config) == "my-vibecop-q4.gguf")
+        config.vibecopModel = "gemma4:12b"
+        #expect(VibecopOutage.preferredStandIn(config) == ConfigManager.defaultLocalModel, "an Ollama tag's engine isn't remembered")
+        config.vibecopModel = ""
+        #expect(VibecopOutage.preferredStandIn(config) == ConfigManager.defaultLocalModel)
+        #expect(VibecopOutage.fallbackConfig(config) == nil, "nothing downloaded in the test home, so nothing stands in")
+    }
+
     @Test("the light is keyed to the model that's down: moving Vibecop off it clears the light (dev-2's review)")
     func lightFollowsTheRef() {
         let health = GuardTierHealth()
