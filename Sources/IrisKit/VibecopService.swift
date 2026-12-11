@@ -7,6 +7,9 @@ import os
 /// judges in its place if it's downloaded (#1691); otherwise, and for any other failure, each call asks the person.
 enum VibecopOutage {
     private static let announced = OSAllocatedUnfairLock(initialState: Set<String>())
+    /// #1691 (dev-1's review): the stand-in's notice has its own record, so an earlier "asks you" notice for the same
+    /// outage (a refusal, a timeout) can't silence the "weaker judge" one.
+    private static let fellBackAnnounced = OSAllocatedUnfairLock(initialState: Set<String>())
 
     /// `named` is the model and provider as the person knows them ("claude-haiku-5-5 on Anthropic"), as #1668's notice says.
     static func text(named: String, reason: String) -> String {
@@ -35,7 +38,10 @@ enum VibecopOutage {
         if placed { announced.withLock { _ = $0.insert(ref) } }
     }
 
-    static func answered(ref: String) { announced.withLock { _ = $0.remove(ref) } }
+    static func answered(ref: String) {
+        announced.withLock { _ = $0.remove(ref) }
+        fellBackAnnounced.withLock { _ = $0.remove(ref) }
+    }
 
     /// #1691 (Brian: "Fall back, loudly"): the local Vibecop model judges while `ref`'s provider is down. The light says so
     /// until a verdict from `ref` clears it; the notice is said once per outage, as `failed`'s is.
@@ -46,11 +52,11 @@ enum VibecopOutage {
             GuardTierHealth.current.recordVibecopFallback("on the local Vibecop model (\(local)) until \(named) answers again")
             return local
         }
-        guard !announced.withLock({ $0.contains(ref) }) else { return }
+        guard !fellBackAnnounced.withLock({ $0.contains(ref) }) else { return }
         let line = "Vibecop couldn't get a verdict from \(named) (\(reason)), so the local Vibecop model, \(local), judges until "
             + "it answers again. It's a weaker judge; it still can't approve a change on this Mac by itself."
         let placed = await MainActor.run { (announce ?? GuardTierHealth.current.announce)?(line) ?? false }
-        if placed { announced.withLock { _ = $0.insert(ref) } }
+        if placed { fellBackAnnounced.withLock { _ = $0.insert(ref) } }
     }
 
     /// The local Vibecop model that stands in for a routed one (#1691): llama.cpp's default, as tier 3's fallback is when
