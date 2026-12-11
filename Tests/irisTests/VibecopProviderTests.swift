@@ -326,16 +326,24 @@ struct VibecopProviderTests {
         VibecopOutage.answered(ref: ref)
     }
 
-    @Test("the stand-in is the person's own llama.cpp Vibecop model when it's a .gguf, else the default; an Ollama pick isn't guessed at (I-162)")
-    func standInPrefersThePickedGGUF() {
+    @Test("the stand-in is the person's own llama.cpp Vibecop model when it's downloaded, else the default; an Ollama pick isn't guessed at (I-162)")
+    func standInPrefersThePickedGGUF() throws {
         let (config, suite) = settings(); defer { teardown(suite) }
+        let models = FileManager.default.temporaryDirectory.appendingPathComponent("iris-standin-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: models) }
+        func standIn() -> String? { VibecopOutage.fallbackConfig(config, modelsDir: models)?.modelPathOrName }
+        func download(_ name: String) { FileManager.default.createFile(atPath: models.appendingPathComponent(name).path, contents: Data()) }
+
         config.vibecopModel = "my-vibecop-q4.gguf"
-        #expect(VibecopOutage.preferredStandIn(config) == "my-vibecop-q4.gguf")
+        #expect(standIn() == nil, "nothing downloaded, so nothing stands in and the call asks")
+        download(ConfigManager.defaultLocalModel)
+        #expect(standIn() == ConfigManager.defaultLocalModel, "the pick isn't downloaded, so the default stands in")
+        download("my-vibecop-q4.gguf")
+        #expect(standIn() == "my-vibecop-q4.gguf", "the person's own model, once it's downloaded")
         config.vibecopModel = "gemma4:12b"
-        #expect(VibecopOutage.preferredStandIn(config) == ConfigManager.defaultLocalModel, "an Ollama tag's engine isn't remembered")
-        config.vibecopModel = ""
-        #expect(VibecopOutage.preferredStandIn(config) == ConfigManager.defaultLocalModel)
-        #expect(VibecopOutage.fallbackConfig(config) == nil, "nothing downloaded in the test home, so nothing stands in")
+        #expect(standIn() == ConfigManager.defaultLocalModel, "an Ollama tag's engine isn't remembered, so it isn't guessed at")
+        #expect(VibecopOutage.fallbackConfig(config, modelsDir: models)?.role == CloudAuxiliaryEngine.vibecopFallbackRole)
     }
 
     @Test("the light is keyed to the model that's down: moving Vibecop off it clears the light (dev-2's review)")

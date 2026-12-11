@@ -66,27 +66,32 @@ enum VibecopOutage {
     /// only when one is there. `vibecopModel` keeps the last local model after the engine moves to cloud, but not the engine
     /// it ran on, so only a `.gguf` is taken as llama.cpp's; an Ollama or MLX pick falls back to the default. Nil means nothing
     /// stands in, so the call asks.
-    static func fallbackConfig(_ settings: ConfigManager = .shared) -> AuxiliaryModelConfig? {
+    static func fallbackConfig(_ settings: ConfigManager = .shared,
+                               modelsDir: URL = IrisPaths.default.modelsDir) -> AuxiliaryModelConfig? {
+        let role = CloudAuxiliaryEngine.vibecopFallbackRole
         let picked = settings.vibecopModel.trimmingCharacters(in: .whitespacesAndNewlines)
         var candidates = [ConfigManager.defaultLocalModel]
         if picked.lowercased().hasSuffix(".gguf"), picked != ConfigManager.defaultLocalModel { candidates.insert(picked, at: 0) }
-        if AuxiliaryModelManager.shared.hasEngine(for: CloudAuxiliaryEngine.vibecopFallbackRole) {
-            return AuxiliaryModelConfig(role: CloudAuxiliaryEngine.vibecopFallbackRole, engineType: .llamaCPP, modelPathOrName: candidates[0])
+        // A loaded stand-in keeps its role's engine for the session, so it's named by the model it was loaded with, not by
+        // a pick or a download made since.
+        if AuxiliaryModelManager.scopedEngines?[role] != nil {
+            return AuxiliaryModelConfig(role: role, engineType: .llamaCPP, modelPathOrName: candidates[0])
+        }
+        if AuxiliaryModelManager.shared.hasEngine(for: role), let loaded = standIn.withLock({ $0 }) {
+            return AuxiliaryModelConfig(role: role, engineType: .llamaCPP, modelPathOrName: loaded)
         }
         for model in candidates {
             if case .provisioned = InjectionGuard.tier3Provisioning(engine: AuxiliaryEngineType.llamaCPP.rawValue, modelName: model,
-                                                                    modelsDir: IrisPaths.default.modelsDir) {
-                return AuxiliaryModelConfig(role: CloudAuxiliaryEngine.vibecopFallbackRole, engineType: .llamaCPP, modelPathOrName: model)
+                                                                    modelsDir: modelsDir) {
+                standIn.withLock { $0 = model }
+                return AuxiliaryModelConfig(role: role, engineType: .llamaCPP, modelPathOrName: model)
             }
         }
         return nil
     }
 
-    /// The `.gguf` a stand-in would load first, before checking what's downloaded: for a test and for the docs' wording.
-    static func preferredStandIn(_ settings: ConfigManager) -> String {
-        let picked = settings.vibecopModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        return picked.lowercased().hasSuffix(".gguf") ? picked : ConfigManager.defaultLocalModel
-    }
+    /// The model the stand-in's engine was last chosen with, so a loaded engine is named by what it runs.
+    private static let standIn = OSAllocatedUnfairLock<String?>(initialState: nil)
 
     /// For tests: whether `ref`'s outage has been said.
     static func isAnnounced(_ ref: String) -> Bool { announced.withLock { $0.contains(ref) } }
