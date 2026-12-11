@@ -122,6 +122,9 @@ struct SubagentProvidersSection: View {
                     config.setSubagentUse(BuiltInSubagentUse(enabled: true, extraModels: models), for: family)
                     revision += 1
                 }
+                ForEach(use.extraModels, id: \.self) { model in
+                    ModelGradeLine(family: PriceFamily.of(family), model: model, named: true)
+                }
             }
         }
     }
