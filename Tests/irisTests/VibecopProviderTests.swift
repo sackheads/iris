@@ -249,6 +249,8 @@ struct VibecopProviderTests {
         let decision = await judge(config, engines: [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: local], health: health)
         #expect(decision?.decision == "APPROVE" && decision?.reason == "local", "the stand-in's verdict, not an ask")
         #expect(said.value.count == 1 && said.value[0].contains("default local model"), "\(said.value)")
+        #expect(said.value.first?.contains("until \(VibecopOutage.displayName(ref, config: config)) answers again") == true,
+                "the notice names the provider it waits on, not \"it\" (the minder's review)")
         #expect(health.vibecopFallback?.contains("default local model") == true, "the light shows the stand-in")
         VibecopOutage.answered(ref: ref)
     }
@@ -363,6 +365,13 @@ struct VibecopProviderTests {
         health.announce = { _ in true }
         let decision = await judge(config, engines: [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: Flaky([])], health: health)
         #expect(decision?.decision == "ESCALATE")
+        #expect(decision?.reason.contains("Iris's default local model") == true, "\(String(describing: decision))")
+        VibecopOutage.answered(ref: ref)
+        // The person's own model stood in and failed: the ask names it, as its notice did (the minder's review, I-162).
+        config.vibecopModel = "mine-q4.gguf"
+        let own = await judge(config, engines: [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: Flaky([])], health: health)
+        #expect(own?.decision == "ESCALATE")
+        #expect(own?.reason.contains("your local Vibecop model") == true, "\(String(describing: own))")
         VibecopOutage.answered(ref: ref)
     }
 
