@@ -39,7 +39,7 @@ import Foundation
     /// anyone having to clear it (#218, "cleared on the next success").
     private(set) var tier2Failure: String?
     private(set) var tier3Failure: String?
-    /// #1691: Vibecop's own provider is down and Iris's built-in local model judges in its place: why, for its light, and
+    /// #1691: Vibecop's own provider is down and Iris's default local model judges in its place: why, for its light, and
     /// for which `provider/model`, so moving Vibecop off it (dev-2's review) doesn't leave the light lit. Nil while Vibecop
     /// judges where it's set to.
     private(set) var vibecopFallback: String?

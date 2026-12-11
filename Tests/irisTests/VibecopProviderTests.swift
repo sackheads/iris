@@ -248,8 +248,8 @@ struct VibecopProviderTests {
         let local = Flaky(["{\"decision\":\"APPROVE\",\"reason\":\"local\"}"])
         let decision = await judge(config, engines: [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: local], health: health)
         #expect(decision?.decision == "APPROVE" && decision?.reason == "local", "the stand-in's verdict, not an ask")
-        #expect(said.value.count == 1 && said.value[0].contains("built-in local model"), "\(said.value)")
-        #expect(health.vibecopFallback?.contains("built-in local model") == true, "the light shows the stand-in")
+        #expect(said.value.count == 1 && said.value[0].contains("default local model"), "\(said.value)")
+        #expect(health.vibecopFallback?.contains("default local model") == true, "the light shows the stand-in")
         VibecopOutage.answered(ref: ref)
     }
 
@@ -309,7 +309,7 @@ struct VibecopProviderTests {
         let verdict = "{\"decision\":\"ESCALATE\",\"reason\":\"r\"}"
         _ = await judge(config, engines: [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: Flaky([verdict])],
                         health: health)
-        #expect(said.value.count == 2 && said.value[1].contains("built-in local model"), "\(said.value)")
+        #expect(said.value.count == 2 && said.value[1].contains("default local model"), "\(said.value)")
         VibecopOutage.answered(ref: ref)
     }
 
@@ -329,7 +329,7 @@ struct VibecopProviderTests {
     @Test("the light is keyed to the model that's down: moving Vibecop off it clears the light (dev-2's review)")
     func lightFollowsTheRef() {
         let health = GuardTierHealth()
-        health.recordVibecopFallback("on Iris's built-in local model (E2B) until m on Gemini answers again", ref: "gemini/m")
+        health.recordVibecopFallback("on Iris's default local model (E2B) until m on Gemini answers again", ref: "gemini/m")
         #expect(health.vibecopFallback(for: "gemini/m") != nil)
         #expect(health.vibecopFallback(for: "anthropic/claude-haiku-5-5") == nil, "Vibecop moved to another model")
         #expect(health.vibecopFallback(for: nil) == nil, "Vibecop moved back to the primary or a local engine")
