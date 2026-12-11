@@ -95,7 +95,7 @@ struct VibecopProviderTests {
         #expect(CloudAuxiliaryEngine.guardRef(role: routed, config: config) == nil, "the guard's ref doesn't move Vibecop")
     }
 
-    @Test("the routed Vibecop sends only to its own provider and model, never the primary, with no health probe")
+    @Test("the routed Vibecop sends only to its own provider and model, never the primary, and is probed (#1691)")
     func routesThere() async throws {
         let (config, suite) = settings(ref: "gemini/gemini-4-hydrogen"); defer { teardown(suite) }
         let seen = Locked<[String]>([])
@@ -104,35 +104,47 @@ struct VibecopProviderTests {
             return Self.reply("{\"decision\":\"APPROVE\",\"reason\":\"ok\"}")
         }
         let cloud = CloudAuxiliaryEngine.make(role: routed, config: config, keychain: keychain, transport: transport)
-        #expect(cloud.crossProvider && cloud.healthProbe == nil)
+        #expect(cloud.crossProvider && cloud.healthProbe != nil, "#1691: probed, so its stand-in answers only for a provider that's down")
         _ = try await cloud.generate(prompt: "p", jsonSchema: nil)
         #expect(seen.value == ["gemini/gemini-4-hydrogen"])
         #expect(!CloudAuxiliaryEngine.make(role: "vibecop", config: config).crossProvider, "the primary's Vibecop role is unchanged")
     }
 
-    @Test("a routed Vibecop whose provider fails throws, so the call asks the person; nothing else is tried")
+    @Test("a routed Vibecop whose provider fails throws; the only other request is the fixed-text probe to the same model, never a retry elsewhere (#1691)")
     func failureThrows() async {
         let (config, suite) = settings(ref: "gemini/gemini-4-hydrogen"); defer { teardown(suite) }
-        let calls = Locked(0)
-        let transport: CloudAuxiliaryEngine.RoutedTransport = { _, _, _, _ in
-            calls.mutate { $0 += 1 }
+        let sent = Locked<[String]>([])
+        let transport: CloudAuxiliaryEngine.RoutedTransport = { route, request, model, _ in
+            let text = request.contents.first?.parts.first?.text ?? ""
+            sent.mutate { $0.append("\(route.providerId)/\(model)|\(text == CloudAuxiliaryEngine.healthProbeText ? "probe" : "call")") }
             throw APIError(message: "upstream unavailable", statusCode: 503)
         }
         let cloud = CloudAuxiliaryEngine.make(role: routed, config: config, keychain: keychain, transport: transport)
-        await #expect(throws: (any Error).self) { _ = try await cloud.generate(prompt: "p", jsonSchema: nil) }
-        #expect(calls.value == 1, "no retry on another provider or model")
+        await #expect(throws: CloudAuxiliaryEngine.ProviderUnavailable.self) { _ = try await cloud.generate(prompt: "p", jsonSchema: nil) }
+        #expect(sent.value == ["gemini/gemini-4-hydrogen|call", "gemini/gemini-4-hydrogen|probe"],
+                "the call, then the probe that shows the provider is down; nothing on another provider or model")
     }
 
-    @Test("a provider with no credentials is refused in Vibecop's name")
+    @Test("a provider with no credentials is refused in Vibecop's name, and with the probe refused too it reads as down for credentials (#1668, #1691)")
     func refusalNamesVibecop() async {
         let (config, suite) = settings(ref: "anthropic/claude-haiku-5-5"); defer { teardown(suite) }
-        let cloud = CloudAuxiliaryEngine.make(role: routed, config: config, keychain: keychain) { _, _, _, _ in Self.reply("x") }
+        let request = GeminiRequest(contents: [Content(role: "user", parts: [Part(text: "p")])], systemInstruction: nil, tools: nil)
+        let send = CloudAuxiliaryEngine.routedSend(role: routed, config: config, fresh: false, keychain: keychain) { _, _, _, _ in Self.reply("x") }
         do {
-            _ = try await cloud.generate(prompt: "p", jsonSchema: nil)
+            _ = try await send(request, nil)
             Issue.record("Anthropic on Vertex with no project was used")
         } catch {
             let text = (error as? LocalizedError)?.errorDescription ?? "\(error)"
             #expect(text.hasPrefix("Vibecop's provider (anthropic/claude-haiku-5-5) can't be used"), "\(text)")
+        }
+        let cloud = CloudAuxiliaryEngine.make(role: routed, config: config, keychain: keychain) { _, _, _, _ in Self.reply("x") }
+        do {
+            _ = try await cloud.generate(prompt: "p", jsonSchema: nil)
+            Issue.record("Anthropic on Vertex with no project was used")
+        } catch let down as CloudAuxiliaryEngine.ProviderUnavailable {
+            #expect(down.credentials, "the fixed-text probe was refused the same way, so it's the credentials")
+        } catch {
+            Issue.record("expected ProviderUnavailable, got \(error)")
         }
     }
 
@@ -155,12 +167,16 @@ struct VibecopProviderTests {
     private final class Flaky: AuxiliaryInferenceEngine, @unchecked Sendable {
         private let lock = NSLock()
         private var replies: [String?]
-        init(_ replies: [String?]) { self.replies = replies }
+        private let failure: Error
+        private(set) var calls = 0
+        init(_ replies: [String?], failing failure: Error = APIError(message: "upstream unavailable", statusCode: 503)) {
+            self.replies = replies; self.failure = failure
+        }
         func loadModel(config: AuxiliaryModelConfig) async throws {}
         func unloadModel() async {}
         func generate(prompt: String, jsonSchema: String?) async throws -> String {
-            let next = lock.withLock { replies.isEmpty ? nil : replies.removeFirst() }
-            guard let next else { throw APIError(message: "upstream unavailable", statusCode: 503) }
+            let next = lock.withLock { calls += 1; return replies.isEmpty ? nil : replies.removeFirst() }
+            guard let next else { throw failure }
             return next
         }
     }
@@ -206,6 +222,98 @@ struct VibecopProviderTests {
         let pricing = try #require(cloud.pricing())
         #expect(pricing.providerId == "gemini" && pricing.model == "gemini-4-hydrogen")
         #expect(CloudAuxiliaryEngine.make(role: "vibecop", config: config).pricing() == nil, "the primary's Vibecop is the run's weights")
+    }
+
+    // MARK: #1691 (Brian: "Fall back, loudly")
+
+    /// The provider down by evidence the call can't cause: the only failure the stand-in answers for.
+    private let down = CloudAuxiliaryEngine.ProviderUnavailable(provider: "Gemini", model: "m", detail: "unreachable.")
+
+    private func judge(_ config: ConfigManager, engines: [String: AuxiliaryInferenceEngine], health: GuardTierHealth) async -> VibecopDecision? {
+        try? await GuardTierHealth.$scoped.withValue(health) {
+            try await AuxiliaryModelManager.$scopedEngines.withValue(engines) {
+                try await VibecopService.shared.evaluateAction(toolName: "run_command", details: "ls", workspace: nil,
+                                                               vibecopEnabled: true, settings: config)
+            }
+        }
+    }
+
+    @Test("with its provider down, the local Vibecop model judges, the notice says so, and the light shows it (#1691)")
+    func fallsBackLoudly() async {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        let health = GuardTierHealth()
+        let said = Locked<[String]>([])
+        health.announce = { line in said.mutate { $0.append(line) }; return true }
+        let local = Flaky(["{\"decision\":\"APPROVE\",\"reason\":\"local\"}"])
+        let decision = await judge(config, engines: [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: local], health: health)
+        #expect(decision?.decision == "APPROVE" && decision?.reason == "local", "the stand-in's verdict, not an ask")
+        #expect(said.value.count == 1 && said.value[0].contains("the local Vibecop model"), "\(said.value)")
+        #expect(health.vibecopFallback?.contains("local Vibecop model") == true, "the light shows the stand-in")
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("a verdict from Vibecop's own provider clears the light (#1691)")
+    func verdictClearsTheLight() async {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        let health = GuardTierHealth()
+        health.announce = { _ in true }
+        let verdict = "{\"decision\":\"ESCALATE\",\"reason\":\"r\"}"
+        let engines: [String: AuxiliaryInferenceEngine] = [routed: Flaky([nil, verdict], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: Flaky([verdict])]
+        _ = await judge(config, engines: engines, health: health)
+        #expect(health.vibecopFallback != nil)
+        _ = await judge(config, engines: engines, health: health)
+        #expect(health.vibecopFallback == nil, "its own provider answered")
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("with no local Vibecop model downloaded, nothing stands in: the call asks, and the light stays as it was (#1691)")
+    func noStandInAsks() async {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        let health = GuardTierHealth()
+        let said = Locked<[String]>([])
+        health.announce = { line in said.mutate { $0.append(line) }; return true }
+        let decision = await judge(config, engines: [routed: Flaky([], failing: down)], health: health)
+        #expect(decision == nil, "no verdict, so the person is asked")
+        #expect(said.value.count == 1 && said.value[0].contains("ask you"), "\(said.value)")
+        #expect(health.vibecopFallback == nil)
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("a failure the judged call can cause (a refusal, a 400) asks, even with a stand-in there: a call can't pick the weaker judge (#1691)")
+    func refusalDoesNotFallBack() async {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        let health = GuardTierHealth()
+        health.announce = { _ in true }
+        let stand = Flaky(["{\"decision\":\"APPROVE\",\"reason\":\"local\"}"])
+        let refused = Flaky([], failing: APIError(message: "The cloud provider declined to answer (refusal).", statusCode: 400))
+        let decision = await judge(config, engines: [routed: refused, CloudAuxiliaryEngine.vibecopFallbackRole: stand], health: health)
+        #expect(decision == nil, "asked, not judged by the stand-in")
+        #expect(stand.calls == 0 && health.vibecopFallback == nil)
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("a stand-in that fails too escalates, so the call asks once (#1691)")
+    func standInFailingEscalates() async {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        let health = GuardTierHealth()
+        health.announce = { _ in true }
+        let decision = await judge(config, engines: [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: Flaky([])], health: health)
+        #expect(decision?.decision == "ESCALATE")
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("the stand-in loads as Vibecop, and its light reads as failing while it judges (#1691)")
+    func standInRoleAndLight() {
+        let (config, suite) = settings(); defer { teardown(suite) }
+        config.enableVibecop = true
+        #expect(ModelLoadPurpose(role: CloudAuxiliaryEngine.vibecopFallbackRole) == .vibecop)
+        #expect(ModelLEDBar(config: config).vibecopState(failure: "on the local Vibecop model") == .error)
+        #expect(ModelLEDBar(config: config).vibecopState(failure: nil) != .error)
     }
 
     @Test("a notice that couldn't be placed isn't marked said, so the next failure tries again")

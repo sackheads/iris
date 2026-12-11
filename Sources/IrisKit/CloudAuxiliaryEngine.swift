@@ -55,6 +55,8 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
     /// #1666: the role of Vibecop's cloud engine on a provider of its own (`vibecopCloudModelRef`). No local guard stands
     /// in for it: a Vibecop that can't answer asks the person, as any Vibecop failure does.
     static let vibecopRoutedRole = "vibecop.routed"
+    /// #1691 (Brian: "Fall back, loudly"): the local Vibecop model that judges while `vibecopRoutedRole`'s provider is down.
+    static let vibecopFallbackRole = "vibecop.fallback"
 
     /// Whether `role` is one of Vibecop's.
     static func isVibecop(_ role: String) -> Bool { role == "vibecop" || role == vibecopRoutedRole }
@@ -290,16 +292,15 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
             }
             cloud.send = routedSend(role: role, config: config, fresh: false, keychain: keychain, transport: transport)
             cloud.sendFresh = routedSend(role: role, config: config, fresh: true, keychain: keychain, transport: transport)
-            // Vibecop has no stand-in, so nothing turns on whether its provider is down: no probe.
-            if role == routedRole {
-                // #1689: the probe's own tokens are the guard's spend too, priced like the call it stands beside.
-                cloud.healthProbe = healthProbe(routedSend(role: role, config: config, fresh: true, keychain: keychain, transport: transport),
-                                                report: { usage in
-                                                    await GuardUsage.report(usage, role: role,
-                                                                            pricing: routedPricing(role: role, config: config, keychain: keychain))
-                                                })
-                cloud.hedgeMonitor = HedgeRateMonitor.routedCanary
-            }
+            // #1691: Vibecop's stand-in, like the guard's (#1662), answers only for a provider down by evidence the judged text
+            // can't cause, so its routed role is probed too. #1689: the probe's own tokens are the guard's spend, priced like the
+            // call it stands beside. Only the canary hedges.
+            cloud.healthProbe = healthProbe(routedSend(role: role, config: config, fresh: true, keychain: keychain, transport: transport),
+                                            report: { usage in
+                                                await GuardUsage.report(usage, role: role,
+                                                                        pricing: routedPricing(role: role, config: config, keychain: keychain))
+                                            })
+            if role == routedRole { cloud.hedgeMonitor = HedgeRateMonitor.routedCanary }
             cloud.healthKey = { activeRefText(config, role: role) ?? "" }
             cloud.providerName = { providerDisplayName(config: config, role: role) }
             cloud.pricing = { routedPricing(role: role, config: config, keychain: keychain) }

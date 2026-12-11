@@ -6587,8 +6587,11 @@ class AppState {
         }
         // #1666: a routed Vibecop that didn't answer in time is an outage too (an error has already said its own reason).
         if verdict == nil, let routedRef {
-            await VibecopOutage.failed(ref: routedRef, named: VibecopOutage.displayName(routedRef, config: ConfigManager.shared),
-                                       reason: "it didn't answer within \(Int(timeout)) s")
+            let named = VibecopOutage.displayName(routedRef, config: ConfigManager.shared)
+            let reason = "it didn't answer within \(Int(timeout)) s"
+            // A timeout asks, even with a stand-in (#1691): a call can make its judge slow, so it isn't evidence the
+            // provider is down.
+            await VibecopOutage.failed(ref: routedRef, named: named, reason: reason)
         }
         return verdict
     }
