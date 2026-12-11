@@ -39,12 +39,26 @@ import Foundation
     /// anyone having to clear it (#218, "cleared on the next success").
     private(set) var tier2Failure: String?
     private(set) var tier3Failure: String?
-    /// #1691: Vibecop's own provider is down and the local Vibecop model judges in its place: why, for its light. Nil
-    /// while Vibecop judges where it's set to.
+    /// #1691: Vibecop's own provider is down and Iris's built-in local model judges in its place: why, for its light, and
+    /// for which `provider/model`, so moving Vibecop off it (dev-2's review) doesn't leave the light lit. Nil while Vibecop
+    /// judges where it's set to.
     private(set) var vibecopFallback: String?
+    private(set) var vibecopFallbackRef: String?
 
-    func recordVibecopFallback(_ reason: String) { if vibecopFallback != reason { vibecopFallback = reason } }
-    func clearVibecopFallback() { if vibecopFallback != nil { vibecopFallback = nil } }
+    func recordVibecopFallback(_ reason: String, ref: String) {
+        if vibecopFallback != reason { vibecopFallback = reason }
+        if vibecopFallbackRef != ref { vibecopFallbackRef = ref }
+    }
+
+    /// The light's reason, while `activeRef` is still the provider/model that's down.
+    func vibecopFallback(for activeRef: String?) -> String? {
+        guard let vibecopFallbackRef, vibecopFallbackRef == activeRef else { return nil }
+        return vibecopFallback
+    }
+    func clearVibecopFallback() {
+        if vibecopFallback != nil { vibecopFallback = nil }
+        if vibecopFallbackRef != nil { vibecopFallbackRef = nil }
+    }
     /// #1397: the last failure of a library's own canary (cloud beside a local global engine, or on-device beside a cloud one). Kept apart so a
     /// broken cloud key doesn't light the global tier-3 LED, and a cloud success doesn't clear a local failure.
     /// Its reads still fail closed; Settings shows this next to the libraries.

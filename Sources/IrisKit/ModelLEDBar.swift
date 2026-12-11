@@ -199,7 +199,7 @@ struct ModelLEDBar: View {
         switch kind {
         case .tier2: health.tier2Failure
         case .tier3: health.tier3Failure
-        case .vibecop: health.vibecopFallback
+        case .vibecop: health.vibecopFallback(for: VibecopOutage.activeRef(config))
         default:     nil
         }
     }
