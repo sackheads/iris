@@ -344,6 +344,7 @@ struct VibecopProviderTests {
         download("my-vibecop-q4.gguf")
         #expect(standIn() == "my-vibecop-q4.gguf", "the person's own model, once it's downloaded")
         config.vibecopModel = "gemma4:12b"
+        download("gemma4:12b")  // even a file of that name: only a .gguf is taken as llama.cpp's (dev-1's review)
         #expect(standIn() == ConfigManager.defaultLocalModel, "an Ollama tag's engine isn't remembered, so it isn't guessed at")
         #expect(VibecopOutage.fallbackConfig(config, modelsDir: models)?.role == CloudAuxiliaryEngine.vibecopFallbackRole)
     }
