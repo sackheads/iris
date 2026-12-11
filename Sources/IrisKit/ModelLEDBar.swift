@@ -199,6 +199,7 @@ struct ModelLEDBar: View {
         switch kind {
         case .tier2: health.tier2Failure
         case .tier3: health.tier3Failure
+        case .vibecop: health.vibecopFallback
         default:     nil
         }
     }
@@ -206,7 +207,7 @@ struct ModelLEDBar: View {
     func state(of kind: LEDKind, failure: String?) -> ModelLED.LEDState {
         switch kind {
         case .primary: primaryState()
-        case .vibecop: vibecopState()
+        case .vibecop: vibecopState(failure: failure)
         case .tier1:   tier1State()
         case .tier2:   tier2State(failure: failure)
         case .tier3:   tier3State(failure: failure)
@@ -227,8 +228,10 @@ struct ModelLEDBar: View {
         return isThinking || debugPulse ? .active : .ready
     }
 
-    func vibecopState() -> ModelLED.LEDState {
+    func vibecopState(failure: String? = nil) -> ModelLED.LEDState {
         guard config.enableVibecop else { return .off }
+        // #1691: a stand-in judging is said on the light until Vibecop's own provider answers again.
+        if let failure, !failure.isEmpty { return .error }
         let d = ModelDownloader.shared
         if d.isDownloading && d.currentDownloadName == config.vibecopModel { return .downloading }
         if config.vibecopEngine == "llama_cpp" {

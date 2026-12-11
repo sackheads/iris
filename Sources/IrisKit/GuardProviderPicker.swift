@@ -129,11 +129,12 @@ struct VibecopProviderPicker: View {
     /// Whether Vibecop's cloud engine asks the primary provider (no provider of its own chosen).
     static func onPrimary(_ config: ConfigManager) -> Bool { GuardProviderChoice.parts(config.vibecopCloudModelRef).provider.isEmpty }
 
-    /// What choosing `provider` means for Vibecop, said plainly. Nothing stands in while it's down: each call asks.
+    /// What choosing `provider` means for Vibecop, said plainly, including the local stand-in while it's down (#1691).
     static func tradeOffs(provider: String) -> String {
         "The calls Vibecop judges are sent to \(provider): the command or file operation, your workspace path, and any "
             + "guidance you've written for Vibecop. Each verdict is billed to your \(provider) account. If \(provider) can't be "
-            + "reached or refuses, the call asks you instead, and Iris says why once, until it answers again."
+            + "reached, the local Vibecop model judges instead if it's downloaded, and the Vibecop light says so until it answers "
+            + "again; otherwise, or if it refuses or doesn't answer in time, the call asks you."
     }
 
     private var ref: (provider: String, model: String) { GuardProviderChoice.parts(config.vibecopCloudModelRef) }

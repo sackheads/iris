@@ -39,6 +39,12 @@ import Foundation
     /// anyone having to clear it (#218, "cleared on the next success").
     private(set) var tier2Failure: String?
     private(set) var tier3Failure: String?
+    /// #1691: Vibecop's own provider is down and the local Vibecop model judges in its place: why, for its light. Nil
+    /// while Vibecop judges where it's set to.
+    private(set) var vibecopFallback: String?
+
+    func recordVibecopFallback(_ reason: String) { if vibecopFallback != reason { vibecopFallback = reason } }
+    func clearVibecopFallback() { if vibecopFallback != nil { vibecopFallback = nil } }
     /// #1397: the last failure of a library's own canary (cloud beside a local global engine, or on-device beside a cloud one). Kept apart so a
     /// broken cloud key doesn't light the global tier-3 LED, and a cloud success doesn't clear a local failure.
     /// Its reads still fail closed; Settings shows this next to the libraries.

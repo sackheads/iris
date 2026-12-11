@@ -3,7 +3,8 @@ import os
 
 /// #1666: Vibecop's own provider (`vibecopCloudModelRef`) failing or not answering, said once per provider and model
 /// while it lasts, so an outage isn't silently more prompts. A verdict from that model ends its outage; another model
-/// chosen mid-outage is said afresh. Nothing stands in: each call it would have judged asks the person.
+/// chosen mid-outage is said afresh. While its provider is down by evidence (`ProviderUnavailable`), the local Vibecop model
+/// judges in its place if it's downloaded (#1691); otherwise, and for any other failure, each call asks the person.
 enum VibecopOutage {
     private static let announced = OSAllocatedUnfairLock(initialState: Set<String>())
 
@@ -35,6 +36,34 @@ enum VibecopOutage {
     }
 
     static func answered(ref: String) { announced.withLock { _ = $0.remove(ref) } }
+
+    /// #1691 (Brian: "Fall back, loudly"): the local Vibecop model judges while `ref`'s provider is down. The light says so
+    /// until a verdict from `ref` clears it; the notice is said once per outage, as `failed`'s is.
+    static func fellBack(ref: String, named: String, reason: String, localModel: String,
+                         announce: (@MainActor (String) -> Bool)? = nil) async {
+        let local = await MainActor.run { () -> String in
+            let local = GuardTierHealth.shortName(localModel)
+            GuardTierHealth.current.recordVibecopFallback("on the local Vibecop model (\(local)) until \(named) answers again")
+            return local
+        }
+        guard !announced.withLock({ $0.contains(ref) }) else { return }
+        let line = "Vibecop couldn't get a verdict from \(named) (\(reason)), so the local Vibecop model, \(local), judges until "
+            + "it answers again. It's a weaker judge; it still can't approve a change on this Mac by itself."
+        let placed = await MainActor.run { (announce ?? GuardTierHealth.current.announce)?(line) ?? false }
+        if placed { announced.withLock { _ = $0.insert(ref) } }
+    }
+
+    /// The local Vibecop model that stands in for a routed one (#1691): llama.cpp's default, as tier 3's fallback is when
+    /// its engine is cloud (#1662), and only when it's there. Nil means nothing stands in, so the call asks.
+    static func fallbackConfig() -> AuxiliaryModelConfig? {
+        let config = AuxiliaryModelConfig(role: CloudAuxiliaryEngine.vibecopFallbackRole, engineType: .llamaCPP,
+                                          modelPathOrName: ConfigManager.defaultLocalModel)
+        if AuxiliaryModelManager.shared.hasEngine(for: config.role) { return config }
+        guard case .provisioned = InjectionGuard.tier3Provisioning(engine: AuxiliaryEngineType.llamaCPP.rawValue,
+                                                                   modelName: config.modelPathOrName,
+                                                                   modelsDir: IrisPaths.default.modelsDir) else { return nil }
+        return config
+    }
 
     /// For tests: whether `ref`'s outage has been said.
     static func isAnnounced(_ ref: String) -> Bool { announced.withLock { $0.contains(ref) } }
@@ -273,7 +302,10 @@ final class VibecopService: @unchecked Sendable {
         
         do {
             let (parsed, replies) = try await Self.verdict(prompt: prompt, engine: engine)
-            if let routedRef { VibecopOutage.answered(ref: routedRef) }
+            if let routedRef {
+                VibecopOutage.answered(ref: routedRef)
+                await MainActor.run { GuardTierHealth.current.clearVibecopFallback() }
+            }
             let responseJson = replies.last ?? ""
             let durationMs = UptimeClock.live.seconds(since: startTime) * 1000.0
 
@@ -296,8 +328,24 @@ final class VibecopService: @unchecked Sendable {
             PerformanceProfiler.shared.recordSpan(turnID: PerformanceProfiler.currentTurnID, name: "vibecop", durationMs: durationMs)
             Self.trackLatency(model: config.modelPathOrName, durationMs: durationMs, success: false)
             if let routedRef, !(error is CancellationError) {
-                let reason = (error as? LocalizedError)?.errorDescription ?? (error as? APIError)?.message ?? "\(error)"
-                await VibecopOutage.failed(ref: routedRef, named: VibecopOutage.displayName(routedRef, config: settings), reason: reason)
+                // A provider that's down says why in its own words (`detail`); its description names the guard, not Vibecop.
+                let reason = (error as? CloudAuxiliaryEngine.ProviderUnavailable)?.detail
+                    ?? (error as? LocalizedError)?.errorDescription ?? (error as? APIError)?.message ?? "\(error)"
+                let named = VibecopOutage.displayName(routedRef, config: settings)
+                // #1691 (Brian: "Fall back, loudly"): the local Vibecop model judges in its place when it's there, and only
+                // for a provider down by evidence the judged call can't cause (`ProviderUnavailable`, as #1662's guard): a
+                // refusal or a 400 the call drew asks, so a call can't choose the weaker judge.
+                if error is CloudAuxiliaryEngine.ProviderUnavailable, let local = VibecopOutage.fallbackConfig() {
+                    await VibecopOutage.fellBack(ref: routedRef, named: named, reason: reason, localModel: local.modelPathOrName)
+                    // The stand-in failing too asks the person, once: a throw here would read as a timeout upstream and be
+                    // judged on the stand-in again.
+                    guard let stand = try? await manager.getEngine(for: local.role, config: local),
+                          let (parsed, _) = try? await Self.verdict(prompt: prompt, engine: stand) else {
+                        return VibecopDecision(decision: "ESCALATE", reason: "Neither Vibecop's provider nor the local Vibecop model could judge it.")
+                    }
+                    return parsed ?? VibecopDecision(decision: "ESCALATE", reason: "Failed to parse Vibecop response. Defaulting to escalate.")
+                }
+                await VibecopOutage.failed(ref: routedRef, named: named, reason: reason)
             }
             throw error
         }
