@@ -21,8 +21,9 @@ struct GuardSpendRouteTests {
         var all: [(UsageMetadata, DelegatedPricing?)] { lock.withLock { items } }
     }
 
-    @Test("the health probe reports its answer's usage, priced like the routed call it stands beside (#1689)")
-    func probeReports() async throws {
+    @Test("the health probe reports its answer's usage, priced like the routed call it stands beside (#1689; Vibecop's too, #1691)",
+          arguments: [CloudAuxiliaryEngine.routedRole, CloudAuxiliaryEngine.vibecopRoutedRole])
+    func probeReports(role: String) async throws {
         let suite = "iris-spend-\(UUID().uuidString)"
         let store = UserDefaults(suiteName: suite)!
         defer { store.removePersistentDomain(forName: suite); IrisDefaults.removeSuiteFile(named: suite, in: IrisDefaults.preferencesDirectory) }
@@ -30,12 +31,14 @@ struct GuardSpendRouteTests {
         config.primaryProvider = LLMProvider.openai.rawValue
         config.geminiAuthMode = GeminiAuthMode.adc.rawValue
         config.tier3CloudModelRef = "gemini/gemini-4-hydrogen"
+        config.vibecopEngine = "cloud"
+        config.vibecopCloudModelRef = "gemini/gemini-4-hydrogen"
         let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)")
         let transport: CloudAuxiliaryEngine.RoutedTransport = { _, _, _, _ in
             GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [Part(text: "OK")]), finishReason: "STOP")],
                            usageMetadata: Self.usage(prompt: 12, output: 1))
         }
-        let cloud = CloudAuxiliaryEngine.make(role: CloudAuxiliaryEngine.routedRole, config: config, keychain: keychain, transport: transport)
+        let cloud = CloudAuxiliaryEngine.make(role: role, config: config, keychain: keychain, transport: transport)
         let recorded = Recorded()
         let outcome = await GuardUsage.$sink.withValue(GuardUsage.Sink(record: { recorded.add($0, $1) })) {
             await cloud.healthProbe?("gemini-4-hydrogen")
