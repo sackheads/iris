@@ -47,29 +47,45 @@ enum VibecopOutage {
     /// until a verdict from `ref` clears it; the notice is said once per outage, as `failed`'s is.
     static func fellBack(ref: String, named: String, reason: String, localModel: String,
                          announce: (@MainActor (String) -> Bool)? = nil) async {
+        let whose = localModel == ConfigManager.defaultLocalModel ? "Iris's default local model" : "your local Vibecop model"
         let local = await MainActor.run { () -> String in
             let local = GuardTierHealth.shortName(localModel)
-            GuardTierHealth.current.recordVibecopFallback("on Iris's default local model (\(local)) until \(named) answers again", ref: ref)
+            GuardTierHealth.current.recordVibecopFallback("on \(whose) (\(local)) until \(named) answers again", ref: ref)
             return local
         }
         guard !fellBackAnnounced.withLock({ $0.contains(ref) }) else { return }
-        let line = "Vibecop couldn't get a verdict from \(named) (\(reason)), so Iris's default local model, \(local), judges until "
+        let line = "Vibecop couldn't get a verdict from \(named) (\(reason)), so \(whose), \(local), judges until "
             + "it answers again. It's a weaker judge. What it approves runs as Vibecop's would: in the sandbox, changes to your "
             + "workspace included; on this Mac itself, only commands that read."
         let placed = await MainActor.run { (announce ?? GuardTierHealth.current.announce)?(line) ?? false }
         if placed { fellBackAnnounced.withLock { _ = $0.insert(ref) } }
     }
 
-    /// The local Vibecop model that stands in for a routed one (#1691): llama.cpp's default, as tier 3's fallback is when
-    /// its engine is cloud (#1662), and only when it's there. Nil means nothing stands in, so the call asks.
-    static func fallbackConfig() -> AuxiliaryModelConfig? {
-        let config = AuxiliaryModelConfig(role: CloudAuxiliaryEngine.vibecopFallbackRole, engineType: .llamaCPP,
-                                          modelPathOrName: ConfigManager.defaultLocalModel)
-        if AuxiliaryModelManager.shared.hasEngine(for: config.role) { return config }
-        guard case .provisioned = InjectionGuard.tier3Provisioning(engine: AuxiliaryEngineType.llamaCPP.rawValue,
-                                                                   modelName: config.modelPathOrName,
-                                                                   modelsDir: IrisPaths.default.modelsDir) else { return nil }
-        return config
+    /// The local model that stands in for a routed Vibecop (#1691): the person's own local Vibecop model when it's a llama.cpp
+    /// model that's downloaded (Brian, I-162: "My picked model"), else Iris's default (E2B, #1662's precedent for tier 3), and
+    /// only when one is there. `vibecopModel` keeps the last local model after the engine moves to cloud, but not the engine
+    /// it ran on, so only a `.gguf` is taken as llama.cpp's; an Ollama or MLX pick falls back to the default. Nil means nothing
+    /// stands in, so the call asks.
+    static func fallbackConfig(_ settings: ConfigManager = .shared) -> AuxiliaryModelConfig? {
+        let picked = settings.vibecopModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        var candidates = [ConfigManager.defaultLocalModel]
+        if picked.lowercased().hasSuffix(".gguf"), picked != ConfigManager.defaultLocalModel { candidates.insert(picked, at: 0) }
+        if AuxiliaryModelManager.shared.hasEngine(for: CloudAuxiliaryEngine.vibecopFallbackRole) {
+            return AuxiliaryModelConfig(role: CloudAuxiliaryEngine.vibecopFallbackRole, engineType: .llamaCPP, modelPathOrName: candidates[0])
+        }
+        for model in candidates {
+            if case .provisioned = InjectionGuard.tier3Provisioning(engine: AuxiliaryEngineType.llamaCPP.rawValue, modelName: model,
+                                                                    modelsDir: IrisPaths.default.modelsDir) {
+                return AuxiliaryModelConfig(role: CloudAuxiliaryEngine.vibecopFallbackRole, engineType: .llamaCPP, modelPathOrName: model)
+            }
+        }
+        return nil
+    }
+
+    /// The `.gguf` a stand-in would load first, before checking what's downloaded: for a test and for the docs' wording.
+    static func preferredStandIn(_ settings: ConfigManager) -> String {
+        let picked = settings.vibecopModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return picked.lowercased().hasSuffix(".gguf") ? picked : ConfigManager.defaultLocalModel
     }
 
     /// For tests: whether `ref`'s outage has been said.
@@ -342,7 +358,7 @@ final class VibecopService: @unchecked Sendable {
                 // #1691 (Brian: "Fall back, loudly"): the local Vibecop model judges in its place when it's there, and only
                 // for a provider down by evidence the judged call can't cause (`ProviderUnavailable`, as #1662's guard): a
                 // refusal or a 400 the call drew asks, so a call can't choose the weaker judge.
-                if error is CloudAuxiliaryEngine.ProviderUnavailable, let local = VibecopOutage.fallbackConfig() {
+                if error is CloudAuxiliaryEngine.ProviderUnavailable, let local = VibecopOutage.fallbackConfig(settings) {
                     await VibecopOutage.fellBack(ref: routedRef, named: named, reason: reason, localModel: local.modelPathOrName)
                     // The stand-in failing too asks the person, once: a throw here would read as a timeout upstream and be
                     // judged on the stand-in again.
