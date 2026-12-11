@@ -296,6 +296,23 @@ struct VibecopProviderTests {
         VibecopOutage.answered(ref: ref)
     }
 
+    @Test("after an 'asks you' notice (a refusal), a real outage that falls back still says so: its notice has its own record (dev-1's review)")
+    func fallbackNoticeAfterAskNotice() async {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        let health = GuardTierHealth()
+        let said = Locked<[String]>([])
+        health.announce = { line in said.mutate { $0.append(line) }; return true }
+        let refused = Flaky([], failing: APIError(message: "declined", statusCode: 400))
+        _ = await judge(config, engines: [routed: refused], health: health)
+        #expect(said.value.count == 1 && said.value[0].contains("ask you"), "\(said.value)")
+        let verdict = "{\"decision\":\"ESCALATE\",\"reason\":\"r\"}"
+        _ = await judge(config, engines: [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: Flaky([verdict])],
+                        health: health)
+        #expect(said.value.count == 2 && said.value[1].contains("the local Vibecop model"), "\(said.value)")
+        VibecopOutage.answered(ref: ref)
+    }
+
     @Test("a stand-in that fails too escalates, so the call asks once (#1691)")
     func standInFailingEscalates() async {
         let ref = "gemini/model-\(UUID().uuidString)"
