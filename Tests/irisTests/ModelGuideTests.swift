@@ -73,7 +73,9 @@ struct ModelGuideTests {
         #expect(guide.entry(family: "gemini", model: "gemini-4") == nil, "no prefix")
         #expect(guide.entry(family: "anthropic", model: "gemini-4-hydrogen") == nil, "another vendor's id")
         #expect(guide.entry(family: "openrouter", model: "google/gemini-4-hydrogen") == nil, "a family with no vendor")
-        #expect(guide.entry(family: nil, model: "gemini-4-hydrogen") == nil)
+        // Ids the guide has under openai/ and google/, so a family with no vendor that fell back to one would match (dev-1's review).
+        #expect(guide.entry(family: "openrouter", model: "gpt-6.1-sol") == nil && guide.entry(family: nil, model: "gpt-6.1-sol") == nil)
+        #expect(guide.entry(family: "openrouter", model: "gemini-4-hydrogen") == nil && guide.entry(family: nil, model: "gemini-4-hydrogen") == nil)
     }
 
     @Test("the line names the shown axes in order, marks provisional grades, and ends with the cost tier")
