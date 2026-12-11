@@ -22,7 +22,7 @@ struct ModelGuide: Codable, Equatable, Sendable {
 
     /// The axes Iris shows, in order: what its tiers do. Every turn is an agent loop of tool calls
     /// (tools), mostly on code (sw) and through the shell (term); goals and subagents run long
-    /// (long); the easy tier and the guards do quick, repetitive work (grunt). The feed's other
+    /// (long); the easy tier and the guards do quick, repetitive jobs (grunt). The feed's other
     /// axes are dropped when it's read.
     enum Axis: String, Codable, CodingKeyRepresentable, Sendable, CaseIterable {
         case softwareEng = "software_eng", terminalOps = "terminal_ops", toolUse = "tool_use"

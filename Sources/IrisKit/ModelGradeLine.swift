@@ -36,6 +36,6 @@ struct ModelGuideSourceLine: View {
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
         formatter.timeStyle = .none
-        return "Grades under a model (software, terminal, tool use, long tasks, quick work, cost) are from \(ModelGuide.sourceName) (\(ModelGuide.sourcePage)), which Iris fetches daily; this copy was compiled \(formatter.string(from: generatedAt)). They're advice only and change no setting. ? marks a provisional grade."
+        return "Grades under a model (software, terminal, tool use, long tasks, quick jobs, cost) are from \(ModelGuide.sourceName) (\(ModelGuide.sourcePage)), which Iris fetches daily; this copy was compiled \(formatter.string(from: generatedAt)). They're advice only and change no setting. ? marks a provisional grade."
     }
 }
