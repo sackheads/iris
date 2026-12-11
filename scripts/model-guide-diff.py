@@ -15,8 +15,10 @@ It prints two lists:
     `established` entries updated in the last `--since-days` days (180 by default).
 (b) Better for a tier: for each fallback tier model in `ConfigManager`, same-vendor models the guide
     grades at least as high on every one of that tier's axes and higher on one, at the same or a
-    lower cost tier. A grade the guide doesn't give counts as below any it does. Only `established`
-    entries are offered, unless `--include-provisional`.
+    lower cost tier. A grade the guide doesn't give, or gives on thin evidence (the axis is in the
+    entry's `provisional_domains` or `qualitative_domains`, marked `?`), counts as below any it gives
+    firmly, on both sides: a thin grade can't make a model better. Only `established` entries are
+    offered, unless `--include-provisional`.
 
 The tables it reads: ConfigManager's fallback tier models, AnthropicCapabilities,
 AnthropicClient.maxTokensByModel, CloudModels.rows, ModelCatalog.knownVertexClaudeModels and
@@ -57,10 +59,13 @@ def fetch(url):
     if not url.startswith("https://"):
         sys.exit(f"model-guide-diff: {url} isn't https")
     opener = urllib.request.build_opener(NoRedirect)
-    with opener.open(url, timeout=30) as response:
-        if response.status != 200:
-            sys.exit(f"model-guide-diff: {url} answered HTTP {response.status}")
-        data = response.read(MAX_BYTES + 1)
+    try:
+        with opener.open(url, timeout=30) as response:
+            if response.status != 200:
+                sys.exit(f"model-guide-diff: {url} answered HTTP {response.status}")
+            data = response.read(MAX_BYTES + 1)
+    except (OSError, ValueError) as e:  # URLError, a refused redirect (HTTPError), a timeout
+        sys.exit(f"model-guide-diff: couldn't fetch {url}: {e}")
     if len(data) > MAX_BYTES:
         sys.exit(f"model-guide-diff: {url} is over {MAX_BYTES} bytes")
     return data
@@ -142,7 +147,15 @@ def iris_tables(root):
     return tables, tiers
 
 
+def thin(entry, axis):
+    """Whether the guide grades `axis` on thin evidence (provisional) or by judgement (qualitative)."""
+    return axis in (entry.get("provisional_domains") or []) or axis in (entry.get("qualitative_domains") or [])
+
+
 def grade(entry, axis):
+    """The axis's grade, or -1 when it isn't given or is thin, so a thin grade can't make a model better."""
+    if thin(entry, axis):
+        return -1
     g = (entry.get("domains") or {}).get(axis) or (entry.get("execution") or {}).get(axis)
     return GRADES.get(str(g), -1)
 
@@ -152,7 +165,8 @@ def cost(entry):
 
 
 def line(entry, axes):
-    parts = [f"{SHORT[a]} {(entry.get('domains') or {}).get(a) or (entry.get('execution') or {}).get(a) or '-'}" for a in axes]
+    parts = [f"{SHORT[a]} {(entry.get('domains') or {}).get(a) or (entry.get('execution') or {}).get(a) or '-'}"
+             + ("?" if thin(entry, a) else "") for a in axes]
     tier = (entry.get("traits") or {}).get("cost_tier")
     return " · ".join(parts + ([tier] if tier else []))
 
