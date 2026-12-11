@@ -49,7 +49,8 @@ struct GuardSpendRouteTests {
 
     @Test("a script run's spend: the primary's calls are its tokens, a routed call is a priced charge, not raw tokens (#1676)")
     func scriptSpend() async throws {
-        let spend = GuardSpend()
+        let primary = (provider: "Anthropic", model: "claude-sonnet-5-5")
+        let spend = GuardSpend(primary: primary)
         await spend.sink.record(Self.usage(prompt: 100, output: 10), nil)
         await spend.sink.record(Self.usage(prompt: 1000, output: 50), deepseek)
         let total = spend.total
@@ -58,7 +59,12 @@ struct GuardSpendRouteTests {
         let charge = try #require(total.delegatedCharges.first)
         #expect(charge.providerId == "deepseek" && charge.model == "deepseek-v4-pro")
         #expect(charge.prompt == 1000 && charge.output == 50)
-        #expect(charge.weighted > 0, "priced")
+        // dev-3's #1692 review: weighed against the primary, the unit the row's own tokens are in, never the snapshot's cheapest.
+        let spent = UsageComponents(prompt: 1000, output: 50)
+        let expected = PriceBook.shared.charge(spent, pricing: deepseek, primaryProvider: primary.provider, primaryModel: primary.model)
+        #expect(charge.weighted == expected.weighted)
+        let againstNothing = PriceBook.shared.charge(spent, pricing: deepseek, primaryProvider: nil, primaryModel: nil)
+        #expect(charge.weighted != againstNothing.weighted, "not in the cheapest model's units")
     }
 
     @Test("a blocked run's card verdict, added after the row closed: a routed call is merged into the row's charges (#1676)")
@@ -66,7 +72,9 @@ struct GuardSpendRouteTests {
         let store = try ConversationStore.inMemory()
         let job = Job(name: "j", prompt: "p", trigger: .schedule(.interval(seconds: 60)))
         try store.ledger.upsert(job)
-        let run = JobRun(jobId: job.id, jobName: job.name, triggerKind: "schedule", startedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        var run = JobRun(jobId: job.id, jobName: job.name, triggerKind: "schedule", startedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        run.provider = "Anthropic"
+        run.model = "claude-sonnet-5-5"
         try store.ledger.begin(run: run)
         try store.ledger.finish(runId: run.id, status: .blockedOnApproval, outcome: nil, failureReason: "needs approval",
                                 blockedTool: "run_command", tokens: TokenUsage(), finishedAt: Date(timeIntervalSince1970: 1_700_000_001))
@@ -77,6 +85,13 @@ struct GuardSpendRouteTests {
         #expect(row.promptTokens == 30, "only the primary's call is the row's own tokens")
         #expect(row.delegatedCharges.count == 1, "one model, merged")
         #expect(row.delegatedCharges.first?.prompt == 500 && row.delegatedCharges.first?.output == 25)
-        #expect((row.delegatedCharges.first?.weighted ?? 0) > 0)
+        // Weighed against the row's own provider and model (dev-3's #1692 review).
+        let book = PriceBook.shared
+        let expected = book.charge(UsageComponents(prompt: 400, output: 20), pricing: deepseek, primaryProvider: "Anthropic",
+                                   primaryModel: "claude-sonnet-5-5").weighted
+            + book.charge(UsageComponents(prompt: 100, output: 5), pricing: deepseek, primaryProvider: "Anthropic",
+                          primaryModel: "claude-sonnet-5-5").weighted
+        #expect(row.delegatedCharges.first?.weighted == expected)
+        #expect(row.provider == "Anthropic" && row.model == "claude-sonnet-5-5", "the stamp the charge was weighed against")
     }
 }
