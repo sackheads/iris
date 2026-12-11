@@ -71,13 +71,16 @@ g() { # key confidence cost domains-json execution-json [updated] [provisional-j
     g google/gem-stale established '$$' '{"software_eng": "A"}' '{}' 2025-01-01; echo ,
     g anthropic/claude-small established '$' '{"fast_grunt": "B"}' '{}'; echo ,
     g anthropic/claude-mid established '$$' '{}' '{}'; echo ,
-    # The hard tier's model, with a thin long-task grade (#1699, planner): a thin grade, on either side,
-    # can't make a model better. claude-longer only beats it on another thin grade; claude-qual only on
-    # a qualitative one; claude-solid beats it on a firm one.
+    # The hard tier's model, with a thin long-task grade (#1699, planner): an axis thin or missing on
+    # either side is skipped. claude-longer only beats it on a thin grade, claude-qual only on a
+    # qualitative one, claude-lowerfirm has a firm C against its thin B (dev-1), claude-worse is firmly
+    # worse on one axis; claude-solid is firmly better on sw and equal on term.
     g anthropic/claude-big established '$$$' '{"software_eng": "A", "terminal_ops": "A"}' '{"long_horizon": "B"}' "" '["long_horizon"]'; echo ,
     g anthropic/claude-longer established '$$$' '{"software_eng": "A", "terminal_ops": "A"}' '{"long_horizon": "S"}' "" '["long_horizon"]'; echo ,
     g anthropic/claude-qual established '$$$' '{"software_eng": "S", "terminal_ops": "A"}' '{"long_horizon": "S"}' "" '["long_horizon"]' '["software_eng"]'; echo ,
-    g anthropic/claude-solid established '$$$' '{"software_eng": "A", "terminal_ops": "A"}' '{"long_horizon": "A"}'; echo ,
+    g anthropic/claude-lowerfirm established '$$$' '{"software_eng": "A", "terminal_ops": "A"}' '{"long_horizon": "C"}'; echo ,
+    g anthropic/claude-worse established '$$$' '{"software_eng": "S", "terminal_ops": "B"}' '{"long_horizon": "S"}'; echo ,
+    g anthropic/claude-solid established '$$$' '{"software_eng": "S", "terminal_ops": "A"}' '{"long_horizon": "A"}'; echo ,
     g anthropic/claude-caps established '$$' '{}' '{}'; echo ,
     g anthropic/claude-max established '$$' '{}' '{}'; echo ,
     g anthropic/claude-vertex established '$$' '{}' '{}'; echo ,
@@ -96,23 +99,25 @@ q() { python3 -I -c "import json,sys; r=json.load(open(sys.argv[1])); print($1)"
 
 run || bad "the fixture run exits 0"
 unknown="$(q '" ".join(u["model"] for u in r["unknown"])')"
-[[ "$unknown" == "anthropic/claude-longer anthropic/claude-qual anthropic/claude-solid deepseek/ds-new google/gem-cheaper-better google/gem-dearer-better google/gem-equal google/gem-mixed google/gem-new" ]] \
+[[ "$unknown" == "anthropic/claude-longer anthropic/claude-lowerfirm anthropic/claude-qual anthropic/claude-solid anthropic/claude-worse deepseek/ds-new google/gem-cheaper-better google/gem-dearer-better google/gem-equal google/gem-mixed google/gem-new" ]] \
     && ok "(a) lists only recent established entries of supported vendors no table names, through dates and aliases" \
     || bad "(a) got: $unknown"
 easy="$(q '" ".join(c["model"] for b in r["better"] if b["provider"]=="gemini" and b["tier"]=="easy" for c in b["candidates"])')"
-[[ "$easy" == "google/gem-cheaper-better" ]] \
-    && ok "(b) offers a same-or-cheaper model at least as good everywhere and better somewhere, established only" \
+[[ "$easy" == "google/gem-cheaper-better google/gem-mixed" ]] \
+    && ok "(b) offers a same-or-cheaper established model better on a firm axis; dearer, equal and provisional ones aren't; a missing axis is skipped" \
     || bad "(b) gemini easy got: $easy"
 hard="$(q '" ".join(c["model"] for b in r["better"] if b["provider"]=="anthropic" and b["tier"]=="hard" for c in b["candidates"])')"
 [[ "$hard" == "anthropic/claude-solid" ]] \
-    && ok "(b) a provisional or qualitative grade counts as not given on both sides; only a firm grade wins" \
+    && ok "(b) an axis thin or qualitative on either side is skipped: it neither wins nor loses; a firm worse grade disqualifies" \
     || bad "(b) anthropic hard got: $hard"
+why="$(q '[c for b in r["better"] if b["provider"]=="anthropic" and b["tier"]=="hard" for c in b["candidates"]][0]' | tr -d "'")"
+[[ "$why" == *"compared: [sw, term]"*"skipped: [long (thin)]"* ]] && ok "(b) a line says which axes it compared and which it skipped" || bad "(b) compared/skipped got: $why"
 small="$(q '[b.get("note") for b in r["better"] if b["provider"]=="anthropic" and b["tier"]=="easy"][0]')"
 [[ "$small" == "None" ]] && ok "a dated Claude tier model maps to the guide's undated id" || bad "claude-small-20250101 got note: $small"
 
 run --include-provisional || bad "the --include-provisional run exits 0"
 easy="$(q '" ".join(c["model"] for b in r["better"] if b["provider"]=="gemini" and b["tier"]=="easy" for c in b["candidates"])')"
-[[ "$easy" == "google/gem-cheaper-better google/gem-thin" ]] && ok "--include-provisional adds provisional entries" || bad "provisional got: $easy"
+[[ "$easy" == "google/gem-cheaper-better google/gem-mixed google/gem-thin" ]] && ok "--include-provisional adds provisional entries" || bad "provisional got: $easy"
 
 python3 -I "$tool" --input "$tmp/guide.json" --root "$tmp/root" --today 2026-12-11 > "$tmp/out.txt" 2>&1
 grep -q "^(a) Unknown to Iris" "$tmp/out.txt" && grep -q "^(b) Better for a tier" "$tmp/out.txt" \

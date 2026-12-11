@@ -15,9 +15,10 @@ It prints two lists:
     `established` entries updated in the last `--since-days` days (180 by default).
 (b) Better for a tier: for each fallback tier model in `ConfigManager`, same-vendor models the guide
     grades at least as high on every one of that tier's axes and higher on one, at the same or a
-    lower cost tier. A grade the guide doesn't give, or gives on thin evidence (the axis is in the
-    entry's `provisional_domains` or `qualitative_domains`, marked `?`), counts as below any it gives
-    firmly, on both sides: a thin grade can't make a model better. Only `established` entries are
+    lower cost tier. Only axes both models grade firmly count: an axis either one doesn't grade, or
+    grades on thin evidence (it's in the entry's `provisional_domains` or `qualitative_domains`,
+    marked `?`), is skipped, neither helping nor hurting. Each line names the axes it compared and the
+    ones it skipped, so the reader sees how thin the evidence is. Only `established` entries are
     offered, unless `--include-provisional`.
 
 The tables it reads: ConfigManager's fallback tier models, AnthropicCapabilities,
@@ -153,11 +154,29 @@ def thin(entry, axis):
 
 
 def grade(entry, axis):
-    """The axis's grade, or -1 when it isn't given or is thin, so a thin grade can't make a model better."""
-    if thin(entry, axis):
-        return -1
+    """The axis's firm grade, "thin" or "missing"."""
     g = (entry.get("domains") or {}).get(axis) or (entry.get("execution") or {}).get(axis)
-    return GRADES.get(str(g), -1)
+    if str(g) not in GRADES:
+        return "missing"
+    return "thin" if thin(entry, axis) else GRADES[str(g)]
+
+
+def compare(current, other, axes):
+    """Whether `other` is better than `current` over the axes both grade firmly (at least as good on
+    each, better on one), and which axes were compared and which skipped. An axis thin or missing on
+    either side is skipped: it neither helps nor hurts."""
+    compared, skipped, better = [], [], False
+    for axis in axes:
+        mine, theirs = grade(current, axis), grade(other, axis)
+        if isinstance(mine, str) or isinstance(theirs, str):
+            reason = "thin" if "thin" in (mine, theirs) else "missing"
+            skipped.append(f"{SHORT[axis]} ({reason})")
+            continue
+        if theirs < mine:
+            return False, compared, skipped
+        better = better or theirs > mine
+        compared.append(SHORT[axis])
+    return better, compared, skipped
 
 
 def cost(entry):
@@ -203,20 +222,19 @@ def report(guide, tables, tiers, today, since_days, include_provisional=False):
             better.append(row)
             continue
         row["grades"] = line(current, TIER_AXES[tier])
-        mine = [grade(current, a) for a in TIER_AXES[tier]]
         for other in sorted(models):
             if other == key or not other.startswith(vendor + "/"):
                 continue
             entry = models[other]
             if entry.get("confidence") != "established" and not include_provisional:
                 continue
-            theirs = [grade(entry, a) for a in TIER_AXES[tier]]
-            if not all(t >= m for t, m in zip(theirs, mine)) or theirs == mine:
+            wins, compared, skipped = compare(current, entry, TIER_AXES[tier])
+            if not wins:
                 continue
             if cost(entry) is None or cost(current) is None or cost(entry) > cost(current):
                 continue
             row["candidates"].append({"model": other, "grades": line(entry, TIER_AXES[tier]),
-                                      "confidence": entry.get("confidence")})
+                                      "confidence": entry.get("confidence"), "compared": compared, "skipped": skipped})
         better.append(row)
     return {"generated_at": guide.get("generated_at"), "since_days": since_days, "unknown": unknown, "better": better}
 
@@ -225,7 +243,7 @@ def text(r):
     out = [f"Prime Radiant's model guide, compiled {r['generated_at']}. A recommendation only: defaults change only with Brian's decision.", ""]
     out.append(f"(a) Unknown to Iris: established in the guide, updated in the last {r['since_days']} days, in none of Iris's tables ({len(r['unknown'])})")
     out += [f"  {u['model']}  {u['grades']}  (updated {u['updated']})" for u in r["unknown"]] or ["  none"]
-    out += ["", "(b) Better for a tier: same vendor, at least as good on every axis and better on one, same or lower cost tier"]
+    out += ["", "(b) Better for a tier: same vendor, same or lower cost tier, at least as good on every axis both grade firmly and better on one"]
     for b in r["better"]:
         head = f"  {b['provider']} {b['tier']}: {b['model']}"
         if "note" in b:
@@ -233,6 +251,7 @@ def text(r):
             continue
         out.append(f"{head}  {b['grades']}")
         out += [f"    -> {c['model']}  {c['grades']}" + ("" if c["confidence"] == "established" else f"  ({c['confidence']})")
+                + f"  [compared: {', '.join(c['compared'])}" + (f"; skipped: {', '.join(c['skipped'])}" if c["skipped"] else "") + "]"
                 for c in b["candidates"]] or ["    none"]
     return "\n".join(out)
 
