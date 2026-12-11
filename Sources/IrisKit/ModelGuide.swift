@@ -11,6 +11,7 @@ struct ModelGuide: Codable, Equatable, Sendable {
     static let source = "https://primeradiant.com/model-capabilities/capabilities.json"
     static let sourceName = "Prime Radiant's model guide"
     static let sourcePage = "primeradiant.com/model-capabilities"
+    static let sourcePageURL = URL(string: "https://primeradiant.com/model-capabilities/")!
 
     enum Grade: String, Codable, Sendable, Comparable {
         case s = "S", a = "A", b = "B", c = "C"
@@ -22,7 +23,7 @@ struct ModelGuide: Codable, Equatable, Sendable {
 
     /// The axes Iris shows, in order: what its tiers do. Every turn is an agent loop of tool calls
     /// (tools), mostly on code (sw) and through the shell (term); goals and subagents run long
-    /// (long); the easy tier and the guards do quick, repetitive jobs (grunt). The feed's other
+    /// (long); the easy tier and the guards do quick, repetitive jobs (quick). The feed's other
     /// axes are dropped when it's read.
     enum Axis: String, Codable, CodingKeyRepresentable, Sendable, CaseIterable {
         case softwareEng = "software_eng", terminalOps = "terminal_ops", toolUse = "tool_use"
@@ -31,10 +32,10 @@ struct ModelGuide: Codable, Equatable, Sendable {
         var short: String {
             switch self {
             case .softwareEng: "sw"
-            case .terminalOps: "term"
+            case .terminalOps: "shell"
             case .toolUse: "tools"
             case .longHorizon: "long"
-            case .fastGrunt: "grunt"
+            case .fastGrunt: "quick"
             }
         }
     }
@@ -125,7 +126,7 @@ struct ModelGuide: Codable, Equatable, Sendable {
         return models[aliases[key] ?? key]
     }
 
-    /// The compact line Settings shows, such as `sw A · term A · tools S · long A · grunt B · $$`. A
+    /// The compact line Settings shows, such as `sw A · shell A · tools S · long A · quick B · $$`. A
     /// provisional grade is marked `?`; an axis the guide doesn't grade is left out.
     static func line(_ e: Entry) -> String? {
         var parts = Axis.allCases.compactMap { axis in
@@ -135,10 +136,13 @@ struct ModelGuide: Codable, Equatable, Sendable {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    /// The hover text: the guide's summary and effort note, and what `?` means.
+    /// What the line's words mean, for the hover wherever a line appears (the minder's review): the source line
+    /// isn't on screen beside every one.
+    static let legend = "Software · shell · tool use · long tasks · quick jobs, graded S (best) to C; then cost, $ to $$$$. A grade ending in ? is provisional."
+
+    /// The hover text: the legend, then the guide's summary and effort note.
     static func detail(_ e: Entry) -> String {
-        var lines = [e.summary, e.effortNote.map { "Effort: \($0)" }].compactMap { $0 }
-        if e.provisionalEntry || !e.provisional.isEmpty { lines.append("? marks a provisional grade: the guide has little evidence for it.") }
+        var lines = [legend] + [e.summary, e.effortNote.map { "Effort: \($0)" }].compactMap { $0 }
         lines.append("From \(sourceName); advisory only, it changes no setting.")
         return lines.joined(separator: "\n")
     }

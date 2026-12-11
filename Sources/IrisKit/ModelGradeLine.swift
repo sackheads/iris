@@ -25,10 +25,14 @@ struct ModelGuideSourceLine: View {
 
     var body: some View {
         if let guide = book.guide {
-            Text(verbatim: Self.text(generatedAt: guide.generatedAt))
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: Self.text(generatedAt: guide.generatedAt))
+                    .fixedSize(horizontal: false, vertical: true)
+                // Our own constant, not the guide's text, so a link is safe (the minder's review).
+                Link(ModelGuide.sourcePage, destination: ModelGuide.sourcePageURL)
+            }
+            .font(.caption)
+            .foregroundColor(.secondary)
         }
     }
 
@@ -36,6 +40,6 @@ struct ModelGuideSourceLine: View {
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
         formatter.timeStyle = .none
-        return "Grades under a model (software, terminal, tool use, long tasks, quick jobs, cost) are from \(ModelGuide.sourceName) (\(ModelGuide.sourcePage)), which Iris fetches daily; this copy was compiled \(formatter.string(from: generatedAt)). They're advice only and change no setting. ? marks a provisional grade."
+        return "Grades under a model are from \(ModelGuide.sourceName), which Iris fetches daily; this copy was compiled \(formatter.string(from: generatedAt)). They're advice only and change no setting. \(ModelGuide.legend)"
     }
 }
