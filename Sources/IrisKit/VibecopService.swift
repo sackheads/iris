@@ -47,7 +47,7 @@ enum VibecopOutage {
     /// until a verdict from `ref` clears it; the notice is said once per outage, as `failed`'s is.
     static func fellBack(ref: String, named: String, reason: String, localModel: String,
                          announce: (@MainActor (String) -> Bool)? = nil) async {
-        let whose = localModel == ConfigManager.defaultLocalModel ? "Iris's default local model" : "your local Vibecop model"
+        let whose = whose(localModel)
         let local = await MainActor.run { () -> String in
             let local = GuardTierHealth.shortName(localModel)
             GuardTierHealth.current.recordVibecopFallback("on \(whose) (\(local)) until \(named) answers again", ref: ref)
@@ -55,10 +55,15 @@ enum VibecopOutage {
         }
         guard !fellBackAnnounced.withLock({ $0.contains(ref) }) else { return }
         let line = "Vibecop couldn't get a verdict from \(named) (\(reason)), so \(whose), \(local), judges until "
-            + "it answers again. It's a weaker judge. What it approves runs as Vibecop's would: in the sandbox, changes to your "
+            + "\(named) answers again. It's a weaker judge. What it approves runs as Vibecop's would: in the sandbox, changes to your "
             + "workspace included; on this Mac itself, only commands that read."
         let placed = await MainActor.run { (announce ?? GuardTierHealth.current.announce)?(line) ?? false }
         if placed { fellBackAnnounced.withLock { _ = $0.insert(ref) } }
+    }
+
+    /// What the stand-in is to the person, for its notice, its light and its ask (I-162).
+    static func whose(_ localModel: String) -> String {
+        localModel == ConfigManager.defaultLocalModel ? "Iris's default local model" : "your local Vibecop model"
     }
 
     /// The local model that stands in for a routed Vibecop (#1691): the person's own local Vibecop model when it's a llama.cpp
@@ -369,7 +374,7 @@ final class VibecopService: @unchecked Sendable {
                     // judged on the stand-in again.
                     guard let stand = try? await manager.getEngine(for: local.role, config: local),
                           let (parsed, _) = try? await Self.verdict(prompt: prompt, engine: stand) else {
-                        return VibecopDecision(decision: "ESCALATE", reason: "Neither Vibecop's provider nor Iris's default local model could judge it.")
+                        return VibecopDecision(decision: "ESCALATE", reason: "Neither Vibecop's provider nor \(VibecopOutage.whose(local.modelPathOrName)) could judge it.")
                     }
                     return parsed ?? VibecopDecision(decision: "ESCALATE", reason: "Failed to parse Vibecop response. Defaulting to escalate.")
                 }
