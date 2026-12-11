@@ -49,12 +49,13 @@ enum VibecopOutage {
                          announce: (@MainActor (String) -> Bool)? = nil) async {
         let local = await MainActor.run { () -> String in
             let local = GuardTierHealth.shortName(localModel)
-            GuardTierHealth.current.recordVibecopFallback("on Iris's built-in local model (\(local)) until \(named) answers again", ref: ref)
+            GuardTierHealth.current.recordVibecopFallback("on Iris's default local model (\(local)) until \(named) answers again", ref: ref)
             return local
         }
         guard !fellBackAnnounced.withLock({ $0.contains(ref) }) else { return }
-        let line = "Vibecop couldn't get a verdict from \(named) (\(reason)), so Iris's built-in local model, \(local), judges until "
-            + "it answers again. It's a weaker judge; it still can't approve a change on this Mac by itself."
+        let line = "Vibecop couldn't get a verdict from \(named) (\(reason)), so Iris's default local model, \(local), judges until "
+            + "it answers again. It's a weaker judge. What it approves runs as Vibecop's would: in the sandbox, changes to your "
+            + "workspace included; on this Mac itself, only commands that read."
         let placed = await MainActor.run { (announce ?? GuardTierHealth.current.announce)?(line) ?? false }
         if placed { fellBackAnnounced.withLock { _ = $0.insert(ref) } }
     }
@@ -347,7 +348,7 @@ final class VibecopService: @unchecked Sendable {
                     // judged on the stand-in again.
                     guard let stand = try? await manager.getEngine(for: local.role, config: local),
                           let (parsed, _) = try? await Self.verdict(prompt: prompt, engine: stand) else {
-                        return VibecopDecision(decision: "ESCALATE", reason: "Neither Vibecop's provider nor Iris's built-in local model could judge it.")
+                        return VibecopDecision(decision: "ESCALATE", reason: "Neither Vibecop's provider nor Iris's default local model could judge it.")
                     }
                     return parsed ?? VibecopDecision(decision: "ESCALATE", reason: "Failed to parse Vibecop response. Defaulting to escalate.")
                 }
