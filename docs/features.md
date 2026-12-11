@@ -30,6 +30,10 @@ Conversations live in `~/.iris/conversations.sqlite`, one row per message and pe
 
 Natively integrates with Google's Gemini REST API, Anthropic's Claude API (directly, or Claude hosted in your own Google Cloud project through Vertex AI), and OpenAI's API. Dynamically translates complex internal agent schemas and tool executions on the fly to support advanced models like `claude-sonnet-5`, `gpt-5.6-sol`, and `gemini-3.5-flash`. Settings → Models can test every configured primary-provider model at once (Easy/Medium/Hard, plus Vision when it's set to Cloud) with a per-model pass/fail, and list the models the configured account can actually reach, each one copyable or assignable straight into a tier field.
 
+### Model Grades
+
+Settings → Models shows [Prime Radiant's model guide](https://primeradiant.com/model-capabilities/) grades under each tier model, Vibecop's cloud model and a built-in family's extra subagent models, and beside each row of **List Available Models…**, for example `sw A · term A · tools A · long A · grunt B · $$`: software engineering, terminal work, tool use, long tasks and quick repetitive work, graded S to C, then the guide's cost tier. `?` marks a grade the guide calls provisional; hovering shows its summary and effort note. The app fetches the guide daily, the same way it fetches the price list (https, no redirects, a size cap, the cache's checksum in Iris's Keychain item), and a failed fetch keeps the last good copy. Iris doesn't bundle a copy, so with none fetched there are no grades. A model id maps only to the same vendor's exact id (a dated Claude id, a Vertex `@date` id or one of the guide's aliases included), and an endpoint that isn't Gemini, Anthropic, OpenAI or DeepSeek shows none. The grades are advice: nothing they say changes a setting, a default, a price, an effort or a route, and their text never reaches a model.
+
 ### Providers
 
 Settings → Models → **Providers** lists providers a subagent, or an [agent profile](agent_profiles.md)'s conversations, could run on besides the primary.

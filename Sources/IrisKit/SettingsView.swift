@@ -282,12 +282,15 @@ struct SettingsView: View {
                             .help("Leave blank for default endpoint")
                         TextField("Easy Subagent Model", text: $config.geminiModelEasy)
                             .help("Used for simple and repetitive tasks.")
+                        ModelGradeLine(family: "gemini", model: config.geminiModelEasy)
                         GeminiThinkingLevelPicker(title: "Easy thinking level", selection: $config.geminiThinkingLevelEasy)
                         TextField("Primary / Medium Model", text: $config.geminiModelMedium)
                             .help("Used for standard generation and reasoning.")
+                        ModelGradeLine(family: "gemini", model: config.geminiModelMedium)
                         GeminiThinkingLevelPicker(title: "Medium thinking level", selection: $config.geminiThinkingLevelMedium)
                         TextField("Hard Subagent Model", text: $config.geminiModelHard)
                             .help("Used for complex reasoning and evaluation.")
+                        ModelGradeLine(family: "gemini", model: config.geminiModelHard)
                         GeminiThinkingLevelPicker(title: "Hard thinking level", selection: $config.geminiThinkingLevelHard)
                     } else if config.primaryProvider == LLMProvider.anthropic.rawValue {
                         Picker("Authentication Method", selection: $config.anthropicAuthMode) {
@@ -322,12 +325,15 @@ struct SettingsView: View {
                         }
                         TextField("Easy Subagent Model", text: $config.anthropicModelEasy)
                             .help("Used for simple and repetitive tasks.")
+                        ModelGradeLine(family: "anthropic", model: config.anthropicModelEasy)
                         ReasoningEffortPicker(title: "Easy reasoning effort", model: config.anthropicModelEasy, selection: $config.anthropicEffortEasy)
                         TextField("Primary / Medium Model", text: $config.anthropicModelMedium)
                             .help("Used for standard generation and reasoning.")
+                        ModelGradeLine(family: "anthropic", model: config.anthropicModelMedium)
                         ReasoningEffortPicker(title: "Medium reasoning effort", model: config.anthropicModelMedium, selection: $config.anthropicEffortMedium)
                         TextField("Hard Subagent Model", text: $config.anthropicModelHard)
                             .help("Used for complex reasoning and evaluation.")
+                        ModelGradeLine(family: "anthropic", model: config.anthropicModelHard)
                         ReasoningEffortPicker(title: "Hard reasoning effort", model: config.anthropicModelHard, selection: $config.anthropicEffortHard)
                         Toggle("Replay Claude's thinking within a turn", isOn: $config.replayThinkingWithinTurn)
                             .help("Keeps reasoning across tool calls within a turn by resending each earlier signed thinking block on later requests. Costs about 15-25% more per task on Opus; whether it improves reasoning quality is unmeasured. Off by default.")
@@ -339,12 +345,15 @@ struct SettingsView: View {
                             .help("Overrides the default openai endpoint. Useful for deepseek or local compatible servers.")
                         TextField("Easy Subagent Model", text: $config.openaiModelEasy)
                             .help("Used for simple and repetitive tasks.")
+                        ModelGradeLine(family: PriceFamily.of(.openai, openAIBaseURL: config.openAIBaseURL), model: config.openaiModelEasy)
                         OpenAIReasoningEffortPicker(title: "Easy reasoning effort", selection: $config.openaiEffortEasy)
                         TextField("Primary / Medium Model", text: $config.openaiModelMedium)
                             .help("Used for standard generation and reasoning.")
+                        ModelGradeLine(family: PriceFamily.of(.openai, openAIBaseURL: config.openAIBaseURL), model: config.openaiModelMedium)
                         OpenAIReasoningEffortPicker(title: "Medium reasoning effort", selection: $config.openaiEffortMedium)
                         TextField("Hard Subagent Model", text: $config.openaiModelHard)
                             .help("Used for complex reasoning and evaluation.")
+                        ModelGradeLine(family: PriceFamily.of(.openai, openAIBaseURL: config.openAIBaseURL), model: config.openaiModelHard)
                         OpenAIReasoningEffortPicker(title: "Hard reasoning effort", selection: $config.openaiEffortHard)
                     }
 
@@ -579,6 +588,8 @@ struct SettingsView: View {
                             Text("Effective model: \(chosen.isEmpty ? config.getModel(for: .easy) : chosen)")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
+                            ModelGradeLine(family: PriceFamily.of(providerName: config.primaryProvider, openAIBaseURL: config.openAIBaseURL),
+                                           model: chosen.isEmpty ? config.getModel(for: .easy) : chosen)
                             if let mismatch = CloudAuxiliaryEngine.providerMismatch(model: chosen, provider: config.primaryProvider) {
                                 Text("⚠️ \(mismatch) If it doesn't exist there, Vibecop uses the easy tier's model and says so once.")
                                     .font(.caption)
@@ -1434,6 +1445,7 @@ struct SettingsView: View {
                 }
                 .disabled(isTestingModels || isListingModels || !config.isConfigured)
             }
+            ModelGuideSourceLine()
 
             if !modelTestTargets.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -1657,6 +1669,7 @@ private struct ModelListSheet: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
+                ModelGradeLine(family: PriceFamily.of(provider, openAIBaseURL: config.openAIBaseURL), model: model.id)
             }
             Spacer()
 
