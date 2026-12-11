@@ -334,19 +334,22 @@ struct VibecopProviderTests {
         let models = FileManager.default.temporaryDirectory.appendingPathComponent("iris-standin-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: models) }
-        func standIn() -> String? { VibecopOutage.fallbackConfig(config, modelsDir: models)?.modelPathOrName }
+        func standIn() -> String? { VibecopOutage.fallbackConfig(config, modelsDir: models, loaded: { _ in false })?.modelPathOrName }
         func download(_ name: String) { FileManager.default.createFile(atPath: models.appendingPathComponent(name).path, contents: Data()) }
 
         config.vibecopModel = "my-vibecop-q4.gguf"
         #expect(standIn() == nil, "nothing downloaded, so nothing stands in and the call asks")
         download(ConfigManager.defaultLocalModel)
         #expect(standIn() == ConfigManager.defaultLocalModel, "the pick isn't downloaded, so the default stands in")
+        // E2B was chosen above, so once its engine is loaded it's named E2B, though the pick is downloaded since (dev-2's review).
         download("my-vibecop-q4.gguf")
+        #expect(VibecopOutage.fallbackConfig(config, modelsDir: models, loaded: { _ in true })?.modelPathOrName == ConfigManager.defaultLocalModel,
+                "a loaded stand-in is named by the model it loaded with")
         #expect(standIn() == "my-vibecop-q4.gguf", "the person's own model, once it's downloaded")
         config.vibecopModel = "gemma4:12b"
         download("gemma4:12b")  // even a file of that name: only a .gguf is taken as llama.cpp's (dev-1's review)
         #expect(standIn() == ConfigManager.defaultLocalModel, "an Ollama tag's engine isn't remembered, so it isn't guessed at")
-        #expect(VibecopOutage.fallbackConfig(config, modelsDir: models)?.role == CloudAuxiliaryEngine.vibecopFallbackRole)
+        #expect(VibecopOutage.fallbackConfig(config, modelsDir: models, loaded: { _ in false })?.role == CloudAuxiliaryEngine.vibecopFallbackRole)
     }
 
     @Test("the light is keyed to the model that's down: moving Vibecop off it clears the light (dev-2's review)")

@@ -72,7 +72,8 @@ enum VibecopOutage {
     /// it ran on, so only a `.gguf` is taken as llama.cpp's; an Ollama or MLX pick falls back to the default. Nil means nothing
     /// stands in, so the call asks.
     static func fallbackConfig(_ settings: ConfigManager = .shared,
-                               modelsDir: URL = IrisPaths.default.modelsDir) -> AuxiliaryModelConfig? {
+                               modelsDir: URL = IrisPaths.default.modelsDir,
+                               loaded: (String) -> Bool = { AuxiliaryModelManager.shared.hasEngine(for: $0) }) -> AuxiliaryModelConfig? {
         let role = CloudAuxiliaryEngine.vibecopFallbackRole
         let picked = settings.vibecopModel.trimmingCharacters(in: .whitespacesAndNewlines)
         var candidates = [ConfigManager.defaultLocalModel]
@@ -82,8 +83,8 @@ enum VibecopOutage {
         if AuxiliaryModelManager.scopedEngines?[role] != nil {
             return AuxiliaryModelConfig(role: role, engineType: .llamaCPP, modelPathOrName: candidates[0])
         }
-        if AuxiliaryModelManager.shared.hasEngine(for: role), let loaded = standIn.withLock({ $0 }) {
-            return AuxiliaryModelConfig(role: role, engineType: .llamaCPP, modelPathOrName: loaded)
+        if loaded(role), let model = standIn.withLock({ $0 }) {
+            return AuxiliaryModelConfig(role: role, engineType: .llamaCPP, modelPathOrName: model)
         }
         for model in candidates {
             if case .provisioned = InjectionGuard.tier3Provisioning(engine: AuxiliaryEngineType.llamaCPP.rawValue, modelName: model,

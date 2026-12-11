@@ -44,6 +44,7 @@ struct GuardSpendRouteTests {
             await cloud.healthProbe?("gemini-4-hydrogen")
         }
         #expect(outcome == .answered)
+        #expect((cloud.hedgeMonitor != nil) == (role == CloudAuxiliaryEngine.routedRole), "only the canary hedges (dev-2's review)")
         let calls = recorded.all
         #expect(calls.count == 1, "the probe's call is reported")
         #expect(calls.first?.0.promptTokenCount == 12)
