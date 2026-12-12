@@ -199,7 +199,8 @@ struct StreamingTextsSourceScanTests {
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/IrisKit")
         let allowed: [String: Int] = [
             "AppState.swift": 1,              // the save's overlay
-            "ChatView.swift": 4,              // MessageView's row, Cmd-C, Copy as…, Export
+            "ChatView.swift": 3,              // MessageView's row, Cmd-C, Export
+            "MessageRows.swift": 1,           // Copy as… (#1472)
             "ActivityStripView.swift": 1,      // Copy Transcript
             "iris.swift": 2,                  // read_conversation, get_job_run's excerpt
             "ConversationRotation.swift": 1,  // the rotation summary
