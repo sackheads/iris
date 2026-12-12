@@ -111,7 +111,7 @@ git rev-parse -q --verify origin/gh-pages >/dev/null || die "origin/gh-pages mis
 # $GH_REPO through gh: check now that both pushes will work, not after notarization. A dry run
 # authenticates but writes nothing.
 ORIGIN_URL=$(git remote get-url origin) || die "no origin remote"
-ORIGIN_RE="github\.com[:/]${GH_REPO}(\.git)?/?\$"
+ORIGIN_RE="^(https://|ssh://git@|git@)github\.com[:/]${GH_REPO}(\.git)?/?\$"
 [[ "$ORIGIN_URL" =~ $ORIGIN_RE ]] \
   || die "origin is $ORIGIN_URL, not $GH_REPO: the tag and appcast would go there while the release goes to $GH_REPO"
 PUSH_OUT=$(git push --dry-run --porcelain origin "HEAD:refs/tags/$TAG" "origin/gh-pages:refs/heads/gh-pages" 2>&1) \
