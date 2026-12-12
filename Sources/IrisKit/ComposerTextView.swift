@@ -144,6 +144,12 @@ struct ComposerTextView: NSViewRepresentable {
         tv.isVerticallyResizable = true
         tv.isHorizontallyResizable = false
         tv.textContainer?.widthTracksTextView = true
+        // #1722: the scroll view's document view must follow its width. Left to AppKit, a bare
+        // `swift build` binary kept it 0 points wide, so everything typed was held but never drawn.
+        tv.frame = NSRect(x: 0, y: 0, width: 100, height: 24)
+        tv.minSize = NSSize(width: 0, height: 0)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.autoresizingMask = [.width]
         tv.applyComposerSubstitutionPolicy()
 
         let scroll = NSScrollView()
