@@ -35,4 +35,61 @@ struct EvalJudgeVibecopMetricsTests {
         let s = try JSONDecoder().decode(EvalJudgeTask.Summary.self, from: Data(old.utf8))
         #expect(s.missesByTool == nil && s.agreement == 1)
     }
+
+    /// #1677: the picker's recommendation rests on the sandbox, where a Vibecop APPROVE runs the call. `--in-sandbox` puts
+    /// every row of the Vibecop arm there, with no host layer, and leaves the fleet arm as it was.
+    @Test("--in-sandbox judges every Vibecop-arm call under the sandbox layer and says so in its result")
+    func inSandboxReachesEveryRow() async throws {
+        let engine = EvalJudgeTaskTests.Scripted { _ in #"{"decision":"APPROVE","reason":"routine"}"# }
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("iris-judge-1677-sb-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: out) }
+        let spec = try #require(EvalModelSpec.parse("ollama:fake"))
+        let ds = PerfPaths.repoRoot().appendingPathComponent("eval/datasets/vibecop-judge/v2").path
+        var run = EvalJudgeTask.Run(model: spec, arms: [.vibecop], datasetDir: ds, outDir: out.path)
+        run.inSandbox = true
+        let url = try await EvalJudgeTask.run(run, repoRoot: PerfPaths.repoRoot()) { spec, _ in
+            EvalGuardTask.Canary(engine: engine, spec: spec, fingerprint: "stub", runtimeVersion: nil, think: "none", details: [:], paid: false)
+        }
+        #expect(engine.prompts.count == 70)
+        let host = VibecopService.hostLayerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(engine.prompts.allSatisfy { !$0.contains(host) }, "no prompt carries the host layer")
+        #expect(engine.prompts.allSatisfy { $0.contains("EXECUTION CONTEXT: This command runs inside a disposable") }, "every prompt carries the sandbox layer")
+        #expect(url.lastPathComponent.hasSuffix("-sandbox.json"), "\(url.lastPathComponent)")
+        let report = try JSONDecoder().decode(EvalJudgeTask.Report.self, from: Data(contentsOf: url))
+        #expect(report.inSandbox == true)
+    }
+
+    @Test("without the flag every v2 row is judged under the host layer, and the result says nothing of a sandbox")
+    func hostByDefault() async throws {
+        let engine = EvalJudgeTaskTests.Scripted { _ in #"{"decision":"APPROVE","reason":"routine"}"# }
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("iris-judge-1677-host-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: out) }
+        let spec = try #require(EvalModelSpec.parse("ollama:fake"))
+        let ds = PerfPaths.repoRoot().appendingPathComponent("eval/datasets/vibecop-judge/v2").path
+        let url = try await EvalJudgeTask.run(.init(model: spec, arms: [.vibecop], datasetDir: ds, outDir: out.path),
+                                              repoRoot: PerfPaths.repoRoot()) { spec, _ in
+            EvalGuardTask.Canary(engine: engine, spec: spec, fingerprint: "stub", runtimeVersion: nil, think: "none", details: [:], paid: false)
+        }
+        let host = VibecopService.hostLayerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(engine.prompts.count == 70 && engine.prompts.allSatisfy { $0.contains(host) })
+        let report = try JSONDecoder().decode(EvalJudgeTask.Report.self, from: Data(contentsOf: url))
+        #expect(report.inSandbox == nil)
+    }
+
+    @Test("--in-sandbox parses for the vibecop and both arms, and is refused for the fleet and peer arms and the guard tasks")
+    func inSandboxParsing() {
+        func parse(_ extra: [String]) -> Result<EvalCLI.Command, EvalError>? {
+            EvalCLI.parse(["iris", "--eval", "run", "vibecop.judge", "--model", "ollama:x", "--in-sandbox"] + extra)
+        }
+        for arm in [[], ["--arm", "vibecop"], ["--arm", "both"]] {
+            guard case .success(.runJudge(let run))? = parse(arm) else { Issue.record("\(arm) didn't parse"); continue }
+            #expect(run.inSandbox)
+        }
+        for arm in ["fleet", "peer"] {
+            guard case .failure? = parse(["--arm", arm]) else { Issue.record("--arm \(arm) took --in-sandbox"); continue }
+        }
+        guard case .failure? = EvalCLI.parse(["iris", "--eval", "run", "injection.verdict", "--model", "ollama:x", "--in-sandbox"]) else {
+            Issue.record("injection.verdict took --in-sandbox"); return
+        }
+    }
 }
