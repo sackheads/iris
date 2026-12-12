@@ -56,10 +56,15 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+USER_AGENT = "iris-model-guide-diff (+https://github.com/sackheads/iris)"
+
+
 def fetch(url):
     if not url.startswith("https://"):
         sys.exit(f"model-guide-diff: {url} isn't https")
     opener = urllib.request.build_opener(NoRedirect)
+    # The guide's host refuses urllib's default User-Agent (403); say who we are instead.
+    opener.addheaders = [("User-Agent", USER_AGENT)]
     try:
         with opener.open(url, timeout=30) as response:
             if response.status != 200:
