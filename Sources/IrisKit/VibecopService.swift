@@ -84,6 +84,7 @@ enum VibecopOutage {
     /// judge. Nil means nothing stands in, so the call asks.
     static func fallbackConfig(_ settings: ConfigManager = .shared,
                                modelsDir: URL = IrisPaths.default.modelsDir,
+                               record: StandInRecord = standIn,
                                availability: Availability = .live,
                                excluding: String? = nil,
                                loaded: @Sendable (String) -> Bool = { AuxiliaryModelManager.shared.hasEngine(for: $0) }) async -> AuxiliaryModelConfig? {
@@ -105,7 +106,7 @@ enum VibecopOutage {
         if AuxiliaryModelManager.scopedEngines?[role] != nil {
             return AuxiliaryModelConfig(role: role, engineType: first.engine, modelPathOrName: first.model)
         }
-        if loaded(role), let chosen = standIn.withLock({ $0 }) {
+        if loaded(role), let chosen = record.withLock({ $0 }) {
             return AuxiliaryModelConfig(role: role, engineType: chosen.engine, modelPathOrName: chosen.model)
         }
         for candidate in candidates {
@@ -118,15 +119,17 @@ enum VibecopOutage {
                                                              modelsDir: modelsDir) == .provisioned
             }
             if available {
-                standIn.withLock { $0 = candidate }
+                record.withLock { $0 = candidate }
                 return AuxiliaryModelConfig(role: role, engineType: candidate.engine, modelPathOrName: candidate.model)
             }
         }
         return nil
     }
 
-    /// The engine and model the stand-in's engine was last chosen with, so a loaded engine is named by what it runs.
-    private static let standIn = OSAllocatedUnfairLock<(engine: AuxiliaryEngineType, model: String)?>(initialState: nil)
+    /// The engine and model the stand-in's engine was last chosen with, so a loaded engine is named by what it runs. A test
+    /// passes a record of its own: this one is the process's.
+    typealias StandInRecord = OSAllocatedUnfairLock<(engine: AuxiliaryEngineType, model: String)?>
+    static let standIn = StandInRecord(initialState: nil)
 
     /// The engine a model's name points to, for a pick whose engine wasn't kept: a `.gguf` file is llama.cpp's, an
     /// `org/name` with no tag is a Hugging Face repo, MLX's, and anything else an Ollama tag. Only a guess: the candidate
@@ -140,9 +143,10 @@ enum VibecopOutage {
     /// #1710 (the minder's review): an Ollama stand-in is another app, which can quit or restart mid-outage. One that fails
     /// to judge is dropped, without asking it to unload (it may not answer), and its "serves" answer is forgotten, so the
     /// candidates are gone through again and the default gets its turn. The notice may be said again, for the new stand-in.
-    static func dropStandIn(_ failed: AuxiliaryModelConfig, ref: String, manager: AuxiliaryModelManager) {
+    static func dropStandIn(_ failed: AuxiliaryModelConfig, ref: String, manager: AuxiliaryModelManager,
+                            record: StandInRecord = standIn) {
         manager.discardEngine(for: failed.role)
-        standIn.withLock { $0 = nil }
+        record.withLock { $0 = nil }
         OllamaEngine.markNotServing(failed.modelPathOrName)
         fellBackAnnounced.withLock { _ = $0.remove(ref) }
     }
