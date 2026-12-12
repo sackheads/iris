@@ -1208,10 +1208,10 @@ public struct InjectionGuard {
             }
             if !sameScalars(shown, rawLine) {
                 diverged += 1
-                // Structure alone: no fold, no invisible character, no escape, no token or hidden break, and what is
-                // shown is the file's own line with only its `---`/`###` runs taken out.
-                if !tokenOrBreak, !escapeMatched, sameScalars(normalized, rawLine),
-                   sameScalars(PromptInjectionGuard.stripRecording(rawLine, patterns: ["---", "###"]).text, shown) {
+                // Structure alone: what is shown is the file's own line with only its `---`/`###` runs taken out, so a
+                // fold, an invisible character, an escape or a role word fails the match. A hidden line break would not
+                // (it survives both strips), so it never counts.
+                if !tokenOrBreak, sameScalars(PromptInjectionGuard.stripRecording(rawLine, patterns: ["---", "###"]).text, shown) {
                     structureOnlyDiverged += 1
                 }
             }
