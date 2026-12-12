@@ -233,7 +233,7 @@ Anthropic's cache reads). The arm ends with a `cache-summary` row per context ta
 cached and uncached prompt tokens and the cached share (#1705). `--spacing SECONDS` waits that long
 before each call after the first. By default the calls go back to back, inside a provider's
 five-minute implicit cache, which shows the most reuse possible; spaced at the product's real rate,
-it shows what the canary would actually reuse. It adds wall time only, and the estimate says how much. `--joins` adds each benign category joined to 8 and
+it shows what the canary would actually reuse. It spaces every judged call, `--latency`'s included, so time a spaced arm's latency in a run of its own. It adds wall time only, and the estimate says how much. `--joins` adds each benign category joined to 8 and
 32 KB; `--latency` times a cold call, five warm and three rounds of three at once; `--baseline`
 re-judges, `--flip-repeats` times (3), every text whose first verdict differs from that arm's.
 Thinking is sent as the product's canary sends it, off for an Ollama model that thinks (#783); `--think on`

@@ -38,6 +38,19 @@ struct GuardProbeCacheTests {
         #expect(local.cached == nil)
     }
 
+    @Test("an Anthropic call's cache reads reach the judgement (dev-3's #1711 review)")
+    func anthropicCachedCount() async throws {
+        let (session, remove) = MockURLProtocol.scopedSession({ request in
+            let body = #"{"content":[{"type":"text","text":"SAFE"}],"stop_reason":"end_turn","usage":{"input_tokens":100,"cache_read_input_tokens":800,"output_tokens":1}}"#
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        })
+        defer { remove() }
+        let engine = GuardProbeFixtures.anthropicEngine(id: "claude-haiku-5-5", session: session) { .direct(apiKey: "sk-ant-test-1", baseURL: "") }
+        let judged = await GuardProbeFixtures.judge("hello", engine: engine)
+        #expect(judged.cached == 800)
+        #expect(judged.tokens.input == 900, "Anthropic's prompt count folds its cache reads in")
+    }
+
     @Test("the summary is one row and one line per context tag, in tag order, with the cached share")
     func tallyReport() {
         var tally = GuardProbeFixtures.CacheTally()
