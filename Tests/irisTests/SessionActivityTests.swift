@@ -554,7 +554,7 @@ struct ActivityStripToggleTests {
     }
 
     @Test("the idle note shows only while requested and only while nothing else is on the strip")
-    func idleNoteVisibility() {
+    @MainActor func idleNoteVisibility() {
         #expect(ActivityStripView.showsIdleNote([run(.main, .idle)], requested: true))
         #expect(ActivityStripView.showsIdleNote([], requested: true))
         #expect(!ActivityStripView.showsIdleNote([run(.main, .idle)], requested: false))

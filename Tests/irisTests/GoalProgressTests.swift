@@ -31,7 +31,7 @@ struct GoalProgressTests {
     }
 
     @Test("a goal with no checkpoints and no grade shows its criteria as not graded yet")
-    func goalNoCheckpoints() {
+    @MainActor func goalNoCheckpoints() {
         let contract = GoalContract(objective: "ship the parser", criteria: [a, b], state: .locked)
         let p = GoalProgress(conversation(contract: contract))
         #expect(p.isLive && p.objective == "ship the parser" && p.criteria.count == 2 && p.checkpoints.isEmpty)
@@ -40,7 +40,7 @@ struct GoalProgressTests {
     }
 
     @Test("the latest verdict and its evidence come from the newest grade, a later cumulative grade overriding an earlier")
-    func latestVerdictWins() {
+    @MainActor func latestVerdictWins() {
         let id = UUID()
         let contract = GoalContract(id: id, objective: "o", criteria: [a, b, c],
                                     milestones: [Milestone(title: "Parser", criterionIds: [a.id]), Milestone(title: "Tests", criterionIds: [b.id, c.id])],
@@ -79,7 +79,7 @@ struct GoalProgressTests {
     }
 
     @Test("a waiver or the person's judgement is shown instead of the grader's word")
-    func waiverAndJudgement() {
+    @MainActor func waiverAndJudgement() {
         var contract = GoalContract(objective: "o", criteria: [a, c], state: .locked)
         contract.waivers[a.id] = "out of scope now"
         contract.judgements[c.id] = true
@@ -102,7 +102,7 @@ struct GoalProgressTests {
     }
 
     @Test("history is scoped to this goal: another goal's records and a nil id are not mixed in")
-    func scopedHistory() {
+    @MainActor func scopedHistory() {
         let mine = UUID(), other = UUID()
         let contract = GoalContract(id: mine, objective: "o", criteria: [a], state: .locked)
         let history = [

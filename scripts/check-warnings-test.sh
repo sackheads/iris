@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests the filter of scripts/check-warnings.sh (#902): a coloured diagnostic must count. Exits
+# Tests the filter of scripts/check-warnings.sh (#902): a coloured diagnostic must count, and (#1707) so must a
+# warning raised inside a macro expansion in our code. Exits
 # non-zero on the first wrong answer.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -29,4 +30,14 @@ expect 1 "a coloured warning (the #902 miss)" "$colour"
 expect 1 "a coloured path and warning"    "$colour_path"
 expect 0 "a dependency's warning"         "$dep"
 expect 1 "the same warning twice counts once, still fails" "$plain" "$plain"
+
+# #1707: a warning inside a macro expansion names only the macro; the note after it names our file.
+macro="macro expansion #expect:1:47: warning: main actor-isolated static property 'notSaved' can not be referenced from a nonisolated context"
+ours_note="\`- $root/Tests/irisTests/TypedRatesTests.swift:111:67: note: expanded code originates here"
+dep_note="\`- $root/.build/checkouts/Dep/Sources/D.swift:4:2: note: expanded code originates here"
+expect 1 "a warning in a macro expanded in our test (the #1707 miss)" "$macro" "$ours_note"
+expect 1 "the same, coloured" "${esc}[1;33m$macro${esc}[0;0m" "${esc}[1;39m$ours_note${esc}[0;0m"
+expect 0 "a warning in a macro expanded in a dependency" "$macro" "$dep_note"
+expect 0 "a macro warning with no note naming a file" "$macro" "Build complete!"
+expect 0 "a note after another diagnostic isn't the macro warning's" "$macro" "$dep: warning: other" "$ours_note"
 exit $fail

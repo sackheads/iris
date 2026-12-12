@@ -25,9 +25,20 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root" || exit 2
 
 # Diagnostics print as `<abs path>:<line>:<col>: warning: ...`; the same one can print more than
-# once in a build, so count unique lines.
+# once in a build, so count unique lines. A warning raised inside a macro expansion (`#expect`) prints
+# as `macro expansion #expect:<line>:<col>: warning: ...`, and only the `note: expanded code originates
+# here` line after it names our file (#1707). That pair counts as a warning at the note's place.
 filter() {
     sed $'s/\x1b\\[[0-9;]*[A-Za-z]//g' "$1" \
+        | awk -v root="$root" '
+            function ours(line) { return match(line, root "/(Sources|Tests)/[^:]+:[0-9]+:[0-9]+") }
+            /^macro expansion [^:]*:[0-9]+:[0-9]+: warning:/ { pending = substr($0, index($0, ": warning:") + 2); next }
+            pending != "" && /note: expanded code originates here/ {
+                if (ours($0)) print substr($0, RSTART, RLENGTH) ": " pending " (in a macro expansion)"
+                pending = ""; next
+            }
+            /: (warning|error):/ { pending = "" }
+            { print }' \
         | grep -E "^${root}/(Sources|Tests)/[^:]+:[0-9]+:[0-9]+: warning:" | sort -u
 }
 

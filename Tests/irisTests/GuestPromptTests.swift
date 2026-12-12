@@ -138,6 +138,6 @@ struct GuestPromptTests {
         #expect(await engine.principal == .mcpGuest)
         #expect(engine.modelTier == .easy)
         #expect(await engine.roleLabel == "guest:dev-1")
-        #expect(await engine.guestClientId == "dev-1")
+        #expect(engine.guestClientId == "dev-1")
     }
 }
