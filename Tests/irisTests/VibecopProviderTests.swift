@@ -401,7 +401,12 @@ struct VibecopProviderTests {
         #expect(ConfigManager(store: UserDefaults(suiteName: suite)!).vibecopLastLocalEngine == "mlx", "persisted")
         let fresh = "iris-vibecopprovider-\(UUID().uuidString)"
         defer { teardown(fresh) }
-        #expect(ConfigManager(store: UserDefaults(suiteName: fresh)!).vibecopLastLocalEngine == "", "absent is unknown")
+        let freshStore = UserDefaults(suiteName: fresh)!
+        freshStore.set("ollama", forKey: "VIBECOP_ENGINE")  // set before #1697 kept the engine
+        let upgraded = ConfigManager(store: freshStore)
+        #expect(upgraded.vibecopLastLocalEngine == "", "absent is unknown")
+        upgraded.vibecopEngine = "cloud"
+        #expect(upgraded.vibecopLastLocalEngine == "ollama", "the move to Cloud keeps the engine it leaves, though none was kept yet")
     }
 
     @Test("the light is keyed to the model that's down: moving Vibecop off it clears the light (dev-2's review)")
