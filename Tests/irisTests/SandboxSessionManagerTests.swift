@@ -392,11 +392,13 @@ struct SandboxSessionManagerTests {
         let same = await m.run(command: "owner again", conversationId: id, workspace: "/ws", network: .default)
         #expect(!same.hasPrefix("[sandbox]"), "an unchanged mode says nothing")
         let toGuest = await m.run(command: "guest", conversationId: id, workspace: "/ws", network: .isolated)
-        #expect(toGuest.hasPrefix(SandboxSessionManager.networkSwitchNotice + "\n\n"), "owner to guest: \(toGuest)")
+        #expect(toGuest.hasPrefix(SandboxSessionManager.toIsolatedNotice + "\n\n"), "owner to guest: \(toGuest)")
+        #expect(toGuest.contains("can't be reinstalled from here") && !toGuest.contains("Re-run any setup"), "no internet: no reinstall advice")
         let guestAgain = await m.run(command: "guest again", conversationId: id, workspace: "/ws", network: .isolated)
         #expect(!guestAgain.hasPrefix("[sandbox]"), "only the run that got the new container carries it")
         let toOwner = await m.run(command: "owner", conversationId: id, workspace: "/ws", network: .default)
-        #expect(toOwner.hasPrefix(SandboxSessionManager.networkSwitchNotice + "\n\n"), "guest to owner: \(toOwner)")
+        #expect(toOwner.hasPrefix(SandboxSessionManager.toNetworkNotice + "\n\n"), "guest to owner: \(toOwner)")
+        #expect(toOwner.contains("Re-run any setup"), "with the network back, reinstalling works")
         #expect(rt.createdCount == 3)
     }
 
@@ -414,7 +416,7 @@ struct SandboxSessionManagerTests {
         #expect(failed == SandboxSessionManager.isolatedNetworkError("permission denied"), "nothing ran: \(failed)")
         #expect(rt.createdCount == 1)
         let retry = await m.run(command: "guest again", conversationId: id, workspace: "/ws", network: .isolated)
-        #expect(retry.hasPrefix(SandboxSessionManager.networkSwitchNotice + "\n\n"), "\(retry)")
+        #expect(retry.hasPrefix(SandboxSessionManager.toIsolatedNotice + "\n\n"), "\(retry)")
         let after = await m.run(command: "guest once more", conversationId: id, workspace: "/ws", network: .isolated)
         #expect(!after.hasPrefix("[sandbox]"), "written once: \(after)")
     }
