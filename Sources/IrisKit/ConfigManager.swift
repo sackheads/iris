@@ -577,9 +577,20 @@ class ConfigManager: @unchecked Sendable {
     }
     
     var vibecopEngine: String {
-        didSet { store.set(vibecopEngine, forKey: "VIBECOP_ENGINE") }
+        didSet {
+            store.set(vibecopEngine, forKey: "VIBECOP_ENGINE")
+            // #1697: the engine `vibecopModel` last ran on, kept when Vibecop moves to Cloud, so its stand-in knows how to load it.
+            let local = vibecopEngine == AuxiliaryEngineType.cloud.rawValue ? oldValue : vibecopEngine
+            if local != AuxiliaryEngineType.cloud.rawValue { vibecopLastLocalEngine = local }
+        }
     }
-    
+
+    /// #1697: the local engine Vibecop last ran on (`llama_cpp`, `ollama`, `mlx`). Empty means unknown, as on an install
+    /// that moved to Cloud before this was kept: its stand-in then takes only a `.gguf` pick, as #1694 did.
+    var vibecopLastLocalEngine: String {
+        didSet { store.set(vibecopLastLocalEngine, forKey: "VIBECOP_LAST_LOCAL_ENGINE") }
+    }
+
     var vibecopModel: String {
         didSet { store.set(vibecopModel, forKey: "VIBECOP_MODEL") }
     }
@@ -1021,7 +1032,8 @@ class ConfigManager: @unchecked Sendable {
         self.enableVibecop = guardedBool(.enableVibecop, "ENABLE_VIBECOP")
         let savedEngine = saved.string(forKey: "VIBECOP_ENGINE") ?? ""
         self.vibecopEngine = savedEngine.isEmpty ? "llama_cpp" : savedEngine
-        
+        self.vibecopLastLocalEngine = saved.string(forKey: "VIBECOP_LAST_LOCAL_ENGINE") ?? ""
+
         let savedVibecop = Self.migratedLocalModel(saved.string(forKey: "VIBECOP_MODEL") ?? "", key: "VIBECOP_MODEL", in: store)
         self.vibecopModel = savedVibecop.isEmpty ? Self.defaultLocalModel : savedVibecop
         self.vibecopCloudModel = saved.string(forKey: "VIBECOP_CLOUD_MODEL") ?? ""

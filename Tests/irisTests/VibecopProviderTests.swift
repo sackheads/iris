@@ -328,28 +328,216 @@ struct VibecopProviderTests {
         VibecopOutage.answered(ref: ref)
     }
 
-    @Test("the stand-in is the person's own llama.cpp Vibecop model when it's downloaded, else the default; an Ollama pick isn't guessed at (I-162)")
-    func standInPrefersThePickedGGUF() throws {
+    @Test("the stand-in is the person's own llama.cpp Vibecop model when it's downloaded, else the default (I-162)")
+    func standInPrefersThePickedGGUF() async throws {
+        let record = VibecopOutage.StandInRecord(initialState: nil)  // its own, not the process's (Invariant 7)
+        let (config, suite) = settings(); defer { teardown(suite) }
+        config.vibecopLastLocalEngine = ""  // moved to Cloud before #1697 kept the engine
+        let models = FileManager.default.temporaryDirectory.appendingPathComponent("iris-standin-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: models) }
+        let wouldServe = VibecopOutage.Availability(ollamaServes: { _ in true }, mlxDownloaded: { _ in true })
+        func standIn(loaded: Bool = false) async -> String? {
+            await VibecopOutage.fallbackConfig(config, modelsDir: models, record: record, availability: wouldServe, loaded: { _ in loaded })?.modelPathOrName
+        }
+        func download(_ name: String) { FileManager.default.createFile(atPath: models.appendingPathComponent(name).path, contents: Data()) }
+
+        config.vibecopModel = "my-vibecop-q4.gguf"
+        #expect(await standIn() == nil, "nothing downloaded, so nothing stands in and the call asks")
+        download(ConfigManager.defaultLocalModel)
+        #expect(await standIn() == ConfigManager.defaultLocalModel, "the pick isn't downloaded, so the default stands in")
+        // E2B was chosen above, so once its engine is loaded it's named E2B, though the pick is downloaded since (dev-2's review).
+        download("my-vibecop-q4.gguf")
+        #expect(await standIn(loaded: true) == ConfigManager.defaultLocalModel, "a loaded stand-in is named by the model it loaded with")
+        #expect(await standIn() == "my-vibecop-q4.gguf", "the person's own model, once it's downloaded")
+        config.vibecopModel = "gemma4:12b"
+        download("gemma4:12b")  // even a file of that name: only a .gguf is taken as llama.cpp's (dev-1's review)
+        let none = VibecopOutage.Availability(ollamaServes: { _ in false }, mlxDownloaded: { _ in false })
+        #expect(await VibecopOutage.fallbackConfig(config, modelsDir: models, record: record, availability: none, loaded: { _ in false })?.modelPathOrName
+                == ConfigManager.defaultLocalModel, "a tag Ollama doesn't serve: the default, though a file of that name is there")
+        #expect(await VibecopOutage.fallbackConfig(config, modelsDir: models, record: record, availability: wouldServe, loaded: { _ in false })?.role
+                == CloudAuxiliaryEngine.vibecopFallbackRole)
+    }
+
+    @Test("with no engine remembered, the name says which engine to try, and only that engine's check can pick it (the minder's #1710 review)")
+    func standInEngineFromTheName() async throws {
+        let record = VibecopOutage.StandInRecord(initialState: nil)  // its own, not the process's (Invariant 7)
+        let (config, suite) = settings(); defer { teardown(suite) }
+        config.vibecopLastLocalEngine = ""  // moved to Cloud before #1697 kept the engine
+        let models = FileManager.default.temporaryDirectory.appendingPathComponent("iris-standin-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: models) }
+        FileManager.default.createFile(atPath: models.appendingPathComponent(ConfigManager.defaultLocalModel).path, contents: Data())
+        func standIn(ollama: Bool = false, mlx: Bool = false) async -> AuxiliaryModelConfig? {
+            await VibecopOutage.fallbackConfig(config, modelsDir: models, record: record,
+                                               availability: .init(ollamaServes: { _ in ollama }, mlxDownloaded: { _ in mlx }),
+                                               loaded: { _ in false })
+        }
+        #expect(VibecopOutage.inferredEngine("mine-q4.gguf") == .llamaCPP)
+        #expect(VibecopOutage.inferredEngine("mlx-community/gemma-4-e2b-it-4bit") == .mlx)
+        #expect(VibecopOutage.inferredEngine("gemma4:12b") == .ollama)
+        #expect(VibecopOutage.inferredEngine("gemma4") == .ollama)
+        #expect(VibecopOutage.inferredEngine("someone/model:tag") == .ollama, "a tag makes it Ollama's, namespace or not")
+
+        config.vibecopModel = "gemma4:12b"
+        #expect(await standIn(ollama: true)?.engineType == .ollama, "a tag Ollama serves stands in")
+        #expect(await standIn(ollama: false, mlx: true)?.modelPathOrName == ConfigManager.defaultLocalModel,
+                "a tag Ollama doesn't serve: the default, and MLX's cache isn't asked")
+
+        config.vibecopModel = "mlx-community/gemma-4-e2b-it-4bit"
+        #expect(await standIn(mlx: true)?.engineType == .mlx, "a repo in the cache stands in")
+        #expect(await standIn(ollama: true, mlx: false)?.modelPathOrName == ConfigManager.defaultLocalModel,
+                "a repo not in the cache: the default, and Ollama isn't asked")
+    }
+
+    @Test("an Ollama stand-in that stops answering is dropped, and the default judges that same call, with its own notice (the minder's #1710 review)")
+    func quitOllamaFallsToTheDefault() async {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        config.vibecopEngine = "ollama"; config.vibecopModel = "gemma4:12b-\(UUID().uuidString.prefix(8))"; config.vibecopEngine = "cloud"
+        let health = GuardTierHealth()
+        let said = Locked<[String]>([])
+        health.announce = { line in said.mutate { $0.append(line) }; return true }
+        // The stand-in's first call throws (Ollama quit), /api/tags no longer lists it; the default's answers.
+        let local = Flaky([nil, "{\"decision\":\"APPROVE\",\"reason\":\"default\"}"])
+        let gone = VibecopOutage.Availability(ollamaServes: { _ in true }, mlxDownloaded: { _ in false }, ollamaServesNow: { _ in false })
+        let decision = await VibecopOutage.$scopedRecord.withValue(.init(initialState: nil)) {
+            await VibecopOutage.$scopedAvailability.withValue(gone) {
+                await judge(config, engines: [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: local], health: health)
+            }
+        }
+        #expect(decision?.decision == "APPROVE" && decision?.reason == "default", "\(String(describing: decision))")
+        #expect(local.calls == 2)
+        #expect(said.value.count == 2 && said.value.last?.contains("Iris's default local model") == true, "\(said.value)")
+        #expect(health.vibecopFallback?.contains("default local model") == true, "the light names the default now")
+        // Its held "serves" answer is now a no, so the next outage call doesn't pick it again within the window.
+        let asked = Locked(0)
+        #expect(await !OllamaEngine.serves(config.vibecopModel, tags: { asked.mutate { $0 += 1 }; return nil }))
+        #expect(asked.value == 0, "answered from the held no, not asked again")
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("an Ollama stand-in that fails while /api/tags still lists it keeps the pick: slow isn't gone (dev-1's #1710 review)")
+    func aliveOllamaKeepsThePick() async {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        config.vibecopEngine = "ollama"; config.vibecopModel = "gemma4:12b-\(UUID().uuidString.prefix(8))"; config.vibecopEngine = "cloud"
+        let health = GuardTierHealth()
+        health.announce = { _ in true }
+        let local = Flaky([nil, "{\"decision\":\"APPROVE\",\"reason\":\"default\"}"])
+        let alive = VibecopOutage.Availability(ollamaServes: { _ in true }, mlxDownloaded: { _ in false }, ollamaServesNow: { _ in true })
+        let record = VibecopOutage.StandInRecord(initialState: nil)
+        let decision = await VibecopOutage.$scopedRecord.withValue(record) {
+            await VibecopOutage.$scopedAvailability.withValue(alive) {
+                await judge(config, engines: [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: local], health: health)
+            }
+        }
+        #expect(decision?.decision == "ESCALATE" && decision?.reason.contains("your local Vibecop model") == true,
+                "this call asks; the pick isn't swapped for the default (\(String(describing: decision)))")
+        #expect(local.calls == 1, "the default wasn't tried")
+        #expect(record.withLock { $0?.engine } == .ollama, "the pick still stands in")
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("only one caller drops a failed stand-in: a second, or one after the default took over, leaves it (dev-1's #1710 review)")
+    func dropIsSingleFlight() {
+        let tag = "gemma4:12b-\(UUID().uuidString.prefix(8))"
+        let failed = AuxiliaryModelConfig(role: CloudAuxiliaryEngine.vibecopFallbackRole, engineType: .ollama, modelPathOrName: tag)
+        let record = VibecopOutage.StandInRecord(initialState: (.ollama, tag))
+        let manager = AuxiliaryModelManager()
+        #expect(VibecopOutage.dropStandIn(failed, ref: "gemini/m", manager: manager, record: record))
+        #expect(!VibecopOutage.dropStandIn(failed, ref: "gemini/m", manager: manager, record: record), "already dropped")
+        record.withLock { $0 = (.llamaCPP, ConfigManager.defaultLocalModel) }
+        #expect(!VibecopOutage.dropStandIn(failed, ref: "gemini/m", manager: manager, record: record), "the default's load isn't discarded")
+        #expect(record.withLock { $0?.engine } == .llamaCPP)
+    }
+
+    /// A stand-in whose verdict never comes, so the caller's bound cancels it.
+    private final class Hanging: AuxiliaryInferenceEngine, @unchecked Sendable {
+        func loadModel(config: AuxiliaryModelConfig) async throws {}
+        func unloadModel() async {}
+        func generate(prompt: String, jsonSchema: String?) async throws -> String {
+            try await Task.sleep(for: .seconds(30))
+            return "{\"decision\":\"APPROVE\",\"reason\":\"late\"}"
+        }
+    }
+
+    @Test("a stand-in verdict the bound cancels never drops the pick, and /api/tags isn't asked (dev-1's #1710 review)")
+    func cancelledVerdictKeepsThePick() async throws {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        config.vibecopEngine = "ollama"; config.vibecopModel = "gemma4:12b-\(UUID().uuidString.prefix(8))"; config.vibecopEngine = "cloud"
+        let health = GuardTierHealth()
+        health.announce = { _ in true }
+        let askedNow = Locked(0)
+        let watch = VibecopOutage.Availability(ollamaServes: { _ in true }, mlxDownloaded: { _ in false },
+                                               ollamaServesNow: { _ in askedNow.mutate { $0 += 1 }; return false })
+        let record = VibecopOutage.StandInRecord(initialState: nil)
+        let engines: [String: AuxiliaryInferenceEngine] = [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: Hanging()]
+        let task = Task { @MainActor in
+            await VibecopOutage.$scopedRecord.withValue(record) {
+                await VibecopOutage.$scopedAvailability.withValue(watch) { await self.judge(config, engines: engines, health: health) }
+            }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        task.cancel()
+        _ = try await value(of: task, within: 10)
+        #expect(askedNow.value == 0, "a cancelled verdict says nothing about Ollama")
+        #expect(record.withLock { $0?.engine } == .ollama, "the pick still stands in")
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("an Ollama pick stands in when the daemon serves its tag, else the default; so does an MLX pick that's downloaded (#1697)")
+    func standInOnOllamaAndMLX() async throws {
+        let record = VibecopOutage.StandInRecord(initialState: nil)  // its own, not the process's (Invariant 7)
         let (config, suite) = settings(); defer { teardown(suite) }
         let models = FileManager.default.temporaryDirectory.appendingPathComponent("iris-standin-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: models) }
-        func standIn() -> String? { VibecopOutage.fallbackConfig(config, modelsDir: models, loaded: { _ in false })?.modelPathOrName }
-        func download(_ name: String) { FileManager.default.createFile(atPath: models.appendingPathComponent(name).path, contents: Data()) }
+        FileManager.default.createFile(atPath: models.appendingPathComponent(ConfigManager.defaultLocalModel).path, contents: Data())
+        func standIn(ollama: Bool = false, mlx: Bool = false) async -> AuxiliaryModelConfig? {
+            await VibecopOutage.fallbackConfig(config, modelsDir: models, record: record,
+                                               availability: .init(ollamaServes: { _ in ollama }, mlxDownloaded: { _ in mlx }),
+                                               loaded: { _ in false })
+        }
 
-        config.vibecopModel = "my-vibecop-q4.gguf"
-        #expect(standIn() == nil, "nothing downloaded, so nothing stands in and the call asks")
-        download(ConfigManager.defaultLocalModel)
-        #expect(standIn() == ConfigManager.defaultLocalModel, "the pick isn't downloaded, so the default stands in")
-        // E2B was chosen above, so once its engine is loaded it's named E2B, though the pick is downloaded since (dev-2's review).
-        download("my-vibecop-q4.gguf")
-        #expect(VibecopOutage.fallbackConfig(config, modelsDir: models, loaded: { _ in true })?.modelPathOrName == ConfigManager.defaultLocalModel,
-                "a loaded stand-in is named by the model it loaded with")
-        #expect(standIn() == "my-vibecop-q4.gguf", "the person's own model, once it's downloaded")
-        config.vibecopModel = "gemma4:12b"
-        download("gemma4:12b")  // even a file of that name: only a .gguf is taken as llama.cpp's (dev-1's review)
-        #expect(standIn() == ConfigManager.defaultLocalModel, "an Ollama tag's engine isn't remembered, so it isn't guessed at")
-        #expect(VibecopOutage.fallbackConfig(config, modelsDir: models, loaded: { _ in false })?.role == CloudAuxiliaryEngine.vibecopFallbackRole)
+        config.vibecopEngine = "ollama"; config.vibecopModel = "gemma4:12b"; config.vibecopEngine = "cloud"
+        #expect(config.vibecopLastLocalEngine == "ollama")
+        let up = await standIn(ollama: true)
+        #expect(up?.engineType == .ollama && up?.modelPathOrName == "gemma4:12b", "Ollama serves the tag, so the person's model judges")
+        #expect(VibecopOutage.whose(up?.modelPathOrName ?? "") == "your local Vibecop model")
+        let down = await standIn(ollama: false)
+        #expect(down?.engineType == .llamaCPP && down?.modelPathOrName == ConfigManager.defaultLocalModel,
+                "Ollama down, or not serving the tag: the default")
+        #expect(await standIn(ollama: false, mlx: true)?.engineType == .llamaCPP, "an Ollama pick isn't looked for in MLX's cache")
+
+        config.vibecopEngine = "mlx"; config.vibecopModel = "mlx-community/gemma-4-e2b-it-4bit"; config.vibecopEngine = "cloud"
+        #expect(config.vibecopLastLocalEngine == "mlx")
+        let cached = await standIn(mlx: true)
+        #expect(cached?.engineType == .mlx && cached?.modelPathOrName == "mlx-community/gemma-4-e2b-it-4bit")
+        #expect(await standIn(ollama: true, mlx: false)?.modelPathOrName == ConfigManager.defaultLocalModel,
+                "not in the cache: the default, and Ollama isn't asked about an MLX model")
+    }
+
+    @Test("the engine Vibecop last ran on locally is kept when it moves to Cloud, and not lost on a second move (#1697)")
+    func lastLocalEngineIsKept() {
+        let (config, suite) = settings(engine: "ollama"); defer { teardown(suite) }
+        #expect(config.vibecopLastLocalEngine == "ollama")
+        config.vibecopEngine = "cloud"
+        #expect(config.vibecopLastLocalEngine == "ollama", "moving to Cloud keeps the engine it left")
+        config.vibecopEngine = "cloud"
+        #expect(config.vibecopLastLocalEngine == "ollama")
+        config.vibecopEngine = "mlx"
+        #expect(config.vibecopLastLocalEngine == "mlx")
+        #expect(ConfigManager(store: UserDefaults(suiteName: suite)!).vibecopLastLocalEngine == "mlx", "persisted")
+        let fresh = "iris-vibecopprovider-\(UUID().uuidString)"
+        defer { teardown(fresh) }
+        let freshStore = UserDefaults(suiteName: fresh)!
+        freshStore.set("ollama", forKey: "VIBECOP_ENGINE")  // set before #1697 kept the engine
+        let upgraded = ConfigManager(store: freshStore)
+        #expect(upgraded.vibecopLastLocalEngine == "", "absent is unknown")
+        upgraded.vibecopEngine = "cloud"
+        #expect(upgraded.vibecopLastLocalEngine == "ollama", "the move to Cloud keeps the engine it leaves, though none was kept yet")
     }
 
     @Test("the light is keyed to the model that's down: moving Vibecop off it clears the light (dev-2's review)")
