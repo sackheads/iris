@@ -25,6 +25,10 @@ struct GeminiRequest: Codable {
     /// #1018: set only on the client's own retry after a 400 that names `thinking.display`, which an
     /// unprobed route can reject. Never encoded.
     var omitThinkingDisplay: Bool = false
+    /// #1675: set by an auxiliary call (`CloudAuxiliaryEngine`: the guard, Vibecop, the fleet judge), which reads only the
+    /// reply's text, so a model that would be asked for a `"summarized"` thinking display is asked for `"omitted"`, the
+    /// API's default: thinking stays adaptive, only the summary nobody reads goes. Never encoded.
+    var thinkingSummaryUnread: Bool = false
     /// #800: Gemini's `generationConfig.thinkingConfig.thinkingLevel`, set by a cloud tier 3 that
     /// has one, else by the tier's own setting (#1019). `LLMClient.encodeGeminiBody` adds it to the
     /// wire body; no other provider reads it. Never encoded here.

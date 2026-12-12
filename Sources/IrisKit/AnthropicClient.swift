@@ -337,7 +337,10 @@ struct AnthropicClient {
         let effort = unprobed ? nil : request.reasoningEffort.flatMap { AnthropicCapabilities.effortLevels(model: model).contains($0) ? $0 : nil }
         var thinking: [String: Any] = [:]
         let omitDisplay = unprobed || request.omitThinkingDisplay || AnthropicCapabilities.rejectsDisplay(transport)
-        if !omitDisplay, let display = AnthropicCapabilities.thinkingDisplay(model: model) { thinking["display"] = display }
+        if !omitDisplay, let display = AnthropicCapabilities.thinkingDisplay(model: model) {
+            // #1675: an aux call asks for no summary, but keeps the adaptive object so the model's thinking mode is unchanged.
+            thinking["display"] = request.thinkingSummaryUnread ? "omitted" : display
+        }
         if let binding { thinking["block_binding"] = ["prefix_mismatch_behavior": binding.rawValue] }
         if !thinking.isEmpty {
             thinking["type"] = "adaptive"
