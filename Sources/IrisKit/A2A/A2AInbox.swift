@@ -118,7 +118,7 @@ final class A2AInbox: @unchecked Sendable {
     private func run() async {
         var attempt = 0
         while !Task.isCancelled {
-            onStatus(attempt == 0 ? .connecting : .retrying(Self.dropNote(lastDrop, drops: attempt)))
+            if attempt == 0 { onStatus(.connecting) }
             var openedAt: Double?
             do {
                 for try await event in transport.inboxEvents(idleSeconds: limits.idleSeconds, clock: clock) {
@@ -147,6 +147,8 @@ final class A2AInbox: @unchecked Sendable {
             stopHeartbeat()
             guard !Task.isCancelled else { break }
             attempt = Self.nextAttempt(after: attempt, lasted: openedAt.map { clock.now() - $0 }, healthy: limits.healthySeconds)
+            // Off "open" as soon as the read ends, not after the wait: the wait can be 15 s (#931).
+            onStatus(.retrying(Self.dropNote(lastDrop, drops: attempt)))
             let waits = limits.backoffSeconds
             let wait = waits.isEmpty ? 0 : waits[min(attempt - 1, waits.count - 1)]
             do { try await pause(wait) } catch { break }

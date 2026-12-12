@@ -117,8 +117,26 @@ struct A2ATransport: Sendable {
         }
     }
 
+    /// A stream request's response and bytes in place of `session.bytes`: a test's, so a read that never wakes can be
+    /// driven (#931). Nil in production.
+    @TaskLocal static var scopedStreamBytes: (@Sendable (URLRequest) async throws -> (HTTPURLResponse, PulledBytes))?
+
+    /// Bytes pulled one at a time by a closure: what `scopedStreamBytes` hands back.
+    struct PulledBytes: AsyncSequence, Sendable {
+        typealias Element = UInt8
+        let pull: @Sendable () async throws -> UInt8?
+        struct AsyncIterator: AsyncIteratorProtocol {
+            let pull: @Sendable () async throws -> UInt8?
+            mutating func next() async throws -> UInt8? { try await pull() }
+        }
+        func makeAsyncIterator() -> AsyncIterator { AsyncIterator(pull: pull) }
+    }
+
     /// The SSE loop both streams share: `make` builds the request and says what a non-stream 200 means (it throws,
-    /// or the stream fails as `malformedResponse`).
+    /// or the stream fails as `malformedResponse`). The watchdog ends the stream for its reader itself, without waiting
+    /// for the read to notice its cancel: a read on a dead flow may never wake, and the inbox sat on one for minutes
+    /// while its heartbeats kept it "online" at the gateway (#931). Whatever that read yields after is dropped, since a
+    /// finished continuation takes nothing, so a stale connection can't deliver a task or move a cursor.
     private func sse(idleSeconds: Double, boundUptime: Double, clock: UptimeClock, announceOpen: Bool = false,
                      make: @escaping @Sendable () throws -> (URLRequest, @Sendable (Data) throws -> Void))
         -> AsyncThrowingStream<StreamEvent, Error> {
@@ -127,33 +145,20 @@ struct A2ATransport: Sendable {
             let task = Task {
                 do {
                     let (request, nonStream) = try make()
-                    let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirects.shared)
-                    let http = try Self.httpResponse(response)
-                    let type = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
-                    guard http.statusCode == 200, type.hasPrefix("text/event-stream") else {
-                        let data = try await Self.readCapped(bytes, expected: http.expectedContentLength)
-                        try Self.checkStatus(http, body: data)
-                        try nonStream(data)
-                        throw A2AError.malformedResponse("\(request.url?.lastPathComponent ?? "the call") answered without a stream")
-                    }
-                    if announceOpen { continuation.yield(StreamEvent(seq: nil, event: Self.openEvent, data: "")) }
-                    var lines = SSELineBuffer()
-                    var parser = SSEParser()
-                    var seq: UInt64?
-                    // Per event, not per line: the parser joins an event's `data:` lines (dev-1).
-                    var eventBytes = 0
-                    for try await byte in bytes {
-                        watchdog.touch()
-                        eventBytes += 1
-                        guard eventBytes <= Self.maxResponseBytes else { throw A2AError.responseTooLarge }
-                        guard let line = lines.feed(byte) else { continue }
-                        if line.isEmpty { eventBytes = 0 }
-                        // `SSEParser` drops `id:`; the sequence is read here, beside it.
-                        if line.hasPrefix("id:") { seq = UInt64(line.dropFirst(3).trimmingCharacters(in: .whitespaces)) }
-                        if let sse = parser.feed(line) {
-                            continuation.yield(StreamEvent(seq: seq, event: sse.event, data: sse.data))
-                            seq = nil
+                    if let scoped = Self.scopedStreamBytes {
+                        let (_, bytes) = try await scoped(request)
+                        try await Self.readEvents(bytes, announceOpen: announceOpen, watchdog: watchdog, continuation: continuation)
+                    } else {
+                        let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirects.shared)
+                        let http = try Self.httpResponse(response)
+                        let type = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+                        guard http.statusCode == 200, type.hasPrefix("text/event-stream") else {
+                            let data = try await Self.readCapped(bytes, expected: http.expectedContentLength)
+                            try Self.checkStatus(http, body: data)
+                            try nonStream(data)
+                            throw A2AError.malformedResponse("\(request.url?.lastPathComponent ?? "the call") answered without a stream")
                         }
+                        try await Self.readEvents(bytes, announceOpen: announceOpen, watchdog: watchdog, continuation: continuation)
                     }
                     continuation.finish()
                 } catch {
@@ -161,8 +166,36 @@ struct A2ATransport: Sendable {
                 }
                 watchdog.cancel()
             }
-            watchdog.start { task.cancel() }
+            watchdog.start {
+                task.cancel()
+                continuation.finish(throwing: watchdog.stop ?? StreamStop.idle)
+            }
             continuation.onTermination = { _ in task.cancel(); watchdog.cancel() }
+        }
+    }
+
+    /// An open stream's bytes, as events: per byte the watchdog is touched; per complete event, it's yielded.
+    private static func readEvents<Bytes: AsyncSequence>(_ bytes: Bytes, announceOpen: Bool, watchdog: StreamWatchdog,
+                                                         continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation) async throws
+        where Bytes.Element == UInt8 {
+        if announceOpen { continuation.yield(StreamEvent(seq: nil, event: openEvent, data: "")) }
+        var lines = SSELineBuffer()
+        var parser = SSEParser()
+        var seq: UInt64?
+        // Per event, not per line: the parser joins an event's `data:` lines (dev-1).
+        var eventBytes = 0
+        for try await byte in bytes {
+            watchdog.touch()
+            eventBytes += 1
+            guard eventBytes <= maxResponseBytes else { throw A2AError.responseTooLarge }
+            guard let line = lines.feed(byte) else { continue }
+            if line.isEmpty { eventBytes = 0 }
+            // `SSEParser` drops `id:`; the sequence is read here, beside it.
+            if line.hasPrefix("id:") { seq = UInt64(line.dropFirst(3).trimmingCharacters(in: .whitespaces)) }
+            if let sse = parser.feed(line) {
+                continuation.yield(StreamEvent(seq: seq, event: sse.event, data: sse.data))
+                seq = nil
+            }
         }
     }
 
