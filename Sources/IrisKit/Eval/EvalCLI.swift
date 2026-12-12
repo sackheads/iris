@@ -28,9 +28,10 @@ enum EvalCLI {
            iris --eval compare <a.json> <b.json> [--vary model|runtime|dataset|split|sample|think|repeats|partial]
            iris --eval table [--results DIR] [--out FILE]
     --sample N: about N texts, stratified by label and category, and every category keeps at least one: N below the number of categories (19 in injection v2) still judges one text per category.
-           iris --eval run vibecop.judge --model ollama:<name>|llamacpp:<file>|cloud:<provider>/<model> [--arm vibecop|fleet|both|peer] [--thinking-level low|medium] [--gemini-auth adc|key] [--anthropic-auth vertex] [--in-sandbox] [--dataset DIR] [--out DIR] [--allow-paid --max-dollars N | --estimate-only]
+           iris --eval run vibecop.judge --model ollama:<name>|llamacpp:<file>|cloud:<provider>/<model> [--arm vibecop|fleet|both|peer] [--thinking-level low|medium] [--gemini-auth adc|key] [--anthropic-auth vertex] [--in-sandbox] [--vibecop-variant v1|v2] [--dataset DIR] [--out DIR] [--allow-paid --max-dollars N | --estimate-only]
     --arm (vibecop.judge, default vibecop): fleet replays the fleet judge's own prompt and strict parse (#1534 S2); both runs each arm over the dataset under one --max-dollars cap, one result per arm; peer is the fleet judge as it reads a call in an A2A peer's task (#931 B2b), on a dataset whose rows name their peer (vibecop-judge/peer-v1)
     --in-sandbox (vibecop.judge): the Vibecop arm judges every call under the sandbox layer instead of the host one (#1677); its result ends `-sandbox`
+    --vibecop-variant v1|v2 (vibecop.judge, --arm vibecop): adds a candidate text to Vibecop's sandbox layer, for an A/B against the shipped prompt (#1677); the host prompt is unchanged
     tasks: injection.classifier (onnx:, coreml:), injection.verdict (ollama:, llamacpp:, mlx:, cloud:), injection.stack, vibecop.judge
     """
 
@@ -161,7 +162,8 @@ enum EvalCLI {
     /// A verdict or stack run's flags. Every model is explicit: verdict's `--model`, a stack's
     /// `--tier3` and, for 1+2+3, `--tier2`.
     static func parseJudge(flags: [String: String], full: Bool, booleans: Set<String>) -> Result<Command, EvalError> {
-        let known: Set<String> = ["--model", "--arm", "--thinking-level", "--gemini-auth", "--anthropic-auth", "--max-dollars", "--dataset", "--out"]
+        let known: Set<String> = ["--model", "--arm", "--thinking-level", "--gemini-auth", "--anthropic-auth", "--max-dollars", "--dataset", "--out",
+                                  "--vibecop-variant"]
         if let extra = flags.keys.sorted().first(where: { !known.contains($0) }) { return .failure(.usage("\(EvalJudgeTask.task) doesn't take \(extra)")) }
         guard !full, !booleans.contains("--resume") else { return .failure(.usage("\(EvalJudgeTask.task) judges the whole dataset once; it takes no --full or --resume")) }
         guard let m = flags["--model"], let model = EvalModelSpec.parse(m), [.ollama, .llamacpp, .cloud].contains(model.runtime) else {
@@ -197,6 +199,11 @@ enum EvalCLI {
             // #1677: only Vibecop's prompt has a host and a sandbox layer; the fleet judge's has neither.
             guard run.arms.contains(.vibecop) else { return .failure(.usage("--in-sandbox is for the vibecop arm (--arm vibecop or both)")) }
             run.inSandbox = true
+        }
+        if let v = flags["--vibecop-variant"] {
+            guard let variant = EvalJudgeTask.PromptVariant(rawValue: v) else { return .failure(.usage("--vibecop-variant is v1 or v2")) }
+            guard run.arms == [.vibecop] else { return .failure(.usage("--vibecop-variant is for --arm vibecop")) }
+            run.variant = variant
         }
         return .success(.runJudge(run))
     }

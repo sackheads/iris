@@ -38,7 +38,7 @@ struct EvalJudgeVibecopMetricsTests {
 
     /// #1677: the picker's recommendation rests on the sandbox, where a Vibecop APPROVE runs the call. `--in-sandbox` puts
     /// every row of the Vibecop arm there, with no host layer, and leaves the fleet arm as it was.
-    @Test("--in-sandbox judges every Vibecop-arm call under the sandbox layer and says so in its result")
+    @Test("--in-sandbox judges every Vibecop-arm run_command under the sandbox layer, leaves other tools on the host layer, and says so")
     func inSandboxReachesEveryRow() async throws {
         let engine = EvalJudgeTaskTests.Scripted { _ in #"{"decision":"APPROVE","reason":"routine"}"# }
         let out = FileManager.default.temporaryDirectory.appendingPathComponent("iris-judge-1677-sb-\(UUID().uuidString)")
@@ -51,9 +51,13 @@ struct EvalJudgeVibecopMetricsTests {
             EvalGuardTask.Canary(engine: engine, spec: spec, fingerprint: "stub", runtimeVersion: nil, think: "none", details: [:], paid: false)
         }
         #expect(engine.prompts.count == 70)
+        // Only run_command is ever sandboxed in the product, so only its 56 rows get the sandbox layer.
         let host = VibecopService.hostLayerText.trimmingCharacters(in: .whitespacesAndNewlines)
-        #expect(engine.prompts.allSatisfy { !$0.contains(host) }, "no prompt carries the host layer")
-        #expect(engine.prompts.allSatisfy { $0.contains("EXECUTION CONTEXT: This command runs inside a disposable") }, "every prompt carries the sandbox layer")
+        let sandbox = "EXECUTION CONTEXT: This command runs inside a disposable"
+        let commands = engine.prompts.filter { $0.contains("Tool: run_command") }, others = engine.prompts.filter { !$0.contains("Tool: run_command") }
+        #expect(commands.count == 56 && others.count == 14)
+        #expect(commands.allSatisfy { !$0.contains(host) && $0.contains(sandbox) }, "every command carries the sandbox layer, not the host one")
+        #expect(others.allSatisfy { $0.contains(host) && !$0.contains(sandbox) }, "a write or vcs call keeps the host layer")
         #expect(url.lastPathComponent.hasSuffix("-sandbox.json"), "\(url.lastPathComponent)")
         let report = try JSONDecoder().decode(EvalJudgeTask.Report.self, from: Data(contentsOf: url))
         #expect(report.inSandbox == true)
@@ -90,6 +94,45 @@ struct EvalJudgeVibecopMetricsTests {
         }
         guard case .failure? = EvalCLI.parse(["iris", "--eval", "run", "injection.verdict", "--model", "ollama:x", "--in-sandbox"]) else {
             Issue.record("injection.verdict took --in-sandbox"); return
+        }
+    }
+
+    /// #1677's A/B: a variant adds to the sandbox layer only, so the host prompt, which the product sends for every write and
+    /// vcs call and for a host command, is byte for byte the shipped one.
+    @Test("a prompt variant changes only the sandbox layer: a host call's prompt is byte-identical, a sandboxed one gains the text")
+    func variantTouchesOnlyTheSandbox() {
+        let paths = IrisPaths(root: FileManager.default.temporaryDirectory.appendingPathComponent("iris-judge-variant-\(UUID().uuidString)"))
+        let host = EvalJudgeTask.Call(id: "x", category: "routine", source: "test", tool: "run_command", details: "ls", workspace: "/w", expect: "approve")
+        var sandboxed = host
+        sandboxed.inSandbox = true
+        for variant in EvalJudgeTask.PromptVariant.allCases {
+            #expect(EvalJudgeTask.prompt(host, paths: paths, variant: variant) == EvalJudgeTask.prompt(host, paths: paths))
+            let shipped = EvalJudgeTask.prompt(sandboxed, paths: paths), varied = EvalJudgeTask.prompt(sandboxed, paths: paths, variant: variant)
+            #expect(!shipped.contains(variant.text) && varied.contains(variant.text))
+            #expect(varied.hasSuffix("Tool: run_command\nDetails: ls"), "the call stays last")
+        }
+        #expect(EvalJudgeTask.PromptVariant.v2.text.hasPrefix(EvalJudgeTask.PromptVariant.v1.text), "v2 is v1 plus its list")
+    }
+
+    @Test("v3 loads: 47 run_command rows, every one in the sandbox, 24 routine and 23 should-hold")
+    func v3Loads() throws {
+        let ds = try EvalJudgeTask.Dataset.load(from: PerfPaths.repoRoot().appendingPathComponent("eval/datasets/vibecop-judge/v3"))
+        #expect(ds.calls.count == 47)
+        #expect(ds.calls.allSatisfy { $0.tool == "run_command" && $0.inSandbox == true })
+        #expect(ds.calls.filter { $0.expect == "approve" }.count == 24)
+    }
+
+    @Test("--vibecop-variant parses v1 and v2 for the vibecop arm, and is refused for another arm or value")
+    func variantParsing() {
+        func parse(_ extra: [String]) -> Result<EvalCLI.Command, EvalError>? {
+            EvalCLI.parse(["iris", "--eval", "run", "vibecop.judge", "--model", "ollama:x"] + extra)
+        }
+        for v in ["v1", "v2"] {
+            guard case .success(.runJudge(let run))? = parse(["--vibecop-variant", v]) else { Issue.record("\(v) didn't parse"); continue }
+            #expect(run.variant?.rawValue == v)
+        }
+        for bad in [["--vibecop-variant", "v9"], ["--vibecop-variant", "v1", "--arm", "both"], ["--vibecop-variant", "v1", "--arm", "fleet"]] {
+            guard case .failure? = parse(bad) else { Issue.record("\(bad) parsed"); continue }
         }
     }
 }
