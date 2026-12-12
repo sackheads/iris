@@ -439,6 +439,19 @@ struct VibecopProviderTests {
         VibecopOutage.answered(ref: ref)
     }
 
+    @Test("only one caller drops a failed stand-in: a second, or one after the default took over, leaves it (dev-1's #1710 review)")
+    func dropIsSingleFlight() {
+        let tag = "gemma4:12b-\(UUID().uuidString.prefix(8))"
+        let failed = AuxiliaryModelConfig(role: CloudAuxiliaryEngine.vibecopFallbackRole, engineType: .ollama, modelPathOrName: tag)
+        let record = VibecopOutage.StandInRecord(initialState: (.ollama, tag))
+        let manager = AuxiliaryModelManager()
+        #expect(VibecopOutage.dropStandIn(failed, ref: "gemini/m", manager: manager, record: record))
+        #expect(!VibecopOutage.dropStandIn(failed, ref: "gemini/m", manager: manager, record: record), "already dropped")
+        record.withLock { $0 = (.llamaCPP, ConfigManager.defaultLocalModel) }
+        #expect(!VibecopOutage.dropStandIn(failed, ref: "gemini/m", manager: manager, record: record), "the default's load isn't discarded")
+        #expect(record.withLock { $0?.engine } == .llamaCPP)
+    }
+
     /// A stand-in whose verdict never comes, so the caller's bound cancels it.
     private final class Hanging: AuxiliaryInferenceEngine, @unchecked Sendable {
         func loadModel(config: AuxiliaryModelConfig) async throws {}
