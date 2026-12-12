@@ -247,6 +247,14 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
     func unloadModel() async {
         residency.unload()
     }
+
+    /// #1708: the model goes with the engine, so a released fallback engine is freed only once nothing holds it, never under
+    /// a call still running on it (a call holds the engine, so none is in flight here and `unload` frees at once). #1709: it
+    /// also means an engine let go before `exit` no longer trips ggml's Metal `GGML_ASSERT([rsets->data count] == 0)` in its
+    /// static destructors (#1007).
+    deinit {
+        residency.unload()
+    }
     
     func generate(prompt: String, jsonSchema: String?) async throws -> String {
         // #1716: a call that starts after an unload gets no model, and the guard fails closed on the throw.
