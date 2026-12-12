@@ -51,7 +51,7 @@ struct LegacyServersFileTests {
     }
 
     @Test("the pane explains what a plugin is and links the docs section that exists")
-    func explanationAndDocs() throws {
+    @MainActor func explanationAndDocs() throws {
         #expect(PluginsSettingsView.explanation.contains("plugin"))
         #expect(PluginsSettingsView.docsURL.absoluteString.hasSuffix("docs/features.md#plugins"))
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

@@ -34,7 +34,9 @@ asks the build not to colour its diagnostics (`NO_COLOR=1`, `-no-color-diagnosti
 escape codes before matching: SwiftPM colours a redirected log whenever `CLICOLOR`, `COLORTERM` or
 `TERM` say the terminal can, and an escape code inside the line hid every warning from the match, so
 the gate said "clean" on a build that printed some, in some sessions and not others (#902).
-`scripts/check-warnings-test.sh` pins that filter against a coloured fixture. A new warning is fixed
+A warning raised inside a macro expansion (`#expect`) prints as `macro expansion #expect:…: warning:`, naming our
+file only in the `note: expanded code originates here` line after it, so the filter counts that pair at the note's place
+(#1707). `scripts/check-warnings-test.sh` pins that filter against coloured and macro-expansion fixtures. A new warning is fixed
 at its source: `_ =` for a result discarded on purpose, the right isolation for the code that warns.
 Do not suppress it (#286). A toolchain newer than CI's can raise warnings CI's does not, and the
 reverse; CI's clean build is still the authority.
