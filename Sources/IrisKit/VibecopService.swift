@@ -262,7 +262,8 @@ final class VibecopService: @unchecked Sendable {
     /// judge eval (#1534 S0) share, so a measured prompt is the product's.
     static func prompt(toolName: String, details: String, workspace: String?, inSandbox: Bool = false,
                        callerRole: VibecopCallerRole = .agent, allowedCommands: [String] = [],
-                       profileGuidance: String? = nil, conversationGuidance: String? = nil, paths: IrisPaths = .default) -> String {
+                       profileGuidance: String? = nil, conversationGuidance: String? = nil, paths: IrisPaths = .default,
+                       sandboxLayerAddition: String? = nil) -> String {
         var prompt = baseline + guardianAdditions(workspace: workspace, profileGuidance: profileGuidance, conversationGuidance: conversationGuidance, paths: paths)
     
         if !inSandbox {
@@ -293,6 +294,8 @@ final class VibecopService: @unchecked Sendable {
             new/unknown hosts, attempts to escape the container or escalate privilege, or reaching
             host-bridged resources.
             """ + "\n" + sandboxWorkspaceLayer
+            // The judge eval's prompt variants only (#1677); the product never passes one.
+            if let sandboxLayerAddition { prompt += "\n" + sandboxLayerAddition }
         }
 
         if callerRole == .evaluator {
