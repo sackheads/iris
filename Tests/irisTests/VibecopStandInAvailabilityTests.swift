@@ -48,6 +48,16 @@ struct VibecopStandInAvailabilityTests {
         #expect(asked.withLock { $0 } == 1)
     }
 
+    @Test("a no is held for the window too, and stays a no (dev-1's #1710 review)")
+    func servesHoldsANo() async {
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        let cache = CloudAuxiliaryEngine.ProviderHealthCache()
+        let down: @Sendable () async -> Data? = { asked.withLock { $0 += 1 }; return nil }
+        #expect(await !OllamaEngine.serves("gemma4:12b", cache: cache, tags: down))
+        #expect(await !OllamaEngine.serves("gemma4:12b", cache: cache, tags: down))
+        #expect(asked.withLock { $0 } == 1)
+    }
+
     /// A Hugging Face cache laid out as the hub client writes it: `refs/main` naming a snapshot that holds `files`.
     private func hubCache(_ repo: String, files: [String], ref: Bool = true, shards: [String]? = nil) throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("iris-hub-\(UUID().uuidString)")
