@@ -78,8 +78,8 @@ enum VibecopOutage {
         let picked = settings.vibecopModel.trimmingCharacters(in: .whitespacesAndNewlines)
         var candidates = [ConfigManager.defaultLocalModel]
         if picked.lowercased().hasSuffix(".gguf"), picked != ConfigManager.defaultLocalModel { candidates.insert(picked, at: 0) }
-        // A loaded stand-in keeps its role's engine for the session, so it's named by the model it was loaded with, not by
-        // a pick or a download made since.
+        // A loaded stand-in keeps its role's engine until #1708 lets it go after the outage, so it's named by the model it
+        // was loaded with, not by a pick or a download made since.
         if AuxiliaryModelManager.scopedEngines?[role] != nil {
             return AuxiliaryModelConfig(role: role, engineType: .llamaCPP, modelPathOrName: candidates[0])
         }
@@ -339,6 +339,8 @@ final class VibecopService: @unchecked Sendable {
             if let routedRef {
                 VibecopOutage.answered(ref: routedRef)
                 await MainActor.run { GuardTierHealth.current.clearVibecopFallback() }
+                // #1708: the provider is back, so the stand-in can go once it has been quiet long enough.
+                FallbackEngineRelease.current.providerAnswered(CloudAuxiliaryEngine.vibecopFallbackRole)
             }
             let responseJson = replies.last ?? ""
             let durationMs = UptimeClock.live.seconds(since: startTime) * 1000.0
@@ -373,11 +375,16 @@ final class VibecopService: @unchecked Sendable {
                     await VibecopOutage.fellBack(ref: routedRef, named: named, reason: reason, localModel: local.modelPathOrName)
                     // The stand-in failing too asks the person, once: a throw here would read as a timeout upstream and be
                     // judged on the stand-in again.
-                    guard let stand = try? await manager.getEngine(for: local.role, config: local),
-                          let (parsed, _) = try? await Self.verdict(prompt: prompt, engine: stand) else {
+                    // #1708: counted in flight from before the load, so a release can't free the engine under this call.
+                    let judged = await FallbackEngineRelease.current.judging(local.role) { () -> VibecopDecision?? in
+                        guard let stand = try? await manager.getEngine(for: local.role, config: local),
+                              let (parsed, _) = try? await Self.verdict(prompt: prompt, engine: stand) else { return nil }
+                        return .some(parsed)
+                    }
+                    guard let judged else {
                         return VibecopDecision(decision: "ESCALATE", reason: "Neither Vibecop's provider nor \(VibecopOutage.whose(local.modelPathOrName)) could judge it.")
                     }
-                    return parsed ?? VibecopDecision(decision: "ESCALATE", reason: "Failed to parse Vibecop response. Defaulting to escalate.")
+                    return judged ?? VibecopDecision(decision: "ESCALATE", reason: "Failed to parse Vibecop response. Defaulting to escalate.")
                 }
                 await VibecopOutage.failed(ref: routedRef, named: named, reason: reason)
             }

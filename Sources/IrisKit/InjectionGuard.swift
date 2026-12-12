@@ -1404,8 +1404,21 @@ public struct InjectionGuard {
         }
     }
 
+    /// #1708: every check on the guard's local stand-in (`canary.fallback`) is counted in flight while it runs, whichever way
+    /// it got here: the routed guard's outage, or a library on `local` beside a routed guard (`libraryFingerprint`). Every
+    /// tier-3 check comes through here, so no caller of that engine goes uncounted.
     private static func executeTier3Canary(_ input: String, source: String, protectionEnabled: Bool? = nil, config: GuardConfigFingerprint,
                                            tagSlot: Int = 0) async -> TierVerdict {
+        guard config.canaryRole == CloudAuxiliaryEngine.fallbackRole else {
+            return await runTier3Canary(input, source: source, protectionEnabled: protectionEnabled, config: config, tagSlot: tagSlot)
+        }
+        return await FallbackEngineRelease.current.judging(config.canaryRole) {
+            await runTier3Canary(input, source: source, protectionEnabled: protectionEnabled, config: config, tagSlot: tagSlot)
+        }
+    }
+
+    private static func runTier3Canary(_ input: String, source: String, protectionEnabled: Bool?, config: GuardConfigFingerprint,
+                                       tagSlot: Int) async -> TierVerdict {
         let provisioning = config.tier3Provisioning
         guard protectionEnabled ?? ConfigManager.shared.enableAdvancedPromptInjectionProtection else {
             return .safe
@@ -1503,6 +1516,8 @@ public struct InjectionGuard {
             // As tier 2 above: the canary answered with a verdict, so the model is fine — what it
             // answered is a statement about the content, not about the model (#218).
             await MainActor.run { GuardTierHealth.current.clearTier3(role: role) }
+            // #1708: the guard's own provider answered, so its local stand-in can go once it has been quiet long enough.
+            if role == CloudAuxiliaryEngine.routedRole { FallbackEngineRelease.current.providerAnswered(CloudAuxiliaryEngine.fallbackRole) }
             return verdict == .safe ? .safe : .malicious
         } catch {
             let durationMs = UptimeClock.live.seconds(since: startTime) * 1000
