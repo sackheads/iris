@@ -44,6 +44,22 @@ struct GeminiCacheWriteWeightTests {
         }
     }
 
+    /// dev-3's review: a routed call (subagent, profile turn, the guard's or Vibecop's route) is charged through
+    /// `PriceBook.charge`'s dollars, not `weighted`, so the weight has to reach that path too.
+    @Test("a routed Gemini 4 call is charged 1.25x on uncached input from the date; a routed 3.x call is not")
+    func routedCharge() {
+        let fable = (provider: LLMProvider.anthropic.rawValue, model: "claude-fable-5-1")
+        let million = UsageComponents(prompt: 1_000_000)
+        func weighted(_ model: String, _ now: Date) -> Int {
+            PriceBook.snapshotOnly.charge(million, pricing: DelegatedPricing(providerId: "gemini", model: model, family: "gemini"),
+                                          primaryProvider: fable.provider, primaryModel: fable.model, now: now).weighted
+        }
+        // Hydrogen's $1.50 per 1M input over Fable's $10: 150,000 weighted, then 187,500.
+        #expect(weighted("gemini-4-hydrogen", start.addingTimeInterval(-1)) == 150_000)
+        #expect(weighted("gemini-4-hydrogen", start) == 187_500)
+        #expect(weighted("gemini-3.5-flash", start) == weighted("gemini-3.5-flash", start.addingTimeInterval(-1)))
+    }
+
     @Test("the provider rate table is untouched: Gemini writes stay 0")
     func ratesUntouched() {
         #expect(CostWeights.rates(for: "Gemini") == .init(read: 0.1, write5m: 0, write1h: 0))

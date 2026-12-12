@@ -197,9 +197,10 @@ enum ModelPricing {
     }
 
     /// Dollars for usage at `rates`. Cache creation is priced at its own rate, or at input.
-    static func dollars(_ u: UsageComponents, _ r: TokenRates) -> Double {
+    /// `uncachedWeight` scales the uncached input: 1.25 for a Gemini 4 call from its write charge (#1701).
+    static func dollars(_ u: UsageComponents, _ r: TokenRates, uncachedWeight: Double = 1) -> Double {
         let uncached = max(0, u.prompt - u.cacheRead - u.cacheWrite)
-        return Double(uncached) * r.input + Double(u.cacheRead) * r.cacheRead
+        return Double(uncached) * r.input * uncachedWeight + Double(u.cacheRead) * r.cacheRead
             + Double(u.cacheWrite) * (r.cacheWrite ?? r.input) + Double(u.output) * r.output
     }
 
@@ -207,11 +208,11 @@ enum ModelPricing {
     /// own rate, divided by the primary's input rate (one weighted token is one uncached primary
     /// input token). A loopback call is counted at the primary's own weights (rule 4).
     static func primaryEquivalent(_ usage: UsageComponents, delegated: ResolvedRate, primary: ResolvedRate,
-                                  primaryProvider: String?, primaryModel: String?) -> Int {
+                                  primaryProvider: String?, primaryModel: String?, uncachedWeight: Double = 1) -> Int {
         if delegated.source == .loopback || primary.rates.input <= 0 {
             return CostWeights.weighted(usage, provider: primaryProvider, model: primaryModel)
         }
-        return Int((dollars(usage, delegated.rates) / primary.rates.input).rounded(.up))
+        return Int((dollars(usage, delegated.rates, uncachedWeight: uncachedWeight) / primary.rates.input).rounded(.up))
     }
 }
 
@@ -403,7 +404,7 @@ final class PriceBook: Sendable {
     /// `usage` is summed over many calls, so it never picks a price tier itself: `longContext` says whether its calls
     /// were each over the model's long-context threshold (#1607), decided per call where they were added.
     func charge(_ usage: UsageComponents, pricing: DelegatedPricing, longContext: Bool = false, primaryProvider: String?,
-                primaryModel: String?) -> DelegatedCharge {
+                primaryModel: String?, now: Date = Date()) -> DelegatedCharge {
         let delegated = routedRate(pricing).forPrompt(longContext ? Int.max : 0)
         let primaryFamily = primaryProvider.flatMap(LLMProvider.init(rawValue:)).map(PriceFamily.of)
         let primary = resolve(family: primaryFamily, model: primaryModel ?? "", side: .primary,
@@ -414,7 +415,9 @@ final class PriceBook: Sendable {
         charge.cacheRead = usage.cacheRead
         charge.cacheWrite = usage.cacheWrite
         charge.weighted = ModelPricing.primaryEquivalent(usage, delegated: delegated, primary: primary,
-                                                         primaryProvider: primaryProvider, primaryModel: primaryModel)
+                                                         primaryProvider: primaryProvider, primaryModel: primaryModel,
+                                                         uncachedWeight: CostWeights.uncachedWeight(
+                                                             priceFamily: pricing.family, model: pricing.model, now: now))
         // The primary side is a guess too when its own rate is: the conversion divides by it.
         charge.estimated = delegated.estimated || (primary.estimated && !pricing.loopback)
         charge.rateSource = delegated.source.rawValue

@@ -79,7 +79,16 @@ enum CostWeights {
 
     /// The weight of an uncached prompt token: 1, except a Gemini 4 model's from `geminiCacheWriteChargeStart`.
     static func uncachedWeight(provider: String?, model: String?, now: Date) -> Double {
-        guard provider == LLMProvider.gemini.rawValue, isGemini4(model), now >= geminiCacheWriteChargeStart else { return 1 }
+        uncachedWeight(gemini: provider == LLMProvider.gemini.rawValue, model: model, now: now)
+    }
+
+    /// The same, for a routed call priced by its LiteLLM family (`PriceBook.charge`).
+    static func uncachedWeight(priceFamily: String?, model: String?, now: Date) -> Double {
+        uncachedWeight(gemini: priceFamily == PriceFamily.of(.gemini), model: model, now: now)
+    }
+
+    private static func uncachedWeight(gemini: Bool, model: String?, now: Date) -> Double {
+        guard gemini, isGemini4(model), now >= geminiCacheWriteChargeStart else { return 1 }
         return geminiCacheWriteWeight
     }
 
