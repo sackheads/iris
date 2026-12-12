@@ -329,34 +329,9 @@ struct ChatView: View {
                 VStack(spacing: 0) {
                     ScrollViewReader { proxy in
                         List(selection: $selectedMessageIDs) {
-                            ForEach(groupedMessages(for: conv)) { item in
-                                Group {
-                                    switch item {
-                                    case .single(let message):
-                                        MessageView(message: message, state: state,
-                                                    transcriptAvailable: EventCard.transcriptAvailable(
-                                                        for: message, in: state.conversations),
-                                                    conversationId: conv.id,
-                                                    conversationTitle: conv.title,
-                                                    isTainted: conv.hasUntrustedToolOutput,
-                                                    isSelected: selectedMessageIDs.contains(item.id))
-                                    case .systemGroup(_, let messages):
-                                        SystemGroupView(messages: messages, appState: state)
-                                    }
-                                }
-                                .tag(item.id)
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
-                                .contextMenu {
-                                    Button("Copy as Markdown") {
-                                        copyMessagesToClipboard(ids: selectedMessageIDs.contains(item.id) ? selectedMessageIDs : [item.id], from: conv, asMarkdown: true)
-                                    }
-                                    Button("Copy as Text") {
-                                        copyMessagesToClipboard(ids: selectedMessageIDs.contains(item.id) ? selectedMessageIDs : [item.id], from: conv, asMarkdown: false)
-                                    }
-                                }
-                            }
-                            
+                            // Its own view, so a keystroke here doesn't re-run every row (#1472).
+                            MessageRows(conversationId: conv.id, state: state, selectedMessageIDs: selectedMessageIDs)
+
                             if state.isThinking(in: conv.id) || DebugForceAnimation.isOn(.dots) {
                                 HStack(spacing: 8) {
                                     ThinkingIndicatorLabel(note: state.thinkingNotes.note(for: conv.id), config: config)
@@ -1260,29 +1235,6 @@ struct ChatView: View {
                 print("Failed to save markdown: \(error)")
             }
         }
-    }
-    
-    private func copyMessagesToClipboard(ids: Set<UUID>, from conv: Conversation, asMarkdown: Bool) {
-        var selectedMessages: [ChatMessage] = []
-        for item in groupedMessages(for: conv) {
-            if ids.contains(item.id) {
-                switch item {
-                case .single(let msg): selectedMessages.append(msg)
-                case .systemGroup(_, let msgs): selectedMessages.append(contentsOf: msgs)
-                }
-            }
-        }
-        
-        guard !selectedMessages.isEmpty else { return }
-        
-        let format: ChatMessage.ExportFormat = asMarkdown ? .markdown : .plainText
-        let text = selectedMessages
-            .map { state.liveMessage($0).exportLine(format: format) }
-            .joined(separator: "\n\n") + "\n\n"
-        
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
     }
     
     private func appendAttachments(_ incoming: [FileAttachment]) {
