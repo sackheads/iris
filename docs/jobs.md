@@ -1179,8 +1179,11 @@ then an overlap (skipped or queued by `policy.overlap`), then the breaker, then 
   From 2027-01-12 (00:00 UTC), Google charges 1.25x input for Gemini 4's implicit cache writes, but
   Gemini's usage doesn't say which tokens were written. So from that instant a Gemini 4 model's
   uncached input weighs 1.25, not 1, as if all of it were written: an upper bound, so a budget errs
-  high (#1701). Gemini 3.x models are unaffected. Past usage is re-weighed when it's read, so a run
-  that spans the date counts its earlier Gemini 4 input at 1.25 too.
+  high (#1701). Gemini 3.x models are unaffected. A model the run routes to (a subagent, a profile's
+  turn, the guard's own model) gets the same weight. A run's own usage is re-weighed whenever it's
+  read, so a run that spans the date counts its earlier Gemini 4 input at 1.25 too. A routed model's
+  charge is priced from all its calls so far while the run is going, then fixed when the run's row
+  is written.
 
   The read ratio r is the run's model's where Iris has a published figure for it (since #370):
   `claude-opus-5-5` reads at 0.05, `claude-fable-5-1` and `claude-mythos-5-1` at 0.025, and
