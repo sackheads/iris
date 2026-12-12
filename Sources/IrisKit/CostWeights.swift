@@ -34,7 +34,8 @@ enum CostWeights {
     static func rates(for provider: String?) -> Rates {
         switch provider {
         case LLMProvider.anthropic.rawValue: return Rates(read: 0.1, write5m: 1.25, write1h: 2.0)
-        // Implicit caching: no write charge. Ratios pinned in CostWeightsTests with their date.
+        // Gemini reports no write count, so its writes weigh 0 here; Gemini 4 is bounded by `uncachedWeight` (#1701).
+        // Ratios pinned in CostWeightsTests with their date.
         case LLMProvider.gemini.rawValue: return Rates(read: 0.1, write5m: 0, write1h: 0)
         case LLMProvider.openai.rawValue: return Rates(read: 0.1, write5m: 0, write1h: 0)
         default: return unknown
@@ -69,6 +70,30 @@ enum CostWeights {
             .value
     }
 
+    /// #1701: from this instant Google bills Gemini 4's implicit cache writes at 1.25x input. Its usage reports no
+    /// write count, so every uncached prompt token is counted as written: an upper bound, erring high as routed
+    /// prices do (#1667). Wall-clock pricing, so a `Date`; history is re-priced at read time, so a run that spans
+    /// the date counts its earlier Gemini 4 input at 1.25x too.
+    static let geminiCacheWriteChargeStart = Date(timeIntervalSince1970: 1_799_712_000) // 2027-01-12T00:00:00Z
+    static let geminiCacheWriteWeight = 1.25
+
+    /// The weight of an uncached prompt token: 1, except a Gemini 4 model's from `geminiCacheWriteChargeStart`.
+    static func uncachedWeight(provider: String?, model: String?, now: Date) -> Double {
+        guard provider == LLMProvider.gemini.rawValue, isGemini4(model), now >= geminiCacheWriteChargeStart else { return 1 }
+        return geminiCacheWriteWeight
+    }
+
+    /// A Gemini 4 family id, however a route spells it: `gemini-4-hydrogen`, `models/gemini-4-neon`,
+    /// `publishers/google/models/gemini-4-carbon@001`, a later `gemini-4.1-…`. Not `gemini-40` or any 3.x.
+    static func isGemini4(_ model: String?) -> Bool {
+        guard var id = model?.lowercased(), !id.isEmpty else { return false }
+        if let at = id.firstIndex(of: "@") { id = String(id[..<at]) }
+        if let slash = id.lastIndex(of: "/") { id = String(id[id.index(after: slash)...]) }
+        guard id.hasPrefix("gemini-4") else { return false }
+        let rest = id.dropFirst("gemini-4".count)
+        return rest.isEmpty || rest.first == "-" || rest.first == "."
+    }
+
     /// The provider's rates with the read ratio replaced by the model's, when the table knows it.
     static func rates(provider: String?, model: String?) -> Rates {
         let base = rates(for: provider)
@@ -83,7 +108,7 @@ enum CostWeights {
     /// ratio, which is how every row written before #370 is priced. Delegated reads price at the
     /// higher of the model's and the provider's ratio: a subagent may be on another tier, and the
     /// run's model is all the row records, so they never read cheaper than the provider's figure.
-    static func weighted(_ u: UsageComponents, provider: String?, model: String?) -> Int {
+    static func weighted(_ u: UsageComponents, provider: String?, model: String?, now: Date = Date()) -> Int {
         guard let provider else { return max(0, u.prompt) + max(0, u.output) }
         let r = rates(provider: provider, model: model)
         let read = max(0, u.cacheRead)
@@ -92,7 +117,7 @@ enum CostWeights {
         let write = max(0, u.cacheWrite)
         let write1h = min(max(0, u.cacheWrite1h), write)
         let uncached = max(0, u.prompt - read - write)
-        let total = Double(uncached)
+        let total = Double(uncached) * uncachedWeight(provider: provider, model: model, now: now)
             + Double(read - delegatedRead) * r.read
             + Double(delegatedRead) * delegatedRatio
             + Double(write - write1h) * r.write5m
