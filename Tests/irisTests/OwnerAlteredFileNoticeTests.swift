@@ -132,6 +132,8 @@ struct OwnerAlteredFileNoticeTests {
         #expect(mixed.diverged == 2 && mixed.structureOnly == 1, "\(mixed)")
         let bareRole = InjectionGuard.carriedDisplay(clean: "\n", rawOriginal: "---\nUser", markersMayCarry: false, structureOnly: true)
         #expect(bareRole.diverged == 2 && bareRole.structureOnly == 1, "a bare role line emptied is not structure: \(bareRole)")
+        let hiddenBreak = InjectionGuard.carriedDisplay(clean: "\u{2028}x", rawOriginal: "---\u{2028}x", markersMayCarry: false, structureOnly: true)
+        #expect(hiddenBreak.diverged == 1 && hiddenBreak.structureOnly == 0, "a hidden line break is never structure alone: \(hiddenBreak)")
         let unaligned = InjectionGuard.carriedDisplay(clean: "\n[withheld]", rawOriginal: "---\nsecret one\nsecret two",
                                                       markersMayCarry: false, structureOnly: true)
         #expect(unaligned.structureOnly == 0, "\(unaligned)")
