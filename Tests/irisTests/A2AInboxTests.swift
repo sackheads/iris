@@ -536,33 +536,25 @@ struct A2AInboxTests {
     final class StuckBytes: @unchecked Sendable {
         private let lock = NSLock()
         private var buffer: [UInt8]
-        private var waiting: CheckedContinuation<UInt8?, Never>?
+        private var _waiting = false
+        /// Deaf to cancel, as the dead flow was; only `wake` or the gate's deadline ends a wait.
+        private let gate = TestGate(deadline: 30)
         init(_ opening: String) { buffer = Array(opening.utf8) }
 
         @Sendable func pull() async -> UInt8? {
             if let byte = lock.withLock({ buffer.isEmpty ? nil : buffer.removeFirst() }) { return byte }
-            return await withCheckedContinuation { continuation in
-                let byte: UInt8?? = lock.withLock {
-                    if buffer.isEmpty { waiting = continuation; return nil }
-                    return .some(buffer.removeFirst())
-                }
-                if let byte { continuation.resume(returning: byte) }
-            }
+            lock.withLock { _waiting = true }
+            await gate.waitIgnoringCancellation()
+            return lock.withLock { _waiting = false; return buffer.isEmpty ? nil : buffer.removeFirst() }
         }
 
         /// Hands the read `text`; an empty `text` ends it.
         func wake(_ text: String) {
-            let waiter: CheckedContinuation<UInt8?, Never>? = lock.withLock {
-                let w = waiting; waiting = nil
-                buffer.append(contentsOf: text.utf8)
-                return w
-            }
-            guard let waiter else { return }
-            let first: UInt8? = lock.withLock { buffer.isEmpty ? nil : buffer.removeFirst() }
-            waiter.resume(returning: first)
+            lock.withLock { buffer.append(contentsOf: text.utf8) }
+            gate.release()
         }
 
-        var isWaiting: Bool { lock.withLock { waiting != nil } }
+        var isWaiting: Bool { lock.withLock { _waiting } }
 
         var source: A2ATransport.PulledBytes { A2ATransport.PulledBytes(pull: { [self] in await pull() }) }
     }
@@ -622,7 +614,12 @@ struct A2AInboxTests {
         try await waitFor { statuses.value.contains(.connected) }
         try await waitFor { stuck.streams.first?.isWaiting == true }
         // The read is waiting and will never wake: only the watchdog can end it.
-        try await waitFor { if case .retrying = statuses.value.last { true } else { false } }
+        // The watchdog ends the read at 0.4 s; the wait after it is 1.5 s. "Reconnecting" must show inside that wait.
+        let leftOpen = TestClock.deadline(1.2)
+        while !{ if case .retrying = statuses.value.last { true } else { false } }(), TestClock.now() < leftOpen {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect({ if case .retrying = statuses.value.last { true } else { false } }(), "still \(String(describing: statuses.value.last)) before the reconnect's wait ended")
         #expect(stuck.attempts == 1, "the status left open before the wait, not after it")
         let beats = posts.calls.filter { $0.hasSuffix("/heartbeat") }.count
         try await Task.sleep(nanoseconds: 400_000_000)
@@ -643,6 +640,7 @@ struct A2AInboxTests {
         let inbox = deadStreamInbox(w, session: scoped.session, statuses: statuses, held: held)
         A2ATransport.$scopedStreamBytes.withValue(stuck.open) { inbox.start() }
         try await waitFor { stuck.streams.count == 2 && stuck.streams[1].isWaiting }
+        guard stuck.streams.count == 2 else { await inbox.stop(signOff: false); return }
         let stale = try Self.delivery(w.peer, taskId: "clomp--5ca1e5ca1e5c")
         stuck.streams[0].wake("event: task-delivery\ndata: \(stale)\n\n")
         try await Task.sleep(nanoseconds: 300_000_000)
