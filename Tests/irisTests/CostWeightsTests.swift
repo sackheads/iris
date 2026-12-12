@@ -20,7 +20,8 @@ import Foundation
     /// Pinned on 2026-10-04 from https://ai.google.dev/gemini-api/docs/pricing (gemini-3.5-flash:
     /// input $1.50, context caching $0.15 per 1M, ratio 0.1) and
     /// https://developers.openai.com/api/docs/pricing (gpt-5.6-terra: input $2.00, cached input
-    /// $0.20 per 1M, ratio 0.1) — each provider's default medium model (plan note 12).
+    /// $0.20 per 1M, ratio 0.1) — each provider's default medium model then (plan note 12). Gemini's since #1696,
+    /// gemini-4-hydrogen, publishes 0.05, so its cached reads count double: the budget errs high (#1701).
     @Test func geminiAndOpenAIHaveNoWriteCharge() {
         #expect(CostWeights.rates(for: "Gemini") == .init(read: 0.1, write5m: 0, write1h: 0))
         #expect(CostWeights.rates(for: "OpenAI") == .init(read: 0.1, write5m: 0, write1h: 0))
