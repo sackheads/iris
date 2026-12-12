@@ -112,7 +112,13 @@ final class AuxiliaryModelManager: @unchecked Sendable {
             await engine.unloadModel()
         }
     }
-    
+
+    /// Forgets `role`'s engine without asking it to unload, for one that stopped answering, so the next load starts fresh
+    /// (#1710).
+    func discardEngine(for role: String) {
+        _ = lock.withLock { loadingTasks.removeValue(forKey: role) }
+    }
+
     func setMockEngine(_ engine: AuxiliaryInferenceEngine, for role: String) {
         lock.withLock { 
             loadingTasks[role] = Task { return engine }

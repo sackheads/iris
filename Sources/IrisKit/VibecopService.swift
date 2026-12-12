@@ -78,27 +78,32 @@ enum VibecopOutage {
     /// run it now (Brian, I-162: "My picked model"), else Iris's default (E2B on llama.cpp, #1662's precedent for tier 3), and
     /// only when one is there. `vibecopModel` keeps the last local model after the engine moves to cloud, and
     /// `vibecopLastLocalEngine` the engine it ran on (#1697): a llama.cpp `.gguf` that's downloaded, an Ollama tag the daemon
-    /// serves, or an MLX model in the Hugging Face cache. With no engine remembered, only a `.gguf` is taken as llama.cpp's,
-    /// as before. Nil means nothing stands in, so the call asks.
+    /// serves, or an MLX model in the Hugging Face cache. With no engine remembered, as on an install that moved to Cloud
+    /// before it was kept, the name says which to try (`inferredEngine`), and that engine's own check confirms it: a wrong
+    /// guess fails it and the default stands in (the minder's #1710 review). `excluding` skips a model that just failed to
+    /// judge. Nil means nothing stands in, so the call asks.
     static func fallbackConfig(_ settings: ConfigManager = .shared,
                                modelsDir: URL = IrisPaths.default.modelsDir,
                                availability: Availability = .live,
+                               excluding: String? = nil,
                                loaded: @Sendable (String) -> Bool = { AuxiliaryModelManager.shared.hasEngine(for: $0) }) async -> AuxiliaryModelConfig? {
         let role = CloudAuxiliaryEngine.vibecopFallbackRole
         let picked = settings.vibecopModel.trimmingCharacters(in: .whitespacesAndNewlines)
         var candidates: [(engine: AuxiliaryEngineType, model: String)] = [(.llamaCPP, ConfigManager.defaultLocalModel)]
         if !picked.isEmpty, picked != ConfigManager.defaultLocalModel {
-            switch AuxiliaryEngineType(rawValue: settings.vibecopLastLocalEngine) {
+            switch AuxiliaryEngineType(rawValue: settings.vibecopLastLocalEngine) ?? inferredEngine(picked) {
             case .ollama: candidates.insert((.ollama, picked), at: 0)
             case .mlx: candidates.insert((.mlx, picked), at: 0)
-            case .llamaCPP, .cloud, nil:
+            case .llamaCPP, .cloud:
                 if picked.lowercased().hasSuffix(".gguf") { candidates.insert((.llamaCPP, picked), at: 0) }
             }
         }
+        candidates.removeAll { $0.model == excluding }
+        guard let first = candidates.first else { return nil }
         // A loaded stand-in keeps its role's engine for the session, so it's named by the model it was loaded with, not by
         // a pick or a download made since.
         if AuxiliaryModelManager.scopedEngines?[role] != nil {
-            return AuxiliaryModelConfig(role: role, engineType: candidates[0].engine, modelPathOrName: candidates[0].model)
+            return AuxiliaryModelConfig(role: role, engineType: first.engine, modelPathOrName: first.model)
         }
         if loaded(role), let chosen = standIn.withLock({ $0 }) {
             return AuxiliaryModelConfig(role: role, engineType: chosen.engine, modelPathOrName: chosen.model)
@@ -122,6 +127,25 @@ enum VibecopOutage {
 
     /// The engine and model the stand-in's engine was last chosen with, so a loaded engine is named by what it runs.
     private static let standIn = OSAllocatedUnfairLock<(engine: AuxiliaryEngineType, model: String)?>(initialState: nil)
+
+    /// The engine a model's name points to, for a pick whose engine wasn't kept: a `.gguf` file is llama.cpp's, an
+    /// `org/name` with no tag is a Hugging Face repo, MLX's, and anything else an Ollama tag. Only a guess: the candidate
+    /// still has to pass that engine's own check.
+    static func inferredEngine(_ model: String) -> AuxiliaryEngineType {
+        if model.lowercased().hasSuffix(".gguf") { return .llamaCPP }
+        if model.contains("/"), !model.contains(":") { return .mlx }
+        return .ollama
+    }
+
+    /// #1710 (the minder's review): an Ollama stand-in is another app, which can quit or restart mid-outage. One that fails
+    /// to judge is dropped, without asking it to unload (it may not answer), and its "serves" answer is forgotten, so the
+    /// candidates are gone through again and the default gets its turn. The notice may be said again, for the new stand-in.
+    static func dropStandIn(_ failed: AuxiliaryModelConfig, ref: String, manager: AuxiliaryModelManager) {
+        manager.discardEngine(for: failed.role)
+        standIn.withLock { $0 = nil }
+        OllamaEngine.markNotServing(failed.modelPathOrName)
+        fellBackAnnounced.withLock { _ = $0.remove(ref) }
+    }
 
     /// For tests: whether `ref`'s outage has been said.
     static func isAnnounced(_ ref: String) -> Bool { announced.withLock { $0.contains(ref) } }
@@ -393,20 +417,35 @@ final class VibecopService: @unchecked Sendable {
                 // #1691 (Brian: "Fall back, loudly"): the local Vibecop model judges in its place when it's there, and only
                 // for a provider down by evidence the judged call can't cause (`ProviderUnavailable`, as #1662's guard): a
                 // refusal or a 400 the call drew asks, so a call can't choose the weaker judge.
-                if error is CloudAuxiliaryEngine.ProviderUnavailable, let local = await VibecopOutage.fallbackConfig(settings) {
+                if error is CloudAuxiliaryEngine.ProviderUnavailable, var local = await VibecopOutage.fallbackConfig(settings) {
                     await VibecopOutage.fellBack(ref: routedRef, named: named, reason: reason, localModel: local.modelPathOrName)
+                    var decision = await Self.standInVerdict(prompt: prompt, local: local, manager: manager)
+                    // An Ollama stand-in can have quit since it loaded: drop it and let the next candidate judge (#1710).
+                    if decision == nil, local.engineType == .ollama {
+                        VibecopOutage.dropStandIn(local, ref: routedRef, manager: manager)
+                        if let next = await VibecopOutage.fallbackConfig(settings, excluding: local.modelPathOrName) {
+                            local = next
+                            await VibecopOutage.fellBack(ref: routedRef, named: named, reason: reason, localModel: next.modelPathOrName)
+                            decision = await Self.standInVerdict(prompt: prompt, local: next, manager: manager)
+                        }
+                    }
                     // The stand-in failing too asks the person, once: a throw here would read as a timeout upstream and be
                     // judged on the stand-in again.
-                    guard let stand = try? await manager.getEngine(for: local.role, config: local),
-                          let (parsed, _) = try? await Self.verdict(prompt: prompt, engine: stand) else {
-                        return VibecopDecision(decision: "ESCALATE", reason: "Neither Vibecop's provider nor \(VibecopOutage.whose(local.modelPathOrName)) could judge it.")
-                    }
-                    return parsed ?? VibecopDecision(decision: "ESCALATE", reason: "Failed to parse Vibecop response. Defaulting to escalate.")
+                    return decision ?? VibecopDecision(decision: "ESCALATE",
+                                                       reason: "Neither Vibecop's provider nor \(VibecopOutage.whose(local.modelPathOrName)) could judge it.")
                 }
                 await VibecopOutage.failed(ref: routedRef, named: named, reason: reason)
             }
             throw error
         }
+    }
+
+    /// The stand-in's decision, or nil when it couldn't judge at all (its engine didn't load or threw). A reply that isn't
+    /// a verdict escalates, as Vibecop's always does.
+    private static func standInVerdict(prompt: String, local: AuxiliaryModelConfig, manager: AuxiliaryModelManager) async -> VibecopDecision? {
+        guard let stand = try? await manager.getEngine(for: local.role, config: local),
+              let (parsed, _) = try? await verdict(prompt: prompt, engine: stand) else { return nil }
+        return parsed ?? VibecopDecision(decision: "ESCALATE", reason: "Failed to parse Vibecop response. Defaulting to escalate.")
     }
 
     /// The metrics live on the main actor, and are not awaited: the verdict is bounded

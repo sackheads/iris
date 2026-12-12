@@ -134,7 +134,7 @@ struct VibecopProviderPicker: View {
         "The calls Vibecop judges are sent to \(provider): the command or file operation, your workspace path, and any "
             + "guidance you've written for Vibecop. Each verdict is billed to your \(provider) account. If \(provider) can't be "
             + "reached, your local Vibecop model, the one it used before you moved it to Cloud, judges instead if it's ready "
-            + "(downloaded for llama.cpp or MLX, served by Ollama), or else Iris's default, Gemma 4 E2B, and the Vibecop light says so "
+            + "(downloaded for llama.cpp or MLX, or in Ollama while it's running), or else Iris's default, Gemma 4 E2B, and the Vibecop light says so "
             + "until \(provider) answers again; otherwise, or if it refuses or doesn't answer in time, the call asks you."
     }
 
