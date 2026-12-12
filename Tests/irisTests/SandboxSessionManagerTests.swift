@@ -400,6 +400,25 @@ struct SandboxSessionManagerTests {
         #expect(rt.createdCount == 3)
     }
 
+    /// dev-3's review: the switch removes the old container before the create, so a first call that returns before
+    /// running anything must leave the notice for the call that does.
+    @Test("a switch whose first call runs nothing keeps the notice for the next call that runs")
+    func switchNoticeSurvivesFailedCreate() async {
+        let rt = MockRuntime()
+        let m = mgr(rt)
+        let id = UUID()
+        _ = await m.run(command: "owner installs", conversationId: id, workspace: "/ws", network: .default)
+        // A failed isolated network runs nothing and isn't retried (a failed create is retried once, and runs).
+        rt.nextNetworkError = ContainerRuntimeError.networkFailed("permission denied")
+        let failed = await m.run(command: "guest", conversationId: id, workspace: "/ws", network: .isolated)
+        #expect(failed == SandboxSessionManager.isolatedNetworkError("permission denied"), "nothing ran: \(failed)")
+        #expect(rt.createdCount == 1)
+        let retry = await m.run(command: "guest again", conversationId: id, workspace: "/ws", network: .isolated)
+        #expect(retry.hasPrefix(SandboxSessionManager.networkSwitchNotice + "\n\n"), "\(retry)")
+        let after = await m.run(command: "guest once more", conversationId: id, workspace: "/ws", network: .isolated)
+        #expect(!after.hasPrefix("[sandbox]"), "written once: \(after)")
+    }
+
     @Test("a changed workspace recreates without the switch notice: it's said only for a network change")
     func workspaceChangeNoSwitchNotice() async {
         let rt = MockRuntime()
