@@ -107,6 +107,16 @@ case $LS_REMOTE_RC in
   *) die "cannot reach origin (git ls-remote exit $LS_REMOTE_RC)" ;;
 esac
 git rev-parse -q --verify origin/gh-pages >/dev/null || die "origin/gh-pages missing (see docs/releasing.md)"
+# The tag and the appcast go up with plain `git push origin` at the end, and the release to
+# $GH_REPO through gh: check now that both pushes will work, not after notarization. A dry run
+# authenticates but writes nothing.
+ORIGIN_URL=$(git remote get-url origin) || die "no origin remote"
+ORIGIN_RE="github\.com[:/]${GH_REPO}(\.git)?/?\$"
+[[ "$ORIGIN_URL" =~ $ORIGIN_RE ]] \
+  || die "origin is $ORIGIN_URL, not $GH_REPO: the tag and appcast would go there while the release goes to $GH_REPO"
+PUSH_OUT=$(git push --dry-run --porcelain origin "HEAD:refs/tags/$TAG" "origin/gh-pages:refs/heads/gh-pages" 2>&1) \
+  || die "git cannot push to $ORIGIN_URL, and the tag and appcast need it (gh being logged in is not enough). Load your SSH key with ssh-add, check it with ssh -T git@github.com, then re-run:
+$PUSH_OUT"
 gh auth status >/dev/null 2>&1 || die "gh is not authenticated"
 # Sparkle downloads the enclosure anonymously: a private repo's release asset is a 404 to it.
 REPO_VISIBILITY=$(gh repo view "$GH_REPO" --json visibility --jq .visibility) \

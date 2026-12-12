@@ -48,7 +48,9 @@ the whole thing from a maintainer's machine.
    MLX's shaders are compiled into a `.metallib` by the Xcode build, never by `swift build`, and
    `scripts/gen-xcodeproj.sh` (which both `release.sh` and `scripts/build-app.sh` run first)
    needs `xcodegen` to regenerate `Iris.xcodeproj` from `project.yml`.
-5. **`gh`** authenticated with push access to `sackheads/iris` (`gh auth login`). The repo must
+5. **`gh`** authenticated (`gh auth login`), **and git able to push to `origin`**, which must be
+   `sackheads/iris`: the tag and the appcast go up with plain `git push origin`, not through `gh`.
+   The script checks both before it builds, with a `git push --dry-run`. The repo must
    be public: Sparkle downloads the release DMG anonymously, so a private repo's asset is a 404 to
    every installed copy, and the script refuses to run unless `gh repo view` reports `PUBLIC`.
 6. **About 25 GB free disk.** Each run's archive, export and DMG live under a `mktemp -d` work
@@ -82,7 +84,8 @@ scripts/release.sh 1.2.3             # the same, then tags v1.2.3, creates the G
 Before building anything, the script checks (in both modes): the Metal Toolchain runs; the
 working tree is clean; `origin/gh-pages` can be fetched; on `main` with `HEAD` pushed to
 `origin/main` (unless `RELEASE_ALLOW_BRANCH=1`, below); the tag exists neither locally nor on
-`origin`; `gh` is authenticated and `sackheads/iris` is public; the notary profile works;
+`origin`; `origin` is `sackheads/iris` and a `git push --dry-run` of the tag and `gh-pages` to it
+succeeds; `gh` is authenticated and `sackheads/iris` is public; the notary profile works;
 `xmllint` exists; a team `RMKGLPG4K4` Developer ID identity is available; `App/Info.plist` has a
 `SUPublicEDKey`; and the build number is newer than every `<sparkle:version>` already in
 `appcast.xml` on `gh-pages`. Sparkle only offers a build higher than the installed one, so
