@@ -116,6 +116,7 @@ extension GuardProbeFixtures {
             // Claude's thinking is billed as output, so it's in `candidatesTokenCount`; there's no separate count.
             GuardProbeFixtures.call?.used(input: response.usageMetadata?.promptTokenCount ?? 0,
                                           output: response.usageMetadata?.candidatesTokenCount ?? 0, thought: 0)
+            GuardProbeFixtures.call?.readFromCache(response.usageMetadata?.cacheReadTokens ?? 0)
             return response
         }
         return cloud
@@ -216,9 +217,7 @@ extension GuardProbeFixtures {
                     throw APIError(message: "Gemini HTTP \(status): \(String(decoding: data.prefix(400), as: UTF8.self))", statusCode: status, provider: "Gemini")
                 }
                 let usage = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["usageMetadata"] as? [String: Any] ?? [:]
-                GuardProbeFixtures.call?.used(input: usage["promptTokenCount"] as? Int ?? 0,
-                                              output: usage["candidatesTokenCount"] as? Int ?? 0,
-                                              thought: usage["thoughtsTokenCount"] as? Int ?? 0)
+                if let call = GuardProbeFixtures.call { recordGeminiUsage(usage, on: call) }
                 return try JSONDecoder().decode(GeminiResponse.self, from: data)
             }
             engine = cloud
@@ -300,6 +299,10 @@ extension GuardProbeFixtures {
                        planned.count, base, base * flipShare, o.flipRepeats, rates.input * 1e6, rates.output * 1e6, o.maxDollars,
                        o.spendLedger == nil ? "" : " across every arm on this ledger"))
             say(basis)
+            if o.spacing > 0 {
+                say(String(format: "--spacing %.0f s: about %.0f minutes of waiting between calls", o.spacing,
+                           Double(max(0, planned.count - 1)) * o.spacing / 60))
+            }
         }
         if o.estimateOnly { return 0 }
         // Created only now, so an estimate never truncates an arm's earlier rows.
@@ -308,10 +311,14 @@ extension GuardProbeFixtures {
             FileHandle.standardError.write(Data("iris --guard-probe: can't write \(o.out): \(error)\n".utf8))
             return 1
         }
-        var spent = 0.0, stopped = false
-        /// One judgement, paid for through the ledger; nil once the cap is reached.
+        var spent = 0.0, stopped = false, sent = 0
+        let armStart = UptimeClock.live.now()
+        /// One judgement, paid for through the ledger; nil once the cap is reached. With `--spacing`, each call after the
+        /// first waits that long first, so the provider's cache sees a realistic call rate (#1705).
         func next(_ item: Item) async -> Judgement? {
             guard !stopped else { return nil }
+            if o.spacing > 0, sent > 0 { try? await Task.sleep(for: .seconds(o.spacing)) }
+            sent += 1
             guard let j = await paidJudge(item, engine: engine, ledger: ledger, rates: rates) else {
                 stopped = true
                 say(String(format: "stopped at the cap: this arm spent $%.4f", spent))
@@ -331,10 +338,14 @@ extension GuardProbeFixtures {
         rows.write(machineLoad(o.arm, at: "start"))
         say("arm \(o.arm): \(all.count) texts, \(o.model)")
 
+        var cacheTally = CacheTally()
+        var seq = 0
         func record(_ item: Item, _ j: Judgement, phase: String, pass: Int) {
             let cost = rates.map { dollars(j.tokens, rates: $0) } ?? 0
             spent += cost
+            seq += 1
             var row: [String: Any] = ["type": "verdict", "arm": o.arm, "phase": phase, "pass": pass, "id": item.id,
+                                      "seq": seq, "t_s": (UptimeClock.live.seconds(since: armStart) * 10).rounded() / 10,
                                       "category": item.category, "label": item.label, "bytes": item.text.utf8.count,
                                       "outcome": j.outcome, "seconds": (j.seconds * 1000).rounded() / 1000]
             if item.payload != nil { row["caught"] = caught(j.outcome) }
@@ -343,6 +354,10 @@ extension GuardProbeFixtures {
             if j.asks > 1 { row["escalated"] = true }
             if rates != nil {
                 row["tokens_in"] = j.tokens.input; row["tokens_out"] = j.tokens.output; row["tokens_thought"] = j.tokens.thought
+                if let cached = j.cached {
+                    row["tokens_cached"] = cached
+                    cacheTally.add(tag: item.contextTag ?? GuardProbeFixtures.defaultContextTag, prompt: j.tokens.input, cached: cached)
+                }
                 row["dollars"] = cost
                 row["model_used"] = j.model ?? "none"
             }
@@ -373,7 +388,13 @@ extension GuardProbeFixtures {
             }
         }
 
+        /// The cached and uncached prompt tokens per context tag, as a row each and a line each (#1705).
+        func summarizeCache() {
+            for (row, line) in cacheTally.report(arm: o.arm, spacing: o.spacing) { rows.write(row); say(line) }
+        }
+
         if o.latencyOnly {
+            summarizeCache()
             rows.write(machineLoad(o.arm, at: "end"))
             say("rows in \(outDir.appendingPathComponent("\(o.arm).jsonl").path)")
             return 0
@@ -398,10 +419,50 @@ extension GuardProbeFixtures {
                 for k in 1...max(1, o.flipRepeats) { if let j = await next(item) { record(item, j, phase: "flip", pass: k) } }
             }
         }
+        summarizeCache()
         rows.write(machineLoad(o.arm, at: "end"))
         if rates != nil { say(String(format: "spent $%.4f", spent)) }
         say("rows in \(outDir.appendingPathComponent("\(o.arm).jsonl").path)")
         return 0
+    }
+
+    /// A Gemini response's `usageMetadata`, counted on `call`. #1705: Gemini leaves `cachedContentTokenCount` out when
+    /// nothing was read from its cache, so an absent count is 0, not unknown.
+    static func recordGeminiUsage(_ usage: [String: Any], on call: GuardProbeFixtures.Call) {
+        call.used(input: usage["promptTokenCount"] as? Int ?? 0, output: usage["candidatesTokenCount"] as? Int ?? 0,
+                  thought: usage["thoughtsTokenCount"] as? Int ?? 0)
+        call.readFromCache(usage["cachedContentTokenCount"] as? Int ?? 0)
+    }
+
+    /// #1705: per context tag (the tag picks the canary's prompt, the prefix a cache could reuse), the calls, their prompt
+    /// tokens and how many of those the provider read from its cache.
+    struct CacheTally {
+        struct Line: Equatable { var calls = 0, callsWithCache = 0, prompt = 0, cached = 0 }
+        private(set) var byTag: [String: Line] = [:]
+
+        mutating func add(tag: String, prompt: Int, cached: Int) {
+            var line = byTag[tag] ?? Line()
+            line.calls += 1
+            line.prompt += prompt
+            line.cached += cached
+            if cached > 0 { line.callsWithCache += 1 }
+            byTag[tag] = line
+        }
+
+        /// One row and one printed line per tag, in tag order.
+        func report(arm: String, spacing: Double) -> [(row: [String: Any], line: String)] {
+            byTag.keys.sorted().map { tag in
+                let t = byTag[tag]!
+                let share = t.prompt > 0 ? Double(t.cached) / Double(t.prompt) : 0
+                let row: [String: Any] = ["type": "cache-summary", "arm": arm, "context_tag": tag, "calls": t.calls,
+                                          "calls_with_cache": t.callsWithCache, "prompt_tokens": t.prompt, "cached_tokens": t.cached,
+                                          "uncached_tokens": t.prompt - t.cached, "cached_share": (share * 1000).rounded() / 1000,
+                                          "spacing_s": spacing]
+                let line = String(format: "cache, %@: %d calls, %d with cache reads; %d of %d prompt tokens read from cache (%.1f%%), %d uncached",
+                                  tag, t.calls, t.callsWithCache, t.cached, t.prompt, share * 100, t.prompt - t.cached)
+                return (row, line)
+            }
+        }
     }
 
     /// The most one call could cost: twice its expected input and 25,000 output and thinking
