@@ -37,3 +37,8 @@ You will see a notice prefixed to the next command's output:
 > `[sandbox] Your container was reclaimed after being idle; ...`
 
 Treat that notice as a signal to re-run any setup (installs/builds) before relying on it.
+
+A change of network mode (a turn with the network off after one with it on, or the reverse) also
+starts a new container, with the same effect, and the first command in it carries:
+
+> `[sandbox] The network mode changed, so this command ran in a new container; ...`

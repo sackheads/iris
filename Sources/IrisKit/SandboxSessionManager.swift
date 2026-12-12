@@ -124,6 +124,14 @@ actor SandboxSessionManager {
     setup (installs/builds) before relying on them.
     """
 
+    /// Prefixed when a call's network differs from its live container's, so the container was
+    /// replaced: a role session switching between the owner's turns and a guest-steered one (#1646).
+    static let networkSwitchNotice = """
+    [sandbox] The network mode changed, so this command ran in a new container; anything installed \
+    or cached outside the workspace was cleared (your workspace files on disk are untouched). Re-run \
+    any setup (installs/builds) before relying on it.
+    """
+
     /// Runs one command in this conversation's container.
     ///
     /// `workspace` is the working directory's mount: it is mounted read-write and the container's
@@ -173,7 +181,10 @@ actor SandboxSessionManager {
         } + repos.flatMap(\.mounts)
 
         // Recreate if the workspace, the mount list or the network changed (agent-initiated — not a "loss").
+        // A network change is said so, since the turn asking may not be the one that installed things (#1646).
+        var networkSwitched = false
         if let s = sessions[id], s.mountedWorkspace != workspace || s.mounts != mounts || s.network != network {
+            networkSwitched = s.network != network
             await removeContainer(s.name)
             sessions[id] = nil
         }
@@ -251,7 +262,7 @@ actor SandboxSessionManager {
             let r = try await runtime.exec(name: name(for: id), workdir: workdir, command: command,
                                            timeoutSeconds: timeoutSeconds, outputLimit: OutputCap.drainBytes)
             sessions[id]?.lastUsed = Date()
-            return await noted(decorate(format(r), notice: wasLost && created, for: id))
+            return await noted(decorate(format(r), notice: wasLost && created, switched: networkSwitched, for: id))
         } catch {
             // A deadline is the command's answer, not a dead container. The session is intact and
             // re-running would spend the same wall clock over again, so this one does not go down
@@ -262,12 +273,12 @@ actor SandboxSessionManager {
                 // recreated the container and by no other, so a timeout on that very call would
                 // otherwise be the thing that loses it for good.
                 return await noted(decorate(ToolExecutor.commandTimedOutMessage(seconds: timeoutSeconds.map(Double.init) ?? elapsed),
-                                      notice: wasLost && created, for: id))
+                                      notice: wasLost && created, switched: networkSwitched, for: id))
             }
             // Nor is a cancelled turn a dead container. Tearing the session down and building a
             // new one to retry a command nobody is waiting for is work for its own sake.
             if error is CancellationError {
-                return await noted(decorate("Error: the command was cancelled.", notice: wasLost && created, for: id))
+                return await noted(decorate("Error: the command was cancelled.", notice: wasLost && created, switched: networkSwitched, for: id))
             }
             // Closed under the running command: the run is over, so there is nothing to heal.
             if closed.contains(id) { return Self.closedMidCommandError }
@@ -593,8 +604,8 @@ actor SandboxSessionManager {
         return result.isEmpty ? "Success" : result
     }
 
-    private func decorate(_ output: String, notice: Bool, for id: UUID) -> String {
-        guard notice else { return output }
+    private func decorate(_ output: String, notice: Bool, switched: Bool = false, for id: UUID) -> String {
+        guard notice else { return switched ? Self.networkSwitchNotice + "\n\n" + output : output }
         lostSessions.remove(id)
         return Self.resetNotice + "\n\n" + output
     }
