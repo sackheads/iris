@@ -187,6 +187,13 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
         }
         vocab = nil
     }
+
+    /// #1708: the model goes with the engine, so a released fallback engine is freed only once nothing holds it, never under
+    /// a call still running on it. #1709: it also means an engine let go before `exit` no longer trips ggml's Metal
+    /// `GGML_ASSERT([rsets->data count] == 0)` in its static destructors (#1007).
+    deinit {
+        if let model { llama_model_free(model) }
+    }
     
     func generate(prompt: String, jsonSchema: String?) async throws -> String {
         guard let m = model, let v = vocab else {

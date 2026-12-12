@@ -100,24 +100,27 @@ struct FallbackEngineReleaseTests {
         func generate(prompt: String, jsonSchema: String?) async throws -> String { "SAFE" }
     }
 
-    @Test("a detached engine is gone for its role at once, and freed")
-    func detachAndFree() async throws {
+    @Test("a detached engine is gone for its role at once; the release never unloads it under a call still holding it")
+    func detachLeavesHolderItsEngine() async throws {
         let manager = AuxiliaryModelManager(), engine = Counting()
         manager.setMockEngine(engine, for: role)
         let task = try #require(manager.detachEngine(for: role))
         #expect(!manager.hasEngine(for: role), "the next call for the role loads afresh")
-        await manager.unloadDetached(task)
-        #expect(engine.unloads.withLock { $0 } == 1)
+        await manager.unloadDetached(task, persistent: Counting())
+        #expect(engine.unloads.withLock { $0 } == 0, "its model goes with its last reference (LlamaCPPEngine's deinit), not now")
         #expect(manager.detachEngine(for: role) == nil)
     }
 
-    @Test("an engine another role still holds isn't freed: MLX's shared engine serves more than one role")
-    func sharedEngineKept() async throws {
+    @Test("the persistent shared engine is unloaded when no other role holds it, and kept when one does")
+    func persistentEngine() async throws {
         let manager = AuxiliaryModelManager(), shared = Counting()
         manager.setMockEngine(shared, for: CloudAuxiliaryEngine.fallbackRole)
         manager.setMockEngine(shared, for: InjectionGuard.libraryLocalRole)
-        await manager.unloadDetached(try #require(manager.detachEngine(for: CloudAuxiliaryEngine.fallbackRole)))
-        #expect(shared.unloads.withLock { $0 } == 0)
+        await manager.unloadDetached(try #require(manager.detachEngine(for: CloudAuxiliaryEngine.fallbackRole)), persistent: shared)
+        #expect(shared.unloads.withLock { $0 } == 0, "a library's local canary still holds it")
         #expect(manager.hasEngine(for: InjectionGuard.libraryLocalRole))
+        await manager.unloadDetached(try #require(manager.detachEngine(for: InjectionGuard.libraryLocalRole)), persistent: shared)
+        #expect(shared.unloads.withLock { $0 } == 1, "the last role let it go")
     }
+
 }

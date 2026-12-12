@@ -481,6 +481,57 @@ struct GuardProviderTests {
         #expect(released.withLock { $0 } == [CloudAuxiliaryEngine.fallbackRole])
     }
 
+    /// Holds each check on a gate, so the test can keep it in flight.
+    private final class HeldCanary: AuxiliaryInferenceEngine, @unchecked Sendable {
+        let started = TestGate(), gate = TestGate()
+        func loadModel(config: AuxiliaryModelConfig) async throws {}
+        func unloadModel() async {}
+        func generate(prompt: String, jsonSchema: String?) async throws -> String { started.open(); await gate.wait(); return "SAFE" }
+    }
+
+    @Test("a library on local, beside a routed guard, judges on canary.fallback and is counted: the provider's success can't release it mid-check (dev-1's #1712 review)")
+    func libraryLocalCheckIsCounted() async throws {
+        let (config, suite) = settings(ref: "gemini/gemini-4-hydrogen", engine: "ollama", model: "gemma4:12b"); defer { teardown(suite) }
+        let fp = InjectionGuard.currentConfigFingerprint(protectionEnabled: true, settings: config)
+        let library = try #require(InjectionGuard.libraryFingerprint(.local, protectionEnabled: true, settings: config))
+        #expect(library.canaryRole == CloudAuxiliaryEngine.fallbackRole, "the library's check runs on the guard's stand-in")
+        let storeFile = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1708-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: storeFile) }
+        let store = GuardVerdictStore(file: storeFile, version: { _, _ in "v" }, debounce: nil)
+        let time = OSAllocatedUnfairLock(initialState: 0.0)
+        let released = OSAllocatedUnfairLock(initialState: [String]())
+        let release = FallbackEngineRelease(clock: UptimeClock { time.withLock { $0 } }) { role in
+            released.withLock { $0.append(role) }; return {}
+        }
+        let held = HeldCanary()
+        let (up, _) = routed(failing: [], probe: Probe(up: true))
+        let engines: [String: AuxiliaryInferenceEngine] = [CloudAuxiliaryEngine.routedRole: up, CloudAuxiliaryEngine.fallbackRole: held]
+        let check = Task {
+            await FallbackEngineRelease.$scoped.withValue(release) {
+                await GuardTierHealth.$scoped.withValue(GuardTierHealth()) {
+                    await AuxiliaryModelManager.$scopedEngines.withValue(engines) {
+                        await CoreMLEvaluator.$scopedModel.withValue(.init(PassingTier2())) {
+                            _ = await InjectionGuard.sanitizeLibraryDisplay("a library note \(UUID().uuidString)", contextTag: "tool_output_read_file",
+                                                                            maxTier: .tier3_canary, protectionEnabled: true, verdicts: store,
+                                                                            library: .local, settings: config)
+                        }
+                    }
+                }
+            }
+        }
+        await held.started.wait()
+        // An earlier stand-in call long ago, so only the in-flight count can hold the release back.
+        try await value(of: Task.detached { await release.judging(CloudAuxiliaryEngine.fallbackRole) {} })
+        time.withLock { $0 = FallbackEngineRelease.quietBeforeRelease * 10 }
+        _ = await FallbackEngineRelease.$scoped.withValue(release) { await judged(fp, cloud: up, local: nil, health: GuardTierHealth()) }
+        #expect(released.withLock { $0 }.isEmpty, "the library's check is in flight on the stand-in")
+        held.gate.open()
+        try await value(of: check)
+        time.withLock { $0 = FallbackEngineRelease.quietBeforeRelease * 11 }
+        _ = await FallbackEngineRelease.$scoped.withValue(release) { await judged(fp, cloud: up, local: nil, health: GuardTierHealth()) }
+        #expect(released.withLock { $0 } == [CloudAuxiliaryEngine.fallbackRole], "released once the library's check had ended and gone quiet")
+    }
+
     @Test("provider down and no local guard: the text is blocked")
     func downWithoutLocalBlocks() async {
         let (config, suite) = settings(ref: "gemini/gemini-4-hydrogen", engine: "llama_cpp", model: "not-downloaded.gguf"); defer { teardown(suite) }

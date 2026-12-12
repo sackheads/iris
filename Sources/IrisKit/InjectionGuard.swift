@@ -1404,8 +1404,21 @@ public struct InjectionGuard {
         }
     }
 
+    /// #1708: every check on the guard's local stand-in (`canary.fallback`) is counted in flight while it runs, whichever way
+    /// it got here: the routed guard's outage, or a library on `local` beside a routed guard (`libraryFingerprint`). Every
+    /// tier-3 check comes through here, so no caller of that engine goes uncounted.
     private static func executeTier3Canary(_ input: String, source: String, protectionEnabled: Bool? = nil, config: GuardConfigFingerprint,
                                            tagSlot: Int = 0) async -> TierVerdict {
+        guard config.canaryRole == CloudAuxiliaryEngine.fallbackRole else {
+            return await runTier3Canary(input, source: source, protectionEnabled: protectionEnabled, config: config, tagSlot: tagSlot)
+        }
+        return await FallbackEngineRelease.current.judging(config.canaryRole) {
+            await runTier3Canary(input, source: source, protectionEnabled: protectionEnabled, config: config, tagSlot: tagSlot)
+        }
+    }
+
+    private static func runTier3Canary(_ input: String, source: String, protectionEnabled: Bool?, config: GuardConfigFingerprint,
+                                       tagSlot: Int) async -> TierVerdict {
         let provisioning = config.tier3Provisioning
         guard protectionEnabled ?? ConfigManager.shared.enableAdvancedPromptInjectionProtection else {
             return .safe
@@ -1525,10 +1538,7 @@ public struct InjectionGuard {
                 let localModel = local.promptGuardModel
                 await MainActor.run { GuardTierHealth.current.recordTier3Fallback(unavailable, localModel: localModel) }
                 Self.tier3FallbackFlag?.mark()
-                // #1708: counted in flight from before the load, so a release can't free the engine under this check.
-                return await FallbackEngineRelease.current.judging(local.canaryRole) {
-                    await executeTier3Canary(input, source: source, protectionEnabled: protectionEnabled, config: local)
-                }
+                return await executeTier3Canary(input, source: source, protectionEnabled: protectionEnabled, config: local)
             } else if let refused = error as? CloudAuxiliaryEngine.GuardRouteRefused {
                 // #1662: the guard's own provider can't be used; its sentence, not the struct's dump.
                 let reason = refused.errorDescription ?? "\(error)"

@@ -115,14 +115,16 @@ final class AuxiliaryModelManager: @unchecked Sendable {
         lock.withLock { loadingTasks.removeValue(forKey: role) }
     }
 
-    /// #1708: frees a detached engine's model, unless another role still holds the same engine (`MLXEngine.shared` serves
-    /// every MLX role but Vibecop's stand-in), or it's Ollama's: its daemon frees the model after its own keep-alive, and
-    /// may be serving it to another role.
-    func unloadDetached(_ task: Task<AuxiliaryInferenceEngine, Error>) async {
-        guard let engine = try? await task.value, !(engine is OllamaEngine) else { return }
+    /// #1708: lets a detached engine go. Its model is freed when the last reference to the engine goes (`LlamaCPPEngine`'s
+    /// `deinit`, an `MLXEngine`'s container), so a call still holding it, counted or not, keeps it until that call ends:
+    /// nothing is freed under a call. The one engine that never goes is `persistent` (`MLXEngine.shared`, serving every
+    /// MLX role but Vibecop's stand-in): its model is unloaded only when no other role holds it, which is safe mid-call
+    /// because its `generate` takes the container first. Ollama's daemon frees its own models after its keep-alive.
+    func unloadDetached(_ task: Task<AuxiliaryInferenceEngine, Error>, persistent: AnyObject = MLXEngine.shared) async {
+        guard let engine = try? await task.value, (engine as AnyObject) === persistent else { return }
         let others = lock.withLock { Array(loadingTasks.values) }
         for other in others {
-            if let held = try? await other.value, (held as AnyObject) === (engine as AnyObject) { return }
+            if let held = try? await other.value, (held as AnyObject) === persistent { return }
         }
         await engine.unloadModel()
     }
