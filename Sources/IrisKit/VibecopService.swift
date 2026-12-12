@@ -106,8 +106,8 @@ enum VibecopOutage {
         }
         candidates.removeAll { $0.model == excluding }
         guard let first = candidates.first else { return nil }
-        // A loaded stand-in keeps its role's engine for the session, so it's named by the model it was loaded with, not by
-        // a pick or a download made since.
+        // A loaded stand-in keeps its role's engine until #1708 lets it go after the outage, so it's named by the model it
+        // was loaded with, not by a pick or a download made since.
         if AuxiliaryModelManager.scopedEngines?[role] != nil {
             record.withLock { $0 = first }
             return AuxiliaryModelConfig(role: role, engineType: first.engine, modelPathOrName: first.model)
@@ -424,6 +424,8 @@ final class VibecopService: @unchecked Sendable {
             if let routedRef {
                 VibecopOutage.answered(ref: routedRef)
                 await MainActor.run { GuardTierHealth.current.clearVibecopFallback() }
+                // #1708: the provider is back, so the stand-in can go once it has been quiet long enough.
+                FallbackEngineRelease.current.providerAnswered(CloudAuxiliaryEngine.vibecopFallbackRole)
             }
             let responseJson = replies.last ?? ""
             let durationMs = UptimeClock.live.seconds(since: startTime) * 1000.0
@@ -486,9 +488,12 @@ final class VibecopService: @unchecked Sendable {
     /// The stand-in's decision, or nil when it couldn't judge at all (its engine didn't load or threw). A reply that isn't
     /// a verdict escalates, as Vibecop's always does.
     private static func standInVerdict(prompt: String, local: AuxiliaryModelConfig, manager: AuxiliaryModelManager) async -> VibecopDecision? {
-        guard let stand = try? await manager.getEngine(for: local.role, config: local),
-              let (parsed, _) = try? await verdict(prompt: prompt, engine: stand) else { return nil }
-        return parsed ?? VibecopDecision(decision: "ESCALATE", reason: "Failed to parse Vibecop response. Defaulting to escalate.")
+        // #1708: counted in flight from before the load, so a release can't take the engine under this call.
+        await FallbackEngineRelease.current.judging(local.role) {
+            guard let stand = try? await manager.getEngine(for: local.role, config: local),
+                  let (parsed, _) = try? await verdict(prompt: prompt, engine: stand) else { return nil }
+            return parsed ?? VibecopDecision(decision: "ESCALATE", reason: "Failed to parse Vibecop response. Defaulting to escalate.")
+        }
     }
 
     /// The metrics live on the main actor, and are not awaited: the verdict is bounded
