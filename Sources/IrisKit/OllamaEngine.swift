@@ -195,6 +195,11 @@ actor OllamaEngine: AuxiliaryInferenceEngine {
         return serving
     }
 
+    /// #1710: `tag` stood in and then failed to judge, so its held "serves" answer no longer holds.
+    static func markNotServing(_ tag: String, cache: CloudAuxiliaryEngine.ProviderHealthCache = servesCache) {
+        cache.record(tag, .down)
+    }
+
     // MARK: - Static helpers for model discovery & pull
 
     /// Quick check whether the Ollama daemon is reachable at localhost:11434.
