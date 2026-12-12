@@ -37,7 +37,7 @@ enum JobLimitSetting: String, CaseIterable, Sendable {
     var help: String {
         switch self {
         case .perRunTokens:
-            return "A run that reaches this is stopped between model rounds and its card says so. Weighted tokens count an uncached input token as 1, an output token as 5, and cache reads and writes at the provider's own ratio, so a run that mostly reads its cache spends far less than its raw token count."
+            return "A run that reaches this is stopped between model rounds and its card says so. Weighted tokens count an uncached input token as 1 (1.25 on a Gemini 4 model from 2027-01-12), an output token as 5, and cache reads and writes at the provider's own ratio, so a run that mostly reads its cache spends far less than its raw token count."
         case .dailyTokens:
             return "A job whose spend for the local day has reached this pauses instead of firing."
         case .globalDailyTokens:
