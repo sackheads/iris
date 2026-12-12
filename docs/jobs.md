@@ -1173,7 +1173,7 @@ then an overlap (skipped or queued by `policy.overlap`), then the breaker, then 
   | Provider | r (cache read) | w (cache write) |
   |---|---|---|
   | Anthropic, direct and Vertex | 0.1 | 1.25 for a 5-minute entry, 2.0 for a 1-hour one |
-  | Gemini | 0.1 | 0 (implicit caching has no write charge) |
+  | Gemini | 0.1 | 0 (Gemini reports no write count; for Gemini 4 see below) |
   | OpenAI | 0.1 | 0 |
 
   From 2027-01-12 (00:00 UTC), Google charges 1.25x input for Gemini 4's implicit cache writes, but
@@ -1183,7 +1183,8 @@ then an overlap (skipped or queued by `policy.overlap`), then the breaker, then 
   turn, the guard's own model) gets the same weight. A run's own usage is re-weighed whenever it's
   read, so a run that spans the date counts its earlier Gemini 4 input at 1.25 too. A routed model's
   charge is priced from all its calls so far while the run is going, then fixed when the run's row
-  is written.
+  is written. So on 2027-01-12, a day's weighted tokens jump at 00:00 UTC, not at your midnight, by up
+  to a quarter of the Gemini 4 uncached input already spent that day.
 
   The read ratio r is the run's model's where Iris has a published figure for it (since #370):
   `claude-opus-5-5` reads at 0.05, `claude-fable-5-1` and `claude-mythos-5-1` at 0.025, and
