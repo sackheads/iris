@@ -50,9 +50,8 @@ the whole thing from a maintainer's machine.
    `scripts/gen-xcodeproj.sh` (which both `release.sh` and `scripts/build-app.sh` run first)
    needs `xcodegen` to regenerate `Iris.xcodeproj` from `project.yml`.
 5. **`gh`** authenticated (`gh auth login`), **and git able to push to `origin`**, which must be
-   `sackheads/iris`. The tag and the appcast go up with plain `git push origin`, not through `gh`,
-   and the script doesn't check that git can push before it builds: with `gh` logged in but no
-   SSH key loaded, it fails at the tag push, after notarization. The repo must
+   `sackheads/iris`: the tag and the appcast go up with plain `git push origin`, not through `gh`.
+   The repo must
    be public: Sparkle downloads the release DMG anonymously, so a private repo's asset is a 404 to
    every installed copy, and the script refuses to run unless `gh repo view` reports `PUBLIC`.
 6. **About 25 GB free disk.** Each run's archive, export and DMG live under a `mktemp -d` work
