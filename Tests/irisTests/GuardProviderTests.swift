@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import os
 @testable import IrisKit
 
 /// #1662: the tier-3 guard on a provider of its own (`tier3CloudModelRef`), independent of the primary, with the
@@ -456,6 +457,28 @@ struct GuardProviderTests {
         let blocked = await judged(fp, cloud: cloud2, local: flagging, health: GuardTierHealth())
         guard case .blocked = blocked.outcome else { Issue.record("the local guard's block stands"); return }
         #expect(!blocked.cacheable)
+    }
+
+    @Test("the local guard is counted while it judges, and released by the provider's success once quiet (#1708)")
+    func localGuardReleasedOnRecovery() async throws {
+        let (config, suite) = settings(ref: "gemini/gemini-4-hydrogen", engine: "ollama", model: "gemma4:12b"); defer { teardown(suite) }
+        let fp = InjectionGuard.currentConfigFingerprint(protectionEnabled: true, settings: config)
+        let time = OSAllocatedUnfairLock(initialState: 0.0)
+        let released = OSAllocatedUnfairLock(initialState: [String]())
+        let release = FallbackEngineRelease(clock: UptimeClock { time.withLock { $0 } }) { role in
+            released.withLock { $0.append(role) }; return {}
+        }
+        let local = LocalCanary("SAFE")
+        let (down, _) = routed(failing: [URLError(.cannotConnectToHost)], probe: Probe(up: false))
+        _ = await FallbackEngineRelease.$scoped.withValue(release) { await judged(fp, cloud: down, local: local, health: GuardTierHealth()) }
+        #expect(local.calls == 1, "the local guard judged at t = 0")
+        let (up, _) = routed(failing: [], probe: Probe(up: true))
+        time.withLock { $0 = 10 }
+        _ = await FallbackEngineRelease.$scoped.withValue(release) { await judged(fp, cloud: up, local: local, health: GuardTierHealth()) }
+        #expect(local.calls == 1 && released.withLock { $0 }.isEmpty, "the provider answered, but the local guard judged 10 s ago")
+        time.withLock { $0 = FallbackEngineRelease.quietBeforeRelease }
+        _ = await FallbackEngineRelease.$scoped.withValue(release) { await judged(fp, cloud: up, local: local, health: GuardTierHealth()) }
+        #expect(released.withLock { $0 } == [CloudAuxiliaryEngine.fallbackRole])
     }
 
     @Test("provider down and no local guard: the text is blocked")

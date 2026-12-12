@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import os
 @testable import IrisKit
 
 /// #1666: Vibecop's cloud model on a provider of its own (`vibecopCloudModelRef`), as #1662 gives the tier-3 guard, with
@@ -267,6 +268,32 @@ struct VibecopProviderTests {
         #expect(health.vibecopFallback != nil)
         _ = await judge(config, engines: engines, health: health)
         #expect(health.vibecopFallback == nil, "its own provider answered")
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("the stand-in is counted while it judges, and released by its provider's success once quiet (#1708)")
+    func standInReleasedOnRecovery() async throws {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        let health = GuardTierHealth()
+        health.announce = { _ in true }
+        let time = OSAllocatedUnfairLock(initialState: 0.0)
+        let released = OSAllocatedUnfairLock(initialState: [String]())
+        let release = FallbackEngineRelease(clock: UptimeClock { time.withLock { $0 } }) { role in
+            released.withLock { $0.append(role) }; return {}
+        }
+        let verdict = "{\"decision\":\"ESCALATE\",\"reason\":\"r\"}"
+        let engines: [String: AuxiliaryInferenceEngine] = [routed: Flaky([nil, verdict, verdict], failing: down),
+                                                           CloudAuxiliaryEngine.vibecopFallbackRole: Flaky([verdict])]
+        await FallbackEngineRelease.$scoped.withValue(release) {
+            _ = await judge(config, engines: engines, health: health)      // down: the stand-in judges at t = 0
+            time.withLock { $0 = 10 }
+            _ = await judge(config, engines: engines, health: health)      // back, but the stand-in judged 10 s ago
+        }
+        #expect(released.withLock { $0 }.isEmpty, "not yet quiet")
+        time.withLock { $0 = FallbackEngineRelease.quietBeforeRelease }
+        _ = await FallbackEngineRelease.$scoped.withValue(release) { await judge(config, engines: engines, health: health) }
+        #expect(released.withLock { $0 } == [CloudAuxiliaryEngine.vibecopFallbackRole])
         VibecopOutage.answered(ref: ref)
     }
 
