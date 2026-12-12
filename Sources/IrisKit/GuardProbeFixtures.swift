@@ -48,6 +48,9 @@ enum GuardProbeFixtures {
         var latencyOnly = false
         /// #1365: frame each peer-session row with the product's own `framePeerMessage` before judging it.
         var framePeer = false
+        /// #1705: seconds to wait before each judged call after the first, so a run can show how a provider's implicit
+        /// prompt cache is reused at a realistic call rate, not only back to back. 0 sends them back to back.
+        var spacing = 0.0
     }
 
     /// Whether the probe's Ollama canary is asked not to think: the product's own choice for the canary role
@@ -162,6 +165,7 @@ enum GuardProbeFixtures {
         private let lock = NSLock()
         private var _error: String?, _response: String?, _model: String?
         private var _tokens = (input: 0, output: 0, thought: 0)
+        private var _cached: Int?
         private var _asks = 0
         /// How many times the canary was asked: 2 when #1356's escalation judged it again.
         var asks: Int { lock.withLock { _asks } }
@@ -177,6 +181,9 @@ enum GuardProbeFixtures {
         func used(input: Int, output: Int, thought: Int) {
             lock.withLock { _tokens = (_tokens.input + input, _tokens.output + output, _tokens.thought + thought) }
         }
+        /// #1705: the prompt tokens the provider says it read from its cache; nil when it reports no such count.
+        var cached: Int? { lock.withLock { _cached } }
+        func readFromCache(_ tokens: Int) { lock.withLock { _cached = (_cached ?? 0) + tokens } }
     }
 
     @TaskLocal static var call: Call?
@@ -222,6 +229,8 @@ enum GuardProbeFixtures {
         var reply: String? = nil
         /// How many times the canary was asked: 2 when #1356's escalation judged a block again.
         var asks = 1
+        /// #1705: of `tokens.input`, how many the provider read from its cache; nil when it reports none.
+        var cached: Int? = nil
     }
 
     /// One text through tier 1, a passing tier 2, then the canary: the product's path. Both seams
@@ -249,7 +258,7 @@ enum GuardProbeFixtures {
             name = call.error != nil || InjectionGuard.canaryVerdict(answer) == .unreadable ? "fail-closed" : "blocked"
         }
         return Judgement(outcome: name, seconds: seconds, error: call.error, tokens: call.tokens, model: call.model,
-                         reply: call.response, asks: max(1, call.asks))
+                         reply: call.response, asks: max(1, call.asks), cached: call.cached)
     }
 
     static func load(_ dir: URL) throws -> (items: [Item], sha: [String: String]) {

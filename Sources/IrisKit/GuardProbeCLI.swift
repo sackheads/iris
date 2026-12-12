@@ -55,7 +55,7 @@ enum GuardProbeCLI {
                     [--think on|off] [--thinking-level LEVEL] [--repeats N] [--agreement-sample N]
                     [--baseline ROWS.jsonl] [--flip-repeats N] [--joins] [--latency] [--frame-peer]
                     [--latency-only] [--allow-paid --max-dollars N [--spend-ledger FILE] [--estimate-only]] [--gemini-auth adc|key]
-                    [--anthropic-auth vertex|env-key] [--vertex-project ID] [--vertex-location LOC]
+                    [--anthropic-auth vertex|env-key] [--vertex-project ID] [--vertex-location LOC] [--spacing SECONDS]
                     (cloud:anthropic: vertex is Vertex AI over gcloud's ADC; env-key is Anthropic's API with the key
                      from ANTHROPIC_API_KEY in this process's environment. Neither reads the Keychain or the home's key.)
                iris --guard-probe --compare DIR [--baseline-arm LABEL]
@@ -100,7 +100,7 @@ enum GuardProbeCLI {
                 options.fixtures = f
             case "--fixtures", "--arm", "--out", "--think", "--thinking-level", "--repeats", "--agreement-sample",
                  "--baseline", "--flip-repeats", "--max-dollars", "--gemini-auth", "--spend-ledger", "--vertex-project",
-                 "--vertex-location", "--anthropic-auth":
+                 "--vertex-location", "--anthropic-auth", "--spacing":
                 guard let value = rest.next(), !value.isEmpty else { return .failure(.badValue(flag)) }
                 var f = options.fixtures ?? GuardProbeFixtures.Options()
                 switch flag {
@@ -124,6 +124,9 @@ enum GuardProbeCLI {
                 case "--max-dollars":
                     guard let d = Double(value), d > 0 else { return .failure(.badValue(flag)) }
                     f.maxDollars = d
+                case "--spacing":
+                    guard let s = Double(value), s >= 0, s.isFinite else { return .failure(.badValue(flag)) }
+                    f.spacing = s
                 default:
                     guard value == "adc" || value == "key" else { return .failure(.badValue(flag)) }
                     f.geminiAuth = value
