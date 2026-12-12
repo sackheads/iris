@@ -9,9 +9,69 @@ enum LlamaError: Error {
     case decodingFailed
 }
 
+/// #1716: the model and vocabulary a `LlamaCPPEngine` judges with, and how many calls are using them. An unload while a
+/// call runs can't free the model under its `llama_decode` (Tier3Offer's model change, #1625, did): it takes the model
+/// out, so a later call finds none, and the last call to leave frees it. With no call in flight it frees at once, so a
+/// model change gets its memory back then. The lock covers the count and the pointers only, never a decode, and nothing
+/// here waits. Generic over the pointer, with the free injected, so a test needs no model.
+final class ModelResidency<Pointer>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var model: Pointer?
+    private var vocab: Pointer?
+    private var inFlight = 0
+    private var pendingFree: [Pointer] = []
+    private let free: (Pointer) -> Void
+
+    init(free: @escaping (Pointer) -> Void) { self.free = free }
+
+    /// The loaded model and vocabulary, counted in flight until `leave`; nil when none is loaded (or it was unloaded).
+    func enter() -> (model: Pointer, vocab: Pointer)? {
+        lock.withLock {
+            guard let model, let vocab else { return nil }
+            inFlight += 1
+            return (model, vocab)
+        }
+    }
+
+    /// A call is done with what `enter` gave it. The last one out frees a model unloaded while calls ran.
+    func leave() {
+        let freed = lock.withLock { () -> [Pointer] in
+            inFlight -= 1
+            guard inFlight == 0 else { return [] }
+            defer { pendingFree = [] }
+            return pendingFree
+        }
+        freed.forEach(free)
+    }
+
+    func load(model: Pointer, vocab: Pointer?) {
+        lock.withLock { self.model = model; self.vocab = vocab }
+    }
+
+    /// Takes the model out at once; frees it now when no call is in flight, else when the last one leaves. Never waits.
+    func unload() {
+        let now = lock.withLock { () -> Pointer? in
+            guard let model else { vocab = nil; return nil }
+            self.model = nil
+            vocab = nil
+            guard inFlight > 0 else { return model }
+            pendingFree.append(model)
+            return nil
+        }
+        now.map(free)
+    }
+
+    /// The vocabulary, for reading the model's tokens outside a judged call (load, tests).
+    var currentVocab: Pointer? { lock.withLock { vocab } }
+
+    /// For tests: calls in flight, and models unloaded but not yet freed.
+    var callsInFlight: Int { lock.withLock { inFlight } }
+    var awaitingFree: Int { lock.withLock { pendingFree.count } }
+}
+
 final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
-    private var model: OpaquePointer?
-    private var vocab: OpaquePointer?
+    let residency = ModelResidency<OpaquePointer> { llama_model_free($0) }
+    private var vocab: OpaquePointer? { residency.currentVocab }
     /// Where a model name is looked for: the home's models folder in the product, and a model's own
     /// folder when an eval scores a file wherever it sits (#815).
     private let modelsDir: URL
@@ -43,7 +103,11 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
     /// markers (it parsed them before).
     func promptTokens(_ prompt: String) throws -> [llama_token] {
         guard let v = vocab else { throw LlamaError.modelLoadFailed }
-        return try tokenize("", vocab: v, addSpecial: true, parseSpecial: false) + plainTokens(prompt, vocab: v)
+        return try promptTokens(prompt, vocab: v)
+    }
+
+    private func promptTokens(_ prompt: String, vocab v: OpaquePointer) throws -> [llama_token] {
+        try tokenize("", vocab: v, addSpecial: true, parseSpecial: false) + plainTokens(prompt, vocab: v)
     }
 
     /// `text` as plain text only. llama.cpp matches a user-defined token even with special parsing off, and Gemma 4's
@@ -169,9 +233,8 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
         guard let loadedModel = llama_model_load_from_file(path, modelParams) else {
             throw LlamaError.modelLoadFailed
         }
-        self.model = loadedModel
         let v = llama_model_get_vocab(loadedModel)
-        self.vocab = v
+        residency.load(model: loadedModel, vocab: v)
         if let v { markerSpellings = Self.markerSpellings(vocab: v) }
         if let open = specialTokenId("<|channel>"), let close = specialTokenId("<channel|>") {
             thoughtChannel = ThoughtChannel(open: open, close: close)
@@ -180,20 +243,19 @@ final class LlamaCPPEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
         print("LlamaCPPEngine loaded model at \(path)")
     }
     
+    /// #1716: never frees the model under a call that's using it; see `ModelResidency`.
     func unloadModel() async {
-        if let m = model {
-            llama_model_free(m)
-            model = nil
-        }
-        vocab = nil
+        residency.unload()
     }
     
     func generate(prompt: String, jsonSchema: String?) async throws -> String {
-        guard let m = model, let v = vocab else {
+        // #1716: a call that starts after an unload gets no model, and the guard fails closed on the throw.
+        guard let (m, v) = residency.enter() else {
             throw LlamaError.modelLoadFailed
         }
+        defer { residency.leave() }
         
-        let tokens = try promptTokens(prompt)
+        let tokens = try promptTokens(prompt, vocab: v)
         let tokenCount = Int32(tokens.count)
         guard tokenCount > 0 else { throw LlamaError.tokenizationFailed }
         
