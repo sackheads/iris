@@ -49,13 +49,18 @@ struct VibecopStandInAvailabilityTests {
     }
 
     /// A Hugging Face cache laid out as the hub client writes it: `refs/main` naming a snapshot that holds `files`.
-    private func hubCache(_ repo: String, files: [String], ref: Bool = true) throws -> URL {
+    private func hubCache(_ repo: String, files: [String], ref: Bool = true, shards: [String]? = nil) throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("iris-hub-\(UUID().uuidString)")
         let repoDir = root.appendingPathComponent("models--" + repo.replacingOccurrences(of: "/", with: "--"))
         let commit = String(repeating: "a", count: 40)
         let snapshot = repoDir.appendingPathComponent("snapshots/\(commit)")
         try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: true)
         for file in files { FileManager.default.createFile(atPath: snapshot.appendingPathComponent(file).path, contents: Data("x".utf8)) }
+        if let shards {
+            let map = Dictionary(uniqueKeysWithValues: shards.enumerated().map { ("layer.\($0.offset).weight", $0.element) })
+            try JSONSerialization.data(withJSONObject: ["metadata": [:], "weight_map": map])
+                .write(to: snapshot.appendingPathComponent("model.safetensors.index.json"))
+        }
         if ref {
             try FileManager.default.createDirectory(at: repoDir.appendingPathComponent("refs"), withIntermediateDirectories: true)
             try commit.write(to: repoDir.appendingPathComponent("refs/main"), atomically: true, encoding: .utf8)
@@ -75,9 +80,30 @@ struct VibecopStandInAvailabilityTests {
         defer { try? FileManager.default.removeItem(at: partial) }
         #expect(await MLXEngine.cachedSnapshot(id: repo, cacheDirectory: partial) == nil, "no weights yet")
 
-        let unresolved = try hubCache(repo, files: ["model.safetensors"], ref: false)
+        let unresolved = try hubCache(repo, files: ["config.json", "model.safetensors"], ref: false)
         defer { try? FileManager.default.removeItem(at: unresolved) }
         #expect(await MLXEngine.cachedSnapshot(id: repo, cacheDirectory: unresolved) == nil, "no ref names a snapshot")
         #expect(await MLXEngine.cachedSnapshot(id: "not a repo id", cacheDirectory: full) == nil)
+    }
+
+    @Test("an interrupted download isn't downloaded: a missing shard, or no config.json, falls to the default (dev-2's #1710 review)")
+    func mlxCacheIncomplete() async throws {
+        let repo = "mlx-community/sharded-model-4bit"
+        let shards = ["model-00001-of-00003.safetensors", "model-00002-of-00003.safetensors", "model-00003-of-00003.safetensors"]
+        let complete = try hubCache(repo, files: ["config.json"] + shards, shards: shards)
+        defer { try? FileManager.default.removeItem(at: complete) }
+        #expect(await MLXEngine.cachedSnapshot(id: repo, cacheDirectory: complete) != nil, "every shard the index names")
+
+        let oneShard = try hubCache(repo, files: ["config.json", shards[0]], shards: shards)
+        defer { try? FileManager.default.removeItem(at: oneShard) }
+        #expect(await MLXEngine.cachedSnapshot(id: repo, cacheDirectory: oneShard) == nil, "one shard of three")
+
+        let noConfig = try hubCache(repo, files: shards, shards: shards)
+        defer { try? FileManager.default.removeItem(at: noConfig) }
+        #expect(await MLXEngine.cachedSnapshot(id: repo, cacheDirectory: noConfig) == nil, "no config.json")
+
+        let noConfigUnsharded = try hubCache(repo, files: ["model.safetensors"])
+        defer { try? FileManager.default.removeItem(at: noConfigUnsharded) }
+        #expect(await MLXEngine.cachedSnapshot(id: repo, cacheDirectory: noConfigUnsharded) == nil, "unsharded, no config.json")
     }
 }
