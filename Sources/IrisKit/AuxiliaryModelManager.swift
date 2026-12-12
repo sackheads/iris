@@ -60,10 +60,13 @@ final class AuxiliaryModelManager: @unchecked Sendable {
                         engine = OllamaEngine(tracker: tracker, transport: ollamaTransport,
                                               suppressThinking: Self.suppressesThinking(role: role))
                     case .mlx:
+                        // Vibecop's stand-in gets an engine of its own, loaded from the cache only (#1697): `shared` holds
+                        // one model, and may be the canary's.
+                        let mlx = role == CloudAuxiliaryEngine.vibecopFallbackRole ? MLXEngine(cacheOnly: true) : MLXEngine.shared
                         try await tracker.track(ModelLoadPurpose(role: role), name: config.modelPathOrName) {
-                            try await MLXEngine.shared.loadModel(config: config)
+                            try await mlx.loadModel(config: config)
                         }
-                        return MLXEngine.shared
+                        return mlx
                     case .cloud:
                         // Nothing local to load.
                         engine = CloudAuxiliaryEngine.make(role: role)

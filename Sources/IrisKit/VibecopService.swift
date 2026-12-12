@@ -66,38 +66,62 @@ enum VibecopOutage {
         localModel == ConfigManager.defaultLocalModel ? "Iris's default local model" : "your local Vibecop model"
     }
 
-    /// The local model that stands in for a routed Vibecop (#1691): the person's own local Vibecop model when it's a llama.cpp
-    /// model that's downloaded (Brian, I-162: "My picked model"), else Iris's default (E2B, #1662's precedent for tier 3), and
-    /// only when one is there. `vibecopModel` keeps the last local model after the engine moves to cloud, but not the engine
-    /// it ran on, so only a `.gguf` is taken as llama.cpp's; an Ollama or MLX pick falls back to the default. Nil means nothing
-    /// stands in, so the call asks.
+    /// #1697: whether a local engine can run a model now, without stalling the judged call. Ollama's is `/api/tags`, bounded
+    /// and held as the provider probe is; MLX's is the Hugging Face cache, read without the network.
+    struct Availability: Sendable {
+        var ollamaServes: @Sendable (String) async -> Bool = { await OllamaEngine.serves($0) }
+        var mlxDownloaded: @Sendable (String) async -> Bool = { await MLXEngine.cachedSnapshot(id: $0) != nil }
+        static let live = Availability()
+    }
+
+    /// The local model that stands in for a routed Vibecop (#1691): the person's own local Vibecop model when its engine can
+    /// run it now (Brian, I-162: "My picked model"), else Iris's default (E2B on llama.cpp, #1662's precedent for tier 3), and
+    /// only when one is there. `vibecopModel` keeps the last local model after the engine moves to cloud, and
+    /// `vibecopLastLocalEngine` the engine it ran on (#1697): a llama.cpp `.gguf` that's downloaded, an Ollama tag the daemon
+    /// serves, or an MLX model in the Hugging Face cache. With no engine remembered, only a `.gguf` is taken as llama.cpp's,
+    /// as before. Nil means nothing stands in, so the call asks.
     static func fallbackConfig(_ settings: ConfigManager = .shared,
                                modelsDir: URL = IrisPaths.default.modelsDir,
-                               loaded: (String) -> Bool = { AuxiliaryModelManager.shared.hasEngine(for: $0) }) -> AuxiliaryModelConfig? {
+                               availability: Availability = .live,
+                               loaded: @Sendable (String) -> Bool = { AuxiliaryModelManager.shared.hasEngine(for: $0) }) async -> AuxiliaryModelConfig? {
         let role = CloudAuxiliaryEngine.vibecopFallbackRole
         let picked = settings.vibecopModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        var candidates = [ConfigManager.defaultLocalModel]
-        if picked.lowercased().hasSuffix(".gguf"), picked != ConfigManager.defaultLocalModel { candidates.insert(picked, at: 0) }
+        var candidates: [(engine: AuxiliaryEngineType, model: String)] = [(.llamaCPP, ConfigManager.defaultLocalModel)]
+        if !picked.isEmpty, picked != ConfigManager.defaultLocalModel {
+            switch AuxiliaryEngineType(rawValue: settings.vibecopLastLocalEngine) {
+            case .ollama: candidates.insert((.ollama, picked), at: 0)
+            case .mlx: candidates.insert((.mlx, picked), at: 0)
+            case .llamaCPP, .cloud, nil:
+                if picked.lowercased().hasSuffix(".gguf") { candidates.insert((.llamaCPP, picked), at: 0) }
+            }
+        }
         // A loaded stand-in keeps its role's engine for the session, so it's named by the model it was loaded with, not by
         // a pick or a download made since.
         if AuxiliaryModelManager.scopedEngines?[role] != nil {
-            return AuxiliaryModelConfig(role: role, engineType: .llamaCPP, modelPathOrName: candidates[0])
+            return AuxiliaryModelConfig(role: role, engineType: candidates[0].engine, modelPathOrName: candidates[0].model)
         }
-        if loaded(role), let model = standIn.withLock({ $0 }) {
-            return AuxiliaryModelConfig(role: role, engineType: .llamaCPP, modelPathOrName: model)
+        if loaded(role), let chosen = standIn.withLock({ $0 }) {
+            return AuxiliaryModelConfig(role: role, engineType: chosen.engine, modelPathOrName: chosen.model)
         }
-        for model in candidates {
-            if case .provisioned = InjectionGuard.tier3Provisioning(engine: AuxiliaryEngineType.llamaCPP.rawValue, modelName: model,
-                                                                    modelsDir: modelsDir) {
-                standIn.withLock { $0 = model }
-                return AuxiliaryModelConfig(role: role, engineType: .llamaCPP, modelPathOrName: model)
+        for candidate in candidates {
+            let available: Bool
+            switch candidate.engine {
+            case .ollama: available = await availability.ollamaServes(candidate.model)
+            case .mlx: available = await availability.mlxDownloaded(candidate.model)
+            case .llamaCPP, .cloud:
+                available = InjectionGuard.tier3Provisioning(engine: AuxiliaryEngineType.llamaCPP.rawValue, modelName: candidate.model,
+                                                             modelsDir: modelsDir) == .provisioned
+            }
+            if available {
+                standIn.withLock { $0 = candidate }
+                return AuxiliaryModelConfig(role: role, engineType: candidate.engine, modelPathOrName: candidate.model)
             }
         }
         return nil
     }
 
-    /// The model the stand-in's engine was last chosen with, so a loaded engine is named by what it runs.
-    private static let standIn = OSAllocatedUnfairLock<String?>(initialState: nil)
+    /// The engine and model the stand-in's engine was last chosen with, so a loaded engine is named by what it runs.
+    private static let standIn = OSAllocatedUnfairLock<(engine: AuxiliaryEngineType, model: String)?>(initialState: nil)
 
     /// For tests: whether `ref`'s outage has been said.
     static func isAnnounced(_ ref: String) -> Bool { announced.withLock { $0.contains(ref) } }
@@ -369,7 +393,7 @@ final class VibecopService: @unchecked Sendable {
                 // #1691 (Brian: "Fall back, loudly"): the local Vibecop model judges in its place when it's there, and only
                 // for a provider down by evidence the judged call can't cause (`ProviderUnavailable`, as #1662's guard): a
                 // refusal or a 400 the call drew asks, so a call can't choose the weaker judge.
-                if error is CloudAuxiliaryEngine.ProviderUnavailable, let local = VibecopOutage.fallbackConfig(settings) {
+                if error is CloudAuxiliaryEngine.ProviderUnavailable, let local = await VibecopOutage.fallbackConfig(settings) {
                     await VibecopOutage.fellBack(ref: routedRef, named: named, reason: reason, localModel: local.modelPathOrName)
                     // The stand-in failing too asks the person, once: a throw here would read as a timeout upstream and be
                     // judged on the stand-in again.

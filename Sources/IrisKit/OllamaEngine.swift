@@ -174,8 +174,29 @@ actor OllamaEngine: AuxiliaryInferenceEngine {
         }
     }
     
+    /// Whether `/api/tags`'s list holds `tag`: an exact name, or a bare name Ollama serves as `name:latest`.
+    static func tagsList(_ names: [String], serves tag: String) -> Bool {
+        names.contains { $0 == tag || (!tag.contains(":") && $0 == tag + ":latest") }
+    }
+
+    /// #1697: how long Vibecop's stand-in waits for `/api/tags`. The daemon is on this Mac, so a second is plenty, and
+    /// a hung daemon can't hold the judged call longer than that.
+    static let servesTimeout: Double = 1
+    private static let servesCache = CloudAuxiliaryEngine.ProviderHealthCache()
+
+    /// #1697: whether the daemon on this Mac serves `tag` now, asked of `/api/tags` within `servesTimeout`. The
+    /// answer is held for the provider probe's window (#1662), so an outage's calls don't each ask again.
+    static func serves(_ tag: String, cache: CloudAuxiliaryEngine.ProviderHealthCache = servesCache,
+                       tags: @escaping @Sendable () async -> Data? = { await tagsBody() }) async -> Bool {
+        if let hit = cache.cached(tag) { return hit == .answered }
+        let body = try? await withTimeout(seconds: servesTimeout) { await tags() }
+        let serving = (body ?? nil).map { tagsList(parseModelNames(from: $0), serves: tag) } ?? false
+        cache.record(tag, serving ? .answered : .down)
+        return serving
+    }
+
     // MARK: - Static helpers for model discovery & pull
-    
+
     /// Quick check whether the Ollama daemon is reachable at localhost:11434.
     /// Uses a short timeout so the UI doesn't hang.
     static func isDaemonReachable() async -> Bool {
