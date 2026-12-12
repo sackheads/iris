@@ -398,14 +398,79 @@ struct VibecopProviderTests {
         let health = GuardTierHealth()
         let said = Locked<[String]>([])
         health.announce = { line in said.mutate { $0.append(line) }; return true }
-        // The stand-in's first call throws (Ollama quit); the default's answers.
+        // The stand-in's first call throws (Ollama quit), /api/tags no longer lists it; the default's answers.
         let local = Flaky([nil, "{\"decision\":\"APPROVE\",\"reason\":\"default\"}"])
-        let decision = await judge(config, engines: [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: local],
-                                   health: health)
+        let gone = VibecopOutage.Availability(ollamaServes: { _ in true }, mlxDownloaded: { _ in false }, ollamaServesNow: { _ in false })
+        let decision = await VibecopOutage.$scopedRecord.withValue(.init(initialState: nil)) {
+            await VibecopOutage.$scopedAvailability.withValue(gone) {
+                await judge(config, engines: [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: local], health: health)
+            }
+        }
         #expect(decision?.decision == "APPROVE" && decision?.reason == "default", "\(String(describing: decision))")
         #expect(local.calls == 2)
         #expect(said.value.count == 2 && said.value.last?.contains("Iris's default local model") == true, "\(said.value)")
         #expect(health.vibecopFallback?.contains("default local model") == true, "the light names the default now")
+        // Its held "serves" answer is now a no, so the next outage call doesn't pick it again within the window.
+        let asked = Locked(0)
+        #expect(await !OllamaEngine.serves(config.vibecopModel, tags: { asked.mutate { $0 += 1 }; return nil }))
+        #expect(asked.value == 0, "answered from the held no, not asked again")
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("an Ollama stand-in that fails while /api/tags still lists it keeps the pick: slow isn't gone (dev-1's #1710 review)")
+    func aliveOllamaKeepsThePick() async {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        config.vibecopEngine = "ollama"; config.vibecopModel = "gemma4:12b-\(UUID().uuidString.prefix(8))"; config.vibecopEngine = "cloud"
+        let health = GuardTierHealth()
+        health.announce = { _ in true }
+        let local = Flaky([nil, "{\"decision\":\"APPROVE\",\"reason\":\"default\"}"])
+        let alive = VibecopOutage.Availability(ollamaServes: { _ in true }, mlxDownloaded: { _ in false }, ollamaServesNow: { _ in true })
+        let record = VibecopOutage.StandInRecord(initialState: nil)
+        let decision = await VibecopOutage.$scopedRecord.withValue(record) {
+            await VibecopOutage.$scopedAvailability.withValue(alive) {
+                await judge(config, engines: [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: local], health: health)
+            }
+        }
+        #expect(decision?.decision == "ESCALATE" && decision?.reason.contains("your local Vibecop model") == true,
+                "this call asks; the pick isn't swapped for the default (\(String(describing: decision)))")
+        #expect(local.calls == 1, "the default wasn't tried")
+        #expect(record.withLock { $0?.engine } == .ollama, "the pick still stands in")
+        VibecopOutage.answered(ref: ref)
+    }
+
+    /// A stand-in whose verdict never comes, so the caller's bound cancels it.
+    private final class Hanging: AuxiliaryInferenceEngine, @unchecked Sendable {
+        func loadModel(config: AuxiliaryModelConfig) async throws {}
+        func unloadModel() async {}
+        func generate(prompt: String, jsonSchema: String?) async throws -> String {
+            try await Task.sleep(for: .seconds(30))
+            return "{\"decision\":\"APPROVE\",\"reason\":\"late\"}"
+        }
+    }
+
+    @Test("a stand-in verdict the bound cancels never drops the pick, and /api/tags isn't asked (dev-1's #1710 review)")
+    func cancelledVerdictKeepsThePick() async throws {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        config.vibecopEngine = "ollama"; config.vibecopModel = "gemma4:12b-\(UUID().uuidString.prefix(8))"; config.vibecopEngine = "cloud"
+        let health = GuardTierHealth()
+        health.announce = { _ in true }
+        let askedNow = Locked(0)
+        let watch = VibecopOutage.Availability(ollamaServes: { _ in true }, mlxDownloaded: { _ in false },
+                                               ollamaServesNow: { _ in askedNow.mutate { $0 += 1 }; return false })
+        let record = VibecopOutage.StandInRecord(initialState: nil)
+        let engines: [String: AuxiliaryInferenceEngine] = [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: Hanging()]
+        let task = Task { @MainActor in
+            await VibecopOutage.$scopedRecord.withValue(record) {
+                await VibecopOutage.$scopedAvailability.withValue(watch) { await self.judge(config, engines: engines, health: health) }
+            }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        task.cancel()
+        _ = try await value(of: task, within: 10)
+        #expect(askedNow.value == 0, "a cancelled verdict says nothing about Ollama")
+        #expect(record.withLock { $0?.engine } == .ollama, "the pick still stands in")
         VibecopOutage.answered(ref: ref)
     }
 
