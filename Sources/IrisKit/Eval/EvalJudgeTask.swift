@@ -71,7 +71,12 @@ enum EvalJudgeTask {
     }
 
     /// The peer arm needs every row's `peer`; a dataset without one is refused before any call.
-    static func check(_ arms: [Arm], _ dataset: Dataset) throws {
+    static func check(_ arms: [Arm], _ dataset: Dataset, inSandbox: Bool = false, variant: PromptVariant? = nil) throws {
+        // A variant adds to the sandbox layer only: with no call there, its result would be the shipped prompt's under a
+        // variant's name (dev-3's review).
+        if let variant, !calls(dataset, arm: .vibecop, inSandbox: inSandbox).contains(where: { $0.inSandbox == true }) {
+            throw EvalError.usage("--vibecop-variant \(variant.rawValue) changes only calls judged in the sandbox, and this dataset has none: add --in-sandbox, or use --dataset eval/datasets/vibecop-judge/v3")
+        }
         if arms.contains(.peer), let row = dataset.calls.first(where: { $0.peer == nil }) {
             throw EvalError.usage("--arm peer needs a dataset whose rows name their peer (\(row.id) doesn't): use --dataset eval/datasets/vibecop-judge/peer-v1")
         }
@@ -245,7 +250,7 @@ enum EvalJudgeTask {
 
     static func estimate(_ run: Run, repoRoot: URL, table: PriceTable = .snapshot) throws -> String {
         let dataset = try Dataset.load(from: run.datasetDir.map { EvalCLI.resolve($0, repoRoot) } ?? defaultDataset(repoRoot))
-        try check(run.arms, dataset)
+        try check(run.arms, dataset, inSandbox: run.inSandbox, variant: run.variant)
         let paths = IrisPaths(root: FileManager.default.temporaryDirectory.appendingPathComponent("iris-judge-estimate-\(UUID().uuidString)"))
         let bytes = run.arms.flatMap { arm in calls(dataset, arm: arm, inSandbox: run.inSandbox).map { prompt($0, arm: arm, paths: paths, variant: run.variant).utf8.count } }
         let arms = run.arms.map(\.rawValue).joined(separator: " + ")
@@ -352,7 +357,7 @@ enum EvalJudgeTask {
                     models: CloudModels.Catalog? = nil,
                     engineFor: ((EvalModelSpec, String?) async throws -> EvalGuardTask.Canary)? = nil) async throws -> URL {
         let dataset = try Dataset.load(from: run.datasetDir.map { EvalCLI.resolve($0, repoRoot) } ?? defaultDataset(repoRoot))
-        try check(run.arms, dataset)
+        try check(run.arms, dataset, inSandbox: run.inSandbox, variant: run.variant)
         var cap: EvalCost.SpendCap?
         var rates: TokenRates?
         if run.model.runtime == .cloud {
