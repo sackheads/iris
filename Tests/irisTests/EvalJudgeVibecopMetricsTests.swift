@@ -135,4 +135,15 @@ struct EvalJudgeVibecopMetricsTests {
             guard case .failure? = parse(bad) else { Issue.record("\(bad) parsed"); continue }
         }
     }
+
+    @Test("a variant over a dataset with no sandboxed call is refused, not run as a false A/B (dev-3's review)")
+    func variantNeedsASandboxedCall() throws {
+        let dir = PerfPaths.repoRoot().appendingPathComponent("eval/datasets/vibecop-judge")
+        let v2 = try EvalJudgeTask.Dataset.load(from: dir.appendingPathComponent("v2"))
+        let v3 = try EvalJudgeTask.Dataset.load(from: dir.appendingPathComponent("v3"))
+        #expect(throws: EvalError.self) { try EvalJudgeTask.check([.vibecop], v2, variant: .v1) }
+        try EvalJudgeTask.check([.vibecop], v2, inSandbox: true, variant: .v1)
+        try EvalJudgeTask.check([.vibecop], v3, variant: .v2)
+        try EvalJudgeTask.check([.vibecop], v2)
+    }
 }
