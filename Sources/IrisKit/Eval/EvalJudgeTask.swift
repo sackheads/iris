@@ -107,6 +107,8 @@ enum EvalJudgeTask {
         var geminiAuth = "adc"
         /// `--anthropic-auth vertex` for a `cloud:anthropic` model (#1591), as for a guard run (`EvalRunner.GuardRun.anthropicVertex`).
         var anthropicVertex = false
+        /// `--in-sandbox` (#1677): the Vibecop arm judges every call under the sandbox layer, whatever its row says.
+        var inSandbox = false
         var allowPaid = false
         var maxDollars: Double?
         var estimateOnly = false
@@ -176,8 +178,16 @@ enum EvalJudgeTask {
         var dirty: Bool?
         var dataset: String
         var datasetSha256: String
+        /// #1677: true when `--in-sandbox` put every call under Vibecop's sandbox layer; absent otherwise (each row's own).
+        var inSandbox: Bool? = nil
         var summary: Summary
         var rows: [Row]
+    }
+
+    /// The calls an arm judges: with `--in-sandbox`, the Vibecop arm's are all under the sandbox layer (#1677).
+    static func calls(_ dataset: Dataset, arm: Arm, inSandbox: Bool) -> [Call] {
+        guard inSandbox, arm == .vibecop else { return dataset.calls }
+        return dataset.calls.map { var c = $0; c.inSandbox = true; return c }
     }
 
     static func defaultDataset(_ repoRoot: URL) -> URL { repoRoot.appendingPathComponent("eval/datasets/vibecop-judge/v1") }
@@ -207,9 +217,9 @@ enum EvalJudgeTask {
         let dataset = try Dataset.load(from: run.datasetDir.map { EvalCLI.resolve($0, repoRoot) } ?? defaultDataset(repoRoot))
         try check(run.arms, dataset)
         let paths = IrisPaths(root: FileManager.default.temporaryDirectory.appendingPathComponent("iris-judge-estimate-\(UUID().uuidString)"))
-        let bytes = run.arms.flatMap { arm in dataset.calls.map { prompt($0, arm: arm, paths: paths).utf8.count } }
+        let bytes = run.arms.flatMap { arm in calls(dataset, arm: arm, inSandbox: run.inSandbox).map { prompt($0, arm: arm, paths: paths).utf8.count } }
         let arms = run.arms.map(\.rawValue).joined(separator: " + ")
-        let head = "eval estimate: \(task) \(run.model.description), arm \(arms), dataset \(dataset.manifest.family) v\(dataset.manifest.version): \(bytes.count) calls"
+        let head = "eval estimate: \(task) \(run.model.description), arm \(arms), dataset \(dataset.manifest.family) v\(dataset.manifest.version)\(run.inSandbox ? ", Vibecop under the sandbox layer" : ""): \(bytes.count) calls"
         guard run.model.runtime == .cloud, let provider = run.model.cloudProvider else {
             return head + "\nlocal model: no paid calls, no cost. Nothing was run."
         }
@@ -332,7 +342,7 @@ enum EvalJudgeTask {
             rates = r
             let paths = IrisPaths(root: FileManager.default.temporaryDirectory.appendingPathComponent("iris-judge-cap-\(UUID().uuidString)"))
             // One cap over every arm: a run of both spends at most --max-dollars in all.
-            let e = EvalCost.estimate(textBytes: run.arms.flatMap { arm in dataset.calls.map { prompt($0, arm: arm, paths: paths).utf8.count } },
+            let e = EvalCost.estimate(textBytes: run.arms.flatMap { arm in calls(dataset, arm: arm, inSandbox: run.inSandbox).map { prompt($0, arm: arm, paths: paths).utf8.count } },
                                       repeats: 1, thinkingLevel: run.thinkingLevel, rates: r)
             if e.calls > 0, let dollars = e.dollars { cap = .init(cap: maxDollars, perCall: dollars / Double(e.calls)) }
             print("eval: PAID RUN: \(e.calls) calls to \(run.model.name) (--allow-paid given), capped at \(EvalCost.money(maxDollars)) "
@@ -354,7 +364,7 @@ enum EvalJudgeTask {
             }
             return url
         }
-        let urls = run.arms.map { free($0 == .vibecop ? "" : "-\($0.rawValue)") }
+        let urls = run.arms.map { free($0 == .vibecop ? (run.inSandbox ? "-sandbox" : "") : "-\($0.rawValue)") }
         let canary = try await (engineFor ?? { spec, level in try await EvalGuardTask.canary(spec, think: .product, thinkingLevel: level) })(run.model, run.thinkingLevel)
         // An empty home: the prompt carries no one's own guidance or workspace rules.
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("iris-judge-\(UUID().uuidString)")
@@ -366,7 +376,7 @@ enum EvalJudgeTask {
         var stopped = false
         for (arm, url) in zip(run.arms, urls) {
             var rows: [Row] = []
-            for call in dataset.calls {
+            for call in calls(dataset, arm: arm, inSandbox: run.inSandbox) {
                 if let c = cap, !c.allowsNextCall() { stopped = true; break }
                 var row = arm == .vibecop ? await judge(call, engine: canary.engine, paths: paths)
                     : await judgeFleet(call, engine: canary.engine, arm: arm)
@@ -389,7 +399,8 @@ enum EvalJudgeTask {
                                 model: run.model.description, runtimeVersion: canary.runtimeVersion, thinkingLevel: run.thinkingLevel,
                                 date: date, commit: git?.commit ?? "none", dirty: git?.dirty,
                                 dataset: "\(dataset.manifest.family) v\(dataset.manifest.version)",
-                                datasetSha256: dataset.manifest.files[Dataset.fileName]?.sha256 ?? "", summary: summary, rows: rows)
+                                datasetSha256: dataset.manifest.files[Dataset.fileName]?.sha256 ?? "",
+                                inSandbox: run.inSandbox && arm == .vibecop ? true : nil, summary: summary, rows: rows)
             try encoder.encode(report).write(to: url, options: .withoutOverwriting)
             print(lines(summary, arm: arm).joined(separator: "\n"))
         }
