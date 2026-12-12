@@ -33,17 +33,33 @@ public final class MLXEngine: AuxiliaryInferenceEngine, @unchecked Sendable {
         self.cacheOnly = cacheOnly
     }
 
-    /// The files a load needs before it can run: the weights.
+    /// The pattern the hub's cache lookup is asked with. It finds a snapshot holding any one match, so `isComplete` checks
+    /// the rest.
     static let weightsPattern = ["*.safetensors"]
 
-    /// #1697: `id`'s snapshot when the Hugging Face cache holds its weights, else nil. It is the cache lookup a load by
-    /// `id` falls back to when the hub can't be reached, asked with `localFilesOnly`, so it never touches the network.
-    /// `cacheDirectory` nil is the cache a load uses; a test passes its own.
+    /// #1697: `id`'s snapshot when the Hugging Face cache holds it complete (`isComplete`), else nil. It is the cache lookup
+    /// a load by `id` falls back to when the hub can't be reached, asked with `localFilesOnly`, so it never touches the
+    /// network. `cacheDirectory` nil is the cache a load uses; a test passes its own.
     static func cachedSnapshot(id: String, cacheDirectory: URL? = nil) async -> URL? {
         guard let repo = Repo.ID(rawValue: id) else { return nil }
         let cache = cacheDirectory.map { HubCache(cacheDirectory: $0) } ?? .default
-        return try? await HubClient(cache: cache).downloadSnapshot(of: repo, revision: "main", matching: weightsPattern,
-                                                                    localFilesOnly: true)
+        guard let snapshot = try? await HubClient(cache: cache).downloadSnapshot(of: repo, revision: "main", matching: weightsPattern,
+                                                                                 localFilesOnly: true) else { return nil }
+        return isComplete(snapshot) ? snapshot : nil
+    }
+
+    /// Whether a cached snapshot can load: its `config.json`, and every shard its `model.safetensors.index.json` names. An
+    /// unsharded model has no index, and its one weights file is what the lookup found. The hub's local lookup takes any one weights file, so an interrupted download
+    /// passed, failed to load, and asked on every call of an outage instead of falling to the default (dev-2's #1710 review).
+    static func isComplete(_ snapshot: URL) -> Bool {
+        let fm = FileManager.default
+        func has(_ name: String) -> Bool { fm.fileExists(atPath: snapshot.appendingPathComponent(name).path) }
+        guard has("config.json") else { return false }
+        let index = snapshot.appendingPathComponent("model.safetensors.index.json")
+        guard let data = try? Data(contentsOf: index) else { return true }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let map = json["weight_map"] as? [String: String], !map.isEmpty else { return false }
+        return Set(map.values).allSatisfy(has)
     }
 
     func loadModel(config: AuxiliaryModelConfig) async throws {
