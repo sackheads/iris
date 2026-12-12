@@ -129,10 +129,23 @@ actor SandboxSessionManager {
 
     /// Prefixed when a call's network differs from its live container's, so the container was
     /// replaced: a role session switching between the owner's turns and a guest-steered one (#1646).
-    static let networkSwitchNotice = """
-    [sandbox] The network mode changed, so this command ran in a new container; anything installed \
-    or cached outside the workspace was cleared (your workspace files on disk are untouched). Re-run \
-    any setup (installs/builds) before relying on it.
+    /// Each direction has its own tail: without internet a reinstall can't work (the review minder's).
+    static func networkSwitchNotice(to network: NetworkMode) -> String {
+        network == .default ? toNetworkNotice : toIsolatedNotice
+    }
+
+    static let toIsolatedNotice = """
+    [sandbox] This turn has no internet (a guest-steered turn, or a job granted no network), unlike \
+    the last sandboxed turn, so this command ran in a new container; anything installed or cached \
+    outside the workspace was cleared (your workspace files on disk are untouched), and it can't be \
+    reinstalled from here. Use what's in the workspace, or say the step needs the internet.
+    """
+
+    static let toNetworkNotice = """
+    [sandbox] This turn has the network, unlike the last sandboxed turn (a guest-steered turn has \
+    none), so this command ran in a new container; anything installed or cached outside the workspace \
+    was cleared (your workspace files on disk are untouched). Re-run any setup (installs/builds) \
+    before relying on it.
     """
 
     /// Runs one command in this conversation's container.
@@ -265,7 +278,7 @@ actor SandboxSessionManager {
             let r = try await runtime.exec(name: name(for: id), workdir: workdir, command: command,
                                            timeoutSeconds: timeoutSeconds, outputLimit: OutputCap.drainBytes)
             sessions[id]?.lastUsed = Date()
-            return await noted(decorate(format(r), notice: wasLost && created, switched: networkSwitched, for: id))
+            return await noted(decorate(format(r), notice: wasLost && created, switched: networkSwitched ? network : nil, for: id))
         } catch {
             // A deadline is the command's answer, not a dead container. The session is intact and
             // re-running would spend the same wall clock over again, so this one does not go down
@@ -276,12 +289,12 @@ actor SandboxSessionManager {
                 // recreated the container and by no other, so a timeout on that very call would
                 // otherwise be the thing that loses it for good.
                 return await noted(decorate(ToolExecutor.commandTimedOutMessage(seconds: timeoutSeconds.map(Double.init) ?? elapsed),
-                                      notice: wasLost && created, switched: networkSwitched, for: id))
+                                      notice: wasLost && created, switched: networkSwitched ? network : nil, for: id))
             }
             // Nor is a cancelled turn a dead container. Tearing the session down and building a
             // new one to retry a command nobody is waiting for is work for its own sake.
             if error is CancellationError {
-                return await noted(decorate("Error: the command was cancelled.", notice: wasLost && created, switched: networkSwitched, for: id))
+                return await noted(decorate("Error: the command was cancelled.", notice: wasLost && created, switched: networkSwitched ? network : nil, for: id))
             }
             // Closed under the running command: the run is over, so there is nothing to heal.
             if closed.contains(id) { return Self.closedMidCommandError }
@@ -608,10 +621,10 @@ actor SandboxSessionManager {
         return result.isEmpty ? "Success" : result
     }
 
-    private func decorate(_ output: String, notice: Bool, switched: Bool = false, for id: UUID) -> String {
-        guard notice || switched else { return output }
+    private func decorate(_ output: String, notice: Bool, switched network: NetworkMode? = nil, for id: UUID) -> String {
+        guard notice || network != nil else { return output }
         switchedSessions.remove(id)
-        guard notice else { return Self.networkSwitchNotice + "\n\n" + output }
+        guard notice else { return Self.networkSwitchNotice(to: network ?? .default) + "\n\n" + output }
         lostSessions.remove(id)
         return Self.resetNotice + "\n\n" + output
     }

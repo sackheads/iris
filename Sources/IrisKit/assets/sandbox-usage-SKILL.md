@@ -38,7 +38,12 @@ You will see a notice prefixed to the next command's output:
 
 Treat that notice as a signal to re-run any setup (installs/builds) before relying on it.
 
-A change of network mode (a turn with the network off after one with it on, or the reverse) also
-starts a new container, with the same effect, and the first command in it carries:
+A change of network between sandboxed turns also starts a new container, with the same effect. A
+guest-steered turn, or a job granted no network, has no internet; your own turns do. The first
+command in the new container carries one of:
 
-> `[sandbox] The network mode changed, so this command ran in a new container; ...`
+> `[sandbox] This turn has no internet ...`: what was installed can't be reinstalled from here. Use
+> what's in the workspace, or say the step needs the internet.
+
+> `[sandbox] This turn has the network, unlike the last sandboxed turn ...`: re-run any setup before
+> relying on it.

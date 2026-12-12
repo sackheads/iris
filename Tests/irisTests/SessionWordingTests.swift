@@ -27,7 +27,9 @@ struct SessionWordingTests {
         let head = String(SandboxSessionManager.resetNotice.prefix { $0 != ";" })
         #expect(head.hasPrefix("[sandbox]"))
         #expect(skill.contains(head), "the skill quotes: \(head)")
-        let switchHead = String(SandboxSessionManager.networkSwitchNotice.prefix { $0 != ";" })
-        #expect(skill.contains(switchHead), "the skill quotes: \(switchHead)")
+        for notice in [SandboxSessionManager.toIsolatedNotice, SandboxSessionManager.toNetworkNotice] {
+            let switchHead = String(notice.prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces)
+            #expect(skill.contains(switchHead), "the skill quotes: \(switchHead)")
+        }
     }
 }
