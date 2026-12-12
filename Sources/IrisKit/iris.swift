@@ -397,7 +397,8 @@ actor IrisEngine {
         if cacheable {
             profileStamp = (path, stamp)
             cachedProfileText = safeUserProfile
-            noteAltered(file: "USER.md", stripped: judged.strippedMarkerLines, diverged: judged.divergedLines)
+            noteAltered(file: "USER.md", stripped: judged.strippedMarkerLines, diverged: judged.divergedLines,
+                        structureOnly: judged.structureOnlyLines)
         }
         noteUnjudged(unjudged, file: "USER.md")
         return safeUserProfile
@@ -487,9 +488,11 @@ actor IrisEngine {
     /// #1268 (Brian: "a"): the person's own line for what `notingViewDiffers` tells the model, once per
     /// change of the file: only when the guarded view is cached, so a cache hit or a retried transient
     /// error never says it again. Only the `.main` engine says it: the cache is per engine, so a
-    /// subagent, grader or job run would say it again in its own log (dev-2's review).
-    private func noteAltered(file: String, stripped: Int, diverged: Int) {
-        guard principal == .main, stripped > 0 || diverged > 0 else { return }
+    /// subagent, grader or job run would say it again in its own log (dev-2's review). Not for lines whose only change
+    /// is a removed `---`/`###` (frontmatter, a table rule): the model is still told (`viewDiffersPromptNote`), but the
+    /// person heard it in every new chat (Brian, 12-12, "1b"; #1727 is stopping that strip).
+    private func noteAltered(file: String, stripped: Int, diverged: Int, structureOnly: Int) {
+        guard principal == .main, stripped > 0 || diverged > structureOnly else { return }
         pendingGuardNotices.append(Self.alteredFileNotice(file: file, stripped: stripped > 0))
     }
 
@@ -566,7 +569,7 @@ actor IrisEngine {
             agentsStamp[wp] = stamp
             cachedAgentsText[wp] = safeAgentsMd
             noteAltered(file: (fullPath as NSString).abbreviatingWithTildeInPath, stripped: judged.strippedMarkerLines,
-                        diverged: judged.divergedLines)
+                        diverged: judged.divergedLines, structureOnly: judged.structureOnlyLines)
         }
         noteUnjudged(unjudged, file: "AGENTS.md")
         return safeAgentsMd
