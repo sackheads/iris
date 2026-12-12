@@ -75,14 +75,14 @@ struct AgentProfileFilesTests {
     }
 
     @Test("Delete's confirm says the file goes to the Trash, and who keeps running on their last copy")
-    func deleteNote() {
+    @MainActor func deleteNote() {
         #expect(AgentProfileModelsSection.deleteNote(ProfileUsage()) == "The file moves to the Trash, so it can be put back.")
         #expect(AgentProfileModelsSection.deleteNote(ProfileUsage(conversations: 1, loops: 2))
             == "The file moves to the Trash, so it can be put back. Used by 2 running loops and 1 open conversation: they keep running on the copy they last read.")
     }
 
     @Test("New says when conversations still name the profile it would make, since they'd take it up (dev-3)")
-    func nameNote() {
+    @MainActor func nameNote() {
         #expect(!AgentProfileModelsSection.nameNote(ProfileUsage()).contains("still name"))
         #expect(AgentProfileModelsSection.nameNote(ProfileUsage(conversations: 1, loops: 1)).hasSuffix("2 conversations still name this profile and will take this one on its next turn."))
     }

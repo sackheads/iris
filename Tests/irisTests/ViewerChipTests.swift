@@ -67,7 +67,7 @@ struct ViewerDocumentCapTests {
     }
 
     @Test("a document over the cap is over it, and the refusal names its real size")
-    func overCap() {
+    @MainActor func overCap() {
         let content = String(repeating: "a", count: ViewerDocument.byteCap + 1)
         let doc = ViewerDocument(conversationId: UUID(), messageId: UUID(), content: content)
         #expect(doc.isOverCap)

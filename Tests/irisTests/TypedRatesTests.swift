@@ -95,7 +95,7 @@ struct TypedRatesTests {
     }
 
     @Test("with the Keychain item unreadable, a typed rate isn't kept, and reading it back says so (#733 review)")
-    func unreadableItemKeepsNothing() {
+    @MainActor func unreadableItemKeepsNothing() {
         let (store, keychain, suite) = { () -> (UserDefaults, KeychainManager, String) in
             let suite = "iris-typedrates-\(UUID().uuidString)"
             let store = UserDefaults(suiteName: suite)!
