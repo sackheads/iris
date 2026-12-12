@@ -1503,6 +1503,8 @@ public struct InjectionGuard {
             // As tier 2 above: the canary answered with a verdict, so the model is fine — what it
             // answered is a statement about the content, not about the model (#218).
             await MainActor.run { GuardTierHealth.current.clearTier3(role: role) }
+            // #1708: the guard's own provider answered, so its local stand-in can go once it has been quiet long enough.
+            if role == CloudAuxiliaryEngine.routedRole { FallbackEngineRelease.current.providerAnswered(CloudAuxiliaryEngine.fallbackRole) }
             return verdict == .safe ? .safe : .malicious
         } catch {
             let durationMs = UptimeClock.live.seconds(since: startTime) * 1000
@@ -1523,7 +1525,10 @@ public struct InjectionGuard {
                 let localModel = local.promptGuardModel
                 await MainActor.run { GuardTierHealth.current.recordTier3Fallback(unavailable, localModel: localModel) }
                 Self.tier3FallbackFlag?.mark()
-                return await executeTier3Canary(input, source: source, protectionEnabled: protectionEnabled, config: local)
+                // #1708: counted in flight from before the load, so a release can't free the engine under this check.
+                return await FallbackEngineRelease.current.judging(local.canaryRole) {
+                    await executeTier3Canary(input, source: source, protectionEnabled: protectionEnabled, config: local)
+                }
             } else if let refused = error as? CloudAuxiliaryEngine.GuardRouteRefused {
                 // #1662: the guard's own provider can't be used; its sentence, not the struct's dump.
                 let reason = refused.errorDescription ?? "\(error)"

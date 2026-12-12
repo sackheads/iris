@@ -110,6 +110,23 @@ final class AuxiliaryModelManager: @unchecked Sendable {
         }
     }
     
+    /// #1708: takes `role`'s engine out, so the next call for the role loads afresh; nil when none is held.
+    func detachEngine(for role: String) -> Task<AuxiliaryInferenceEngine, Error>? {
+        lock.withLock { loadingTasks.removeValue(forKey: role) }
+    }
+
+    /// #1708: frees a detached engine's model, unless another role still holds the same engine (`MLXEngine.shared` serves
+    /// every MLX role but Vibecop's stand-in), or it's Ollama's: its daemon frees the model after its own keep-alive, and
+    /// may be serving it to another role.
+    func unloadDetached(_ task: Task<AuxiliaryInferenceEngine, Error>) async {
+        guard let engine = try? await task.value, !(engine is OllamaEngine) else { return }
+        let others = lock.withLock { Array(loadingTasks.values) }
+        for other in others {
+            if let held = try? await other.value, (held as AnyObject) === (engine as AnyObject) { return }
+        }
+        await engine.unloadModel()
+    }
+
     func setMockEngine(_ engine: AuxiliaryInferenceEngine, for role: String) {
         lock.withLock { 
             loadingTasks[role] = Task { return engine }
