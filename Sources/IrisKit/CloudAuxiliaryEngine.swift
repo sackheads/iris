@@ -407,6 +407,7 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         var request = GeminiRequest(contents: [requestContent], systemInstruction: nil, tools: nil)
         request.thinkingLevel = thinkingLevel()
         request.ignoresTierThinkingLevel = true
+        request.thinkingSummaryUnread = true
         
         let chosen = model()?.trimmingCharacters(in: .whitespacesAndNewlines)
         let response: GeminiResponse
