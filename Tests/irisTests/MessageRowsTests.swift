@@ -82,6 +82,21 @@ struct MessageRowsTests {
         #expect(host.repaints { a.updateMessageContent(id: mid, content: "AAAA BBBB CCCC DDDD", in: id, persist: true) })
     }
 
+    /// The rows' one input from outside their conversation: a run card offers "View run" only while
+    /// the conversation holding the run's transcript exists, read from `state.conversations`.
+    @Test("a run card repaints when its transcript conversation appears")
+    func transcriptAppearingRepaints() {
+        let (a, id) = app(["question"])
+        let transcript = UUID()
+        let card = EventCard(runId: UUID(), jobId: UUID(), jobName: "sweeper", status: .completed,
+                             startedAt: Date(), finishedAt: Date(), transcriptConversationId: transcript)
+        a.appendMessage(role: .event, content: card.encodedContent(), to: id)
+        let host = ViewHost(size: CGSize(width: 480, height: 240), region: Self.rows) {
+            TranscriptParent(state: a, conversationId: id, box: ComposerBox())
+        }
+        #expect(host.repaints { a.createNewConversation(id: transcript) })
+    }
+
     @Test("control: a change in another conversation does not repaint the rows")
     func otherConversationDoesNotRepaint() {
         let (a, id) = app(["question", "AAAA"])
