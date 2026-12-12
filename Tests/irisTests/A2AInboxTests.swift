@@ -528,4 +528,147 @@ struct A2AInboxTests {
         #expect(cancelled.value.count == 1, "a duplicate cancel is only acked")
         #expect(!gateway.calls.contains { $0.hasSuffix("/events") }, "the inbox answers no cancel itself")
     }
+
+    // MARK: A read that never wakes (#931)
+
+    /// One connection's bytes: what it was opened with, then a read that waits for `wake` and ignores its task's cancel,
+    /// as a read on a dead flow did on Brian's Mac. `wake` hands it more bytes, as a stale flow coming back to life.
+    final class StuckBytes: @unchecked Sendable {
+        private let lock = NSLock()
+        private var buffer: [UInt8]
+        private var waiting: CheckedContinuation<UInt8?, Never>?
+        init(_ opening: String) { buffer = Array(opening.utf8) }
+
+        @Sendable func pull() async -> UInt8? {
+            if let byte = lock.withLock({ buffer.isEmpty ? nil : buffer.removeFirst() }) { return byte }
+            return await withCheckedContinuation { continuation in
+                let byte: UInt8?? = lock.withLock {
+                    if buffer.isEmpty { waiting = continuation; return nil }
+                    return .some(buffer.removeFirst())
+                }
+                if let byte { continuation.resume(returning: byte) }
+            }
+        }
+
+        /// Hands the read `text`; an empty `text` ends it.
+        func wake(_ text: String) {
+            let waiter: CheckedContinuation<UInt8?, Never>? = lock.withLock {
+                let w = waiting; waiting = nil
+                buffer.append(contentsOf: text.utf8)
+                return w
+            }
+            guard let waiter else { return }
+            let first: UInt8? = lock.withLock { buffer.isEmpty ? nil : buffer.removeFirst() }
+            waiter.resume(returning: first)
+        }
+
+        var isWaiting: Bool { lock.withLock { waiting != nil } }
+
+        var source: A2ATransport.PulledBytes { A2ATransport.PulledBytes(pull: { [self] in await pull() }) }
+    }
+
+    /// Every inbox GET opens a `StuckBytes` (or fails, past `opens`), in order.
+    final class StuckGateway: @unchecked Sendable {
+        let opens: Int
+        private let lock = NSLock()
+        private var _streams: [StuckBytes] = []
+        private var _attempts = 0
+        var streams: [StuckBytes] { lock.withLock { _streams } }
+        var attempts: Int { lock.withLock { _attempts } }
+        init(opens: Int) { self.opens = opens }
+
+        var open: @Sendable (URLRequest) async throws -> (HTTPURLResponse, A2ATransport.PulledBytes) {
+            { [self] request in
+                let stream: StuckBytes? = lock.withLock {
+                    _attempts += 1
+                    guard _streams.count < opens else { return nil }
+                    let s = StuckBytes(": connected\n\n")
+                    _streams.append(s)
+                    return s
+                }
+                guard let stream else { throw URLError(.cannotConnectToHost) }
+                let http = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!
+                return (http, stream.source)
+            }
+        }
+
+        /// Ends every read still waiting, so no test leaves one suspended.
+        func endAll() { for s in streams { s.wake("") } }
+    }
+
+    private func deadStreamInbox(_ w: World, session: URLSession, statuses: Box<[A2AInbox.Status]>, held: Box<[A2AInbox.Held]>) -> A2AInbox {
+        let inbox = w.inbox(session: session, held: held)
+        inbox.limits.idleSeconds = 0.4
+        inbox.limits.heartbeatSeconds = 0.05
+        inbox.onStatus = { s in statuses.mutate { $0.append(s) } }
+        return inbox
+    }
+
+    @Test("a read that never wakes on cancel still ends at the idle bound: the inbox leaves open before its wait, its heartbeats stop, and it reconnects")
+    func deadReadEnds() async throws {
+        let w = try World(); defer { w.done() }
+        let posts = Gateway(deliveries: [])
+        let scoped = MockURLProtocol.scopedSession { try posts.handle($0) }; defer { scoped.remove() }
+        let stuck = StuckGateway(opens: 1); defer { stuck.endAll() }
+        let statuses = Box<[A2AInbox.Status]>([])
+        // A long wait before the reconnect, so what the status says during it can be read.
+        let inbox = A2AInbox(transport: A2ATransport(baseURL: URL(string: "https://gateway.test")!, bearerToken: "t", session: scoped.session),
+                             principal: "iris-dev", signingKey: { [iris = w.iris] in iris }, registry: w.registry, seenSet: CallSeenSet(),
+                             pause: { _ in try await Task.sleep(nanoseconds: 1_500_000_000) }, onTask: { _, _ in })
+        inbox.limits.idleSeconds = 0.4
+        inbox.limits.heartbeatSeconds = 0.05
+        inbox.onStatus = { s in statuses.mutate { $0.append(s) } }
+        A2ATransport.$scopedStreamBytes.withValue(stuck.open) { inbox.start() }
+        try await waitFor { statuses.value.contains(.connected) }
+        try await waitFor { stuck.streams.first?.isWaiting == true }
+        // The read is waiting and will never wake: only the watchdog can end it.
+        try await waitFor { if case .retrying = statuses.value.last { true } else { false } }
+        #expect(stuck.attempts == 1, "the status left open before the wait, not after it")
+        let beats = posts.calls.filter { $0.hasSuffix("/heartbeat") }.count
+        try await Task.sleep(nanoseconds: 400_000_000)
+        #expect(posts.calls.filter { $0.hasSuffix("/heartbeat") }.count <= beats + 1, "heartbeats stop with the read: they kept Iris online at the gateway")
+        #expect(beats > 0, "it was heartbeating while open")
+        try await waitFor { stuck.attempts >= 2 }
+        await inbox.stop(signOff: false)
+    }
+
+    @Test("a stale read that wakes after the reconnect delivers nothing: its task is neither held nor acked")
+    func staleReadDeliversNothing() async throws {
+        let w = try World(); defer { w.done() }
+        let posts = Gateway(deliveries: [])
+        let scoped = MockURLProtocol.scopedSession { try posts.handle($0) }; defer { scoped.remove() }
+        let stuck = StuckGateway(opens: 2); defer { stuck.endAll() }
+        let statuses = Box<[A2AInbox.Status]>([])
+        let held = Box<[A2AInbox.Held]>([])
+        let inbox = deadStreamInbox(w, session: scoped.session, statuses: statuses, held: held)
+        A2ATransport.$scopedStreamBytes.withValue(stuck.open) { inbox.start() }
+        try await waitFor { stuck.streams.count == 2 && stuck.streams[1].isWaiting }
+        let stale = try Self.delivery(w.peer, taskId: "clomp--5ca1e5ca1e5c")
+        stuck.streams[0].wake("event: task-delivery\ndata: \(stale)\n\n")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(held.value.isEmpty, "the dead connection's late frame reached the runner")
+        #expect(!posts.calls.contains { $0.contains("clomp--5ca1e5ca1e5c") }, "the dead connection's late frame was acked")
+        // The live connection still delivers.
+        let live = try Self.delivery(w.peer, taskId: "clomp--11fe11fe11fe")
+        stuck.streams[1].wake("event: task-delivery\ndata: \(live)\n\n")
+        try await waitFor { held.value.count == 1 }
+        await inbox.stop(signOff: false)
+    }
+
+    @Test("an events stream the watchdog ended yields nothing a stale read brings later, so no cursor can move on it")
+    func staleEventsDropped() async throws {
+        let stuck = StuckGateway(opens: 1); defer { stuck.endAll() }
+        let transport = A2ATransport(baseURL: URL(string: "https://gateway.test")!, bearerToken: "t", session: URLSession(configuration: .ephemeral))
+        let events = A2ATransport.$scopedStreamBytes.withValue(stuck.open) {
+            transport.events(addressee: "clomp", method: "tasks/resubscribe", params: ["id": "iris-dev--0123456789abcdef01234567"],
+                             lastEventId: nil, idleSeconds: 0.3, boundUptime: .infinity)
+        }
+        var seen: [A2ATransport.StreamEvent] = []
+        var ended: Error?
+        do { for try await e in events { seen.append(e) } } catch { ended = error }
+        #expect(ended as? A2ATransport.StreamStop == .idle, "\(String(describing: ended))")
+        stuck.streams.first?.wake("id: 7\nevent: status\ndata: late\n\n")
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(seen.isEmpty, "\(seen)")
+    }
 }
