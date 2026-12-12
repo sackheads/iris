@@ -381,6 +381,47 @@ struct SandboxSessionManagerTests {
         #expect(rt.createdNetworks == [.default, .isolated, .default])
     }
 
+    /// #1646: the switch's new container has none of what the other side installed, so the run that got it says so.
+    @Test("a network switch, either way, prefixes the switch notice; the same mode twice and a first create don't")
+    func networkSwitchCarriesNotice() async {
+        let rt = MockRuntime()
+        let m = mgr(rt)
+        let id = UUID()
+        let first = await m.run(command: "owner", conversationId: id, workspace: "/ws", network: .default)
+        #expect(!first.hasPrefix("[sandbox]"), "a first create says nothing")
+        let same = await m.run(command: "owner again", conversationId: id, workspace: "/ws", network: .default)
+        #expect(!same.hasPrefix("[sandbox]"), "an unchanged mode says nothing")
+        let toGuest = await m.run(command: "guest", conversationId: id, workspace: "/ws", network: .isolated)
+        #expect(toGuest.hasPrefix(SandboxSessionManager.networkSwitchNotice + "\n\n"), "owner to guest: \(toGuest)")
+        let guestAgain = await m.run(command: "guest again", conversationId: id, workspace: "/ws", network: .isolated)
+        #expect(!guestAgain.hasPrefix("[sandbox]"), "only the run that got the new container carries it")
+        let toOwner = await m.run(command: "owner", conversationId: id, workspace: "/ws", network: .default)
+        #expect(toOwner.hasPrefix(SandboxSessionManager.networkSwitchNotice + "\n\n"), "guest to owner: \(toOwner)")
+        #expect(rt.createdCount == 3)
+    }
+
+    @Test("a changed workspace recreates without the switch notice: it's said only for a network change")
+    func workspaceChangeNoSwitchNotice() async {
+        let rt = MockRuntime()
+        let m = mgr(rt)
+        let id = UUID()
+        _ = await m.run(command: "a", conversationId: id, workspace: "/ws")
+        let out = await m.run(command: "b", conversationId: id, workspace: "/other")
+        #expect(rt.createdCount == 2)
+        #expect(!out.hasPrefix("[sandbox]"), "\(out)")
+    }
+
+    @Test("a lost container still gets the reset notice, not the switch notice")
+    func lostSessionKeepsResetNotice() async {
+        let rt = MockRuntime()
+        let m = mgr(rt)
+        let id = UUID()
+        _ = await m.run(command: "a", conversationId: id, workspace: "/ws", network: .isolated)
+        await m.reapIdle(olderThan: 60, now: Date().addingTimeInterval(3600))
+        let out = await m.run(command: "b", conversationId: id, workspace: "/ws", network: .isolated)
+        #expect(out.hasPrefix(SandboxSessionManager.resetNotice + "\n\n"), "\(out)")
+    }
+
     @Test("a network that cannot be created runs nothing and says why")
     func networkFailureRunsNothing() async {
         let rt = MockRuntime()
