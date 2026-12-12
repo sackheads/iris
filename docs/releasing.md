@@ -7,8 +7,9 @@ the whole thing from a maintainer's machine.
 ## One-time setup (per maintainer machine)
 
 1. **Developer ID.** A `Developer ID Application` certificate for team `RMKGLPG4K4` in the login
-   keychain. The script picks the first one it finds; override with
-   `CODESIGN_IDENTITY="Developer ID Application: … (RMKGLPG4K4)"`.
+   keychain. The script picks the first valid one `security find-identity` lists (expired ones
+   are skipped); override with `CODESIGN_IDENTITY`, set to a name ending `(RMKGLPG4K4)` or to the
+   generic `Developer ID Application`.
 2. **Notary credentials.** Interactive, once:
    ```sh
    xcrun notarytool store-credentials iris-notary --team-id RMKGLPG4K4
@@ -48,13 +49,16 @@ the whole thing from a maintainer's machine.
    MLX's shaders are compiled into a `.metallib` by the Xcode build, never by `swift build`, and
    `scripts/gen-xcodeproj.sh` (which both `release.sh` and `scripts/build-app.sh` run first)
    needs `xcodegen` to regenerate `Iris.xcodeproj` from `project.yml`.
-5. **`gh`** authenticated with push access to `sackheads/iris` (`gh auth login`). The repo must
+5. **`gh`** authenticated (`gh auth login`), **and git able to push to `origin`**, which must be
+   `sackheads/iris`. The tag and the appcast go up with plain `git push origin`, not through `gh`,
+   and the script doesn't check that git can push before it builds: with `gh` logged in but no
+   SSH key loaded, it fails at the tag push, after notarization. The repo must
    be public: Sparkle downloads the release DMG anonymously, so a private repo's asset is a 404 to
    every installed copy, and the script refuses to run unless `gh repo view` reports `PUBLIC`.
 6. **About 25 GB free disk.** Each run's archive, export and DMG live under a `mktemp -d` work
    directory under `~/Library/Developer/Iris/Release/` (not `$TMPDIR`, which a fleet role's judged
    commands can write, #1534), printed as `work dir: …` as soon as it's created; delete it when
-   done.
+   done. It is created before the precondition checks, so a refused run still leaves an empty one.
 7. **Export signing certificate.** `scripts/ExportOptions.plist` names the generic
    `signingCertificate` "Developer ID Application" rather than one exact identity. If more than
    one Developer ID Application certificate is in the keychain (e.g. an old, expired one left
@@ -79,8 +83,12 @@ scripts/release.sh 1.2.3 --dry-run   # builds, notarizes, DMGs, signs, prints th
 scripts/release.sh 1.2.3             # the same, then tags v1.2.3, creates the GitHub release, pushes the appcast
 ```
 
+The version is bare digits, `1.2.3`, never `v1.2.3` or `1.2`. Bad arguments exit 64; any other
+failure exits 1.
+
 Before building anything, the script checks (in both modes): the Metal Toolchain runs; the
-working tree is clean; `origin/gh-pages` can be fetched; on `main` with `HEAD` pushed to
+working tree is clean (`git status --porcelain` is empty: no modified **or untracked** files;
+ignored ones are fine); `THIRD_PARTY_NOTICES.md` covers `Package.resolved`; `origin/gh-pages` can be fetched; on `main` with `HEAD` pushed to
 `origin/main` (unless `RELEASE_ALLOW_BRANCH=1`, below); the tag exists neither locally nor on
 `origin`; `gh` is authenticated and `sackheads/iris` is public; the notary profile works;
 `xmllint` exists; a team `RMKGLPG4K4` Developer ID identity is available; `App/Info.plist` has a
@@ -97,8 +105,9 @@ script refuses to honor it without `--dry-run`, and a real release must never se
 What it does, in order: archive (Release, Developer ID, hardened runtime, **arm64 only** —
 `-destination 'generic/platform=macOS'` with `ARCHS=arm64`, because MLX and the local engines need
 Apple Silicon and an Intel Mac could never launch the app to be offered an update) → export →
-notarize + staple the app → DMG → sign + notarize + staple the DMG → `sign_update --account iris`
-(EdDSA) → tag → `gh release create` with the DMG → prepend an `<item>` to `appcast.xml` on
+notarize + staple the app → `spctl --assess` the stapled app → DMG → sign + notarize + staple the
+DMG → `sign_update --account iris` (EdDSA) → tag → `gh release create` with the DMG → check the
+DMG's download URL answers (three tries, 5 s apart) → prepend an `<item>` to `appcast.xml` on
 `gh-pages`. Every step is fatal. The three irreversible steps (tag, release, appcast) are last and
 adjacent.
 
@@ -108,7 +117,10 @@ expected `Contents/Frameworks` (`Sparkle.framework`, `llama.framework`, `onnxrun
 plus the `libswiftCompatibilitySpan.dylib` back-deploy dylib Xcode embeds unprompted) with no
 stray test or dylib artefacts, that every signed piece (the app, its frameworks, Sparkle's
 `Autoupdate`/`Updater.app`/XPC services) is signed by team `RMKGLPG4K4` without the
-`get-task-allow` entitlement, and that the built binary's architecture is exactly `arm64`. It also refuses to start when
+`get-task-allow` entitlement, that the built binary's architecture is exactly `arm64`, that
+`CFBundleShortVersionString` and `CFBundleVersion` are the version given and the commit count,
+that `LSMinimumSystemVersion` is set (the appcast item's `<sparkle:minimumSystemVersion>` comes from
+it), and that `codesign --verify --deep --strict` passes. It also refuses to start when
 `THIRD_PARTY_NOTICES.md` has no section for a `Package.resolved` pin, and asserts the exported app
 carries that file in `Contents/Resources`. After bumping a dependency, run `swift package resolve`
 and `scripts/third-party-notices.py generate`, and read any licence that changed (CI runs the same
@@ -158,7 +170,8 @@ or on `origin`, so a failure part-way needs cleaning up before a re-run.
 - If **only the appcast step failed** (or you are finishing after the reachability check), the
   release itself is fine and doesn't need undoing — paste the saved item file (the script prints
   `item file: $ITEM_FILE` when it composes the item) into `appcast.xml` on `gh-pages` by hand: as
-  the first `<item>` in `<channel>`, check it with `xmllint --noout`, commit, push.
+  the first `<item>` in `<channel>`, check that `xmllint --noout --nonet appcast.xml` prints
+nothing (the script fails on warnings too), commit, push.
 - If the script was interrupted between adding and removing its `gh-pages` worktree, run
   `git worktree prune`. Normally an `EXIT` trap removes the worktree even on failure, but a
   killed process can skip it.
@@ -202,8 +215,8 @@ flags. `project.yml` already bakes in the fixed Developer ID signing identity fo
 config, so no `CODE_SIGN_STYLE`/`DEVELOPMENT_TEAM` override is needed (Sparkle requires old and
 new to be signed by the same team, and they are, automatically).
 
-Pick `CURRENT_PROJECT_VERSION` values comfortably above `git rev-list --count HEAD` (currently in
-the 600s, growing with every commit on `main`) — a leftover test install must not outrank the
+Pick `CURRENT_PROJECT_VERSION` values comfortably above `git rev-list --count HEAD` (over 2,600
+in December 2026, growing with every commit on `main`) — a leftover test install must not outrank the
 next *real* release's build number, or it would refuse to accept it.
 
 **Never open either of these locally built Release apps on a machine whose `~/.iris` you care
