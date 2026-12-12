@@ -56,6 +56,9 @@ actor SandboxSessionManager {
     /// Conversations whose container was lost (idle-reaped or died mid-session). The next `run`
     /// recreates and prefixes a reset notice, distinguishing an unexpected reset from a cold start.
     private var lostSessions: Set<UUID> = []
+    /// Conversations whose container was removed for a network-mode change (#1646). Kept until a
+    /// command runs in the new one, so a call that returned before creating it doesn't lose the notice.
+    private var switchedSessions: Set<UUID> = []
     /// In-flight create tasks keyed by conversationId. Concurrent first-commands await the same
     /// task instead of each spawning their own container.
     private var creating: [UUID: Task<Void, Error>] = [:]
@@ -182,9 +185,8 @@ actor SandboxSessionManager {
 
         // Recreate if the workspace, the mount list or the network changed (agent-initiated — not a "loss").
         // A network change is said so, since the turn asking may not be the one that installed things (#1646).
-        var networkSwitched = false
         if let s = sessions[id], s.mountedWorkspace != workspace || s.mounts != mounts || s.network != network {
-            networkSwitched = s.network != network
+            if s.network != network { switchedSessions.insert(id) }
             await removeContainer(s.name)
             sessions[id] = nil
         }
@@ -192,6 +194,7 @@ actor SandboxSessionManager {
         // Capture whether this call is responsible for (re)creating the session BEFORE
         // awaiting, so the reset notice fires correctly even when multiple callers race.
         let created = (sessions[id] == nil)
+        let networkSwitched = created && switchedSessions.contains(id)
         let rwSources = Self.readWriteMounts(workspace: workspace, extra: extraMounts).map(\.source)
         var starts: [String: [String]] = [:]
         if created {
@@ -382,6 +385,7 @@ actor SandboxSessionManager {
         if let s = sessions[id] { await removeContainer(s.name) }
         sessions[id] = nil
         lostSessions.remove(id)
+        switchedSessions.remove(id)
     }
 
     /// Ends this conversation's container and refuses it another for the life of the process
@@ -605,7 +609,9 @@ actor SandboxSessionManager {
     }
 
     private func decorate(_ output: String, notice: Bool, switched: Bool = false, for id: UUID) -> String {
-        guard notice else { return switched ? Self.networkSwitchNotice + "\n\n" + output : output }
+        guard notice || switched else { return output }
+        switchedSessions.remove(id)
+        guard notice else { return Self.networkSwitchNotice + "\n\n" + output }
         lostSessions.remove(id)
         return Self.resetNotice + "\n\n" + output
     }
