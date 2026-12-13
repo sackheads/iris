@@ -154,6 +154,27 @@ struct A2AClient: Sendable {
 
     /// Follows a sent task's events to their end. Internal so a test can follow a task it set up itself.
     func follow(_ sent: Sent, yield: (A2AEnvelope) -> Void) async throws {
+        do { try await followEvents(sent, yield: yield) } catch let error as A2AStreamError {
+            Self.noteDeadline(error, sent)
+            throw error
+        }
+    }
+
+    /// The log's deadline line for an ask that ended on its deadline: Iris's own bound, or the gateway's word (#1744).
+    static func noteDeadline(_ error: A2AStreamError, _ sent: Sent) {
+        let when: String
+        switch error {
+        case .endedWithoutVerifiedResult(_, let claim) where claim?.reason == "TaskDeadlineExpired",
+             .timedOut(_, let claim) where claim?.reason == "TaskDeadlineExpired":
+            when = "at the gateway (TaskDeadlineExpired)"
+        case .timedOut: when = "with no verified answer"
+        default: return
+        }
+        A2ALog.deadlinePassed(.init(taskId: sent.outstanding.taskId, peer: sent.outstanding.addressee,
+                                    deadline: rfc3339(sent.deadline), when: when))
+    }
+
+    private func followEvents(_ sent: Sent, yield: (A2AEnvelope) -> Void) async throws {
         let bound = clock.now() + max(0, sent.deadline.timeIntervalSince(now())) + limits.graceSeconds
         let verifier = PeerSignatureVerifier(registry: registry, seenSet: CallSeenSet())
         let verify = verifyOverride ?? { try verifier.verifyAndAdmit($0, context: $1, decode: A2AEnvelope.decode) }

@@ -365,6 +365,31 @@ struct A2AClientTests {
         #expect(r.gateway.resubscribes.count == 1, "nothing more comes after the gateway's final")
     }
 
+    @Test("an ask that ends on its deadline logs one line with its task, peer and deadline: the gateway's TaskDeadlineExpired, or Iris's own bound (#1744)")
+    func deadlineLogged() async throws {
+        let seen = A2AInboxTests.Box<[A2ALog.DeadlinePassed]>([])
+        let record: @Sendable (A2ALog.DeadlinePassed) -> Void = { e in seen.mutate { $0.append(e) } }
+
+        let r = try Self.rig([{ t, _ in Self.sse([(7, "status-update", Self.supervisorFailure(taskId: t))]) }]); defer { r.done() }
+        let gateway = A2ALog.$recordDeadline.withValue(record) { r.client.stream(to: "clomp", .init(parts: [.text("hi")])) }
+        _ = await Self.collect(gateway)
+        #expect(seen.value.map(\.when) == ["at the gateway (TaskDeadlineExpired)"], "\(seen.value)")
+        #expect(seen.value.first?.peer == "clomp" && seen.value.first?.taskId.hasPrefix("iris-dev--") == true)
+        #expect(seen.value.first.map { ISO8601DateFormatter().date(from: $0.deadline) != nil } == true, "an RFC 3339 deadline")
+
+        let (session, _, remove) = Hanging.session(); defer { remove() }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("a2a-client-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let iris = IrisSigningKey()
+        var client = A2AClient(transport: A2ATransport(baseURL: Self.base, bearerToken: "t", session: session), principal: "iris-dev",
+                               signingKey: { iris }, registry: PeerKeyRegistry(paths: IrisPaths(root: dir)))
+        client.limits = .init(idleSeconds: 30, reconnects: 2, undecidedRetries: 2, backoffSeconds: [0], graceSeconds: 0.3)
+        client.pause = { _ in }
+        let bound = A2ALog.$recordDeadline.withValue(record) { client.stream(to: "clomp", .init(parts: [.text("hi")], deadlineSeconds: 1)) }
+        _ = await Self.collect(bound)
+        #expect(seen.value.map(\.when) == ["at the gateway (TaskDeadlineExpired)", "with no verified answer"], "\(seen.value)")
+    }
+
     @Test("a relay attestation mid-stream is dropped as unverified, never a failed signature, and the verified end still lands (dev-2)")
     func relayAttestationIsUnverified() async throws {
         var peer: Peer?

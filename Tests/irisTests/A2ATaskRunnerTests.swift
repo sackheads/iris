@@ -259,6 +259,30 @@ struct A2ATaskRunnerTests {
         late.gate.open()
     }
 
+    @Test("a peer's task whose deadline passed logs one line with its task, peer and deadline, before it ran or before it finished (#1744)")
+    func deadlineLogged() async throws {
+        let seen = A2AInboxTests.Box<[A2ALog.DeadlinePassed]>([])
+        let record: @Sendable (A2ALog.DeadlinePassed) -> Void = { e in seen.mutate { $0.append(e) } }
+        let r = try rig(); defer { done(r) }
+        let runner = makeRunner(r, client: Recorder([reply("x")]))
+        let past = r.wall.value.addingTimeInterval(-1)
+        let (late, lateRoute) = held(taskId: "rune--cccccccccccc", deadline: past)
+        await A2ALog.$recordDeadline.withValue(record) { await runner.accept(late, route: lateRoute) }
+        #expect(seen.value == [.init(taskId: "rune--cccccccccccc", peer: "rune", deadline: A2AInbox.rfc3339(past), when: "before it ran")])
+
+        let d = try rig(); defer { done(d) }
+        let parked = Parked()
+        let second = makeRunner(d, client: parked)
+        let deadline = d.wall.value.addingTimeInterval(60)
+        let (task, route) = held(deadline: deadline)
+        await second.accept(task, route: route)
+        d.wall.mutate { $0 = $0.addingTimeInterval(61) }
+        await A2ALog.$recordDeadline.withValue(record) { await second.tick() }
+        #expect(seen.value.last == .init(taskId: route.taskId, peer: "rune", deadline: A2AInbox.rfc3339(deadline), when: "before it finished"))
+        #expect(seen.value.count == 2)
+        parked.gate.open()
+    }
+
     // MARK: Stopping
 
     @Test("a peer's cancel for the running task cancels it; one for another task does nothing; toggle-off cancels too (fork 3a)")

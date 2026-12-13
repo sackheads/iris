@@ -5,6 +5,25 @@ import os
 /// text, a token, a key or a signature: task ids, states, reasons and timings only, and a peer's principal hashed.
 enum A2ALog {
     static let logger = Logger(subsystem: "com.bnaylor.iris", category: "a2a")
+
+    /// A task whose deadline passed, either way: one of a peer's here, or one Iris asked (#1744). The most important
+    /// failure a live check looks for, so it has a line of its own. No payload: the id, the peer and the deadline.
+    struct DeadlinePassed: Sendable, Equatable {
+        let taskId: String
+        let peer: String
+        /// RFC 3339, as Iris parsed it, never the peer's own string.
+        let deadline: String
+        /// "before it ran", "before it finished", "with no verified answer" or "at the gateway (TaskDeadlineExpired)".
+        let when: String
+    }
+
+    /// A test's view of `deadlinePassed`; nil in production.
+    @TaskLocal static var recordDeadline: (@Sendable (DeadlinePassed) -> Void)?
+
+    static func deadlinePassed(_ e: DeadlinePassed) {
+        logger.notice("task \(e.taskId, privacy: .public) with \(e.peer, privacy: .private(mask: .hash)): deadline \(e.deadline, privacy: .public) passed \(e.when, privacy: .public)")
+        recordDeadline?(e)
+    }
 }
 
 /// What Iris's inbox has done since it opened in this launch, for Settings, the status file and `iris --a2a-status`.
