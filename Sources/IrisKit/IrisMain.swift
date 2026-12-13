@@ -30,7 +30,7 @@ func exitAfterPossibleGGMLLoad(_ code: Int32) -> Never {
 }
 
 /// The process entry point, shared by the SwiftPM `iris` binary and the Xcode `Iris.app`.
-/// Headless modes (--perf, --bench, --run-job, --eval, --context-holds-report, --guard-probe, --seed-dev-home) run before any
+/// Headless modes (--perf, --bench, --run-job, --eval, --context-holds-report, --guard-probe, --a2a-status, --seed-dev-home) run before any
 /// SwiftUI window is created and exit.
 public enum IrisMain {
     @MainActor
@@ -160,6 +160,9 @@ public enum IrisMain {
                 FileHandle.standardError.write(Data("iris --guard-probe: \(err.localizedDescription)\n\(GuardProbeCLI.usage)\n".utf8))
                 exit(64)
             }
+        } else if CommandLine.arguments.contains("--a2a-status") {
+            // #1729 S1: the running app's a2a state, read from its status file; this build's home, never another's.
+            exit(A2AStatusCLI.run())
         } else if CommandLine.arguments.contains("--seed-dev-home") {
             ProcessRole.set(.seed)
             let code = DevHomeSeeder.runCLI()

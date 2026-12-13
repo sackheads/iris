@@ -1056,7 +1056,7 @@ struct SettingsView: View {
                 // #1013 part 2: the peers whose keys this Iris verifies, changed only here.
                 A2APeersSection(spend: state.a2aSpend)
                 // #931 A1: the gateway the A2A client calls, and its bearer token.
-                A2AGatewaySection(config: config, inboxStatus: state.a2aInboxStatus, unroutable: state.a2aInboxUnroutable,
+                A2AGatewaySection(config: config, inboxStatus: state.a2aInboxStatus, unroutable: state.a2aInboxUnroutable, stats: state.a2aStats,
                                   onInboundChange: { state.syncA2AInbox() })
             }
             .formStyle(.grouped)

@@ -8,6 +8,8 @@ struct A2AGatewaySection: View {
     var keychain: KeychainManager = .shared
     var inboxStatus: A2AInbox.Status = .stopped
     var unroutable = 0
+    /// This launch's inbox counters, for the details below the status (#1729 S1).
+    var stats: A2AStats?
     /// Opens or closes the inbox after the toggle changes.
     var onInboundChange: () -> Void = {}
 
@@ -43,6 +45,16 @@ struct A2AGatewaySection: View {
             if config.a2aAcceptInbound {
                 Text(verbatim: Self.describe(inboxStatus) + Self.describe(unroutable: unroutable)).font(.caption)
                     .foregroundColor({ if case .failed = inboxStatus { return Color.orange } else { return Color.secondary } }())
+                if let stats {
+                    // #1729 S1: re-read every 2 s; the counters change off the main actor, unobserved.
+                    DisclosureGroup("Inbox details") {
+                        TimelineView(.periodic(from: .now, by: 2)) { _ in
+                            Text(verbatim: A2AStats.lines(stats.snapshot).joined(separator: "\n"))
+                                .font(.caption.monospaced()).foregroundColor(.secondary)
+                        }
+                    }
+                    .font(.caption)
+                }
             }
         }
         .onAppear {
