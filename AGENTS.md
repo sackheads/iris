@@ -204,7 +204,7 @@ offscreen and reports whether the pixels changed after a mutation (`Tests/irisTe
 (#223/#224/#988). Pair every "repaints" test with a control that must not, so a blank or ticking view cannot pass
 it, and narrow `region:` past any clock the view runs itself. Mutate the view to the frozen shape and watch the test fail.
 
-**Opt-in tests.** Two kinds of test are skipped unless an environment variable asks for them,
+**Opt-in tests.** These are skipped unless an environment variable asks for them,
 because they need something the default suite must not depend on:
 
 - `IRIS_REAL_VM=1` runs `SandboxRealVMTests` against the installed `container` runtime (zombies in
@@ -212,6 +212,10 @@ because they need something the default suite must not depend on:
   runtime and a local `ubuntu:latest`; it never pulls one. Containers are named `iristest-*` and
   deleted by the test. The stub-binary sandbox tests run by default.
 - `IRIS_ONNX_TEST_BUNDLE=<dir>` runs the on-device ONNX prompt-guard tests against that bundle.
+- `IRIS_A2A_GATEWAY_BIN` + `IRIS_A2A_NATS_BIN` run `A2AFullPathTests` against romar's real a2a gateway and NATS,
+  and `IRIS_A2A_H2_PROXY_BIN` puts a TLS + HTTP/2 front before the gateway (fake or real). `scripts/a2a-gateway-build.sh`
+  builds all three from pinned sources (romar is private: your own gh access). Without them the suite runs on its fake
+  gateway, over real loopback sockets, in CI too (#1729). The real mode doesn't deliver a task yet (#1739).
 
 ```sh
 IRIS_REAL_VM=1 scripts/test-filter.sh SandboxRealVMTests
