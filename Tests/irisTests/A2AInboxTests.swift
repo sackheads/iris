@@ -606,7 +606,7 @@ struct A2AInboxTests {
         // A long wait before the reconnect, so what the status says during it can be read.
         let inbox = A2AInbox(transport: A2ATransport(baseURL: URL(string: "https://gateway.test")!, bearerToken: "t", session: scoped.session),
                              principal: "iris-dev", signingKey: { [iris = w.iris] in iris }, registry: w.registry, seenSet: CallSeenSet(),
-                             pause: { _ in try await Task.sleep(nanoseconds: 1_500_000_000) }, onTask: { _, _ in })
+                             pause: { _ in try await Task.sleep(nanoseconds: 3_000_000_000) }, onTask: { _, _ in })
         inbox.limits.idleSeconds = 0.4
         inbox.limits.heartbeatSeconds = 0.05
         inbox.onStatus = { s in statuses.mutate { $0.append(s) } }
@@ -614,8 +614,8 @@ struct A2AInboxTests {
         try await waitFor { statuses.value.contains(.connected) }
         try await waitFor { stuck.streams.first?.isWaiting == true }
         // The read is waiting and will never wake: only the watchdog can end it.
-        // The watchdog ends the read at 0.4 s; the wait after it is 1.5 s. "Reconnecting" must show inside that wait.
-        let leftOpen = TestClock.deadline(1.2)
+        // The watchdog ends the read at 0.4 s; the wait after it is 3 s. "Reconnecting" must show inside that wait.
+        let leftOpen = TestClock.deadline(2.5)
         while !{ if case .retrying = statuses.value.last { true } else { false } }(), TestClock.now() < leftOpen {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -700,6 +700,8 @@ struct A2AInboxTests {
         #expect(sessions.made >= 2, "the reconnect after a watchdog drop runs on a new session")
         try await waitFor { sessions.invalidated >= 1 }
         await inbox.stop(signOff: false)
+        try await waitFor { sessions.invalidated == sessions.made }
+        #expect(sessions.invalidated == sessions.made, "every session made is thrown away once the inbox stops")
 
         // The fake gateway answers each GET with its frames and closes the stream: an ordinary close.
         let closing = Gateway(deliveries: [])
@@ -712,5 +714,6 @@ struct A2AInboxTests {
         try await waitFor { closing.inboxGets >= 3 }
         await again.stop(signOff: false)
         #expect(kept.made == 1, "a server close reconnects on the same session: \(kept.made) made")
+        try await waitFor { kept.invalidated == 1 }
     }
 }
