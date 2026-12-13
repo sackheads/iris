@@ -14,7 +14,7 @@ struct PeerKeyRegistryTests {
         return (PeerKeyRegistry(paths: IrisPaths(root: tempDir)), tempDir)
     }
 
-    /// A fresh, valid Ed25519 wire-form public key, independent of any registered identity.
+    /// A fresh, valid ML-DSA-65 wire-form public key, independent of any registered identity.
     private func freshWireKey() -> String {
         IrisSigningKey().publicKeyWireString
     }
@@ -29,7 +29,7 @@ struct PeerKeyRegistryTests {
         let resolved = try registry.resolve(principal: "clomp", keyId: "clomp-2026-11")
         #expect(resolved != nil)
         #expect(resolved?.rawRepresentation.base64EncodedString() ==
-                 String(wire.dropFirst("ed25519:".count)))
+                 String(wire.dropFirst("mldsa65:".count)))
     }
 
     @Test("resolve with nil keyId defaults to the principal name, resolving a default-named key")
@@ -147,19 +147,20 @@ struct PeerKeyRegistryTests {
 
     // Review finding: `corruptFileFailsClosed` only covered file-level corruption (not valid
     // JSON). This covers the other half of the fail-closed design: a syntactically valid
-    // `[RegisteredKey]` array whose matched record's `publicKey` string is unusable key
-    // material — a bad prefix, non-base64 content, or the right base64 shape but the wrong
-    // decoded byte count for Curve25519. Each must also throw `.unavailable`, never read as a
-    // clean "no such key".
-    @Test("a record with unparseable key material throws RegistryError.unavailable, not nil")
+    // `[RegisteredKey]` array whose matched `mldsa65:` record is unusable key material —
+    // non-base64 content, or base64 of the wrong byte count for ML-DSA-65. Each must throw
+    // `.unavailable`, never read as a clean "no such key".
+    @Test("an mldsa65: record with unparseable key material throws RegistryError.unavailable, not nil")
     func badKeyMaterialFailsClosed() throws {
         let (registry, tempDir) = freshRegistry()
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
+        let raw = try #require(Data(base64Encoded: String(freshWireKey().dropFirst("mldsa65:".count))))
         let badRecords = [
-            RegisteredKey(profile: "clomp", keyId: "bad-prefix", publicKey: "not-ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
-            RegisteredKey(profile: "clomp", keyId: "bad-base64", publicKey: "ed25519:not-valid-base64!!"),
-            RegisteredKey(profile: "clomp", keyId: "wrong-length", publicKey: "ed25519:" + Data([1, 2, 3]).base64EncodedString()),
+            RegisteredKey(profile: "clomp", keyId: "bad-base64", publicKey: "mldsa65:not-valid-base64!!"),
+            RegisteredKey(profile: "clomp", keyId: "too-short", publicKey: "mldsa65:" + raw.dropLast().base64EncodedString()),
+            RegisteredKey(profile: "clomp", keyId: "too-long", publicKey: "mldsa65:" + (raw + Data([0])).base64EncodedString()),
+            RegisteredKey(profile: "clomp", keyId: "ed25519-sized", publicKey: "mldsa65:" + Data(count: 32).base64EncodedString()),
         ]
         try FileManager.default.createDirectory(at: registry.directory, withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(badRecords)
@@ -170,61 +171,41 @@ struct PeerKeyRegistryTests {
                 _ = try registry.resolve(principal: "clomp", keyId: record.keyId)
             }
         }
-    }
-
-    // Peer review (PR #1036 Finding 3): a key equal to one of Ed25519's 8 known small-order
-    // point encodings makes `isValidSignature` return true independent of what was actually
-    // signed — "the trust root" of this whole core. Each wire string below is the base64 wire
-    // form of one of the 8 small-order compressed points (identity, the order-2 point, the two
-    // order-4 points, and the four order-8 points), derived and checked independently (see the
-    // implementation comment on `PeerKeyRegistry.smallOrderEncodings`) rather than taken from
-    // memory.
-    private static let smallOrderWireKeys: [String] = [
-        "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-        "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA=",
-        "ed25519:AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-        "ed25519:JuiVj8KyJ7BFw/SJ8u+Y8NXfrAXTxjM5sTgCiG1T/AU=",
-        "ed25519:JuiVj8KyJ7BFw/SJ8u+Y8NXfrAXTxjM5sTgCiG1T/IU=",
-        "ed25519:xxdqcD1N2E+6PAt2DRBnDyogU/osOczGTsf9d5KsA3o=",
-        "ed25519:xxdqcD1N2E+6PAt2DRBnDyogU/osOczGTsf9d5KsA/o=",
-        "ed25519:7P///////////////////////////////////////38=",
-    ]
-
-    @Test("enroll of a small-order Ed25519 point fails closed, the same as unparseable key material")
-    func enrollRejectsSmallOrderKey() throws {
-        let (registry, tempDir) = freshRegistry()
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        for (index, wire) in Self.smallOrderWireKeys.enumerated() {
-            #expect(throws: RegistryError.unavailable) {
-                try registry.enroll(RegisteredKey(profile: "clomp", keyId: "small-order-\(index)", publicKey: wire))
+        for record in badRecords {
+            #expect(throws: RegistryError.unavailable, "\(record.keyId) isn't enrolled either") {
+                try registry.enroll(RegisteredKey(profile: "rune", keyId: record.keyId, publicKey: record.publicKey))
             }
         }
-        // None of the rejected attempts persisted anything.
-        #expect(try registry.list(profile: "clomp").isEmpty)
     }
 
-    // The registry file is hand-writable, so a small-order key can reach disk by a path other
-    // than `enroll` (a stale file from before this check existed, or one hand-edited) — `resolve`
-    // must refuse it too, the same way `badKeyMaterialFailsClosed` covers other unusable key
-    // material planted directly into the file.
-    @Test("a stale file with a small-order key fails closed at resolve, not as a clean miss")
-    func resolveRejectsStaleSmallOrderKey() throws {
+    /// A real Ed25519 public key in romar's old wire form (the Ed25519-era fixture's `clomp` key).
+    private static let ed25519Wire = "ed25519:A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg="
+
+    // #1672, romar §2: the clean break. An `ed25519:` key is never enrolled, and one already on disk from before
+    // resolves as no key at all, so the verifier says `unknown_key`, never `unavailable`.
+    @Test("an ed25519: key is refused at enroll and resolves as no key; any other non-mldsa65: prefix does too")
+    func legacyEd25519KeyIsNoKey() throws {
         let (registry, tempDir) = freshRegistry()
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let staleRecords = Self.smallOrderWireKeys.enumerated().map { index, wire in
-            RegisteredKey(profile: "clomp", keyId: "small-order-\(index)", publicKey: wire)
+        #expect(throws: RegistryError.unavailable) {
+            try registry.enroll(RegisteredKey(profile: "clomp", keyId: "clomp", publicKey: Self.ed25519Wire))
         }
+        #expect(try registry.list(profile: "clomp").isEmpty, "nothing was persisted")
+
+        let raw = try #require(Data(base64Encoded: String(freshWireKey().dropFirst("mldsa65:".count))))
+        let legacy = [
+            RegisteredKey(profile: "clomp", keyId: "clomp", publicKey: Self.ed25519Wire),
+            // A real ML-DSA key under the wrong prefix is still no key: the prefix decides the scheme.
+            RegisteredKey(profile: "clomp", keyId: "misprefixed", publicKey: "ed25519:" + raw.base64EncodedString()),
+            RegisteredKey(profile: "clomp", keyId: "other", publicKey: "mldsa87:" + raw.base64EncodedString()),
+        ]
         try FileManager.default.createDirectory(at: registry.directory, withIntermediateDirectories: true)
-        let data = try JSONEncoder().encode(staleRecords)
-        try data.write(to: registry.directory.appendingPathComponent("clomp.json"))
-
-        for record in staleRecords {
-            #expect(throws: RegistryError.unavailable) {
-                _ = try registry.resolve(principal: "clomp", keyId: record.keyId)
-            }
+        try JSONEncoder().encode(legacy).write(to: registry.directory.appendingPathComponent("clomp.json"))
+        for record in legacy {
+            #expect(try registry.resolve(principal: "clomp", keyId: record.keyId) == nil, "\(record.keyId)")
         }
+        #expect(PeerKeyRegistry.fingerprint(ofWire: Self.ed25519Wire) == nil)
     }
 
     // Review finding: AGENTS.md Invariant 3 documents that tool calls run concurrently via

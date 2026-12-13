@@ -1,17 +1,25 @@
 import Foundation
 
-/// Domain separators for the signing input romar's peer-signature protocol signs (#974 H4 Task
-/// 3). Keeping the string in exactly one place means a future protocol version change touches one
-/// constant, not every call site that builds a signing input.
+/// The constants of romar's peer-signature contract (#974 H4, ML-DSA-65 since #1672), each spelled in exactly one
+/// place so a protocol version change touches one constant, not every call site.
 public enum PeerSignatureDomain {
-    /// romar's A2A jetstream domain, version 0.4. Verified byte-for-byte against the vendored
-    /// conformance fixture's `protocol_domain` field
-    /// (`Tests/irisTests/Fixtures/peer-signature-conformance.json`) — not re-read from romar §4,
-    /// which isn't in this repo.
-    public static let a2a = "a2a-jetstream/0.4"
+    /// romar's A2A jetstream version: the signing domain, the outbound envelope's `protocol`, and the inbound protocol
+    /// check. Verified byte-for-byte against the vendored conformance fixture's `protocol_domain`
+    /// (`Tests/irisTests/Fixtures/peer-signature-conformance.json`). 0.4 was the Ed25519 era and is not accepted.
+    public static let a2a = "a2a-jetstream/0.5"
+
+    /// `identity.verifiedBy` for a direct peer ML-DSA-65 signature: what the signer writes, the only value the verifier
+    /// checks a signature for (romar §3, §5).
+    public static let directVerifiedBy = "mldsa65"
+
+    /// `identity.verifiedBy` for a relay attestation, always refused (`gateway_attested_rejected`, romar §5.1).
+    static let gatewayVerifiedBy = "a2a-gateway"
+
+    /// The public-key wire form's prefix: `mldsa65:` + standard base64 of the raw 1,952-byte FIPS 204 key (romar §2).
+    static let keyWirePrefix = "mldsa65:"
 }
 
-/// Builds the exact bytes that get Ed25519-signed: the domain string's UTF-8 bytes, a single
+/// Builds the exact bytes that get ML-DSA-65-signed: the domain string's UTF-8 bytes, a single
 /// newline (`0x0a`), then the envelope bytes `B` verbatim. No canonicalization of `B` — it signs
 /// precisely the bytes it is given, never re-serializing or normalizing them, so the signer and a
 /// later verifier agree on the input only if both are handed the identical wire bytes.
@@ -54,12 +62,6 @@ public struct PeerSigner: Sendable {
         self.key = key
     }
 
-    /// romar's `verifiedBy` value for a direct (non-gateway-attested) Ed25519 signature. Matches
-    /// the vendored conformance fixture's `negative_vectors[].frame.identity.verifiedBy` for
-    /// every vector except the one deliberately testing gateway-attestation rejection
-    /// (`"a2a-gateway"`), which this signer never produces.
-    static let directVerifiedBy = "ed25519"
-
     /// Signs `B` over the domain-separated `signingInput(domain, B)`, never over `B` directly —
     /// so a signature produced here only verifies against the same domain-separated construction
     /// a verifier must also use. `domain` is always `PeerSignatureDomain.a2a` — not a per-call
@@ -72,7 +74,7 @@ public struct PeerSigner: Sendable {
         return SignedFrameParts(
             principal: principal,
             keyId: keyId,
-            verifiedBy: Self.directVerifiedBy,
+            verifiedBy: PeerSignatureDomain.directVerifiedBy,
             signature: signature,
             envelopeBytes: B
         )

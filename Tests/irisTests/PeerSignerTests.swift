@@ -15,7 +15,7 @@ struct PeerSignerTests {
         let B_hex: String
         let signing_input_hex: String
         let public_hex: String
-        let private_hex: String
+        let private_seed_hex: String
         let sig_b64: String
     }
 
@@ -65,7 +65,7 @@ struct PeerSignerTests {
     @Test("PeerSigner.sign produces a signature that verifies over signingInput, with the fixture's known key and envelope")
     func signProducesVerifiableSignatureAgainstFixture() throws {
         let fixture = try Self.loadFixture()
-        let seed = Self.dataFromHex(fixture.private_hex)
+        let seed = Self.dataFromHex(fixture.private_seed_hex)
         #expect(seed.count == 32)
         let key = try #require(IrisSigningKey(base64Seed: seed.base64EncodedString()))
 
@@ -73,32 +73,23 @@ struct PeerSignerTests {
         let signer = PeerSigner(key: key)
         let parts = signer.sign(envelopeBytes: B, principal: "clomp", keyId: "key-1")
 
-        let expectedPublicKey = Self.dataFromHex(fixture.public_hex)
-        let publicKey = try Curve25519.Signing.PublicKey(rawRepresentation: expectedPublicKey)
+        let publicKey = try MLDSA65.PublicKey(rawRepresentation: Self.dataFromHex(fixture.public_hex))
         let expectedInput = signingInput(domain: PeerSignatureDomain.a2a, envelopeBytes: B)
         #expect(publicKey.isValidSignature(parts.signature, for: expectedInput))
         #expect(parts.envelopeBytes == B)
-        #expect(parts.verifiedBy == "ed25519")
+        #expect(parts.verifiedBy == "mldsa65")
 
-        // And confirm it is domain-separated: the raw envelope bytes alone must NOT verify.
+        // Domain-separated: the raw envelope bytes alone, or the same bytes under the old 0.4 domain, don't verify.
         #expect(!publicKey.isValidSignature(parts.signature, for: B))
+        #expect(!publicKey.isValidSignature(parts.signature, for: signingInput(domain: "a2a-jetstream/0.4", envelopeBytes: B)))
+        // Pure with the empty context: a verifier using any named context refuses it.
+        #expect(!publicKey.isValidSignature(parts.signature, for: expectedInput, context: Data(PeerSignatureDomain.a2a.utf8)))
 
-        // KAT, without asserting byte-equality against a freshly produced signature: the
-        // fixture's own `sig_b64` IS the canonical Ed25519 signature over `signing_input_hex`
-        // for this same key pair (independently reproduced with `openssl pkeyutl -sign` over a
-        // DER-wrapped `private_hex`, byte-for-byte identical to `sig_b64`). It is not asserted
-        // as `parts.signature`'s expected value, because `Curve25519.Signing.PrivateKey
-        // .signature(for:)` is empirically NOT deterministic across calls for an identical key
-        // and message on this toolchain — signing the fixture's own `signing_input_hex` with
-        // its `private_hex` five times in one process produced five distinct, independently
-        // valid, signatures, none equal to each other or to `sig_b64` (CryptoKit's Ed25519
-        // hedges/randomizes the nonce; its *verification* path remains standards-compliant).
-        // A byte-equality assertion against a live `parts.signature` would therefore never
-        // pass here, not from a bug in this signer, but from that property of the underlying
-        // primitive `IrisSigningKey.sign` calls. What this checks instead, and is a genuine
-        // KAT: `sig_b64` itself verifies against the fixture's public key over the same
-        // domain-separated `signingInput`, confirming the construction interoperates with an
-        // externally (non-CryptoKit) produced canonical signature, not just a CryptoKit round trip.
+        // ML-DSA-65 signing is randomized, so two signatures differ and neither equals sig_b64; each verifies. The
+        // fixture's own sig_b64 (Python `cryptography`) verifying here is the cross-implementation check.
+        let again = signer.sign(envelopeBytes: B, principal: "clomp", keyId: "key-1")
+        #expect(again.signature != parts.signature)
+        #expect(publicKey.isValidSignature(again.signature, for: expectedInput))
         let fixtureSignature = try #require(Data(base64Encoded: fixture.sig_b64))
         #expect(publicKey.isValidSignature(fixtureSignature, for: expectedInput))
     }
@@ -115,11 +106,11 @@ struct PeerSignerTests {
 
         #expect(parts.principal == "rune")
         #expect(parts.keyId == "rune-key-1")
-        #expect(parts.verifiedBy == "ed25519")
+        #expect(parts.verifiedBy == "mldsa65")
         #expect(parts.envelopeBytes == envelope)
 
-        let rawPublicKey = try #require(Data(base64Encoded: String(key.publicKeyWireString.dropFirst("ed25519:".count))))
-        let publicKey = try Curve25519.Signing.PublicKey(rawRepresentation: rawPublicKey)
+        let rawPublicKey = try #require(Data(base64Encoded: String(key.publicKeyWireString.dropFirst("mldsa65:".count))))
+        let publicKey = try MLDSA65.PublicKey(rawRepresentation: rawPublicKey)
         let expectedInput = signingInput(domain: PeerSignatureDomain.a2a, envelopeBytes: envelope)
         #expect(publicKey.isValidSignature(parts.signature, for: expectedInput))
     }
@@ -135,6 +126,6 @@ struct PeerSignerTests {
         let parts = signer.sign(envelopeBytes: envelope, principal: "iris", keyId: nil)
 
         #expect(parts.keyId == nil)
-        #expect(parts.verifiedBy == "ed25519")
+        #expect(parts.verifiedBy == "mldsa65")
     }
 }
