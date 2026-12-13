@@ -125,15 +125,16 @@ final class A2AInbox: @unchecked Sendable {
 
     private func run() async {
         var attempt = 0
-        // Only this loop ever touches it, one connect at a time, so a reconnect can't open on a session being thrown away.
-        var streamSession = makeStreamSession()
-        defer { streamSession.invalidateAndCancel() }
+        // Only this loop swaps it, one connect at a time; the lease invalidates a retired session only once no request
+        // is being made on it.
+        var streamLease = StreamSessionLease(makeStreamSession())
+        defer { streamLease.retire() }
         while !Task.isCancelled {
             if attempt == 0 { onStatus(.connecting) }
             var openedAt: Double?
             var renewSession = false
             do {
-                for try await event in transport.on(streamSession).inboxEvents(idleSeconds: limits.idleSeconds, clock: clock) {
+                for try await event in transport.on(streamLease).inboxEvents(idleSeconds: limits.idleSeconds, clock: clock) {
                     if event.event == A2ATransport.openEvent, openedAt == nil {
                         openedAt = clock.now()
                         startHeartbeat()
@@ -163,8 +164,8 @@ final class A2AInbox: @unchecked Sendable {
             }
             stopHeartbeat()
             if renewSession {
-                streamSession.invalidateAndCancel()
-                streamSession = makeStreamSession()
+                streamLease.retire()
+                streamLease = StreamSessionLease(makeStreamSession())
             }
             guard !Task.isCancelled else { break }
             attempt = Self.nextAttempt(after: attempt, lasted: openedAt.map { clock.now() - $0 }, healthy: limits.healthySeconds)

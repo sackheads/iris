@@ -45,15 +45,20 @@ struct A2ATransport: Sendable {
     let baseURL: URL
     private let bearerToken: String
     let session: URLSession
+    /// A stream's own session, lent per request (#931): see `StreamSessionLease`. Nil uses `session`.
+    let streamLease: StreamSessionLease?
 
-    init(baseURL: URL, bearerToken: String, session: URLSession = .shared) {
+    init(baseURL: URL, bearerToken: String, session: URLSession = .shared, streamLease: StreamSessionLease? = nil) {
         self.baseURL = baseURL
         self.bearerToken = bearerToken
         self.session = session
+        self.streamLease = streamLease
     }
 
     /// The same gateway and token over another session: the inbox stream's own, which a watchdog drop replaces (#931).
-    func on(_ session: URLSession) -> A2ATransport { A2ATransport(baseURL: baseURL, bearerToken: bearerToken, session: session) }
+    func on(_ lease: StreamSessionLease) -> A2ATransport {
+        A2ATransport(baseURL: baseURL, bearerToken: bearerToken, session: session, streamLease: lease)
+    }
 
     /// The gateway's identifier grammar (DNS-1123 label).
     static func isValidAddressee(_ name: String) -> Bool {
@@ -152,7 +157,7 @@ struct A2ATransport: Sendable {
                         let (_, bytes) = try await scoped(request)
                         try await Self.readEvents(bytes, announceOpen: announceOpen, watchdog: watchdog, continuation: continuation)
                     } else {
-                        let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirects.shared)
+                        let (bytes, response) = try await streamBytes(for: request)
                         let http = try Self.httpResponse(response)
                         let type = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
                         guard http.statusCode == 200, type.hasPrefix("text/event-stream") else {
@@ -200,6 +205,15 @@ struct A2ATransport: Sendable {
                 seq = nil
             }
         }
+    }
+
+    /// A stream request's bytes, through the lease when there is one, so its session is never invalidated while the
+    /// request is being made: URLSession raises (and the app dies) on a task created in an invalidated session.
+    private func streamBytes(for request: URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
+        guard let lease = streamLease else { return try await session.bytes(for: request, delegate: NoRedirects.shared) }
+        let leased = try lease.begin()
+        defer { lease.end() }
+        return try await leased.bytes(for: request, delegate: NoRedirects.shared)
     }
 
     // MARK: Iris's own inbox (#931 B1)
@@ -489,5 +503,45 @@ final class StreamWatchdog: @unchecked Sendable {
     func cancel() {
         let timer = lock.withLock { () -> DispatchSourceTimer? in defer { self.timer = nil }; return self.timer }
         timer?.cancel()
+    }
+}
+
+/// A stream's own URLSession, retired when the stream it served is given up (#931). A retired session is invalidated
+/// only once no request is being made on it, since URLSession raises on a task created in an invalidated session; one
+/// asked for after retiring throws `CancellationError` instead.
+final class StreamSessionLease: @unchecked Sendable {
+    let session: URLSession
+    private let lock = NSLock()
+    private var opening = 0
+    private var retired = false
+    private var invalidated = false
+
+    init(_ session: URLSession) { self.session = session }
+
+    func begin() throws -> URLSession {
+        try lock.withLock {
+            guard !retired else { throw CancellationError() }
+            opening += 1
+            return session
+        }
+    }
+
+    func end() {
+        lock.withLock { opening -= 1 }
+        invalidateIfDone()
+    }
+
+    func retire() {
+        lock.withLock { retired = true }
+        invalidateIfDone()
+    }
+
+    private func invalidateIfDone() {
+        let now = lock.withLock { () -> Bool in
+            guard retired, opening == 0, !invalidated else { return false }
+            invalidated = true
+            return true
+        }
+        if now { session.invalidateAndCancel() }
     }
 }
