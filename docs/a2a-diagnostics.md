@@ -38,6 +38,7 @@ It records:
 - why each stream ended: the gateway closed it, nothing arrived for 45 s, a network error with its code, or the gateway refused the token; with how long it was open and its lines and deliveries;
 - each delivery's decision and its ack time;
 - each status Iris posted;
+- a task whose deadline passed, either way: a peer's before it ran or before it finished, or one Iris asked that ended with no verified answer by its deadline or on the gateway's `TaskDeadlineExpired`, with the task id, the peer (hashed) and the deadline;
 - failed heartbeats;
 - network path changes while an inbox is open (status and interface kinds only, no addresses);
 - sleep and wake.
