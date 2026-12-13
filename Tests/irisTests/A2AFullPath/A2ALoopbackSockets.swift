@@ -286,11 +286,17 @@ final class LoopbackFaultProxy: @unchecked Sendable {
             while link.isStalled, !link.isClosed { usleep(10_000) }
         }
         guard LoopbackSocket.writeAll(upstream, Array(first[0..<n])) else { link.close(); return }
-        let toServer = Thread { Self.pump(link, from: client, to: upstream) }
+        let upDone = DispatchSemaphore(value: 0)
+        let toServer = Thread { Self.pump(link, from: client, to: upstream); upDone.signal() }
         toServer.name = "iris-test.a2a-proxy.up"
         toServer.start()
         Self.pump(link, from: upstream, to: client)
         link.close()
+        // Shut down first, which wakes the other pump from poll, recv or a blocked send, and wait for it before the
+        // numbers are freed: a later accept or connect could reuse them under it.
+        Darwin.shutdown(client, SHUT_RDWR)
+        Darwin.shutdown(upstream, SHUT_RDWR)
+        _ = upDone.wait(timeout: .now() + 5)   // the pump exits within one 50 ms poll of the shutdown
         Darwin.close(client)
         Darwin.close(upstream)
     }

@@ -168,6 +168,11 @@ struct A2AFullPathTests {
         }
 
         var status: A2AInbox.Status? { statuses.value.last }
+        /// Whether B retried since `mark` (a count of statuses taken before the fault): `.retrying` is the last status
+        /// for only the backoff and the connect, which a poll can miss.
+        func retried(since mark: Int) -> Bool {
+            statuses.value.dropFirst(mark).contains { if case .retrying = $0 { return true } else { return false } }
+        }
         var isConnected: Bool { if case .connected = status { return true } else { return false } }
         /// How many times B's inbox has come up: a reconnect is a second.
         var connects: Int { statuses.value.filter { if case .connected = $0 { return true } else { return false } }.count }
@@ -187,9 +192,14 @@ struct A2AFullPathTests {
 
     private func waitFor(_ what: @autoclosure () -> String, within seconds: Double = 10, _ done: () -> Bool,
                          sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        // One read decides both: a predicate over B's last status can be true and then false 0.1 s later (#1742).
         let deadline = TestClock.deadline(seconds)
-        while !done(), TestClock.now() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
-        if !done() { Issue.record("waited \(seconds) s: \(what())", sourceLocation: sourceLocation) }
+        var happened = done()
+        while !happened, TestClock.now() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            happened = done()
+        }
+        if !happened { Issue.record("waited \(seconds) s: \(what())", sourceLocation: sourceLocation) }
     }
 
     private static func finalState(_ envelopes: [A2AEnvelope]) -> (state: String, text: String?)? {
@@ -235,10 +245,11 @@ struct A2AFullPathTests {
             // heartbeats' and acks'), so all of B's go dead together, and come back once B has reconnected.
             let links = w.inboxLinks()
             #expect(w.h2 == nil ? links.count == 1 : !links.isEmpty, "cycle \(cycle): B's live flows")
+            let mark = w.statuses.value.count
             links.forEach { $0.stall() }
             // Idle bound 1.5 s, plus slack for the retry to be reported and the reconnect.
             try await waitFor("cycle \(cycle): B to leave connected after the flow went dead", within: w.noticeWithin) {
-                if case .retrying = w.status { return true } else { return false }
+                w.retried(since: mark)
             }
             try await waitFor("cycle \(cycle): B to reconnect on a new flow", within: w.noticeWithin) { w.connects > before && w.isConnected }
             if w.h2 != nil { links.forEach { $0.release() } }
@@ -255,8 +266,9 @@ struct A2AFullPathTests {
     func gatewayRestart() async throws {
         let w = try World()
         try await waitFor("B's inbox connected (statuses \(w.statuses.value.suffix(4)))") { w.isConnected }
+        let mark = w.statuses.value.count
         w.gateway.stopListening()
-        try await waitFor("B to notice the restart", within: w.noticeWithin) { if case .retrying = w.status { return true } else { return false } }
+        try await waitFor("B to notice the restart", within: w.noticeWithin) { w.retried(since: mark) }
         try w.gateway.restart()
         try await waitFor("B to reconnect to the restarted gateway", within: w.noticeWithin) { w.connects >= 2 && w.isConnected }
         let result = try await w.ask("ping")
@@ -371,11 +383,9 @@ struct A2AFullPathTests {
         let w = try World()
         try await waitFor("B's inbox connected (statuses \(w.statuses.value.suffix(4)))") { w.isConnected }
         let h2 = try #require(w.h2)
-        let before = w.connects, beats = w.fake?.heartbeatCount("iris") ?? 0
+        let before = w.connects, beats = w.fake?.heartbeatCount("iris") ?? 0, mark = w.statuses.value.count
         h2.stallInbox()
-        try await waitFor("B to leave connected while its connection lives", within: w.noticeWithin) {
-            if case .retrying = w.status { return true } else { return false }
-        }
+        try await waitFor("B to leave connected while its connection lives", within: w.noticeWithin) { w.retried(since: mark) }
         if let fake = w.fake { #expect(fake.heartbeatCount("iris") > beats, "the heartbeats kept flowing on the same connection") }
         try await waitFor("B to reopen its inbox stream", within: w.noticeWithin) { w.connects > before && w.isConnected }
         let result = try await w.ask("ping")
