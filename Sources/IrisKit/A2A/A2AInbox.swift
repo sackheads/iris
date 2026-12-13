@@ -125,6 +125,7 @@ final class A2AInbox: @unchecked Sendable {
 
     private func run() async {
         var attempt = 0
+        // Only this loop ever touches it, one connect at a time, so a reconnect can't open on a session being thrown away.
         var streamSession = makeStreamSession()
         defer { streamSession.invalidateAndCancel() }
         while !Task.isCancelled {
@@ -153,6 +154,8 @@ final class A2AInbox: @unchecked Sendable {
                 }
                 lastDrop = error.errorDescription ?? "\(error)"
             } catch A2ATransport.StreamStop.idle {
+                // Only a watchdog drop: the read may never have let go, so its connection is suspect. A clean close or
+                // an HTTP error came over a connection that worked, and keeps it.
                 lastDrop = A2AError.shown("\(A2ATransport.StreamStop.idle)")
                 renewSession = true
             } catch {
