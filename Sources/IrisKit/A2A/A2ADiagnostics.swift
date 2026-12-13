@@ -17,8 +17,9 @@ final class A2AStats: @unchecked Sendable {
         /// The last line the gateway sent on the inbox stream, its 15 s keepalive included.
         var lastDataAt: Date?
         var lastDeliveryAt: Date?
-        /// On the current (or last) connection: every line the gateway sent, its keepalives included, and the task
-        /// deliveries among them, so a stream that's alive but delivers nothing shows as such (#1729 S1).
+        /// On the current (or last) connection: every line the gateway sent, its keepalives included, and the
+        /// `task-delivery` frames among them, whatever was decided about each, so a stream that's alive but delivers
+        /// nothing shows as such (#1729 S1).
         var linesThisConnection = 0
         var deliveriesThisConnection = 0
         var reconnects = 0
@@ -76,8 +77,8 @@ final class A2AStats: @unchecked Sendable {
 }
 
 /// The running app's a2a state as a file, so `iris --a2a-status` (another process) can read it (#1729 S1). Written
-/// atomically, mode 600, every `interval` seconds and on each state change; removed on quit. It holds the stats and
-/// nothing else: no task text, token, key or signature.
+/// atomically, mode 600, every `interval` seconds, so it can still say `open` for up to `interval` after a drop; removed
+/// on quit. It holds the stats and nothing else: no task text, token, key or signature.
 enum A2AStatusFile {
     static let interval: Double = 5
 

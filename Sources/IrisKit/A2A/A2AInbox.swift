@@ -164,6 +164,8 @@ final class A2AInbox: @unchecked Sendable {
                         report(.connected)
                     }
                     guard event.event == "task-delivery" else { continue }
+                    // Every frame, whatever is decided about it: a held task, a refusal, a duplicate or one Iris can't route.
+                    stats.update { $0.deliveriesThisConnection += 1 }
                     await handle(event.data)
                 }
                 lastDrop = "the gateway closed the inbox"
@@ -420,7 +422,7 @@ final class A2AInbox: @unchecked Sendable {
         let at = stats.now()
         switch disposition {
         case .held(let held, let route):
-            stats.update { $0.tasksDelivered += 1; $0.deliveriesThisConnection += 1; $0.lastDeliveryAt = at }
+            stats.update { $0.tasksDelivered += 1; $0.lastDeliveryAt = at }
             A2ALog.logger.notice("task \(route.taskId, privacy: .public) delivered from \(held.peer, privacy: .private(mask: .hash)), \(held.message.parts.count) part(s)")
         case .cancel(let route, let peer):
             A2ALog.logger.notice("cancel for task \(route.taskId, privacy: .public) from \(peer, privacy: .private(mask: .hash))")
@@ -428,7 +430,7 @@ final class A2AInbox: @unchecked Sendable {
             stats.update { $0.duplicates += 1 }
             A2ALog.logger.notice("task \(route.taskId, privacy: .public): a duplicate, acked and dropped")
         case .refused(let route, let reason):
-            stats.update { $0.tasksRefused += 1; $0.deliveriesThisConnection += 1; $0.lastDeliveryAt = at }
+            stats.update { $0.tasksRefused += 1; $0.lastDeliveryAt = at }
             A2ALog.logger.notice("task \(route.taskId, privacy: .public) refused: \(reason, privacy: .public)")
         case .undecided(let route, let reason):
             stats.update { $0.tasksRefused += 1; $0.lastDeliveryAt = at }
