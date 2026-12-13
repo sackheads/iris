@@ -183,7 +183,7 @@ struct A2AClient: Sendable {
                         cursor = event.seq ?? cursor
                         unverified.add(claim)
                         lastWasUnverifiedFinal = claim?.isFinal == true
-                    case .redelivered:
+                    case .redelivered, .attestation:
                         cursor = event.seq ?? cursor
                     case .undecided(let reason):
                         // The cursor stays before this frame, so the reconnect fetches it again.
@@ -229,6 +229,8 @@ struct A2AClient: Sendable {
         case verified(A2AEnvelope)
         case unverified(A2AUnverifiedClaim?)
         case redelivered
+        /// The gateway's own attested flat status: nothing to verify and nothing claimed.
+        case attestation
         case undecided(String)
         case refused(reason: String, envelopeId: String?)
         case defect(String)
@@ -243,6 +245,10 @@ struct A2AClient: Sendable {
             // A flat envelope with no signature block at all: the gateway's own status. Its claim is kept, labelled
             // unverified. A frame that has an identity but lacks its envelope bytes is refused instead (dev-1).
             return .unverified(A2AUnverifiedClaim(flatFrame: event.data))
+        } catch FrameDecodeError.missingRequiredField("envelopeBytes") where A2AWireFrame.isFlatAttestation(Data(event.data.utf8)) {
+            // The gateway's attested flat status (its `submitted` echo, #1739): dropped with no claim, so a frame that
+            // copies the gateway's `verifiedBy` can't end or colour the task. Any other scheme without bytes is refused.
+            return .attestation
         } catch {
             return .refused(reason: A2AError.shown("\(error)"), envelopeId: nil)
         }

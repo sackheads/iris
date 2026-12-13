@@ -36,6 +36,18 @@ enum A2AWireFrame {
                                 signature: signature, envelopeBytes: envelopeBytes)
     }
 
+    /// The `verifiedBy` values romar's gateway writes on a frame it attests itself, matched exactly. Any other scheme
+    /// with no `envelopeBytes` (a peer's, an unknown one, a case variant) is refused, never dropped (dev-1).
+    static let gatewayAttestations: Set<String> = ["a2a-gateway"]
+
+    /// Whether `bytes` is the gateway's own flat status with its attestation block and no `envelopeBytes`: romar's
+    /// `submitted` echo when the addressee acks (iris-client-spec "200 OK", #1739). It can never be verified.
+    static func isFlatAttestation(_ bytes: Data) -> Bool {
+        guard let frame = try? JSONDecoder().decode(Outer.self, from: bytes), frame.envelopeBytes == nil,
+              let verifiedBy = frame.identity?.verifiedBy else { return false }
+        return gatewayAttestations.contains(verifiedBy)
+    }
+
     /// The outer frame for signed parts, as the bytes to send.
     static func bytes(for parts: SignedFrameParts) throws -> Data {
         let frame = Outer(identity: .init(verifiedBy: parts.verifiedBy, principal: parts.principal, keyId: parts.keyId,
