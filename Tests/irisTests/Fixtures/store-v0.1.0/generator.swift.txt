@@ -1,0 +1,137 @@
+import Foundation
+import Testing
+@testable import IrisKit
+
+// The generator of Tests/irisTests/Fixtures/store-v0.1.0 (#1730). It compiles only against tag v0.1.0: it writes
+// a store through v0.1.0's own code, filling every JSON column schema v18 has. Paths inside the store are fixed
+// fake ones (/Users/fixture/...), so the fixture names nobody's machine. To regenerate, see the README beside the fixture.
+@Suite struct StoreFixtureV010Generator {
+    @Test func generate() throws {
+        guard let out = ProcessInfo.processInfo.environment["IRIS_FIXTURE_OUT"] else { return }
+        let paths = IrisPaths(root: URL(fileURLWithPath: out))
+        try FileManager.default.createDirectory(at: paths.memoryDir, withIntermediateDirectories: true)
+        let store = try ConversationStore.onDisk(at: paths.conversationsDB)
+        let home = "/Users/fixture"
+        let now = Date(timeIntervalSince1970: 1_797_000_000)   // fixed, so a regenerated store differs only in ids
+
+        let attachment = FileAttachment(filename: "attach.txt", fileURL: URL(fileURLWithPath: home + "/attach.txt"),
+                                        mimeType: "text/plain", fileSize: 13, category: .text)
+        let call = FunctionCall(name: "read_file", args: ["path": .string("attach.txt")])
+        let history = [
+            Content(role: "user", parts: [Part(text: "read this file please")]),
+            Content(role: "model", parts: [Part(functionCall: call)]),
+            Content(role: "user", parts: [Part(functionResponse: FunctionResponse(name: "read_file", response: ["result": .string("attached text")]))]),
+            Content(role: "model", parts: [Part(text: "It says attached text.")]),
+        ]
+
+        let c1 = Criterion(text: "swift test is green", kind: .executable, check: "swift test")
+        let c2 = Criterion(text: "it reads well", kind: .humanJudged)
+        let c3 = Criterion(text: "docs updated", kind: .qualitative)
+        var contract = GoalContract(objective: "make the tests pass", criteria: [c1, c2, c3])
+        contract.state = .locked
+        contract.outOfScope = ["no network"]; contract.stopBefore = ["pushing"]; contract.assumptions = ["swift 6"]
+        contract.changeLog = [ContractChange(date: now, rationale: "narrowed scope")]
+        contract.milestones = [Milestone(title: "green", criterionIds: [c1.id]), Milestone(title: "polish", criterionIds: [c2.id, c3.id])]
+        contract.currentMilestone = 1
+        contract.checkpointStatus = .pausedForReview
+        contract.workspace = home + "/workspaces/goal"
+        contract.waivers = [c3.id: "not needed"]
+        contract.judgements = [c2.id: true]
+        contract.gateAttempts = 2
+        contract.awaitingHumanJudgement = true
+        contract.pendingCompletionSummary = "all done"
+        contract.approvedChecks = ["swift test"]
+        let evaluation = GoalEvaluation(status: .graded,
+                                        criteria: [CriterionVerdict(criterionId: c1.id, criterionText: c1.text, kind: .executable, verdict: .met, evidence: "exit 0", method: .check)],
+                                        startedAt: now.addingTimeInterval(-60))
+
+        var plain = Conversation(id: UUID(), title: "Plain chat")
+        plain.workspacePath = home + "/workspaces/plain"
+        plain.messages = [
+            ChatMessage(role: .user, content: "read this file please", attachments: [attachment]),
+            ChatMessage(role: .system, content: ToolCallParser.prefix + #"{"name":"read_file","args":{"path":"attach.txt","intent":"read it"}}"#),
+            ChatMessage(role: .agent, content: "## Summary\n\n- it says **attached text**\n\n```sh\ncat attach.txt\n```"),
+            ChatMessage(role: .user, content: "thanks"),
+            ChatMessage(role: .agent, content: "You're welcome."),
+        ]
+        plain.history = history
+        plain.isPinned = true
+        plain.mainAgentSandbox = .sandboxed
+        plain.sessionCard = SessionCard(name: "reader", description: "reads files", updatedAt: now)
+        plain.prefixMismatchBehavior = .dropBlock
+        plain.updatedAt = now
+
+        var goal = Conversation(id: UUID(), title: "Goal run")
+        goal.goalContract = contract
+        goal.activeGoal = "make the tests pass"
+        goal.goalIterationCount = 3
+        goal.messageCountSinceReflection = 7
+        goal.lastGoalEvaluation = evaluation
+        goal.lastGoalCompletionReport = .object(["summary": .string("done"), "files": .array([.string("a.swift")])])
+        goal.checkpointHistory = [CheckpointOutcome(milestoneIndex: 0, milestoneTitle: "green", evaluation: evaluation, resolution: .humanApproved)]
+        goal.hasUnattendedInput = true
+        goal.messages = (0..<40).map { i in ChatMessage(role: i.isMultiple(of: 2) ? .user : .agent, content: "goal step \(i)") }
+        goal.updatedAt = now
+
+        var sub = Conversation(id: UUID(), title: "Subagent")
+        sub.isSubagent = true   // v18 has no column for it: subagent conversations aren't persisted, so it reads back false
+        sub.isArchived = true
+        sub.subagentResult = SubagentResult(role: "engineer", status: .completed, calledGoalComplete: true, summary: "did it",
+                                            filesWritten: ["a.swift"], startedAt: now.addingTimeInterval(-30), endedAt: now,
+                                            unitContract: contract, verdict: evaluation)
+        sub.messages = [ChatMessage(role: .user, content: "do the thing"), ChatMessage(role: .agent, content: "done")]
+        sub.updatedAt = now
+
+        let grant = JobGrant(mounts: [ContainerMount(source: home + "/workspaces/job", target: "/work", readOnly: false),
+                                      ContainerMount(source: home + "/ref", target: "/ref", readOnly: true)], network: true)
+        var transcript = Conversation(id: UUID(), title: "Job transcript")
+        transcript.isBackground = true
+        transcript.jobProfile = .mutating
+        transcript.sandboxGrant = grant
+        transcript.messages = [ChatMessage(role: .user, content: "nightly sweep"), ChatMessage(role: .agent, content: "nothing to do")]
+        transcript.updatedAt = now
+
+        #expect(try store.importLegacy([plain, goal, sub, transcript]) == 4)
+
+        let job = Job(name: "nightly sweep", prompt: "check the board", trigger: .schedule(.interval(seconds: 3600)),
+                      destinationConversationId: plain.id, createdInConversationId: plain.id, createdAt: now)
+        try store.ledger.upsert(job)
+        var policy = JobPolicy()
+        policy.overlap = .queue; policy.catchUp = .replay(cap: 3); policy.runTimeoutSeconds = 900
+        policy.perRunTokenBudget = 50_000; policy.dailyTokenBudget = 500_000; policy.maxRunsPerHour = 4; policy.retry = false
+        policy.grants = grant
+        let polled = Job(name: "poll repo", prompt: "", trigger: .poll(PollSpec(schedule: .interval(seconds: 600),
+                                                                             gate: .script(command: "git status --porcelain", mounts: ["/work"], timeoutSeconds: 30))),
+                         profile: .mutating, createdAt: now, policy: policy, action: .builtin("digest"))
+        try store.ledger.upsert(polled)
+        let watched = Job(name: "watch notes", prompt: "summarise", trigger: .fsEvent(FSWatch(path: home + "/notes", ignore: ["*.tmp"])),
+                          createdAt: now)
+        try store.ledger.upsert(watched)
+
+        let done = JobRun(jobId: job.id, jobName: job.name, triggerKind: "schedule", startedAt: now.addingTimeInterval(-600),
+                          transcriptConversationId: transcript.id)
+        try store.ledger.begin(run: done)
+        try store.ledger.finish(runId: done.id, status: .completed, outcome: "nothing to do", failureReason: nil,
+                                blockedTool: nil, tokens: TokenUsage(), finishedAt: now.addingTimeInterval(-590))
+        try store.ledger.setGateSignal(runId: done.id, "etag:abc")
+        var blocked = JobRun(jobId: polled.id, jobName: polled.name, triggerKind: "poll", startedAt: now.addingTimeInterval(-300))
+        blocked.blockedCall = BlockedCall(toolName: "run_command", args: ["command": .string("git push")], cwd: "/work", reason: .approval, at: now)
+        blocked.parentRunId = done.id
+        try store.ledger.begin(run: blocked)
+        try store.ledger.finish(runId: blocked.id, status: .blockedOnApproval, outcome: nil, failureReason: nil,
+                                blockedTool: "run_command", tokens: TokenUsage(), finishedAt: now.addingTimeInterval(-299))
+        var watchRun = JobRun(jobId: watched.id, jobName: watched.name, triggerKind: Trigger.fsEventKind, startedAt: now.addingTimeInterval(-100))
+        watchRun.watchSummary = WatchSummary(delivered: 3, changed: 2, overflow: 0, coalesced: 1)
+        try store.ledger.begin(run: watchRun)
+        try store.ledger.finish(runId: watchRun.id, status: .failed, outcome: nil, failureReason: "model error",
+                                blockedTool: nil, tokens: TokenUsage(), finishedAt: now.addingTimeInterval(-99))
+
+        let facts = try FactStoreManager(paths: paths)
+        _ = try facts.addFact(content: "The person prefers short status reports", category: "preference")
+        _ = try facts.addFact(content: "The project is an example repository", category: "project")
+
+        let loaded = try store.loadAll()
+        #expect(loaded.conversations.count == 4 && loaded.skipped.isEmpty)
+        print("FIXTURE v0.1.0: conversations=\(loaded.conversations.count) messages=\(loaded.conversations.map(\.messages.count).reduce(0, +)) jobs=\(try store.ledger.jobs().count)")
+    }
+}
