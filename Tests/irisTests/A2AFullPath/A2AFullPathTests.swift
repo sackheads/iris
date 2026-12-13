@@ -295,9 +295,11 @@ struct A2AFullPathTests {
 
     /// romar's `handleIrisAckTimeout`: an ack that's late fails the task to its sender and signs the inbox off, and the
     /// gateway never redelivers. B must notice the server's close and reconnect for the next task.
-    /// Not over h2: the proxy picks the ack out by its request line, which TLS hides.
+    /// Fake only. Over h2 the proxy can't pick the ack out by its request line, which TLS hides. On the real gateway the
+    /// ack window is its own 5 s, not `ackWindow`, and B sends the ack on a connection already open, so stalling new
+    /// links never delays it (#1743's run: A read `completed`).
     @Test("an ack that lands after the window: the task fails to A, the gateway closes B's inbox, B reconnects, and a later task is delivered",
-          .enabled(if: !A2AH2Front.isEnabled))
+          .enabled(if: !A2AH2Front.isEnabled && !RealA2AGateway.isEnabled))
     func ackAfterTimeout() async throws {
         let w = try World(ackWindow: 1)
         try await waitFor("B's inbox connected (statuses \(w.statuses.value.suffix(4)))") { w.isConnected }
