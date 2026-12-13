@@ -8,7 +8,11 @@ import Foundation
 ///   romar's `handleIrisAckTimeout` does (`publishSupervisorFailure` + `signoffIris`), and it is never redelivered;
 /// - `/events` relayed to the sender's `tasks/resubscribe` stream with increasing ids, replayed from `Last-Event-ID`;
 /// - the heartbeat; `drop-if-offline`: a task for an addressee with no inbox fails at once;
-/// - one inbox per principal: a second `GET` closes the first, as romar's `handleIrisInboxGet` cancels the old one.
+/// - one inbox per principal: a second `GET` closes the first, as romar's `handleIrisInboxGet` cancels the old one;
+/// - romar's subject agreement on `.in` (`lib.checkTaskAgreement`): a task whose signed `to.session` isn't the addressee
+///   is accepted and then silently dropped, never delivered and never failed to its sender (#1739);
+/// - the `submitted` echo on an ack: a flat status with the gateway's own attestation and no `envelopeBytes`
+///   (romar's `handleIrisTaskAck`, iris-client-spec "200 OK"), which the sender must drop (#1739).
 /// Tokens map to principals. As on the real gateway, `/v1/agents/iris/*` is for the `iris` principal alone.
 final class FakeA2AGateway: @unchecked Sendable {
     typealias Server = LoopbackHTTPServer
@@ -35,6 +39,7 @@ final class FakeA2AGateway: @unchecked Sendable {
     private var inboxes: [String: [Server.Stream]] = [:]
     private var tasks: [String: TaskRecord] = [:]
     private var deliveries: [String: Int] = [:]
+    private var agreementDrops: [String] = []
     private var acks: [String: Int] = [:]
     private var heartbeats: [String: Int] = [:]
     private var inboxOpened: [String: Int] = [:]
@@ -83,6 +88,8 @@ final class FakeA2AGateway: @unchecked Sendable {
     // MARK: What a test reads
 
     func deliveries(of taskId: String) -> Int { lock.withLock { deliveries[taskId] ?? 0 } }
+    /// Tasks dropped for disagreeing with their subject, as romar's relay does without a word.
+    var droppedForAgreement: [String] { lock.withLock { agreementDrops } }
     func acks(of taskId: String) -> Int { lock.withLock { acks[taskId] ?? 0 } }
     func heartbeatCount(_ principal: String) -> Int { lock.withLock { heartbeats[principal] ?? 0 } }
     /// Inbox streams opened by `principal`, ever, restarts included.
@@ -145,7 +152,11 @@ final class FakeA2AGateway: @unchecked Sendable {
                   let taskId = Self.taskId(ofFrame: frameData) else { return Self.json(400, ["error": "bad frame"]) }
             let frame = String(decoding: frameData, as: UTF8.self)
             lock.withLock { tasks[taskId] = TaskRecord(id: taskId, sender: sender, addressee: addressee, frame: frame) }
-            deliver(taskId)
+            if Self.agrees(frame: frameData, addressee: addressee) {
+                deliver(taskId)
+            } else {
+                lock.withLock { agreementDrops.append(taskId) }
+            }
             return Self.json(200, ["jsonrpc": "2.0", "id": id, "result": ["kind": "task", "id": taskId, "status": ["state": "submitted"]]])
         case "tasks/resubscribe":
             guard let taskId = params["id"] as? String, lock.withLock({ tasks[taskId]?.sender == sender }) else {
@@ -193,7 +204,10 @@ final class FakeA2AGateway: @unchecked Sendable {
             return Self.json(409, ["error": "TaskAlreadyTerminal"])
         }
         task.acked = true
+        let echo = Self.submittedEcho(taskId: taskId)
+        task.events.append(echo)
         tasks[taskId] = task
+        for w in task.watchers { w.send(Self.event(id: task.events.count, echo)) }
         return Self.json(200, [:])
     }
 
@@ -247,6 +261,20 @@ final class FakeA2AGateway: @unchecked Sendable {
         guard let parts = try? A2AWireFrame.parts(from: data),
               let envelope = try? JSONSerialization.jsonObject(with: parts.envelopeBytes) as? [String: Any] else { return nil }
         return envelope["taskId"] as? String
+    }
+
+    /// romar's `checkTaskAgreement` for an `.in` message: when `to` is present, its `session` must be the subject's
+    /// addressee (a missing session reads as ""). Presence isn't required.
+    static func agrees(frame data: Data, addressee: String) -> Bool {
+        guard let parts = try? A2AWireFrame.parts(from: data),
+              let envelope = try? JSONSerialization.jsonObject(with: parts.envelopeBytes) as? [String: Any] else { return false }
+        guard let to = envelope["to"] as? [String: Any] else { return true }
+        return (to["session"] as? String ?? "") == addressee
+    }
+
+    /// The flat `submitted` status romar publishes when the addressee acks, under its own attestation.
+    static func submittedEcho(taskId: String) -> String {
+        #"{"protocol":"a2a-jetstream/0.4","envelopeId":"sub-\#(taskId)","taskId":"\#(taskId)","ts":"2026-12-13T00:00:00Z","from":{"session":"iris","profile":"iris"},"identity":{"verifiedBy":"a2a-gateway","principal":"iris","tokenId":"t-iris","sig":null},"authority":{"tier":"guest"},"kind":"status-update","payload":{"taskId":"\#(taskId)","status":{"state":"submitted"},"final":false}}"#
     }
 
     /// Whether an events frame (signed or the gateway's flat one) ends its task.

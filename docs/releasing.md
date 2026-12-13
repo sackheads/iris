@@ -88,10 +88,9 @@ path has them (the inbox stream and the heartbeats share one connection), and ad
 scenario. A scenario that passes on the fake and fails here is a
 bug in the fake as well as whatever it found.
 
-**What passes.** Every scenario that runs must pass (the ones a mode can't stage skip). Until #1739's fix lands, every
-scenario that asks fails here, and only on A's ask timing out ("the awaited task did not finish"). The relay drops the
-task because Iris signs `to` without `session`. Every check before the ask (B leaves open, reconnects, flaps) must still
-pass. Any other failure blocks the release.
+**What passes.** Every scenario that runs must pass; the ones a mode can't stage skip (plain: 4 run, 4 skip; with the h2
+proxy: 5 run, 3 skip). Any failure blocks the release. An ask that times out with B handed nothing means the relay
+dropped the task, as it did before #1739's fix when Iris signed `to` without `session`.
 
 Then run the live check against the production gateway (#1729 S3).
 

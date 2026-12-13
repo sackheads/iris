@@ -227,6 +227,9 @@ struct A2AFullPathTests {
             let taskId = try #require(fake.taskIds.first)
             #expect(fake.deliveries(of: taskId) == 1 && fake.acks(of: taskId) == 1)
             #expect(w.tasksHanded.value == [taskId])
+            // romar's agreement check passed, and A read past the gateway's attested echo to the answer (#1739).
+            #expect(fake.droppedForAgreement.isEmpty)
+            #expect(fake.task(taskId)?.events.first == FakeA2AGateway.submittedEcho(taskId: taskId))
         }
     }
 
