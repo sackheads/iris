@@ -716,4 +716,30 @@ struct A2AInboxTests {
         #expect(kept.made == 1, "a server close reconnects on the same session: \(kept.made) made")
         try await waitFor { kept.invalidated == 1 }
     }
+
+    @Test("a retired stream session is invalidated only once no request is being made on it, and lends nothing after")
+    func leaseWaitsForOpening() async throws {
+        let sessions = SessionLog()
+        let lease = StreamSessionLease(sessions.make(.ephemeral))
+        _ = try lease.begin()
+        lease.retire()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(sessions.invalidated == 0, "invalidated while a request was being made on it")
+        #expect(throws: CancellationError.self) { try lease.begin() }
+        lease.end()
+        try await waitFor { sessions.invalidated == 1 }
+    }
+
+    @Test("an inbox stopped as it starts never makes a request on a session it already threw away (the app would die)")
+    func stopAsItStarts() async throws {
+        let w = try World(); defer { w.done() }
+        let gateway = Gateway(deliveries: [])
+        let scoped = MockURLProtocol.scopedSession { try gateway.handle($0) }; defer { scoped.remove() }
+        for _ in 0..<30 {
+            let inbox = w.inbox(session: scoped.session)
+            inbox.start()
+            await inbox.stop(signOff: false)
+        }
+        try await Task.sleep(nanoseconds: 200_000_000)
+    }
 }
