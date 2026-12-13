@@ -6,7 +6,7 @@ import PackageDescription
 let package = Package(
     name: "iris",
     platforms: [
-        .macOS(.v14)
+        .macOS(.v26)
     ],
     products: [
         .library(name: "IrisKit", targets: ["IrisKit"]),

@@ -19,7 +19,7 @@ The [full feature tour](docs/features.md) has the rest: streaming replies, steer
 
 ## Install
 
-Apple Silicon, macOS 14 or later.
+Apple Silicon, macOS 26 or later.
 
 Download the `.dmg` from [GitHub Releases](https://github.com/sackheads/iris/releases), drag `Iris.app` to `Applications` and run it from there.  (Not from the mounted disk image: macOS won't let it update itself from there.)  It's notarized, and it keeps itself up to date through Sparkle.  The details, including Keychain prompts and updates, are in [docs/install.md](docs/install.md).
 

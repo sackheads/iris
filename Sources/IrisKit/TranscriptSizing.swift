@@ -3,11 +3,11 @@ import Foundation
 
 /// Pre-layout sizing for the subagent transcript sheet (#19).
 ///
-/// A macOS `.sheet` takes its window size from its content's ideal size on the FIRST layout pass
-/// and (before macOS 15's `presentationSizing`) never revisits it. A height measured with a
+/// A macOS `.sheet` takes its window size from its content's ideal size on the FIRST layout pass;
+/// `presentationSizing(.fitted)` revisits it later, but not before that pass. A height measured with a
 /// `GeometryReader` arrives one pass too late, so the sheet needs an estimate it can hand SwiftUI
 /// up front. This is deliberately rough — the sheet scrolls when it underestimates and the
-/// measured height replaces it where the platform can act on that — but it is close enough that a
+/// measured height replaces it once it arrives — but it is close enough that a
 /// three-line transcript opens as a small card and a long one opens tall.
 enum TranscriptSizing {
     static let minSheetHeight: CGFloat = 160
