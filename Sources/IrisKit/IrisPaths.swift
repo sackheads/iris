@@ -177,6 +177,10 @@ struct IrisPaths: Sendable {
     var a2aPeersDir: URL { configDir.appendingPathComponent("a2a-peers") }
     /// #1013 K4: the non-secret record that this build's signing key once existed (`A2AIdentityMarker`).
     var a2aIdentityMarker: URL { configDir.appendingPathComponent("a2a-identity.json") }
+    /// What the running app writes for another process to read, removed on quit (#1729 S1).
+    var runDir: URL { root.appendingPathComponent("run") }
+    /// The running app's a2a state, for `iris --a2a-status` (#1729 S1).
+    var a2aStatusFile: URL { runDir.appendingPathComponent("a2a-status.json") }
     /// #1013 part 2: the append-only record of every key added, revoked or removed from Settings. In the protected
     /// registry directory, so no agent can write or truncate it.
     var a2aPeerChangesLog: URL { a2aPeersDir.appendingPathComponent("changes.log") }

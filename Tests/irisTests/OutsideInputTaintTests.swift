@@ -53,6 +53,8 @@ struct OutsideInputSourceTests {
         "artifactsDir": (\.artifactsDir, .outside), "libraryDir": (\.libraryDir, .outside), "rulesDir": (\.rulesDir, .outside),
         "pluginsDir": (\.pluginsDir, .outside), "vcsDir": (\.vcsDir, .outside), "metricsDir": (\.metricsDir, .outside),
         "modelsDir": (\.modelsDir, .outside), "stagingDir": (\.stagingDir, .outside),
+        // The A2A status file: counts, and drop reasons with the gateway's own words in them (#1729 S1).
+        "runDir": (\.runDir, .outside),
     ] }
 
     @Test("under the Iris home only config and workspaces are local; every other folder, profiles included, and any new one, is outside")

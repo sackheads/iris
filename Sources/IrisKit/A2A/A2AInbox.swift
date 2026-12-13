@@ -74,7 +74,9 @@ final class A2AInbox: @unchecked Sendable {
     var onDefect: @Sendable (String) -> Void = { _ in }
     /// A delivery with no task id the gateway could have routed: it can't be acked or answered, so the gateway fails the
     /// task at 5 s and signs Iris off; the inbox reconnects, backing off (`nextAttempt`). Logged, and reported here.
-    var onUnroutable: @Sendable (String) -> Void = { why in print("[A2A inbox] a delivery Iris can't ack or answer: \(why)") }
+    var onUnroutable: @Sendable (String) -> Void = { _ in }
+    /// What this inbox has done, for Settings and the status file (#1729 S1).
+    var stats = A2AStats()
 
     /// The inbox stream's own session, never the heartbeat's, the acks' or the client's (#931). When the watchdog ends a
     /// stream the read never let go of, the session is thrown away with every stream it still holds, and the next try
@@ -120,7 +122,23 @@ final class A2AInbox: @unchecked Sendable {
         stopHeartbeat()
         running?.cancel()
         if signOff { try? await transport.deleteInbox() }
-        onStatus(.stopped)
+        A2ALog.logger.notice("inbox closed\(signOff ? ", signed off" : "", privacy: .public)")
+        report(.stopped)
+    }
+
+    /// The status, to Settings and to the stats.
+    private func report(_ status: Status) {
+        let at = stats.now()
+        stats.update {
+            switch status {
+            case .stopped: $0.state = "stopped"; $0.connectedSince = nil
+            case .connecting: $0.state = "connecting"
+            case .connected: $0.state = "open"; $0.connectedSince = at
+            case .retrying: $0.state = "reconnecting"; $0.connectedSince = nil
+            case .failed(let why): $0.state = "failed"; $0.connectedSince = nil; $0.lastError = why; $0.lastErrorAt = at
+            }
+        }
+        onStatus(status)
     }
 
     private func run() async {
@@ -130,15 +148,20 @@ final class A2AInbox: @unchecked Sendable {
         var streamLease = StreamSessionLease(makeStreamSession())
         defer { streamLease.retire() }
         while !Task.isCancelled {
-            if attempt == 0 { onStatus(.connecting) }
+            if attempt == 0 { report(.connecting) } else { stats.update { $0.reconnects += 1 } }
             var openedAt: Double?
             var renewSession = false
+            let stats = stats
+            // Reset before connecting, so no line of this connection can land before its own reset.
+            stats.update { $0.linesThisConnection = 0; $0.deliveriesThisConnection = 0 }
             do {
-                for try await event in transport.on(streamLease).inboxEvents(idleSeconds: limits.idleSeconds, clock: clock) {
+                for try await event in transport.on(streamLease).inboxEvents(idleSeconds: limits.idleSeconds, clock: clock,
+                                                                             onLine: { let at = stats.now(); stats.update { $0.lastDataAt = at; $0.linesThisConnection += 1 } }) {
                     if event.event == A2ATransport.openEvent, openedAt == nil {
                         openedAt = clock.now()
                         startHeartbeat()
-                        onStatus(.connected)
+                        A2ALog.logger.notice("inbox open (attempt \(attempt + 1))")
+                        report(.connected)
                     }
                     guard event.event == "task-delivery" else { continue }
                     await handle(event.data)
@@ -149,16 +172,20 @@ final class A2AInbox: @unchecked Sendable {
             } catch let error as A2AError {
                 if case .http(let status, _) = error, status == 401 || status == 403 {
                     stopHeartbeat()
-                    onStatus(.failed((error as LocalizedError).errorDescription ?? "the gateway refused Iris's token"))
+                    let why = (error as LocalizedError).errorDescription ?? "the gateway refused Iris's token"
+                    A2ALog.logger.error("inbox refused by the gateway (HTTP \(status)); stopped until turned off and on")
+                    report(.failed(why))
                     lock.withLock { loop = nil }
                     return
                 }
                 lastDrop = error.errorDescription ?? "\(error)"
-            } catch A2ATransport.StreamStop.idle {
+            } catch let stop as A2ATransport.StreamStop {
+                lastDrop = stop == .idle ? "nothing from the gateway for \(Int(limits.idleSeconds)) s" : "the stream's time limit passed"
                 // Only a watchdog drop: the read may never have let go, so its connection is suspect. A clean close or
                 // an HTTP error came over a connection that worked, and keeps it.
-                lastDrop = A2AError.shown("\(A2ATransport.StreamStop.idle)")
-                renewSession = true
+                renewSession = stop == .idle
+            } catch let error as URLError {
+                lastDrop = "network error \(error.code.rawValue) (\(error.localizedDescription))"
             } catch {
                 lastDrop = A2AError.shown("\(error)")
             }
@@ -168,9 +195,14 @@ final class A2AInbox: @unchecked Sendable {
                 streamLease = StreamSessionLease(makeStreamSession())
             }
             guard !Task.isCancelled else { break }
+            let openFor = openedAt.map { Int(clock.now() - $0) }
+            let dropAt = stats.now(), why = lastDrop
+            stats.update { $0.lastDropReason = why; $0.lastDropAt = dropAt }
+            let seen = stats.snapshot
+            A2ALog.logger.notice("inbox stream ended: \(why, privacy: .public); open for \(openFor.map { "\($0) s" } ?? "never", privacy: .public), \(seen.linesThisConnection) lines, \(seen.deliveriesThisConnection) deliveries")
             attempt = Self.nextAttempt(after: attempt, lasted: openedAt.map { clock.now() - $0 }, healthy: limits.healthySeconds)
             // Off "open" as soon as the read ends, not after the wait: the wait can be 15 s (#931).
-            onStatus(.retrying(Self.dropNote(lastDrop, drops: attempt)))
+            report(.retrying(Self.dropNote(lastDrop, drops: attempt)))
             let waits = limits.backoffSeconds
             let wait = waits.isEmpty ? 0 : waits[min(attempt - 1, waits.count - 1)]
             do { try await pause(wait) } catch { break }
@@ -206,9 +238,20 @@ final class A2AInbox: @unchecked Sendable {
         timer.schedule(deadline: .now(), repeating: limits.heartbeatSeconds)
         let transport = transport
         let active = activeTaskIds
+        let stats = stats
         timer.setEventHandler {
             let body = Self.heartbeatBody(active())
-            Task { _ = try? await transport.postAgent(["heartbeat"], body: body) }
+            Task {
+                do {
+                    _ = try await transport.postAgent(["heartbeat"], body: body)
+                    let at = stats.now()
+                    stats.update { $0.heartbeatsSent += 1; $0.lastHeartbeatAt = at }
+                } catch {
+                    stats.update { $0.heartbeatsFailed += 1 }
+                    stats.error("heartbeat: \(A2AError.shown("\(error)"))")
+                    A2ALog.logger.error("heartbeat failed: \(A2AError.shown("\(error)"), privacy: .public)")
+                }
+            }
         }
         lock.withLock { heartbeat = timer }
         timer.resume()
@@ -283,6 +326,7 @@ final class A2AInbox: @unchecked Sendable {
     func act(on disposition: Disposition, arrived: Double? = nil) async -> Task<Void, Never>? {
         let arrived = arrived ?? clock.now()
         func ack(_ route: Route) async -> Bool { await self.ack(route, arrived: arrived) }
+        record(disposition)
         switch disposition {
         case .held(let held, let route):
             guard await ack(route) else { return nil }
@@ -371,18 +415,68 @@ final class A2AInbox: @unchecked Sendable {
     // MARK: Ack and answer
 
     /// The two-phase ack (romar §4.3). False when the gateway refused it or it couldn't be sent: the task isn't Iris's.
+    /// One delivery's decision, to the stats and the log: its task id and the peer's principal (hashed), never its text.
+    private func record(_ disposition: Disposition) {
+        let at = stats.now()
+        switch disposition {
+        case .held(let held, let route):
+            stats.update { $0.tasksDelivered += 1; $0.deliveriesThisConnection += 1; $0.lastDeliveryAt = at }
+            A2ALog.logger.notice("task \(route.taskId, privacy: .public) delivered from \(held.peer, privacy: .private(mask: .hash)), \(held.message.parts.count) part(s)")
+        case .cancel(let route, let peer):
+            A2ALog.logger.notice("cancel for task \(route.taskId, privacy: .public) from \(peer, privacy: .private(mask: .hash))")
+        case .duplicate(let route):
+            stats.update { $0.duplicates += 1 }
+            A2ALog.logger.notice("task \(route.taskId, privacy: .public): a duplicate, acked and dropped")
+        case .refused(let route, let reason):
+            stats.update { $0.tasksRefused += 1; $0.deliveriesThisConnection += 1; $0.lastDeliveryAt = at }
+            A2ALog.logger.notice("task \(route.taskId, privacy: .public) refused: \(reason, privacy: .public)")
+        case .undecided(let route, let reason):
+            stats.update { $0.tasksRefused += 1; $0.lastDeliveryAt = at }
+            A2ALog.logger.notice("task \(route.taskId, privacy: .public) undecided: \(reason, privacy: .public)")
+        case .defect(let message):
+            stats.error("verifier defect")
+            A2ALog.logger.fault("an Iris bug in verifying a delivery: \(message, privacy: .public)")
+        case .unroutable(let why):
+            stats.update { $0.unroutable += 1 }
+            stats.error("a delivery Iris couldn't route")
+            A2ALog.logger.error("a delivery Iris can't ack or answer: \(why, privacy: .public)")
+        }
+    }
+
     /// Bounded as a whole by what's left of the window since `arrived`, so a slow gateway can't stretch it past (dev-1);
     /// with nothing left, it isn't sent, since the gateway has already failed the task.
     private func ack(_ route: Route, arrived: Double) async -> Bool {
         let left = limits.ackWindowSeconds - limits.ackMarginSeconds - (clock.now() - arrived)
-        guard left > 0 else { return false }
+        guard left > 0 else {
+            ackFailed(route.taskId, "its window had passed before the ack")
+            return false
+        }
         let body = (try? JSONSerialization.data(withJSONObject: ["envelopeId": route.envelopeId])) ?? Data()
         let transport = transport, taskId = route.taskId
+        let ok: Bool
         do {
-            return try await withTimeout(seconds: left) {
+            ok = try await withTimeout(seconds: left) {
                 try await transport.postAgent(["tasks", taskId, "ack"], body: body, timeout: left)
             } == .ok
-        } catch { return false }
+        } catch {
+            ackFailed(taskId, A2AError.shown("\(error)"))
+            return false
+        }
+        // From reading the frame to the gateway's answer: the gateway's own 5 s window began a little earlier.
+        let ms = Int((clock.now() - arrived) * 1000)
+        stats.update { $0.lastAckMs = ms; $0.maxAckMs = max($0.maxAckMs ?? 0, ms) }
+        if ok {
+            A2ALog.logger.info("task \(taskId, privacy: .public) acked in \(ms) ms")
+        } else {
+            ackFailed(taskId, "the gateway refused it (409)")
+        }
+        return ok
+    }
+
+    private func ackFailed(_ taskId: String, _ why: String) {
+        stats.update { $0.acksFailed += 1 }
+        stats.error("ack: \(why)")
+        A2ALog.logger.error("task \(taskId, privacy: .public) not acked: \(why, privacy: .public)")
     }
 
     /// What posting one status came to.
@@ -416,11 +510,18 @@ final class A2AInbox: @unchecked Sendable {
             let frame = try A2AWireFrame.bytes(for: PeerSigner(key: key).sign(envelopeBytes: try envelope.signedBytes(),
                                                                               principal: principal, keyId: nil))
             switch try await transport.postAgent(["tasks", route.taskId, "events"], body: frame) {
-            case .ok: return .posted
-            case .conflict: return .conflict
+            case .ok:
+                if final { stats.update { $0.finalStates[state, default: 0] += 1 } }
+                A2ALog.logger.info("task \(route.taskId, privacy: .public): posted \(state, privacy: .public)\(final ? " (final)" : "", privacy: .public)")
+                return .posted
+            case .conflict:
+                A2ALog.logger.notice("task \(route.taskId, privacy: .public): \(state, privacy: .public) refused, the task is already over at the gateway")
+                return .conflict
             }
         } catch {
-            print("[A2A inbox] couldn't post \(state) for task \(route.taskId): \(error)")
+            stats.update { $0.postsFailed += 1 }
+            stats.error("post \(state): \(A2AError.shown("\(error)"))")
+            A2ALog.logger.error("task \(route.taskId, privacy: .public): couldn't post \(state, privacy: .public): \(A2AError.shown("\(error)"), privacy: .public)")
             return .failed
         }
     }

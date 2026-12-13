@@ -74,6 +74,7 @@ While it's on and Iris runs, Iris keeps its inbox open at the gateway (`GET /v1/
 every 15 s. It signs off (`DELETE`) when the Mac sleeps, when Iris quits, and when you turn the setting off, so the
 gateway queues or fails what arrives, per each task's `queuePolicy`. It reopens on wake. A gateway that refuses the
 token stops it until you turn it off and on again, and Settings shows why.
+What it's doing can be read in Settings, from `iris --a2a-status`, or in the unified log: see [Inspecting Iris's A2A inbox](a2a-diagnostics.md).
 
 Each delivered task is decided within the gateway's 5 s ack window, since a missed ack fails the task and signs Iris
 off:

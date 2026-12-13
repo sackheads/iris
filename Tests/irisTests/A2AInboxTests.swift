@@ -312,8 +312,13 @@ struct A2AInboxTests {
     /// Fails the test at its bound: a wait that ran out would otherwise let the expectations after it pass vacuously.
     private func waitFor(_ done: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
         let deadline = TestClock.deadline(10)
-        while !done(), TestClock.now() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
-        if !done() { Issue.record("waited 10 s and it never happened", sourceLocation: sourceLocation) }
+        // Asked once per poll: a predicate over moving state can be true once and false a moment later.
+        var happened = done()
+        while !happened, TestClock.now() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            happened = done()
+        }
+        if !happened { Issue.record("waited 10 s and it never happened", sourceLocation: sourceLocation) }
     }
 
     @Test("a verified task is acked, then handed on with its route and never answered by the inbox; a forged one is acked and refused; a posted status verifies as the peer checks it")
@@ -748,5 +753,58 @@ struct A2AInboxTests {
             await inbox.stop(signOff: false)
         }
         try await Task.sleep(nanoseconds: 200_000_000)
+    }
+
+    // MARK: Diagnostics (#1729 S1)
+
+    @Test("the inbox counts what it did: open, a delivery held and one refused, both acks timed, heartbeats, and why the stream ended; and nothing it records holds a task's text")
+    func statsCountWhatHappened() async throws {
+        let w = try World(); defer { w.done() }
+        let gateway = Gateway(deliveries: [try Self.delivery(w.peer, taskId: "clomp--aaaaaaaaaaaa", text: "the secret plan"),
+                                           try Self.delivery(IrisSigningKey(), taskId: "clomp--bbbbbbbbbbbb", text: "the secret plan")])
+        let scoped = MockURLProtocol.scopedSession { try gateway.handle($0) }; defer { scoped.remove() }
+        let held = Box<[A2AInbox.Held]>([])
+        let inbox = w.inbox(session: scoped.session, held: held)
+        inbox.limits.heartbeatSeconds = 0.05
+        inbox.start()
+        try await waitFor { held.value.count == 1 && inbox.stats.snapshot.tasksRefused == 1 && inbox.stats.snapshot.lastDropReason != nil }
+        await inbox.stop(signOff: false)
+        let s = inbox.stats.snapshot
+        #expect(s.tasksDelivered == 1 && s.tasksRefused == 1, "\(s)")
+        #expect(s.lastAckMs != nil && s.acksFailed == 0)
+        #expect(s.finalStates["rejected"] == 1, "the forged one's answer: \(s.finalStates)")
+        #expect(s.lastDropReason == "the gateway closed the inbox", "the fake gateway's stream ends after its frames")
+        #expect(s.lastDataAt != nil && s.lastDeliveryAt != nil)
+        #expect(s.tasksDelivered + s.tasksRefused == 2, "both deliveries came on the first connection")
+        #expect(s.state == "stopped")
+        let written = String(decoding: try A2AStatusFile.encoder().encode(A2AStatusFile.Contents(pid: 1, updatedAt: Date(), stats: s)), as: UTF8.self)
+        let shown = A2AStats.lines(s).joined(separator: "\n")
+        for text in [written, shown] {
+            #expect(!text.contains("secret plan") && !text.contains("Bearer"), "a task's text or a token in: \(text)")
+        }
+    }
+
+    @Test("a connection that only sends keepalives shows its lines and no deliveries, apart from the launch's totals")
+    func keepalivesApartFromDeliveries() async throws {
+        let w = try World(); defer { w.done() }
+        // The first connection delivers one task; every later one sends only ": connected" and ": keepalive".
+        let gateway = Gateway(deliveries: [try Self.delivery(w.peer, taskId: "clomp--aaaaaaaaaaaa")])
+        let scoped = MockURLProtocol.scopedSession { try gateway.handle($0) }; defer { scoped.remove() }
+        let held = Box<[A2AInbox.Held]>([])
+        let inbox = w.inbox(session: scoped.session, held: held)
+        inbox.start()
+        // One moment's snapshot, taken after a later connection's keepalives arrived: they move as the inbox reconnects.
+        let seen = Box<A2AStats.Snapshot?>(nil)
+        try await waitFor {
+            let now = inbox.stats.snapshot
+            guard held.value.count == 1, gateway.inboxGets >= 3, now.linesThisConnection >= 2 else { return false }
+            seen.value = now
+            return true
+        }
+        await inbox.stop(signOff: false)
+        let s = try #require(seen.value)
+        #expect(s.tasksDelivered == 1, "the launch's total keeps the first connection's delivery")
+        #expect(s.deliveriesThisConnection == 0, "a later connection delivered nothing")
+        #expect(A2AStats.lines(s).contains { $0.contains("this connection: \(s.linesThisConnection) lines, 0 deliveries") })
     }
 }

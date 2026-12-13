@@ -146,6 +146,7 @@ struct A2ATransport: Sendable {
     /// while its heartbeats kept it "online" at the gateway (#931). Whatever that read yields after is dropped, since a
     /// finished continuation takes nothing, so a stale connection can't deliver a task or move a cursor.
     private func sse(idleSeconds: Double, boundUptime: Double, clock: UptimeClock, announceOpen: Bool = false,
+                     onLine: (@Sendable () -> Void)? = nil,
                      make: @escaping @Sendable () throws -> (URLRequest, @Sendable (Data) throws -> Void))
         -> AsyncThrowingStream<StreamEvent, Error> {
         AsyncThrowingStream { continuation in
@@ -155,7 +156,7 @@ struct A2ATransport: Sendable {
                     let (request, nonStream) = try make()
                     if let scoped = Self.scopedStreamBytes {
                         let (_, bytes) = try await scoped(request)
-                        try await Self.readEvents(bytes, announceOpen: announceOpen, watchdog: watchdog, continuation: continuation)
+                        try await Self.readEvents(bytes, announceOpen: announceOpen, watchdog: watchdog, onLine: onLine, continuation: continuation)
                     } else {
                         let (bytes, response) = try await streamBytes(for: request)
                         let http = try Self.httpResponse(response)
@@ -166,7 +167,7 @@ struct A2ATransport: Sendable {
                             try nonStream(data)
                             throw A2AError.malformedResponse("\(request.url?.lastPathComponent ?? "the call") answered without a stream")
                         }
-                        try await Self.readEvents(bytes, announceOpen: announceOpen, watchdog: watchdog, continuation: continuation)
+                        try await Self.readEvents(bytes, announceOpen: announceOpen, watchdog: watchdog, onLine: onLine, continuation: continuation)
                     }
                     continuation.finish()
                 } catch {
@@ -184,6 +185,7 @@ struct A2ATransport: Sendable {
 
     /// An open stream's bytes, as events: per byte the watchdog is touched; per complete event, it's yielded.
     private static func readEvents<Bytes: AsyncSequence>(_ bytes: Bytes, announceOpen: Bool, watchdog: StreamWatchdog,
+                                                         onLine: (@Sendable () -> Void)?,
                                                          continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation) async throws
         where Bytes.Element == UInt8 {
         if announceOpen { continuation.yield(StreamEvent(seq: nil, event: openEvent, data: "")) }
@@ -197,6 +199,7 @@ struct A2ATransport: Sendable {
             eventBytes += 1
             guard eventBytes <= maxResponseBytes else { throw A2AError.responseTooLarge }
             guard let line = lines.feed(byte) else { continue }
+            onLine?()
             if line.isEmpty { eventBytes = 0 }
             // `SSEParser` drops `id:`; the sequence is read here, beside it.
             if line.hasPrefix("id:") { seq = UInt64(line.dropFirst(3).trimmingCharacters(in: .whitespaces)) }
@@ -228,10 +231,12 @@ struct A2ATransport: Sendable {
     /// closes or nothing, not even its 15 s keepalive, arrives for `idleSeconds`. It has no bound of its own. Its first
     /// event is always `openEvent`, Iris's own, once the gateway has answered 200 with a stream: the gateway's
     /// `: connected` is an SSE comment, which no event carries.
-    func inboxEvents(idleSeconds: Double, clock: UptimeClock = .live) -> AsyncThrowingStream<StreamEvent, Error> {
+    /// `onLine` runs for every line the gateway sends, its `: keepalive` comments included (#1729 S1's last data).
+    func inboxEvents(idleSeconds: Double, clock: UptimeClock = .live,
+                     onLine: (@Sendable () -> Void)? = nil) -> AsyncThrowingStream<StreamEvent, Error> {
         let url = agentURL(["inbox"])
         let token = bearerToken
-        return sse(idleSeconds: idleSeconds, boundUptime: .infinity, clock: clock, announceOpen: true) {
+        return sse(idleSeconds: idleSeconds, boundUptime: .infinity, clock: clock, announceOpen: true, onLine: onLine) {
             var request = URLRequest(url: url)
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue("text/event-stream", forHTTPHeaderField: "Accept")

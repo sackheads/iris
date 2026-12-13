@@ -1,6 +1,7 @@
 import Combine
 import CryptoKit
 import Foundation
+import Network
 import SwiftUI
 
 enum ChatRole: String, Codable, Sendable, Equatable {
@@ -9024,6 +9025,12 @@ class AppState {
     /// Tests inject an inbox on a fake gateway.
     @ObservationIgnored var makeA2AInbox: @MainActor (AppState) throws -> A2AInbox = { try $0.liveA2AInbox() }
     @ObservationIgnored private var a2aInboxObservers: [NSObjectProtocol] = []
+    /// What every inbox of this launch has done, for Settings and the status file (#1729 S1). Process-lifetime.
+    @ObservationIgnored nonisolated let a2aStats = A2AStats()
+    /// Writes the status file while an inbox is open (#1729 S1).
+    @ObservationIgnored private var a2aStatusTimer: DispatchSourceTimer?
+    /// Logs the network path's changes while an inbox has been opened, so the next dropped stream names its cause.
+    @ObservationIgnored private var a2aPathMonitor: NWPathMonitor?
     /// The last close's stop (and sign-off), still running: a new inbox starts only after it, or the old `DELETE` could
     /// land after the new inbox's `GET` and sign that one off (dev-1).
     @ObservationIgnored private var a2aInboxClosing: Task<Void, Never>?
@@ -9058,13 +9065,13 @@ class AppState {
                 inbox.onCancel = { [runner] taskId, peer in await runner.cancel(taskId: taskId, peer: peer) }
                 inbox.activeTaskIds = runner.activeTaskIds
                 inbox.onStatus = { [weak self] status in Task { @MainActor in self?.a2aInboxStatus = status } }
-                inbox.onDefect = { message in print("[A2A inbox] an Iris bug in verifying a delivery: \(message)") }
-                inbox.onUnroutable = { [weak self] why in
-                    print("[A2A inbox] a delivery Iris can't ack or answer: \(why)")
-                    Task { @MainActor in self?.a2aInboxUnroutable += 1 }
-                }
+                inbox.stats = a2aStats
+                // Both are logged by the inbox (#1729 S1).
+                inbox.onUnroutable = { [weak self] _ in Task { @MainActor in self?.a2aInboxUnroutable += 1 } }
                 a2aInboxUnroutable = 0
                 a2aInbox = inbox
+                startA2AStatusFile()
+                startA2APathMonitor()
                 let closing = a2aInboxClosing
                 // Only if it's still the inbox by then: a close in between would otherwise leave it started and orphaned,
                 // taking tasks with the toggle off and never signed off (dev-2).
@@ -9098,7 +9105,36 @@ class AppState {
         let earlier = a2aInboxClosing
         // A running task is stopped and answered `canceled` before the sign-off, which would fail it at the gateway with
         // no word to the peer (B2b-2, fork 3a).
-        a2aInboxClosing = Task { await earlier?.value; await runner?.cancelAll(); await inbox.stop(signOff: signOff) }
+        let stats = a2aStats, url = a2aPaths.a2aStatusFile, timer = a2aStatusTimer
+        a2aStatusTimer = nil
+        a2aInboxClosing = Task {
+            await earlier?.value; await runner?.cancelAll(); await inbox.stop(signOff: signOff)
+            // The last state stays readable, "stopped", while the app runs.
+            timer?.cancel()
+            Self.writeA2AStatus(stats, to: url)
+        }
+    }
+
+    /// Writes the status file now and every `A2AStatusFile.interval` seconds, off the main actor (#1729 S1).
+    private func startA2AStatusFile() {
+        a2aStatusTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "iris.a2a.status-file"))
+        timer.schedule(deadline: .now(), repeating: A2AStatusFile.interval)
+        // Built off the main actor: a closure formed here would be main-actor-isolated and trap on the timer's queue.
+        timer.setEventHandler(handler: Self.a2aStatusWriter(a2aStats, to: a2aPaths.a2aStatusFile))
+        a2aStatusTimer = timer
+        timer.resume()
+    }
+
+    nonisolated static func a2aStatusWriter(_ stats: A2AStats, to url: URL) -> @Sendable () -> Void {
+        { writeA2AStatus(stats, to: url) }
+    }
+
+    nonisolated static func writeA2AStatus(_ stats: A2AStats, to url: URL) {
+        let contents = A2AStatusFile.Contents(pid: ProcessInfo.processInfo.processIdentifier, updatedAt: Date(), stats: stats.snapshot)
+        do { try A2AStatusFile.write(contents, to: url) } catch {
+            A2ALog.logger.error("couldn't write the a2a status file: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     /// Quit: signs off within 1.5 s at most, before `_exit` (romar §4.5). The sign-off is a plain request on its own
@@ -9116,6 +9152,9 @@ class AppState {
             done.signal()
         }
         _ = done.wait(timeout: .now() + 1.5)
+        a2aStatusTimer?.cancel()
+        a2aStatusTimer = nil
+        try? FileManager.default.removeItem(at: a2aPaths.a2aStatusFile)
     }
 
     /// Once per launch (fork 4a): nothing of a peer's task survives a relaunch. Its working folders are removed, and a
@@ -9150,12 +9189,33 @@ class AppState {
             // The sign-off here is best effort: the Mac may sleep before its request goes out. Don't add a blocking wait
             // to make sure (sleep isn't delayed for apps); the gateway's 30 s heartbeat window marks Iris offline anyway.
             center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                A2ALog.logger.notice("the Mac is going to sleep: closing the inbox")
                 MainActor.assumeIsolated { self?.closeA2AInbox(signOff: true) }
             },
             center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                A2ALog.logger.notice("the Mac woke")
                 MainActor.assumeIsolated { self?.syncA2AInbox() }
             },
         ]
+    }
+
+    /// Logs the network path's changes once an inbox has opened in this launch: the status and interface kinds only,
+    /// never an address or a name (#1729 S1).
+    private func startA2APathMonitor() {
+        guard a2aPathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = Self.a2aPathLogger(a2aStats)
+        monitor.start(queue: DispatchQueue(label: "iris.a2a.path-monitor"))
+        a2aPathMonitor = monitor
+    }
+
+    /// Off the main actor, as `a2aStatusWriter`: it runs on the monitor's queue.
+    nonisolated static func a2aPathLogger(_ stats: A2AStats) -> @Sendable (NWPath) -> Void {
+        { path in
+            stats.update { $0.networkChanges += 1 }
+            let kinds = path.availableInterfaces.map { "\($0.type)" }.joined(separator: ",")
+            A2ALog.logger.notice("network path: \("\(path.status)", privacy: .public) via \(kinds, privacy: .public)\(path.isExpensive ? ", expensive" : "", privacy: .public)")
+        }
     }
 
     /// #931 B1: the Inbox chain of an A2A peer, `a2a:<principal>`. No session has it.
