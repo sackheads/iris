@@ -52,10 +52,27 @@ final class A2AStats: @unchecked Sendable {
 
     func update(_ change: (inout Snapshot) -> Void) { lock.withLock { change(&current) } }
 
-    static func time(_ d: Date?) -> String { d.map { ISO8601DateFormatter().string(from: $0) } ?? "never" }
+    // A Sendable style, shared: Settings redraws these lines every 2 s.
+    private static let iso = Date.ISO8601FormatStyle()
 
-    /// The snapshot as lines, the same in Settings and `iris --a2a-status`.
-    static func lines(_ s: Snapshot) -> [String] {
+    /// UTC ISO-8601, for `iris --a2a-status`, whose output gets pasted into issues.
+    static func time(_ d: Date?) -> String { d.map { iso.format($0) } ?? "never" }
+
+    /// Local time and how long ago, for Settings, which answers "just now, or hours ago?" (#1744). A day other than
+    /// today shows its date too.
+    static func localTime(_ d: Date?, now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
+        guard let d else { return "never" }
+        var style = Date.FormatStyle(date: calendar.isDate(d, inSameDayAs: now) ? .omitted : .abbreviated, time: .standard,
+                                     locale: locale, calendar: calendar)
+        style.timeZone = calendar.timeZone
+        let age = RelativeDateTimeFormatter()
+        age.locale = locale
+        age.calendar = calendar
+        return "\(d.formatted(style)) (\(age.localizedString(for: d, relativeTo: now)))"
+    }
+
+    /// The snapshot as lines, the same in Settings and `iris --a2a-status`, with `time` for each moment.
+    static func lines(_ s: Snapshot, time: (Date?) -> String = A2AStats.time) -> [String] {
         let finals = s.finalStates.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")
         return [
             "Connected since: \(time(s.connectedSince))",
@@ -77,10 +94,11 @@ final class A2AStats: @unchecked Sendable {
 }
 
 /// The running app's a2a state as a file, so `iris --a2a-status` (another process) can read it (#1729 S1). Written
-/// atomically, mode 600, every `interval` seconds, so it can still say `open` for up to `interval` after a drop; removed
-/// on quit. It holds the stats and nothing else: no task text, token, key or signature.
+/// atomically, mode 600, on each change of the inbox's state and every `interval` seconds between; removed on quit. It
+/// holds the stats and nothing else: no task text, token, key or signature.
 enum A2AStatusFile {
-    static let interval: Double = 5
+    /// Not 5 s: every install with the inbox on writes it, and nobody reads it to the second (#1744).
+    static let interval: Double = 30
 
     struct Contents: Codable, Equatable {
         var pid: Int32
@@ -168,5 +186,63 @@ enum A2AStatusCLI {
     static func render(_ c: A2AStatusFile.Contents) -> String {
         (["Inbox: \(c.stats.state) (pid \(c.pid), updated \(A2AStats.time(c.updatedAt)))"] + A2AStats.lines(c.stats))
             .joined(separator: "\n")
+    }
+}
+
+/// Writes the status file on a queue of its own: on a timer, which may ride other wakeups, and at once when the inbox's
+/// state changes (#1744). Every write and the quit's removal go through that one queue, so nothing is written after it.
+final class A2AStatusWriter: @unchecked Sendable {
+    private let stats: A2AStats
+    private let url: URL
+    private let queue = DispatchQueue(label: "iris.a2a.status-file")
+    // Only touched on `queue`.
+    private var timer: DispatchSourceTimer?
+    private var removed = false
+
+    init(stats: A2AStats, url: URL) {
+        self.stats = stats
+        self.url = url
+    }
+
+    /// Writes now and every `A2AStatusFile.interval` seconds, within a 5 s leeway.
+    func start() {
+        queue.async { [self] in
+            timer?.cancel()
+            removed = false
+            let t = DispatchSource.makeTimerSource(queue: queue)
+            t.schedule(deadline: .now(), repeating: .seconds(Int(A2AStatusFile.interval)), leeway: .seconds(5))
+            t.setEventHandler { [self] in write() }
+            timer = t
+            t.resume()
+        }
+    }
+
+    func writeNow() { queue.async { [self] in write() } }
+
+    /// Stops the timer and writes the last state once, so it stays readable ("stopped") while the app runs.
+    func stop() {
+        queue.async { [self] in
+            timer?.cancel()
+            timer = nil
+            write()
+        }
+    }
+
+    /// Stops the timer and removes the file, after any write already queued; nothing is written after it.
+    func remove() {
+        queue.sync {
+            timer?.cancel()
+            timer = nil
+            removed = true
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func write() {
+        guard !removed else { return }
+        let contents = A2AStatusFile.Contents(pid: ProcessInfo.processInfo.processIdentifier, updatedAt: Date(), stats: stats.snapshot)
+        do { try A2AStatusFile.write(contents, to: url) } catch {
+            A2ALog.logger.error("couldn't write the a2a status file: \(error.localizedDescription, privacy: .public)")
+        }
     }
 }

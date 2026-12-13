@@ -54,6 +54,77 @@ struct A2AStatusFileTests {
         let now = Date()
         try A2AStatusFile.write(.init(pid: ProcessInfo.processInfo.processIdentifier, updatedAt: now, stats: .init()), to: paths.a2aStatusFile)
         #expect(A2AStatusCLI.run(paths: paths, now: now) == 0)
-        #expect(A2AStatusCLI.run(paths: paths, now: now.addingTimeInterval(60)) == 2)
+        #expect(A2AStatusCLI.run(paths: paths, now: now.addingTimeInterval(3 * A2AStatusFile.interval + 1)) == 2)
+    }
+
+    private func state(at url: URL) -> String? {
+        guard let data = FileManager.default.contents(atPath: url.path),
+              let contents = try? A2AStatusFile.decoder().decode(A2AStatusFile.Contents.self, from: data) else { return nil }
+        return contents.stats.state
+    }
+
+    /// Polls until `done`, failing the test at 5 s: the writer works on its own queue.
+    private func waitFor(_ done: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        let deadline = TestClock.deadline(5)
+        var happened = done()
+        while !happened, TestClock.now() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            happened = done()
+        }
+        if !happened { Issue.record("waited 5 s and it never happened", sourceLocation: sourceLocation) }
+    }
+
+    @Test("the writer writes at start and at once on a change, not at its next 30 s tick, and stopping leaves the last state (#1744)")
+    func writesOnChange() async throws {
+        let paths = try home(); defer { try? FileManager.default.removeItem(at: paths.root) }
+        let stats = A2AStats()
+        let writer = A2AStatusWriter(stats: stats, url: paths.a2aStatusFile)
+        stats.update { $0.state = "connecting" }
+        writer.start()
+        try await waitFor { state(at: paths.a2aStatusFile) == "connecting" }
+        stats.update { $0.state = "open" }
+        writer.writeNow()
+        try await waitFor { state(at: paths.a2aStatusFile) == "open" }
+        stats.update { $0.state = "stopped" }
+        writer.stop()
+        try await waitFor { state(at: paths.a2aStatusFile) == "stopped" }
+        writer.remove()
+    }
+
+    @Test("after remove, nothing writes the file again: not a queued change, not the timer (#1744)")
+    func nothingAfterRemove() async throws {
+        let paths = try home(); defer { try? FileManager.default.removeItem(at: paths.root) }
+        let stats = A2AStats()
+        let writer = A2AStatusWriter(stats: stats, url: paths.a2aStatusFile)
+        writer.start()
+        try await waitFor { state(at: paths.a2aStatusFile) != nil }
+        writer.writeNow()
+        writer.remove()
+        #expect(!FileManager.default.fileExists(atPath: paths.a2aStatusFile.path), "remove waits for queued writes, then removes")
+        writer.writeNow()
+        writer.stop()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(!FileManager.default.fileExists(atPath: paths.a2aStatusFile.path), "written after the quit's removal")
+    }
+
+    @Test("Settings' times are local with an age; the file's and the CLI's stay UTC ISO-8601 (#1744)")
+    func localTimes() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let locale = Locale(identifier: "en_US")
+        // 2027-01-15 20:00 UTC, 12:00 PM in Los Angeles: twelve minutes earlier is the same local day.
+        let now = Date(timeIntervalSince1970: 1_800_000_000 + 12 * 3600)
+        let earlier = now.addingTimeInterval(-12 * 60)
+        let today = A2AStats.localTime(earlier, now: now, calendar: calendar, locale: locale)
+        var expected = Date.FormatStyle(date: .omitted, time: .standard, locale: locale, calendar: calendar)
+        expected.timeZone = calendar.timeZone
+        #expect(today.hasPrefix(earlier.formatted(expected)), "\(today)")
+        #expect(today.contains("ago") && !today.contains("Z") && !today.contains("2027"), "\(today)")
+        let lastWeek = A2AStats.localTime(now.addingTimeInterval(-6 * 86_400), now: now, calendar: calendar, locale: locale)
+        #expect(lastWeek.contains("2027"), "another day shows its date: \(lastWeek)")
+        #expect(A2AStats.localTime(nil, now: now) == "never")
+        var s = A2AStats.Snapshot()
+        s.connectedSince = earlier
+        #expect(A2AStats.lines(s)[0] == "Connected since: \(ISO8601DateFormatter().string(from: earlier))", "the CLI's lines stay UTC")
     }
 }
