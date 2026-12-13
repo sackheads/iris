@@ -408,11 +408,15 @@ struct A2AClientTests {
         }
     }
 
-    @Test("romar's attested submitted echo between a peer's working and completed is dropped, and the ask completes (#1739)")
-    func attestedSubmittedEchoIsDropped() async throws {
+    @Test("romar's attested frames with no bytes, a submitted echo or a final failed, are dropped between a peer's working and completed, and the ask completes (#1739)",
+          arguments: [attestedSubmitted,
+                      attestedSubmitted.replacingOccurrences(of: #""status":{"state":"submitted"},"final":false"#,
+                                                             with: #""status":{"state":"failed"},"final":true"#)])
+    func attestedSubmittedEchoIsDropped(attested: String) async throws {
+        #expect(attested.contains(#""verifiedBy":"a2a-gateway""#))
         var peer: Peer?
         let r = try Self.rig([{ t, c in
-            Self.sse([(1, "status-update", Self.attestedSubmitted.replacingOccurrences(of: "iris-dev--1", with: t)),
+            Self.sse([(1, "status-update", attested.replacingOccurrences(of: "iris-dev--1", with: t)),
                       (2, "status-update", try peer!.status("working", final: false, taskId: t, correlationId: c)),
                       (3, "status-update", try peer!.status("completed", final: true, taskId: t, correlationId: c))])
         }]); defer { r.done() }

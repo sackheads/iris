@@ -63,7 +63,10 @@ presents there:
 Every frame the client sends and receives travels in romar#396's outer frame
 (`{"identity": …, "envelopeBytes": …}`). A flat, unsigned envelope is refused, never read as
 unsigned, and so is a duplicate key anywhere in the outer frame. On a stream of a peer's answer, the gateway's own
-unsigned status frames are kept only as its unverified claim, never as the answer (#931 A2).
+unsigned status frames are kept only as its unverified claim, never as the answer (#931 A2). One that carries the
+gateway's own attestation (`verifiedBy: a2a-gateway`) and no envelope bytes, such as its `submitted` echo or its re-wrap
+of an unsigned post, is dropped: it claims nothing, so a frame that copies that attestation can't end or colour the task.
+Any other identity without envelope bytes is refused (#1739).
 
 ## Tasks from peers (the inbox)
 
