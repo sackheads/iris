@@ -420,6 +420,7 @@ struct A2AClientTests {
             (attestedSubmitted, "attestation"),
             (attestedSubmitted.replacingOccurrences(of: #""verifiedBy":"a2a-gateway""#, with: #""verifiedBy":"ed25519""#), "refused"),
             (attestedSubmitted.replacingOccurrences(of: #""verifiedBy":"a2a-gateway""#, with: #""verifiedBy":"ml-dsa-65""#), "refused"),
+            (attestedSubmitted.replacingOccurrences(of: #""verifiedBy":"a2a-gateway""#, with: #""verifiedBy":"mldsa65""#), "refused"),
             (attestedSubmitted.replacingOccurrences(of: #""verifiedBy":"a2a-gateway""#, with: #""verifiedBy":"A2A-Gateway""#), "refused"),
             (attestedSubmitted.replacingOccurrences(of: #""verifiedBy":"a2a-gateway""#, with: #""verifiedBy":"""#), "refused"),
             (#"{"identity":{"principal":"clomp"},"payload":{"status":{"state":"completed"},"final":true}}"#, "refused"),
