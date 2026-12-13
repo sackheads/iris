@@ -215,7 +215,7 @@ because they need something the default suite must not depend on:
 - `IRIS_A2A_GATEWAY_BIN` + `IRIS_A2A_NATS_BIN` run `A2AFullPathTests` against romar's real a2a gateway and NATS,
   and `IRIS_A2A_H2_PROXY_BIN` puts a TLS + HTTP/2 front before the gateway (fake or real). `scripts/a2a-gateway-build.sh`
   builds all three from pinned sources (romar is private: your own gh access). Without them the suite runs on its fake
-  gateway, over real loopback sockets, in CI too (#1729). The real mode doesn't deliver a task yet (#1739).
+  gateway, over real loopback sockets, in CI too (#1729).
 
 ```sh
 IRIS_REAL_VM=1 scripts/test-filter.sh SandboxRealVMTests
