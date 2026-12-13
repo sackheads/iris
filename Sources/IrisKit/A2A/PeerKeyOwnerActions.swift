@@ -21,7 +21,7 @@ struct PeerKeyOwnerActions {
             switch self {
             case .badPrincipal: return "The principal must be lowercase letters, digits and dashes, at most 32 characters."
             case .badKeyId: return "The key id must be lowercase letters, digits and dashes, at most 32 characters."
-            case .badKey: return "That isn't an Ed25519 public key: paste the peer's `ed25519:` line exactly as it gave it."
+            case .badKey: return "That isn't an ML-DSA-65 public key: paste the peer's `mldsa65:` line exactly as it gave it. Ed25519 keys (`ed25519:`) are no longer accepted, so a peer that sent one must send its new key."
             case .keyIdTaken(let p, let k): return "\(p) already has a different key under the id \(k). Revoke that one first."
             case .store(let why): return "The peer registry couldn't be changed: \(why)"
             }
@@ -31,10 +31,11 @@ struct PeerKeyOwnerActions {
     /// Registers a peer's key; `keyId` defaults to the principal. Re-adding the same key changes nothing and logs nothing.
     func add(principal: String, keyId: String?, publicKey wire: String) -> Result<Void, Failure> {
         let keyId = keyId.flatMap { $0.isEmpty ? nil : $0 } ?? principal
-        let wire = wire.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A 2.6 KB key often arrives wrapped across lines; base64 has no whitespace of its own.
+        let wire = String(wire.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) })
         guard PeerKeyRegistry.isValidPrincipal(principal) else { return .failure(.badPrincipal) }
         guard PeerKeyRegistry.isValidPrincipal(keyId) else { return .failure(.badKeyId) }
-        // nil for anything `enroll` would refuse: not `ed25519:`, not 32 bytes, or a small-order point.
+        // nil for anything `enroll` would refuse: not `mldsa65:` (an `ed25519:` key included), or not 1,952 bytes.
         guard let fingerprint = PeerKeyRegistry.fingerprint(ofWire: wire) else {
             return .failure(.badKey)
         }
