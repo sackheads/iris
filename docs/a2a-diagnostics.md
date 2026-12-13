@@ -19,7 +19,7 @@ Settings → Integrations → A2A gateway → **Inbox details**, under the inbox
 
 While the app runs with an inbox open, it writes the same state to `run/a2a-status.json` in its home:
 - the home is `~/.iris` for the installed app, and `~/.iris-dev` or `IRIS_DEV_HOME` for a dev build;
-- it's mode 600, replaced atomically every 5 s and on each change;
+- it's mode 600, replaced atomically every 5 s, so it can still say `open` for up to 5 s after a drop;
 - it's removed on quit.
 
 `iris --a2a-status`, run from the same build, prints it. It reads only its own build's home, never another's. A file whose process is gone, or that hasn't been updated for 15 s, is reported as `stale` with exit code 2, so a crash's leftover never reads as live. The counters are process-lifetime: each launch starts at zero, and nothing is read back.

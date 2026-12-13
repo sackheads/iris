@@ -807,4 +807,24 @@ struct A2AInboxTests {
         #expect(s.deliveriesThisConnection == 0, "a later connection delivered nothing")
         #expect(A2AStats.lines(s).contains { $0.contains("this connection: \(s.linesThisConnection) lines, 0 deliveries") })
     }
+
+    @Test("every task-delivery frame counts toward this connection's deliveries, a duplicate as much as a held task")
+    func everyFrameCounted() async throws {
+        let w = try World(); defer { w.done() }
+        let posts = Gateway(deliveries: [])
+        let scoped = MockURLProtocol.scopedSession { try posts.handle($0) }; defer { scoped.remove() }
+        // A connection that stays open, so no reconnect resets the count before it's read.
+        let stuck = StuckGateway(opens: 1); defer { stuck.endAll() }
+        let held = Box<[A2AInbox.Held]>([])
+        let inbox = w.inbox(session: scoped.session, held: held)
+        A2ATransport.$scopedStreamBytes.withValue(stuck.open) { inbox.start() }
+        try await waitFor { stuck.streams.first?.isWaiting == true }
+        let frame = try Self.delivery(w.peer, taskId: "clomp--aaaaaaaaaaaa")
+        stuck.streams[0].wake("event: task-delivery\ndata: \(frame)\n\nevent: task-delivery\ndata: \(frame)\n\n")
+        try await waitFor { inbox.stats.snapshot.duplicates == 1 }
+        let s = inbox.stats.snapshot
+        await inbox.stop(signOff: false)
+        #expect(held.value.count == 1 && s.duplicates == 1, "\(s)")
+        #expect(s.deliveriesThisConnection == 2, "the duplicate is a frame the gateway delivered: \(s)")
+    }
 }
