@@ -41,7 +41,8 @@ struct A2AIdentitySection: View {
                 Button("Show This Iris's Peer Key") { show() }
             case .key(let wire, let fingerprint, let notes):
                 LabeledContent("Key id", value: config.a2aPrincipal)
-                Text(verbatim: wire).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                // The whole key is about 2,600 characters: show its ends, and Copy takes all of it.
+                Text(verbatim: Self.abbreviated(wire)).font(.system(.caption, design: .monospaced))
                 Text(verbatim: "Fingerprint \(Self.grouped(fingerprint))").font(.caption).foregroundColor(.secondary)
                 ForEach(notes, id: \.self) { Text(verbatim: $0).font(.caption).foregroundColor(.orange) }
                 Button("Copy Public Key") {
@@ -113,6 +114,12 @@ struct A2AIdentitySection: View {
 
     nonisolated static func missingText(_ fingerprint: String) -> String {
         "This Iris's peer key is missing from the Keychain (peers pinned the key with fingerprint \(grouped(fingerprint))). Until you make a new one, nothing is signed."
+    }
+
+    /// The wire key's first 24 and last 8 characters, enough to tell it's the `mldsa65:` key the fingerprint names.
+    nonisolated static func abbreviated(_ wire: String) -> String {
+        guard wire.count > 40 else { return wire }
+        return "\(wire.prefix(24))…\(wire.suffix(8))"
     }
 
     /// The fingerprint's first 16 hex digits in groups of four, enough to compare by eye; anything else (a damaged

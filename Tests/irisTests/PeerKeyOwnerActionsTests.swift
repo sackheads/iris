@@ -35,8 +35,32 @@ struct PeerKeyOwnerActionsTests {
         #expect(actions.add(principal: "Rune!", keyId: nil, publicKey: Self.wire()).failed == .badPrincipal)
         #expect(actions.add(principal: "rune", keyId: "../x", publicKey: Self.wire()).failed == .badKeyId)
         #expect(actions.add(principal: "rune", keyId: nil, publicKey: "ssh-ed25519 AAAA").failed == .badKey)
-        #expect(PeerKeyOwnerActions.Failure.badKey.message.contains("ed25519:"))
+        // #1672: an Ed25519 key in romar's old wire form is refused the same way, with a message saying why.
+        #expect(actions.add(principal: "rune", keyId: nil, publicKey: "ed25519:A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=").failed == .badKey)
+        let message = PeerKeyOwnerActions.Failure.badKey.message
+        #expect(message.contains("ML-DSA-65") && message.contains("`mldsa65:`"))
+        #expect(message.contains("`ed25519:`") && message.contains("no longer accepted"))
         #expect(!FileManager.default.fileExists(atPath: paths.a2aPeersDir.path))
+    }
+
+    @Test("a key pasted wrapped across lines, or with spaces inside, is read as the one key")
+    func wrappedKeyIsAccepted() throws {
+        let (actions, _, done) = rig(); defer { done() }
+        let key = Self.wire()
+        let wrapped = "  " + stride(from: 0, to: key.count, by: 76).map { i -> String in
+            let start = key.index(key.startIndex, offsetBy: i)
+            return String(key[start..<key.index(start, offsetBy: min(76, key.count - i))])
+        }.joined(separator: "\r\n \t") + "\n"
+        try actions.add(principal: "rune", keyId: nil, publicKey: wrapped).get()
+        #expect(try actions.registry.list(profile: "rune").map(\.publicKey) == [key], "stored as the unwrapped key")
+        #expect(try actions.registry.resolve(principal: "rune", keyId: nil) != nil)
+    }
+
+    @Test("a legacy ed25519: peer entry reads in Settings as needing a new key")
+    func legacyEntryReadsAsNeedingANewKey() {
+        let legacy = RegisteredKey(profile: "rune", keyId: "rune", publicKey: "ed25519:A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=")
+        #expect(A2APeersSection.legacyKeyNote(legacy) == "rune: Ed25519 key, no longer accepted: ask the peer for its ML-DSA-65 key")
+        #expect(A2APeersSection.legacyKeyNote(RegisteredKey(profile: "rune", keyId: "rune", publicKey: Self.wire())) == nil)
     }
 
     @Test("a different key under a taken key id says to revoke first, and keeps the old one")

@@ -93,6 +93,81 @@ struct A2AIdentityTests {
         #expect(store(keychain, marker).readMarker()?.publicKeyFingerprint == key.publicKeyFingerprint)
     }
 
+    // MARK: #1672: the one automatic re-key from Ed25519
+
+    /// An item as a pre-#1672 build left it: the Ed25519 seed under "seed", and the marker recording its fingerprint.
+    private func legacyItem(_ keychain: KeychainManager, _ marker: URL) throws -> Data {
+        let seed = Data((0..<32).map { UInt8($0) })
+        keychain.replaceSecrets(["seed": seed.base64EncodedString()], service: KeychainManager.a2aSigningKeyService)
+        try FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"principal":"iris-dev","keyId":"iris-dev","publicKeyFingerprint":"\#(String(repeating: "ed", count: 32))"}"#.utf8)
+            .write(to: marker)
+        return seed
+    }
+
+    @Test("an Ed25519-only item is re-keyed once: the old seed goes, an ML-DSA-65 key is minted and recorded, never both")
+    func ed25519ItemIsRekeyed() throws {
+        let (keychain, marker, done) = rig(); defer { done() }
+        _ = try legacyItem(keychain, marker)
+        #expect(try store(keychain, marker).current() == nil, "the Ed25519 seed is no key")
+
+        let key = try store(keychain, marker).loadOrCreate()
+        #expect(key.publicKeyWireString.hasPrefix("mldsa65:"))
+        let secrets = keychain.secrets(service: KeychainManager.a2aSigningKeyService)
+        #expect(secrets["seed"] == nil, "the Ed25519 seed is removed")
+        #expect(secrets["mldsa65Seed"] == key.base64Seed)
+        #expect(Set(secrets.keys) == ["mldsa65Seed"], "never both")
+        #expect(store(keychain, marker).readMarker()
+                == A2AIdentityMarker(principal: "iris-dev", keyId: "iris-dev", publicKeyFingerprint: key.publicKeyFingerprint))
+
+        // Stable from then on: the same key on every later load, and no further re-key.
+        #expect(try store(keychain, marker).loadOrCreate().publicKeyWireString == key.publicKeyWireString)
+        #expect(try store(keychain, marker).current()?.publicKeyWireString == key.publicKeyWireString)
+        #expect(keychain.secrets(service: KeychainManager.a2aSigningKeyService) == secrets)
+    }
+
+    @Test("an Ed25519 seed is never read as an ML-DSA-65 seed, though both are 32 bytes")
+    func ed25519SeedIsNotAnMLDSASeed() throws {
+        let (keychain, marker, done) = rig(); defer { done() }
+        let seed = try legacyItem(keychain, marker)
+        let wouldBe = try #require(IrisSigningKey(base64Seed: seed.base64EncodedString()))
+        let key = try store(keychain, marker).loadOrCreate()
+        #expect(key.publicKeyWireString != wouldBe.publicKeyWireString, "a new key, not the old seed rebuilt as ML-DSA")
+        #expect(key.base64Seed != seed.base64EncodedString())
+    }
+
+    @Test("a stray Ed25519 seed beside an ML-DSA-65 one is removed and the ML-DSA key kept")
+    func strayLegacySeedIsRemoved() throws {
+        let (keychain, marker, done) = rig(); defer { done() }
+        let key = try store(keychain, marker).loadOrCreate()
+        keychain.updateSecrets(service: KeychainManager.a2aSigningKeyService) { $0["seed"] = Data(count: 32).base64EncodedString() }
+        #expect(try store(keychain, marker).loadOrCreate().publicKeyWireString == key.publicKeyWireString)
+        #expect(Set(keychain.secrets(service: KeychainManager.a2aSigningKeyService).keys) == ["mldsa65Seed"])
+        #expect(store(keychain, marker).readMarker()?.publicKeyFingerprint == key.publicKeyFingerprint)
+    }
+
+    @Test("the re-key still refuses where a mint would: blocked writes, an in-memory Keychain")
+    func rekeyRefusesWhereAMintWould() throws {
+        let (keychain, marker, done) = rig(); defer { done() }
+        _ = try legacyItem(keychain, marker)
+        #expect(throws: IrisSigningKeyStore.StoreError.notPersistent) { try store(keychain, marker, allowEphemeral: false).loadOrCreate() }
+        #expect(keychain.secrets(service: KeychainManager.a2aSigningKeyService)["seed"] != nil, "nothing changed")
+        keychain.blockWrites()
+        #expect(throws: IrisSigningKeyStore.StoreError.writesBlocked) { try store(keychain, marker).loadOrCreate() }
+        #expect(keychain.secrets(service: KeychainManager.a2aSigningKeyService)["seed"] != nil, "nothing changed")
+    }
+
+    @Test("Settings shows the ends of the 2.6 KB key, and Copy keeps the whole of it")
+    func sectionAbbreviatesTheKey() throws {
+        let (keychain, marker, done) = rig(); defer { done() }
+        let key = try store(keychain, marker).loadOrCreate()
+        let wire = key.publicKeyWireString
+        let shown = A2AIdentitySection.abbreviated(wire)
+        #expect(shown.hasPrefix("mldsa65:") && shown.hasSuffix(String(wire.suffix(8))) && shown.count < 40)
+        guard case .key(let copied, _, _) = A2AIdentitySection.shown({ key }) else { Issue.record("a loaded key shows"); return }
+        #expect(copied == wire, "the Copy button's string is the full key")
+    }
+
     /// dev-2's #1491 notes: a replaced Keychain item and a changed principal are said, not refused.
     @Test("Settings notes a key that isn't the recorded one, and a principal changed since peers pinned it")
     func sectionNotes() throws {

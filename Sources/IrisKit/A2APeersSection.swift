@@ -43,7 +43,10 @@ struct A2APeersSection: View {
             if adding {
                 TextField("Principal", text: $draftPrincipal)
                 TextField("Key id (defaults to the principal)", text: $draftKeyId)
-                TextField("Public key (ed25519:…)", text: $draftKey)
+                // Multi-line: an ML-DSA-65 key is about 2,600 characters, often pasted wrapped.
+                TextField("Public key (mldsa65:…)", text: $draftKey, axis: .vertical)
+                    .lineLimit(3...8)
+                    .font(.system(.caption, design: .monospaced))
                 HStack {
                     Button("Add Key") { add() }.disabled(draftPrincipal.isEmpty || draftKey.isEmpty)
                     Button("Cancel") { adding = false; error = nil }
@@ -77,8 +80,12 @@ struct A2APeersSection: View {
             }
             ForEach(keys, id: \.keyId) { key in
                 HStack {
-                    Text(verbatim: "\(key.keyId): \(A2APeersSection.grouped(PeerKeyRegistry.fingerprint(ofWire: key.publicKey)))")
-                        .font(.system(.caption, design: .monospaced))
+                    if let legacy = Self.legacyKeyNote(key) {
+                        Text(verbatim: legacy).font(.caption).foregroundColor(.orange)
+                    } else {
+                        Text(verbatim: "\(key.keyId): \(A2APeersSection.grouped(PeerKeyRegistry.fingerprint(ofWire: key.publicKey)))")
+                            .font(.system(.caption, design: .monospaced))
+                    }
                     Spacer()
                     Button("Revoke…") { confirming = .revoke(principal: principal, keyId: key.keyId) }
                 }
@@ -191,6 +198,12 @@ struct A2APeersSection: View {
         case .remove: return "\(when): removed \(change.principal)"
         case .access: return "\(when): \(change.principal) may use \(change.detail ?? "unreadable")"
         }
+    }
+
+    /// #1672: a key enrolled before the clean break reads as needing a new key, never as a working one.
+    nonisolated static func legacyKeyNote(_ key: RegisteredKey) -> String? {
+        guard key.publicKey.hasPrefix("ed25519:") else { return nil }
+        return "\(key.keyId): Ed25519 key, no longer accepted: ask the peer for its ML-DSA-65 key"
     }
 
     /// The first 16 hex digits in groups of four; anything else as it is.
