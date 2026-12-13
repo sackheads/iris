@@ -147,16 +147,11 @@ struct ActivityStripView: View {
             set: { presented in if !presented { state.transcriptSheetConversationId = nil } }
         )) {
             if let id = state.transcriptSheetConversationId {
-                // macOS 15+ can track the content's ideal size after presentation; earlier systems
-                // keep the first layout's size, which `TranscriptSizing`'s estimate covers.
-                if #available(macOS 15, *) {
-                    TranscriptSheet(state: state, sessionId: id)
-                        .id(id)  // fresh @State (measured height) per session, not carried over
-                        .presentationSizing(.fitted)
-                } else {
-                    TranscriptSheet(state: state, sessionId: id)
-                        .id(id)
-                }
+                // Tracks the content's ideal size after presentation; `TranscriptSizing`'s estimate
+                // sizes the first layout.
+                TranscriptSheet(state: state, sessionId: id)
+                    .id(id)  // fresh @State (measured height) per session, not carried over
+                    .presentationSizing(.fitted)
             }
         }
         // An event card's "View whole" (#834): same reason, same place.
@@ -329,7 +324,7 @@ struct TranscriptSheet: View {
     }
     /// The window is sized from this on the first layout pass, before `onGeometryChange` has
     /// reported, so until a measurement exists it comes from `TranscriptSizing`'s text estimate.
-    /// On macOS 15+ `.presentationSizing(.fitted)` lets the measured value take over afterwards.
+    /// `.presentationSizing(.fitted)` lets the measured value take over afterwards.
     private var sheetHeight: CGFloat {
         let content: CGFloat
         if contentHeight > 0 {

@@ -256,7 +256,7 @@ final class ProcessGroupRunner: @unchecked Sendable {
         posix_spawn_file_actions_adddup2(&actions, outFDs[1], 1)
         posix_spawn_file_actions_adddup2(&actions, errFDs[1], 2)
         if let currentDirectory {
-            posix_spawn_file_actions_addchdir_np(&actions, currentDirectory)
+            posix_spawn_file_actions_addchdir(&actions, currentDirectory)
         }
 
         var attr: posix_spawnattr_t?

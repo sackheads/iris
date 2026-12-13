@@ -4,7 +4,7 @@ Moved from the README, which now links here.
 
 ## Install
 
-Requires an Apple Silicon Mac running macOS 14 or later.
+Requires an Apple Silicon Mac running macOS 26 or later.
 
 Download the latest `.dmg` from [GitHub Releases](https://github.com/sackheads/iris/releases),
 open it, and drag `Iris.app` to `Applications`. Run it from `/Applications`, not from the mounted

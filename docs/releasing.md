@@ -249,7 +249,7 @@ and an `appcast.xml` whose `<enclosure>` carries those attributes and points at 
       <title>Version 1.0.1</title>
       <sparkle:version>900001</sparkle:version>
       <sparkle:shortVersionString>1.0.1</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
       <enclosure url="http://localhost:8000/Iris-1.0.1-test.dmg" type="application/octet-stream"
                  sparkle:edSignature="…" length="…"/>
     </item>
