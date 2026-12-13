@@ -246,8 +246,10 @@ struct A2AClient: Sendable {
             // unverified. A frame that has an identity but lacks its envelope bytes is refused instead (dev-1).
             return .unverified(A2AUnverifiedClaim(flatFrame: event.data))
         } catch FrameDecodeError.missingRequiredField("envelopeBytes") where A2AWireFrame.isFlatAttestation(Data(event.data.utf8)) {
-            // The gateway's attested flat status (its `submitted` echo, #1739): dropped with no claim, so a frame that
-            // copies the gateway's `verifiedBy` can't end or colour the task. Any other scheme without bytes is refused.
+            // The gateway's attested flat status (its `submitted` echo, and its re-wrap of an unsigned post, which can be
+            // final; #1739): dropped with no claim, so a frame that copies the gateway's `verifiedBy` can't end or colour
+            // the task. Keep it that way: as a claim it would be the downgrade the no-bytes refusal guards. Any other
+            // scheme without bytes is refused.
             return .attestation
         } catch {
             return .refused(reason: A2AError.shown("\(error)"), envelopeId: nil)
