@@ -73,6 +73,21 @@ If it ever needs recreating: an orphan branch with an `appcast.xml` containing a
 
 ## Cutting a release
 
+**Before the release, check a2a against the real gateway (#1729).** CI runs `A2AFullPathTests` against a fake
+gateway only; romar's real one is opt-in, since its source is private (#1731 asks whether CI should get it). Build it
+from its pinned romar commit, then run the same scenarios against it:
+
+```sh
+scripts/a2a-gateway-build.sh "$TMPDIR/iris-a2a-gateway"    # once per pin; needs your gh access to romar
+IRIS_A2A_GATEWAY_BIN="$TMPDIR/iris-a2a-gateway/a2a-gateway" IRIS_A2A_NATS_BIN="$TMPDIR/iris-a2a-gateway/nats-server" \
+  IRIS_A2A_H2_PROXY_BIN="$TMPDIR/iris-a2a-gateway/a2a-h2-proxy" scripts/test-filter.sh A2AFullPathTests
+```
+
+The run prints the romar commit and NATS version it tested. The h2 proxy puts TLS and HTTP/2 in front, as the live
+path has them (the inbox stream and the heartbeats share one connection), and adds a dead-stream-on-a-live-connection
+scenario. A scenario that passes on the fake and fails here is a
+bug in the fake as well as whatever it found. Until #1739 is fixed, the real gateway accepts a task but doesn't deliver it, so its scenarios that ask fail there. Then run the live check against the production gateway (#1729 S3).
+
 From a clean, pushed `main` — in practice the main checkout itself, since `main` cannot be
 checked out in a second worktree:
 
