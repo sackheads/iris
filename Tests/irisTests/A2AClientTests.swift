@@ -381,6 +381,47 @@ struct A2AClientTests {
         #expect(got.count == 2, "the attestation isn't yielded")
     }
 
+    /// romar's `submitted` echo, as the real gateway sends it when the addressee acks: flat, with its own attestation
+    /// block and no `envelopeBytes` (#1739).
+    private static let attestedSubmitted = #"{"protocol":"a2a-jetstream/0.4","envelopeId":"e1","taskId":"iris-dev--1","ts":"2026-12-13T20:53:44Z","from":{"session":"clomp","profile":"clomp"},"identity":{"verifiedBy":"a2a-gateway","principal":"clomp","tokenId":"t-clomp","sig":null},"authority":{"tier":"guest"},"kind":"status-update","payload":{"taskId":"iris-dev--1","status":{"state":"submitted"},"final":false}}"#
+
+    @Test("a frame with no envelope bytes is dropped only for the gateway's exact attestation; any other scheme is refused, and a flat frame with no identity stays an unverified claim (#1739)",
+          arguments: [
+            (attestedSubmitted, "attestation"),
+            (attestedSubmitted.replacingOccurrences(of: #""verifiedBy":"a2a-gateway""#, with: #""verifiedBy":"ed25519""#), "refused"),
+            (attestedSubmitted.replacingOccurrences(of: #""verifiedBy":"a2a-gateway""#, with: #""verifiedBy":"ml-dsa-65""#), "refused"),
+            (attestedSubmitted.replacingOccurrences(of: #""verifiedBy":"a2a-gateway""#, with: #""verifiedBy":"A2A-Gateway""#), "refused"),
+            (attestedSubmitted.replacingOccurrences(of: #""verifiedBy":"a2a-gateway""#, with: #""verifiedBy":"""#), "refused"),
+            (#"{"identity":{"principal":"clomp"},"payload":{"status":{"state":"completed"},"final":true}}"#, "refused"),
+            (supervisorFailure(taskId: "iris-dev--1"), "unverified"),
+          ])
+    func noBytesByScheme(frame: String, expected: String) throws {
+        let r = try Self.rig([]); defer { r.done() }
+        let decided = r.client.decide(.init(seq: 1, event: "status-update", data: frame),
+                                      outstanding: .init(addressee: "clomp", taskId: "iris-dev--1", correlationId: "c"),
+                                      verify: { _, _ in throw CocoaError(.featureUnsupported) })
+        switch decided {
+        case .attestation: #expect(expected == "attestation", "\(decided)")
+        case .unverified: #expect(expected == "unverified", "\(decided)")
+        case .refused: #expect(expected == "refused", "\(decided)")
+        default: Issue.record("not an expected decision: \(decided)")
+        }
+    }
+
+    @Test("romar's attested submitted echo between a peer's working and completed is dropped, and the ask completes (#1739)")
+    func attestedSubmittedEchoIsDropped() async throws {
+        var peer: Peer?
+        let r = try Self.rig([{ t, c in
+            Self.sse([(1, "status-update", Self.attestedSubmitted.replacingOccurrences(of: "iris-dev--1", with: t)),
+                      (2, "status-update", try peer!.status("working", final: false, taskId: t, correlationId: c)),
+                      (3, "status-update", try peer!.status("completed", final: true, taskId: t, correlationId: c))])
+        }]); defer { r.done() }
+        peer = r.peer
+        let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(error == nil, "\(String(describing: error))")
+        #expect(got.count == 2, "only the peer's verified frames are yielded")
+    }
+
     @Test("a frame with an identity but no envelope bytes is refused, not taken for the gateway's flat status (dev-1)")
     func identityWithoutBytesIsRefused() async throws {
         let r = try Self.rig([{ _, _ in
