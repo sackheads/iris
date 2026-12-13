@@ -37,6 +37,9 @@ struct A2AStatusFileTests {
         let contents = A2AStatusFile.Contents(pid: 42, updatedAt: at, stats: .init())
         let data = try A2AStatusFile.encoder().encode(contents)
         #expect(try A2AStatusFile.read(data, now: at.addingTimeInterval(5), isAlive: { _ in true }) == .live(contents))
+        // A quiet inbox writes only every `interval` (plus the timer's 5 s leeway): a file one write late, or two, is
+        // still live, or a healthy app would read as stale between its writes (#1744).
+        #expect(try A2AStatusFile.read(data, now: at.addingTimeInterval(2 * A2AStatusFile.interval + 5), isAlive: { _ in true }) == .live(contents))
         guard case .stale(_, let gone) = try A2AStatusFile.read(data, now: at, isAlive: { _ in false }) else {
             Issue.record("a dead pid read as live"); return
         }
