@@ -138,6 +138,14 @@ struct A2AClientTests {
         #expect(message.parts == [.text("summarize the NATS changes")])
     }
 
+    @Test("the signed `to` names the addressee by session as well as profile: romar's relay drops an .in task whose to.session isn't the subject's addressee (#1739)")
+    func signedToNamesSession() async throws {
+        let r = try Self.rig([]); defer { r.done() }
+        _ = try await r.client.send(to: "clomp", .init(parts: [.text("ping")], deadlineSeconds: 60))
+        let to = try #require(r.gateway.sentEnvelope?.to)
+        #expect(to.session == "clomp" && to.profile == "clomp")
+    }
+
     @Test("a message Iris can't sign is never sent: it throws before any request")
     func noUnsignedSend() async throws {
         struct NoKey: Error {}

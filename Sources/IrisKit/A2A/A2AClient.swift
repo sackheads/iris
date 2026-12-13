@@ -96,7 +96,7 @@ struct A2AClient: Sendable {
         let envelope = A2AEnvelope(
             envelopeId: "iris-\(UUID().uuidString.lowercased())", correlationId: correlationId, taskId: taskId,
             contextId: message.contextId, ts: Self.rfc3339(at),
-            from: .init(session: principal, profile: principal), to: .init(profile: addressee),
+            from: .init(session: principal, profile: principal), to: .init(session: addressee, profile: addressee),
             payload: .message(A2AMessage(messageId: "msg-\(UUID().uuidString.lowercased())", contextId: message.contextId,
                                          taskId: taskId, parts: message.parts,
                                          metadata: .init(deadline: Self.rfc3339(deadline), queuePolicy: message.queuePolicy))))
