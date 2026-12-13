@@ -8,15 +8,16 @@ of its own.
 ## What it guarantees
 
 - **Who sent it, and that it wasn't tampered with in transit.** Every inbound frame carries an
-  Ed25519 signature over its exact bytes (no canonicalization — the signed bytes are the bytes
-  that get parsed, nothing is re-serialized in between). The signature is checked *before* the
+  ML-DSA-65 signature (FIPS 204, pure, empty context) over its exact bytes (no canonicalization —
+  the signed bytes are the bytes that get parsed, nothing is re-serialized in between). The signature is checked *before* the
   envelope is ever decoded ("verify-before-parse"): a forged or corrupted frame never reaches a
   JSON parser at all, let alone application code.
 - **Fail-closed, always.** A corrupt or unreadable peer-key registry, a corrupt or unreadable
   replay store, a malformed signed envelope, a signature that resolves to no known key — every one
   of these rejects the frame. None of them is read as "probably fine" or "no error."
   `verifiedBy: "a2a-gateway"` (a relay vouching for someone else's identity) is rejected
-  unconditionally; there is no opt-in switch for it in this core.
+  unconditionally (`gateway_attested_rejected`); there is no opt-in switch for it in this core. Any
+  other `verifiedBy` than `mldsa65`, `ed25519` included, is `unsupported_scheme`.
 - **Bounded replay protection.** A frame's `envelopeId` is recorded, per sending peer, before the
   frame is acted on. The same id from the same peer is rejected on a second delivery — and that
   rejection is itself the correct, expected outcome for a legitimate redelivery (the transport acks
@@ -26,18 +27,34 @@ of its own.
   registry that only a person enrolls by hand — never from anything a wire frame claims about
   itself, and never from a gateway's own say-so. Key resolution is scoped to the principal a frame
   claims: a key registered under one principal can never authenticate a different one.
-- **Bidirectional.** Iris generates and keeps its own Ed25519 signing key (one per build
+- **Bidirectional.** Iris generates and keeps its own ML-DSA-65 signing key (one per build
   identity — a dev build and the release build sign as different keys, so a peer enrolls the right
   one) and signs its own outbound frames the same way it verifies inbound ones. The gate this core's
   plan put on relying on that signing, romar#403 (a peer's inbox adapter trusting gateway-served
   keys), closed on 2026-11-10, so a peer that pinned Iris's key by hand checks what Iris sends as
   strictly as Iris checks what it receives.
 
+## ML-DSA-65, and the break from Ed25519 (#1672)
+
+Peer signing moved from Ed25519 to pure ML-DSA-65 as a clean break (romar#543): no hybrid, no window
+in which Ed25519 is still accepted, and Iris never keeps both keys.
+- **On the wire:** a signature is 3,309 bytes (4,412 base64 characters), over `"a2a-jetstream/0.5\n"`
+  followed by the envelope's bytes. The envelope's `protocol` is `a2a-jetstream/0.5` too, and an
+  envelope naming 0.4 is refused.
+- **A public key** is `mldsa65:` followed by the standard base64 of its raw 1,952 bytes, about 2,612
+  characters in all. An `ed25519:` key is refused when you add it, and one added before #1672 is
+  treated as no key at all (`unknown_key`): its row in Settings says it's no longer accepted, and the
+  peer must send its ML-DSA-65 key.
+- **Iris's own key is replaced once, by itself.** The first time a build that has an Ed25519 key needs
+  its key, it removes that key, makes an ML-DSA-65 one and records the new fingerprint. The old key is
+  gone, so every peer that pinned it must pin the new one: copy it from Settings again.
+- **It needs macOS 26**, the first release whose CryptoKit has ML-DSA.
+
 ## Iris's own key in Settings
 
 Settings → Integrations → **A2A peer key** (#1013):
 - **The principal** this build signs as, also its key id: `iris` for the installed app and `iris-dev` for a dev build, unless you change it.
-- **The public key**, which you copy to each peer by hand. Iris never serves it: not through the gateway, not in an agent card.
+- **The public key**, which you copy to each peer by hand with **Copy Public Key**. Iris never serves it: not through the gateway, not in an agent card. Settings shows its fingerprint and the key's first and last characters; Copy takes the whole key.
 - **When the key is made:** the first time you show it (or Iris first signs something), never at launch. A headless or measurement run, whose Keychain is in memory, refuses to make one, since it would be gone at exit.
 - **If the key goes missing** from the Keychain after it once existed (`config/a2a-identity.json` records its fingerprint, and nothing secret), Iris refuses to sign. It doesn't quietly make a new one, because every peer pinned the old key. **Make a New Key…** replaces it once you confirm, and every peer must then pin the new one. A key that's still there can't be replaced: rotation is out of scope (romar#396 §8).
 - **A dev home seeded from the release one** (`--seed-dev-home`) copies neither the key nor that record, so a dev build always makes its own.
@@ -45,7 +62,7 @@ Settings → Integrations → **A2A peer key** (#1013):
 ## Peers' keys in Settings
 
 Settings → Integrations → **A2A peers** (#1013) is the only place a peer's key is added, revoked or removed:
-- **Add Peer Key…** takes the peer's principal, a key id (defaults to the principal) and the `ed25519:` line the peer gave you. A key id that already holds a different key is refused: revoke it first.
+- **Add Peer Key…** takes the peer's principal, a key id (defaults to the principal) and the `mldsa65:` line the peer gave you. A key pasted wrapped across lines is fine: spaces and line breaks are dropped. A key id that already holds a different key is refused: revoke it first.
 - **Revoke…** drops one key, and **Remove Peer…** drops a peer with every key it had. Either asks first, and the next message signed with that key is refused.
 - **Recent changes** shows the last ten adds, revokes and removals, with each key's fingerprint. They're appended to `config/a2a-peers/changes.log`, which, like the keys beside it, no agent can write or truncate.
 - **Access** (#931 B2a) is what that peer's tasks may use, set on the peer's row. A peer starts with none, which means its tasks can't run anything. Tick `read_file` or `write_file`, the only tools a peer can be given, and **Add Folder…** for each folder they may reach. `run_command` isn't offered: the sandbox limits a command's writes, not its reads. A folder is read-only until you untick that. A folder the sandbox would refuse to mount read-write is refused here in either mode: your home folder or above it, LaunchAgents, `~/.config`, `~/bin`, a credential store, a login-PATH folder, and Iris's own settings and memory. Iris keeps the grant as the access profile `a2a-<principal>`, under the peer's identity; removing the peer removes it too, and each change is in **Recent changes**. If that profile can't be read, **Clear Access** removes it. Each call a peer's task makes is checked by the fleet judge first (below).
