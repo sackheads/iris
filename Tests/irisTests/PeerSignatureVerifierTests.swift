@@ -118,6 +118,12 @@ struct PeerSignatureVerifierTests {
         return formatter.string(from: date)
     }
 
+    /// A registry record written as a build from before #1672 left it; `enroll` refuses an `ed25519:` key now.
+    private func writeLegacyRecord(_ record: RegisteredKey, in registry: PeerKeyRegistry) throws {
+        try FileManager.default.createDirectory(at: registry.directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode([record]).write(to: registry.directory.appendingPathComponent(record.profile + ".json"))
+    }
+
     // MARK: - Vendored conformance fixture
 
     private struct ConformanceFixture: Decodable {
@@ -170,8 +176,14 @@ struct PeerSignatureVerifierTests {
         outstanding: OutstandingRequest? = nil
     ) throws -> (SignedFrameParts, PeerKeyRegistry, URL, VerificationContext) {
         let (registry, tempDir) = freshRegistry()
-        for (profile, wire) in vector.pubkeys {
-            try registry.enroll(RegisteredKey(profile: profile, keyId: profile, publicKey: wire))
+        let pubkeys = try PeerSignatureFixtureDefects.pubkeys(for: vector.name, listed: vector.pubkeys,
+                                                              principal: vector.frame.identity.principal)
+        for (profile, wire) in pubkeys {
+            if wire.hasPrefix("mldsa65:") {
+                try registry.enroll(RegisteredKey(profile: profile, keyId: profile, publicKey: wire))
+            } else {
+                try writeLegacyRecord(RegisteredKey(profile: profile, keyId: profile, publicKey: wire), in: registry)
+            }
         }
         let envelopeBytes = try #require(Data(base64Encoded: vector.frame.envelopeBytes))
         let signature = try #require(Data(base64Encoded: vector.frame.identity.sig))
@@ -213,9 +225,9 @@ struct PeerSignatureVerifierTests {
 
     // MARK: - One test per romar §5.1 reason code backed by the vendored fixture
 
-    @Test("invalid_signature: a corrupted-bytes frame fails the Ed25519 check")
+    @Test("invalid_signature: a one-bit-flipped signature fails the ML-DSA-65 check")
     func invalidSignature() throws {
-        let (frame, registry, tempDir, context) = try setup(for: try fixtureVector(named: "invalid_signature"))
+        let (frame, registry, tempDir, context) = try setup(for: try fixtureVector(named: "invalid_signature_flipped_bit"))
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let verifier = PeerSignatureVerifier(registry: registry, seenSet: InMemorySeenSet())
         #expect(throws: PeerVerificationError(reason: .invalidSignature, envelopeId: nil)) {
@@ -223,8 +235,8 @@ struct PeerSignatureVerifierTests {
         }
     }
 
-    // Review Focus: a frame claiming `clomp` but whose key was never enrolled (this vector's
-    // `pubkeys` is empty) — `unknown_key`, not any kind of partial trust.
+    // Review Focus: a frame claiming `clomp` but whose key was never enrolled (enrolled as none,
+    // `PeerSignatureFixtureDefects`) — `unknown_key`, not any kind of partial trust.
     @Test("unknown_key: a principal with no enrolled key is rejected")
     func unknownKey() throws {
         let (frame, registry, tempDir, context) = try setup(for: try fixtureVector(named: "unknown_key"))
@@ -240,7 +252,7 @@ struct PeerSignatureVerifierTests {
     // cross-principal isolation. This test enrolls a REAL key under `rune`, then signs a frame
     // that CLAIMS principal `clomp` with that rune-registered key. `resolve(principal: "clomp",
     // keyId: nil)` must look strictly within clomp's own (empty) keyset and never find rune's key
-    // just because a valid Ed25519 signature happens to exist for it — a signature that would
+    // just because a valid ML-DSA-65 signature happens to exist for it — a signature that would
     // genuinely verify is not itself proof of the claimed identity.
     @Test("unknown_key: a frame claiming clomp but signed with a key registered only under rune")
     func unknownKeyCrossPrincipalIsolation() throws {
@@ -265,7 +277,7 @@ struct PeerSignatureVerifierTests {
         let (frame, registry, tempDir, context) = try setup(for: try fixtureVector(named: "recipient_mismatch"))
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let verifier = PeerSignatureVerifier(registry: registry, seenSet: InMemorySeenSet())
-        #expect(throws: PeerVerificationError(reason: .recipientMismatch, envelopeId: "conformance-vector-0001")) {
+        #expect(throws: PeerVerificationError(reason: .recipientMismatch, envelopeId: "conformance-vector-0002")) {
             _ = try verifier.verifyAndAdmit(frame, context: context, decode: Self.decodeTestEnvelope)
         }
     }
@@ -278,7 +290,7 @@ struct PeerSignatureVerifierTests {
         let (frame, registry, tempDir, context) = try setup(for: try fixtureVector(named: "principal_mismatch"))
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let verifier = PeerSignatureVerifier(registry: registry, seenSet: InMemorySeenSet())
-        #expect(throws: PeerVerificationError(reason: .principalMismatch, envelopeId: "conformance-vector-0001")) {
+        #expect(throws: PeerVerificationError(reason: .principalMismatch, envelopeId: "conformance-vector-0002")) {
             _ = try verifier.verifyAndAdmit(frame, context: context, decode: Self.decodeTestEnvelope)
         }
     }
@@ -298,7 +310,7 @@ struct PeerSignatureVerifierTests {
         let (frame, registry, tempDir, context) = try setup(for: try fixtureVector(named: "deadline_missing"))
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let verifier = PeerSignatureVerifier(registry: registry, seenSet: InMemorySeenSet())
-        #expect(throws: PeerVerificationError(reason: .deadlineMissing, envelopeId: "conformance-vector-0001")) {
+        #expect(throws: PeerVerificationError(reason: .deadlineMissing, envelopeId: "conformance-vector-0002")) {
             _ = try verifier.verifyAndAdmit(frame, context: context, decode: Self.decodeTestEnvelope)
         }
     }
@@ -308,7 +320,7 @@ struct PeerSignatureVerifierTests {
         let (frame, registry, tempDir, context) = try setup(for: try fixtureVector(named: "deadline_expired"))
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let verifier = PeerSignatureVerifier(registry: registry, seenSet: InMemorySeenSet())
-        #expect(throws: PeerVerificationError(reason: .deadlineExpired, envelopeId: "conformance-vector-0001")) {
+        #expect(throws: PeerVerificationError(reason: .deadlineExpired, envelopeId: "conformance-vector-0002")) {
             _ = try verifier.verifyAndAdmit(frame, context: context, decode: Self.decodeTestEnvelope)
         }
     }
@@ -318,7 +330,7 @@ struct PeerSignatureVerifierTests {
         let (frame, registry, tempDir, context) = try setup(for: try fixtureVector(named: "deadline_over_cap"))
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let verifier = PeerSignatureVerifier(registry: registry, seenSet: InMemorySeenSet())
-        #expect(throws: PeerVerificationError(reason: .deadlineOverCap, envelopeId: "conformance-vector-0001")) {
+        #expect(throws: PeerVerificationError(reason: .deadlineOverCap, envelopeId: "conformance-vector-0002")) {
             _ = try verifier.verifyAndAdmit(frame, context: context, decode: Self.decodeTestEnvelope)
         }
     }
@@ -328,7 +340,7 @@ struct PeerSignatureVerifierTests {
         let (frame, registry, tempDir, context) = try setup(for: try fixtureVector(named: "ts_in_future"))
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let verifier = PeerSignatureVerifier(registry: registry, seenSet: InMemorySeenSet())
-        #expect(throws: PeerVerificationError(reason: .tsInFuture, envelopeId: "conformance-vector-0001")) {
+        #expect(throws: PeerVerificationError(reason: .tsInFuture, envelopeId: "conformance-vector-0002")) {
             _ = try verifier.verifyAndAdmit(frame, context: context, decode: Self.decodeTestEnvelope)
         }
     }
@@ -348,7 +360,7 @@ struct PeerSignatureVerifierTests {
         let (frame, registry, tempDir, context) = try setup(for: try fixtureVector(named: "ts_invalid"))
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let verifier = PeerSignatureVerifier(registry: registry, seenSet: InMemorySeenSet())
-        #expect(throws: PeerVerificationError(reason: .tsInvalid, envelopeId: "conformance-vector-0001")) {
+        #expect(throws: PeerVerificationError(reason: .tsInvalid, envelopeId: "conformance-vector-0002")) {
             _ = try verifier.verifyAndAdmit(frame, context: context, decode: Self.decodeTestEnvelope)
         }
     }
@@ -444,7 +456,7 @@ struct PeerSignatureVerifierTests {
         let (frame, registry, tempDir, context) = try setup(for: try fixtureVector(named: "channel_kind_mismatch"), channel: .events)
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let verifier = PeerSignatureVerifier(registry: registry, seenSet: InMemorySeenSet())
-        #expect(throws: PeerVerificationError(reason: .channelKindMismatch, envelopeId: "conformance-vector-0001")) {
+        #expect(throws: PeerVerificationError(reason: .channelKindMismatch, envelopeId: "conformance-vector-0002")) {
             _ = try verifier.verifyAndAdmit(frame, context: context, decode: Self.decodeTestEnvelope)
         }
     }
@@ -459,13 +471,90 @@ struct PeerSignatureVerifierTests {
         }
     }
 
+    // MARK: - #1672: the clean break from Ed25519
+
+    @Test("unsupported_scheme: the vendored verifiedBy ed25519 frame is refused before any crypto")
+    func verifiedByEd25519Vector() throws {
+        let (frame, registry, tempDir, context) = try setup(for: try fixtureVector(named: "verifiedby_ed25519_refused"))
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let verifier = PeerSignatureVerifier(registry: registry, seenSet: InMemorySeenSet())
+        #expect(throws: PeerVerificationError(reason: .unsupportedScheme, envelopeId: nil)) {
+            _ = try verifier.verifyAndAdmit(frame, context: context, decode: Self.decodeTestEnvelope)
+        }
+    }
+
+    @Test("unknown_key: the vendored ed25519: registry value is no key for the principal")
+    func ed25519KeyInKeySlotVector() throws {
+        let (frame, registry, tempDir, context) = try setup(for: try fixtureVector(named: "ed25519_key_in_key_slot"))
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let verifier = PeerSignatureVerifier(registry: registry, seenSet: InMemorySeenSet())
+        #expect(throws: PeerVerificationError(reason: .unknownKey, envelopeId: nil)) {
+            _ = try verifier.verifyAndAdmit(frame, context: context, decode: Self.decodeTestEnvelope)
+        }
+    }
+
+    /// Each old-format input a pre-#1672 peer (or a relay replaying one) could send, against a peer whose ML-DSA key is
+    /// enrolled, and the exact reason it's refused with.
+    enum OldFormat: String, CaseIterable {
+        case verifiedByEd25519, ed25519RegistryValue, sixtyFourByteSignature, truncatedSignature, oldDomainSignature
+        case namedContextSignature, emptySignature
+    }
+
+    @Test("every old-format input is refused with its own reason, never admitted or coerced", arguments: OldFormat.allCases)
+    func oldFormatRefused(_ input: OldFormat) throws {
+        let (registry, tempDir) = freshRegistry()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let key = IrisSigningKey()
+        if input == .ed25519RegistryValue {
+            try writeLegacyRecord(RegisteredKey(profile: "clomp", keyId: "clomp", publicKey: "ed25519:A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg="),
+                                  in: registry)
+        } else {
+            try registry.enroll(RegisteredKey(profile: "clomp", keyId: "clomp", publicKey: key.publicKeyWireString))
+        }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let envelope = Data("""
+        {"from":{"profile":"clomp"},"to":{"profile":"iris"},"kind":"cancel","envelopeId":"old-format-id-0001","ts":"\(Self.iso(now))"}
+        """.utf8)
+        let good = PeerSigner(key: key).sign(envelopeBytes: envelope, principal: "clomp", keyId: nil)
+        func frame(_ signature: Data, verifiedBy: String = "mldsa65") -> SignedFrameParts {
+            SignedFrameParts(principal: "clomp", keyId: nil, verifiedBy: verifiedBy, signature: signature, envelopeBytes: envelope)
+        }
+        let contextSignature = try namedContextSignature(key, envelope)
+        let (sent, reason): (SignedFrameParts, PeerRejectReason) = switch input {
+        case .verifiedByEd25519: (frame(good.signature, verifiedBy: "ed25519"), .unsupportedScheme)
+        case .ed25519RegistryValue: (good, .unknownKey)
+        case .sixtyFourByteSignature: (frame(Data(repeating: 0x5a, count: 64)), .invalidSignature)
+        case .truncatedSignature: (frame(good.signature.prefix(1000)), .invalidSignature)
+        case .oldDomainSignature: (frame(key.sign(signingInput(domain: "a2a-jetstream/0.4", envelopeBytes: envelope))), .invalidSignature)
+        case .namedContextSignature: (frame(contextSignature), .invalidSignature)
+        case .emptySignature: (frame(Data()), .invalidSignature)
+        }
+        let verifier = PeerSignatureVerifier(registry: registry, seenSet: InMemorySeenSet())
+        let context = VerificationContext(selfProfile: "iris", channel: .inbox, outstanding: nil, now: now)
+        #expect(throws: PeerVerificationError(reason: reason, envelopeId: nil)) {
+            _ = try verifier.verifyAndAdmit(sent, context: context, decode: Self.decodeTestEnvelope)
+        }
+        // The control: the same envelope, signed as romar §4 says, is admitted.
+        if input != .ed25519RegistryValue {
+            #expect(try verifier.verifyAndAdmit(good, context: context, decode: Self.decodeTestEnvelope).envelopeId == "old-format-id-0001")
+        }
+    }
+
+    /// A real ML-DSA-65 signature over the right input, but under a named FIPS 204 context, which romar §4 forbids.
+    private func namedContextSignature(_ key: IrisSigningKey, _ envelope: Data) throws -> Data {
+        let seed = try #require(Data(base64Encoded: key.base64Seed))
+        let raw = try MLDSA65.PrivateKey(seedRepresentation: seed, publicKey: nil)
+        return try raw.signature(for: signingInput(domain: PeerSignatureDomain.a2a, envelopeBytes: envelope),
+                                 context: Data(PeerSignatureDomain.a2a.utf8))
+    }
+
     // MARK: - envelope_id_missing
     //
     // Resolved via iris-planner, sourced from romar §5.1: `envelopeId` MUST be present, non-empty,
     // AND at least 16 characters, counted in Unicode scalars (matching romar's own Python `len()`,
     // which counts code points, not Swift grapheme clusters) — no charset or UUID requirement,
     // just a length floor. That's why the vendored vector's `"short"` (5 scalars) is rejected while
-    // the baseline `"conformance-vector-0001"` (23 scalars) clears this check.
+    // the baseline `"conformance-vector-0002"` (23 scalars) clears this check.
 
     @Test("envelope_id_missing: decode throws missingRequiredField(\"envelopeId\") for an absent id")
     func envelopeIdMissingViaDecodeFailure() throws {
@@ -784,7 +873,7 @@ struct PeerSignatureVerifierTests {
         // Top-level "protocol" key repeated — a naive JSONSerialization-backed decode silently
         // keeps the first value and would never notice the repeat at all.
         let envelope = Data("""
-        {"from":{"profile":"clomp"},"to":{"profile":"iris"},"kind":"message","envelopeId":"dup-1","ts":"\(ts)","protocol":"a2a-jetstream/0.4","protocol":"a2a-jetstream/0.4"}
+        {"from":{"profile":"clomp"},"to":{"profile":"iris"},"kind":"message","envelopeId":"dup-1","ts":"\(ts)","protocol":"a2a-jetstream/0.5","protocol":"a2a-jetstream/0.5"}
         """.utf8)
         let frame = PeerSigner(key: key).sign(envelopeBytes: envelope, principal: "clomp", keyId: nil)
         let verifier = PeerSignatureVerifier(registry: registry, seenSet: InMemorySeenSet())
@@ -804,7 +893,7 @@ struct PeerSignatureVerifierTests {
 
     @Test("the decode closure is never invoked on a bad signature")
     func decodeNotInvokedOnBadSignature() throws {
-        let (frame, registry, tempDir, context) = try setup(for: try fixtureVector(named: "invalid_signature"))
+        let (frame, registry, tempDir, context) = try setup(for: try fixtureVector(named: "invalid_signature_flipped_bit"))
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let verifier = PeerSignatureVerifier(registry: registry, seenSet: InMemorySeenSet())
 

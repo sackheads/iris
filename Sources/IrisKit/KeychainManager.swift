@@ -9,9 +9,9 @@ public final class KeychainManager: @unchecked Sendable {
     private var account: String { Self.account }
 
     public static let mcpFileService = "iris.mcp"
-    /// Iris's own Ed25519 signing identity (#974 H4). Deliberately not copied by `DevHomeSeeder`
-    /// (its services list is `[legacyService, mcpFileService] + iris.plugin.*`, `DevHomeSeeder.swift`
-    /// around line 85), so a dev build never shares the release build's signing key.
+    /// Iris's own ML-DSA-65 signing identity (#974 H4, #1672: an Ed25519 seed from before is re-keyed once).
+    /// Deliberately not copied by `DevHomeSeeder` (its services list is `[legacyService, mcpFileService] +
+    /// iris.plugin.*`), so a dev build never shares the release build's signing key.
     public static let a2aSigningKeyService = "iris.a2a.signing"
     /// Per-client bearer tokens for the loopback MCP provider (#1067). One entry per registered
     /// client id, keyed `[clientId: token]`; `ProviderTokenRegistry.reservedClientId` is never

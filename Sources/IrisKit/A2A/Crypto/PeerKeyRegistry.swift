@@ -8,8 +8,9 @@ import Foundation
 struct RegisteredKey: Codable, Sendable, Equatable {
     let profile: String
     let keyId: String
-    /// romar's wire form: `"ed25519:"` + standard base64 of the raw 32-byte public key (see
-    /// `IrisSigningKey.publicKeyWireString`).
+    /// romar's wire form: `"mldsa65:"` + standard base64 of the raw 1,952-byte public key (see
+    /// `IrisSigningKey.publicKeyWireString`). A record from before #1672 may still hold `"ed25519:"`; it resolves as
+    /// no key.
     let publicKey: String
 
     // Invariant 1: these three fields are required and decode with the synthesized initializer.
@@ -27,14 +28,14 @@ struct PeerKeySubstitutionError: Error, Equatable {
 }
 
 /// A `<principal>.json` that exists but can't be read as `[RegisteredKey]` (truncated, not JSON,
-/// or a record whose `publicKey` doesn't decode as Curve25519 key material) — distinct from a
+/// or a record whose `mldsa65:` key doesn't decode as ML-DSA-65 key material) — distinct from a
 /// clean "no such key". The eventual A2A verifier must map this to a fail-closed rejection, never
 /// to "unknown key": a damaged trust file is not the same claim as an unenrolled one.
 enum RegistryError: Error, Equatable {
     case unavailable
 }
 
-/// Per-profile registry of OTHER peers' Ed25519 public keys, for verifying signed A2A messages
+/// Per-profile registry of OTHER peers' ML-DSA-65 public keys, for verifying signed A2A messages
 /// (#974 H4 Task 2). The other side of Task 1's `IrisSigningKey`/`IrisSigningKeyStore`: that pair
 /// is Iris's own signing identity; this one is who Iris is willing to trust claiming to be someone
 /// else. One `<profile>.json` file per principal under `config/a2a-peers/`, each holding a
@@ -71,8 +72,6 @@ struct PeerKeyRegistry: Sendable {
     /// boundary matters even though it is not specific to this file.
     var directory: URL { paths.a2aPeersDir }
 
-    private static let wirePrefix = "ed25519:"
-
     /// A name safe to use as `<name>.json` under `directory`: the same single-path-component rule
     /// `AgentProfileStore.isValidName` already uses for profile names (lowercase letters, digits,
     /// dash; non-empty; at most 32 characters) — reused rather than reinvented. This rejects `/`,
@@ -88,67 +87,17 @@ struct PeerKeyRegistry: Sendable {
         directory.appendingPathComponent(name + ".json")
     }
 
-    /// The 8 known small-order Ed25519 point encodings (the torsion subgroup of order dividing 8
-    /// under the curve's cofactor) — order-1 (identity), the one order-2 point, the two order-4
-    /// points, and the four order-8 points, each as its canonical 32-byte compressed encoding.
-    /// `Curve25519.Signing.PublicKey(rawRepresentation:)` only checks the byte count, not whether
-    /// the point has full order, so a key equal to one of these can make `isValidSignature`
-    /// return true independent of what was actually signed (peer review, PR #1036 Finding 3 — "I
-    /// would not defer this one; it is the trust root"). Derived and verified independently here
-    /// rather than trusted from memory: generated via the curve's own group law (a random curve
-    /// point scaled by the prime-subgroup order ℓ lands in the 8-torsion subgroup; its 8 multiples
-    /// are exactly these 8 points), with the decompression/arithmetic used to derive them checked
-    /// against the published Ed25519 base point's x-coordinate before trusting the result.
-    private static let smallOrderEncodings: Set<Data> = [
-        Data([0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
-        Data([0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80]),
-        Data([0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]),
-        Data([0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef, 0x98, 0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53, 0xfc, 0x05]),
-        Data([0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef, 0x98, 0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88, 0x6d, 0x53, 0xfc, 0x85]),
-        Data([0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67, 0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac, 0x03, 0x7a]),
-        Data([0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10, 0x67, 0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77, 0x92, 0xac, 0x03, 0xfa]),
-        Data([0xec, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f]),
-    ]
+    /// The raw FIPS 204 ML-DSA-65 public key size (romar §2).
+    static let publicKeyBytes = 1952
 
-    /// The small-order points' y-coordinates with the sign bit cleared: a point is small-order
-    /// whichever sign bit its encoding carries, so `01 00..80` (x = 0 "negative") and
-    /// `ec ff..ff` are the same points as entries above, spelled the way a canonical-only
-    /// byte match misses.
-    private static let smallOrderYs: Set<Data> = Set(smallOrderEncodings.map(clearingSignBit))
-
-    private static func clearingSignBit(_ encoding: Data) -> Data {
-        var bytes = Array(encoding)
-        bytes[31] &= 0x7f
-        return Data(bytes)
-    }
-
-    /// True for a small-order point under any spelling: a canonical encoding, the same y with the
-    /// other sign bit, or a non-canonical y >= p = 2^255 - 19 (only y < 19 has such a spelling,
-    /// `ed ff..7f` for y = 0 and `ee ff..7f` for y = 1, each with either sign bit) that reduces
-    /// to one. Libraries disagree on whether to decode a non-canonical y; CryptoKit accepts it as
-    /// key material, so whether such a key can forge depends on its verifier, which is not a
-    /// property to trust here (#1038). Any y >= p is refused, small-order or not: no honest
-    /// signer produces one.
-    private static func isSmallOrderOrAlias(_ encoding: Data) -> Bool {
-        guard encoding.count == 32 else { return false }
-        let y = clearingSignBit(encoding)
-        if smallOrderYs.contains(y) { return true }
-        let bytes = Array(y)
-        let highBytesAllOnes = bytes[1..<31].allSatisfy { $0 == 0xff } && bytes[31] == 0x7f
-        return highBytesAllOnes && bytes[0] >= 0xed
-    }
-
-    /// `nil` for anything that isn't valid Ed25519 key material in romar's wire form, AND for a
-    /// small-order point (above) even though that *is* 32 bytes of validly-shaped key material —
-    /// a small-order public key breaks `isValidSignature`'s soundness, so this registry must never
-    /// hand one to a verifier. Checked at both `enroll` (refuse to persist one) and `resolve`
-    /// (refuse to resolve one, catching a stale or hand-edited file that already has one), since
-    /// both call through here.
-    private static func parsePublicKey(_ wire: String) -> Curve25519.Signing.PublicKey? {
-        guard wire.hasPrefix(wirePrefix) else { return nil }
-        guard let data = Data(base64Encoded: String(wire.dropFirst(wirePrefix.count))) else { return nil }
-        guard !isSmallOrderOrAlias(data) else { return nil }
-        return try? Curve25519.Signing.PublicKey(rawRepresentation: data)
+    /// `nil` for anything that isn't an ML-DSA-65 key in romar's wire form: the `mldsa65:` prefix, standard base64,
+    /// exactly 1,952 bytes. An `ed25519:` key is never one (romar §2, the clean break). Checked at both `enroll` and
+    /// `resolve`, since both call through here.
+    private static func parsePublicKey(_ wire: String) -> MLDSA65.PublicKey? {
+        guard wire.hasPrefix(PeerSignatureDomain.keyWirePrefix),
+              let data = Data(base64Encoded: String(wire.dropFirst(PeerSignatureDomain.keyWirePrefix.count))),
+              data.count == publicKeyBytes else { return nil }
+        return try? MLDSA65.PublicKey(rawRepresentation: data)
     }
 
     /// Looks up a peer's public key. `principal` is treated as hostile: validated before any path
@@ -156,13 +105,16 @@ struct PeerKeyRegistry: Sendable {
     /// `principal` exactly (not merely "the file this name happened to open" — APFS folds case, so
     /// a mis-cased or hand-moved file must never answer for another principal). `keyId` defaults
     /// to `principal`, the "my own name is my default key id" convention.
-    func resolve(principal: String, keyId: String?) throws -> Curve25519.Signing.PublicKey? {
+    func resolve(principal: String, keyId: String?) throws -> MLDSA65.PublicKey? {
         guard Self.isSafeName(principal) else { return nil }
         let records = try load(principal)
         let wantedKeyId = keyId ?? principal
         guard let record = records.first(where: { $0.profile == principal && $0.keyId == wantedKeyId }) else {
             return nil
         }
+        // romar §2: a value of another scheme (a legacy `ed25519:` entry) is no key for this principal, so the
+        // verifier says `unknown_key`.
+        guard record.publicKey.hasPrefix(PeerSignatureDomain.keyWirePrefix) else { return nil }
         guard let key = Self.parsePublicKey(record.publicKey) else {
             // Fail closed, not nil: a stored record that matched but won't parse as key material
             // is damage, not an absent key, and must not read as "unknown" to the verifier.
@@ -182,10 +134,8 @@ struct PeerKeyRegistry: Sendable {
         // locate the file safely" is a slight overload of its documented "damaged file" meaning,
         // accepted because this path is unreachable for any real caller.
         guard Self.isSafeName(key.profile) else { throw RegistryError.unavailable }
-        // Refuse to persist key material `parsePublicKey` would refuse to resolve — in
-        // particular a small-order point (peer review, PR #1036 Finding 3): persisting one and
-        // only discovering it at the next `resolve` would leave a trusted-looking record on disk
-        // that can never actually verify anything.
+        // Refuse to persist key material `parsePublicKey` would refuse to resolve (an `ed25519:` key included):
+        // a record that can never verify anything mustn't look trusted on disk.
         guard Self.parsePublicKey(key.publicKey) != nil else { throw RegistryError.unavailable }
         try withLock(for: key.profile) {
             var records = try load(key.profile)

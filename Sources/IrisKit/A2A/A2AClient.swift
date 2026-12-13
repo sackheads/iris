@@ -300,7 +300,7 @@ struct A2AClient: Sendable {
         } catch {
             return .refused(reason: A2AError.shown("\(error)"), envelopeId: nil)
         }
-        if parts.verifiedBy != PeerSigner.directVerifiedBy {
+        if parts.verifiedBy != PeerSignatureDomain.directVerifiedBy {
             return .unverified(A2AUnverifiedClaim(envelopeBytes: parts.envelopeBytes))
         }
         let context = VerificationContext(selfProfile: principal, channel: .events, outstanding: outstanding, now: now())

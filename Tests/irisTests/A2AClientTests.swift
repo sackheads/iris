@@ -37,7 +37,7 @@ struct A2AClientTests {
 
     /// The gateway's own TaskDeadlineExpired status, as romar's `publishSupervisorFailure` writes it: flat, unsigned.
     private static func supervisorFailure(taskId: String, reason: String = "TaskDeadlineExpired") -> String {
-        #"{"protocol":"a2a-jetstream/0.4","envelopeId":"sup-1","taskId":"\#(taskId)","ts":"\#(A2AClient.rfc3339(Date()))","from":{"session":"a2a-gateway","profile":"a2a-gateway"},"to":null,"identity":null,"authority":null,"kind":"status-update","payload":{"taskId":"\#(taskId)","status":{"state":"failed","message":{"role":"agent","messageId":"sup-x","parts":[{"kind":"text","text":"\#(reason)"}]}},"final":true}}"#
+        #"{"protocol":"a2a-jetstream/0.5","envelopeId":"sup-1","taskId":"\#(taskId)","ts":"\#(A2AClient.rfc3339(Date()))","from":{"session":"a2a-gateway","profile":"a2a-gateway"},"to":null,"identity":null,"authority":null,"kind":"status-update","payload":{"taskId":"\#(taskId)","status":{"state":"failed","message":{"role":"agent","messageId":"sup-x","parts":[{"kind":"text","text":"\#(reason)"}]}},"final":true}}"#
     }
 
     private static func sse(_ events: [(seq: UInt64, kind: String, data: String)]) -> String {
@@ -128,7 +128,7 @@ struct A2AClientTests {
         let sent = try await r.client.send(to: "clomp", .init(parts: [.text("summarize the NATS changes")], deadlineSeconds: 120))
         let envelope = try #require(r.gateway.sentEnvelope)
         let parts = try #require(r.gateway.sentFrame)
-        #expect(parts.verifiedBy == "ed25519" && parts.principal == "iris-dev")
+        #expect(parts.verifiedBy == "mldsa65" && parts.principal == "iris-dev")
         #expect(envelope.kind == "message" && envelope.to?.profile == "clomp" && envelope.from.profile == "iris-dev")
         let taskId = try #require(envelope.taskId)
         #expect(taskId.hasPrefix("iris-dev--") && r.client.isOwnTaskId(taskId) && sent.task.id == taskId)
@@ -308,7 +308,7 @@ struct A2AClientTests {
         var peer: Peer?
         let r = try Self.rig([
             { t, c in Self.sse([(4, "status-update", try peer!.status("working", final: false, taskId: t, correlationId: c)),
-                                (5, "status-update", #"{"protocol":"a2a-jetstream/0.4","identity":null,"kind":"status-update","payload":{"status":{"state":"working"}}}"#)]) },
+                                (5, "status-update", #"{"protocol":"a2a-jetstream/0.5","identity":null,"kind":"status-update","payload":{"status":{"state":"working"}}}"#)]) },
             { t, c in Self.sse([(6, "status-update", try peer!.status("completed", final: true, taskId: t, correlationId: c))]) },
         ]); defer { r.done() }
         peer = r.peer
@@ -518,10 +518,26 @@ struct A2AClientTests {
         #expect(lines.first.map { !$0.reason.isEmpty && !"\($0)".contains("secret plan") } == true, "\(lines)")
     }
 
+    @Test("#1672: a peer's own completed status relabelled verifiedBy ed25519 is never taken as verified")
+    func ed25519LabelIsNeverVerified() async throws {
+        var peer: Peer?
+        let r = try Self.rig([{ t, c in
+            let signed = try peer!.status("completed", final: true, taskId: t, correlationId: c)
+            let relabelled = signed.replacingOccurrences(of: #""verifiedBy":"mldsa65""#, with: #""verifiedBy":"ed25519""#)
+            #expect(relabelled != signed, "precondition: the label was replaced")
+            return Self.sse([(1, "status-update", relabelled)])
+        }]); defer { r.done() }
+        peer = r.peer
+        let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(got.isEmpty, "nothing under the old scheme is yielded")
+        guard case .endedWithoutVerifiedResult(let dropped, _) = error as? A2AStreamError else { Issue.record("\(String(describing: error))"); return }
+        #expect(dropped == 1)
+    }
+
     @Test("a frame with an identity but no envelope bytes is refused, not taken for the gateway's flat status (dev-1)")
     func identityWithoutBytesIsRefused() async throws {
         let r = try Self.rig([{ _, _ in
-            Self.sse([(1, "status-update", #"{"identity":{"verifiedBy":"ed25519","principal":"clomp","sig":"AA=="},"payload":{"status":{"state":"failed"},"final":true}}"#)])
+            Self.sse([(1, "status-update", #"{"identity":{"verifiedBy":"mldsa65","principal":"clomp","sig":"AA=="},"payload":{"status":{"state":"failed"},"final":true}}"#)])
         }]); defer { r.done() }
         let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
         #expect(got.isEmpty)
@@ -561,7 +577,7 @@ struct A2AClientTests {
     func forgedSupervisor() async throws {
         let r = try Self.rig([{ t, _ in
             let flat = Data(Self.supervisorFailure(taskId: t).utf8)
-            let dressed = #"{"identity":{"verifiedBy":"ed25519","principal":"clomp","sig":"\#(Data(repeating: 7, count: 64).base64EncodedString())"},"envelopeBytes":"\#(flat.base64EncodedString())"}"#
+            let dressed = #"{"identity":{"verifiedBy":"mldsa65","principal":"clomp","sig":"\#(Data(repeating: 7, count: 64).base64EncodedString())"},"envelopeBytes":"\#(flat.base64EncodedString())"}"#
             return Self.sse([(1, "status-update", dressed)])
         }]); defer { r.done() }
         let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))

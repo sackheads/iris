@@ -4,27 +4,29 @@ Vendored verbatim (byte-for-byte, via `cp`, never hand-edited — JSON has no co
 syntax to carry this inline) from romar's conformance vector.
 
 - **Source:** romar `projects/active/a2a-gateway/peer-signature-conformance.json`
-  (referenced by `peer-signature-spec.md` §9)
-- **Source commit:** `98dc4e1423fb430243e58f4bddce50d2a96360da` — "feat(a2a): option (c)
-  detached-signature peer-identity wire format (romar#396 #398) (#399)". This is the
-  commit that introduced the conformance vector; romar#407/#409 refined the spec prose
-  but did not touch the fixture (confirmed by iris-planner: it's still the latest commit
-  touching that file as of 2026-11-10).
-- **Git blob SHA (of this file):** `3efa1ef0d51ea7d66782d8063177196b8914e337`
+  (referenced by `peer-signature-spec.md` §9, the pure ML-DSA-65 clean break, romar#543).
+- **Source commit:** romar PR #563, head `048e2471`, **not yet merged** when vendored (#1672).
+  Once #563 merges, re-vendor this file from the merged commit's sha, confirm it is
+  byte-identical (or take the merged bytes), and replace this line with that sha.
+- **Git blob SHA (of this file):** `ede7be60272edc9784573d0a0baab012c65c7739`
   — verify with `git hash-object Tests/irisTests/Fixtures/peer-signature-conformance.json`
-- **sha256 (of this file):** `d5b5771c3affb77d2beee1c6de8a3de879fd46883254adf1a869e6f27bdec82b`
-- **Vendored by:** iris-dev-1, 2026-11-10, from a copy iris-planner staged at
-  `~/iris_a2a_conformance_vector.json` (deleted once vendored).
+- **sha256 (of this file):** `b2a4717739415fcf0549e047d02ea57eeab1922c60c375b8e1f304af93f37ac5`
+- **Size:** 242,040 bytes.
+- **Vendored by:** iris-dev-3, 2026-12-12, for #1672, from a copy of the PR head fetched for
+  the task.
 - **CI-fetch alternative, not used:** this is a static vendored copy, not fetched from
   romar at CI time, so it cannot silently drift under us — re-vendoring (new commit SHA,
   new blob/sha256 above) is a deliberate, reviewed act, not something a CI run does for
   itself.
-- **Do not hand-edit.** A first staged copy (30100 bytes) had two control bytes mangled
-  to literal `^A^_` instead of romar's `\u0001\u001f` JSON escapes — disqualifying for a
-  byte-exact conformance fixture — and was replaced before vendoring. If this file is
-  ever regenerated, re-verify the git blob SHA against romar's own repo before trusting it.
-- **romar's own note field** (copied into the vendored JSON): "romar#396 / #399
-  conformance vector (§9). B is the exact envelope bytes signed verbatim (base64-wrapped
-  on the wire). Do NOT hand-edit."
-- romar's fixture omits an `events_request_mismatch` negative vector; Task 6 of
-  `docs/superpowers/plans/2026-11-10-974-h4-crypto-core.md` adds one locally.
+- **Do not hand-edit.** An earlier staged copy of the Ed25519-era vector had two control
+  bytes mangled to literal `^A^_` instead of romar's `\u0001\u001f` JSON escapes —
+  disqualifying for a byte-exact conformance fixture. If this file is ever regenerated,
+  re-verify the git blob SHA against romar's own repo before trusting it.
+- **Contents:** the positive vector (`B_hex`, `signing_input_hex`, the raw 1,952-byte public
+  key as `public_hex`/`public_b64`/`public_wire`, the throwaway 32-byte `private_seed_hex`, and
+  a 3,309-byte `sig_b64`) and 27 negative vectors, including the three
+  `events_request_mismatch_*` ones, which carry their outstanding request in `events_request`.
+  ML-DSA-65 signing is randomized, so a test never compares a fresh signature to `sig_b64`.
+- The Ed25519-era vector this replaces came from romar `98dc4e14` (romar#396/#399); Iris added
+  an `events_request_mismatch` vector locally then. romar's vector now carries its own, so the
+  local one is gone.

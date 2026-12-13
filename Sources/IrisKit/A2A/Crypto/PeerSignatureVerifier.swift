@@ -62,11 +62,10 @@ struct VerificationContext: Sendable, Equatable {
 
 /// One case per romar §5.1/§6 reason code (#974 H4 Task 4), raw values exactly as romar spells
 /// them — these are wire-visible-by-name-only (never serialized back to the sender, but the
-/// string is what a human reading a rejection log should see). 14 of the 18 are directly exercised
+/// string is what a human reading a rejection log should see). 16 of the 19 are directly exercised
 /// by the vendored conformance fixture (`Tests/irisTests/Fixtures/peer-signature-conformance.json`,
-/// `negative_vectors`); the other four (`eventsRequestMismatch`, `duplicateEnvelopeId`,
-/// `seenSetFull`, `seenSetUnavailable`) have no vendored vector and are covered by this task's own
-/// tests instead.
+/// `negative_vectors`); the other three (`duplicateEnvelopeId`, `seenSetFull`, `seenSetUnavailable`)
+/// have no vendored vector and are covered by this task's own tests instead.
 enum PeerRejectReason: String, Sendable, Equatable {
     case invalidSignature = "invalid_signature"
     case unknownKey = "unknown_key"
@@ -82,6 +81,8 @@ enum PeerRejectReason: String, Sendable, Equatable {
     case envelopeIdMissing = "envelope_id_missing"
     case channelKindMismatch = "channel_kind_mismatch"
     case gatewayAttestedRejected = "gateway_attested_rejected"
+    /// #1672: a `verifiedBy` that is neither `mldsa65` nor `a2a-gateway`, `ed25519` included (romar §5 step 1).
+    case unsupportedScheme = "unsupported_scheme"
     case eventsRequestMismatch = "events_request_mismatch"
     case duplicateEnvelopeId = "duplicate_envelope_id"
     case seenSetFull = "seen_set_full"
@@ -429,12 +430,6 @@ struct PeerSignatureVerifier: Sendable {
     private let seenSet: any SeenSetStore
     private let maxSeenPerPeer: Int
 
-    /// romar's `verifiedBy` value for a direct (non-gateway-attested) Ed25519 signature — the only
-    /// value this verifier ever accepts. There is no opt-in flag for gateway attestation: the
-    /// spec's "unless the user opted into a separate gateway profile" is a #974 profile-layer
-    /// concern, never a settable switch in this security core.
-    private static let directVerifiedBy = "ed25519"
-
     /// romar §5.1: reject `ts_in_future` only once the clock skew exceeds this; equal to it still
     /// passes.
     private static let clockSkewTolerance: TimeInterval = 60
@@ -484,11 +479,12 @@ struct PeerSignatureVerifier: Sendable {
     /// romar §5's fixed order, each failure throwing `PeerVerificationError(reason, envelopeId:)`
     /// (`envelopeId` `nil` until the envelope is decoded):
     ///
-    /// 1. **Always** reject gateway-attested (`verifiedBy != "ed25519"`).
+    /// 1. Only `verifiedBy == "mldsa65"` goes on: `a2a-gateway` is always `gateway_attested_rejected` (no opt-in;
+    ///    a gateway profile is a #974 profile-layer concern, never a switch here), anything else `unsupported_scheme`.
     /// 2. Resolve the key within the claimed principal's keyset (`nil` ⇒ unknown-key; a
     ///    corrupt-registry `RegistryError.unavailable` propagates as-is — fail-closed, never
     ///    relabelled as unknown-key).
-    /// 3. Ed25519-verify the signing input — **before any decode**.
+    /// 3. ML-DSA-65-verify the signing input, pure and with the empty context — **before any decode**.
     /// 4. `StrictJSON.rejectDuplicateKeys(frame.envelopeBytes)` (⇒ duplicate-key).
     /// 5. `decode(frame.envelopeBytes)`, mapping `FrameDecodeError.missingRequiredField` to the
     ///    matching romar `*_missing` code where one exists.
@@ -548,9 +544,12 @@ struct PeerSignatureVerifier: Sendable {
             throw VerifierUsageError(message: "VerificationContext.outstanding must be nil for channel: .inbox")
         }
 
-        // 1. Gateway-attested is always rejected — no opt-in.
-        guard frame.verifiedBy == Self.directVerifiedBy else {
-            throw PeerVerificationError(reason: .gatewayAttestedRejected, envelopeId: nil)
+        // 1. Only a direct ML-DSA-65 signature is checked; everything else is refused before any crypto. Ed25519 is
+        // refused outright, never downgraded (romar §8.1).
+        switch frame.verifiedBy {
+        case PeerSignatureDomain.directVerifiedBy: break
+        case PeerSignatureDomain.gatewayVerifiedBy: throw PeerVerificationError(reason: .gatewayAttestedRejected, envelopeId: nil)
+        default: throw PeerVerificationError(reason: .unsupportedScheme, envelopeId: nil)
         }
 
         // 2. Resolve within the claimed principal's own keyset. `RegistryError.unavailable`
@@ -564,6 +563,8 @@ struct PeerSignatureVerifier: Sendable {
         // always `PeerSignatureDomain.a2a`, never a parameter a caller can pick (peer review, PR
         // #1036 Finding 1): accepting a non-default domain here would accept a signature meant
         // for a different protocol, which is exactly what domain separation exists to prevent.
+        // The no-context overload: romar §4 signs with the empty FIPS 204 context, and a wrong-length signature
+        // (64-byte Ed25519, truncated) is simply invalid here.
         let input = signingInput(domain: PeerSignatureDomain.a2a, envelopeBytes: frame.envelopeBytes)
         guard publicKey.isValidSignature(frame.signature, for: input) else {
             throw PeerVerificationError(reason: .invalidSignature, envelopeId: nil)

@@ -1,50 +1,49 @@
 import Foundation
 import CryptoKit
 
-/// Iris's own Ed25519 identity for agent-to-agent message signing (#974 H4 Task 1). One keypair
+/// Iris's own ML-DSA-65 identity for agent-to-agent message signing (#974 H4 Task 1, #1672). One keypair
 /// per build identity: `KeychainManager`'s dev/release service suffix keeps the dev build's key
 /// separate from the release build's, so a peer enrolls the right one and a dev build can never
-/// sign as the release identity. Later tasks (peer registry, signer, verifier) build on this.
+/// sign as the release identity.
 public struct IrisSigningKey: Sendable {
-    private let privateKey: Curve25519.Signing.PrivateKey
+    private let privateKey: MLDSA65.PrivateKey
 
     /// A fresh random keypair. Only `IrisSigningKeyStore` should call this — everyone else loads
     /// the persisted key so the signing identity is stable across relaunches.
     init() {
-        self.privateKey = Curve25519.Signing.PrivateKey()
+        // CryptoKit throws here only if the system RNG fails, which no caller could recover from.
+        guard let key = try? MLDSA65.PrivateKey() else {
+            preconditionFailure("ML-DSA-65 key generation failed")
+        }
+        self.privateKey = key
     }
 
-    /// Reconstructs from the base64 form of `rawRepresentation` (the 32-byte seed) as stored in
-    /// the Keychain. `nil` for anything that isn't a valid 32-byte Curve25519 seed, so a corrupted
-    /// stored value reads as "no usable key" rather than crashing.
+    /// Reconstructs from the base64 form of the 32-byte FIPS 204 seed as stored in the Keychain.
+    /// `nil` for anything that isn't a 32-byte seed, so a corrupted stored value reads as "no usable
+    /// key" rather than crashing.
     init?(base64Seed: String) {
-        guard let seed = Data(base64Encoded: base64Seed),
-              let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: seed) else { return nil }
+        guard let seed = Data(base64Encoded: base64Seed), seed.count == 32,
+              let key = try? MLDSA65.PrivateKey(seedRepresentation: seed, publicKey: nil) else { return nil }
         self.privateKey = key
     }
 
     /// The base64 form of the 32-byte seed, for Keychain storage.
-    var base64Seed: String { privateKey.rawRepresentation.base64EncodedString() }
+    var base64Seed: String { privateKey.seedRepresentation.base64EncodedString() }
 
-    /// A 64-byte Ed25519 signature over `data`. `Curve25519.Signing.PrivateKey.signature(for:)`
-    /// only throws for malformed key material, which cannot happen with a key constructed by this
-    /// type (freshly generated, or decoded from a 32-byte seed by the failable initializer above),
-    /// so this wraps it as the non-throwing interface the crypto-core consumers need.
+    /// A 3,309-byte pure ML-DSA-65 signature over `data`, empty context (romar §4). Randomized: two
+    /// signatures over the same input differ, and both verify. CryptoKit throws only for malformed
+    /// key material, which a key built by this type can't be.
     public func sign(_ data: Data) -> Data {
         guard let signature = try? privateKey.signature(for: data) else {
-            preconditionFailure("Curve25519 signing failed for a validly-constructed IrisSigningKey")
+            preconditionFailure("ML-DSA-65 signing failed for a validly-constructed IrisSigningKey")
         }
         return signature
     }
 
-    /// The wire form of the public key, as romar's peer-signature protocol expects it:
-    /// `"ed25519:"` followed by the standard base64 (RFC 4648, with padding) encoding of the raw
-    /// 32-byte Ed25519 public key. Verified directly against the vendored conformance fixture
-    /// (`Tests/irisTests/Fixtures/peer-signature-conformance.json`): its
-    /// `negative_vectors[].pubkeys["clomp"]` entry, `"ed25519:A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg="`,
-    /// base64-decodes to exactly the 32 bytes in that same fixture's `public_hex`.
+    /// The wire form of the public key (romar §2): `mldsa65:` followed by the standard base64 (RFC 4648,
+    /// padded) of the raw 1,952-byte public key. Pinned against the conformance fixture's `public_wire`.
     public var publicKeyWireString: String {
-        "ed25519:" + privateKey.publicKey.rawRepresentation.base64EncodedString()
+        PeerSignatureDomain.keyWirePrefix + privateKey.publicKey.rawRepresentation.base64EncodedString()
     }
 
     /// The public key's SHA-256, hex, for the identity marker and for a person comparing keys by eye (#1013 K4).
@@ -122,7 +121,7 @@ public struct IrisSigningKeyStore: Sendable {
         /// in this process, so writing now would replace what's there with only what this call
         /// knows (#678's rationale, applied here rather than minting an ephemeral key instead).
         case writesBlocked
-        /// A seed was stored under this service but doesn't decode as a 32-byte Curve25519 seed.
+        /// A seed was stored under this service but doesn't decode as a 32-byte ML-DSA-65 seed.
         case corruptSeed
         /// #1013 K1: the Keychain is in-memory here (headless, `--perf`), so a minted key wouldn't outlive the process.
         case notPersistent
@@ -133,13 +132,20 @@ public struct IrisSigningKeyStore: Sendable {
         case keyPresent
     }
 
-    private static let seedKey = "seed"
+    /// #1672: the ML-DSA-65 seed. A new key, never the Ed25519 one's: both seeds are 32 bytes, and an old seed read as
+    /// an ML-DSA seed would quietly become a different identity.
+    private static let seedKey = "mldsa65Seed"
+    /// The Ed25519 seed from before #1672. Only ever removed, never read as key material.
+    private static let legacySeedKey = "seed"
 
     /// Loads the persisted key, or mints and persists one if none exists yet. The absent-check,
     /// generate and store all happen inside one `updateSecretsOrThrow` mutate, which runs under
     /// `KeychainManager`'s single cross-instance lock (#750) — so two callers racing here can
     /// never mint two different seeds; whichever runs second always sees what the first just
     /// wrote and returns that instead of generating its own.
+    ///
+    /// #1672: an item holding only an Ed25519 seed is re-keyed once: the old seed is removed, an ML-DSA-65 key minted
+    /// and the marker rewritten. Peers must pin the new key; the old one is gone.
     public func loadOrCreate() throws -> IrisSigningKey {
         if keychain.areWritesBlocked { throw StoreError.writesBlocked }
         if keychain.usesInMemoryStore && !allowEphemeral { throw StoreError.notPersistent }
@@ -147,16 +153,23 @@ public struct IrisSigningKeyStore: Sendable {
         var minted: IrisSigningKey?
         var corrupt = false
         var missing = false
+        var rekeyed = false
         try keychain.updateSecretsOrThrow(service: service) { secrets in
             if let seed = secrets[Self.seedKey] {
                 guard let existing = IrisSigningKey(base64Seed: seed) else {
                     corrupt = true
                     return
                 }
+                secrets[Self.legacySeedKey] = nil   // never both
                 minted = existing
                 return
             }
-            guard recorded == nil else { missing = true; return }
+            if secrets.removeValue(forKey: Self.legacySeedKey) != nil {
+                rekeyed = true
+            } else if recorded != nil {
+                missing = true
+                return
+            }
             let fresh = IrisSigningKey()
             secrets[Self.seedKey] = fresh.base64Seed
             minted = fresh
@@ -166,7 +179,7 @@ public struct IrisSigningKeyStore: Sendable {
         guard let key = minted else { throw StoreError.corruptSeed }
         // A key minted now, one that predates the marker, or one beside a damaged record is recorded, so a later loss is
         // told apart from a first run (dev-1's #1491 review: a damaged record was never rewritten).
-        if recorded == nil || recorded?.publicKeyFingerprint == A2AIdentityMarker.damaged { try writeMarker(for: key) }
+        if rekeyed || recorded == nil || recorded?.publicKeyFingerprint == A2AIdentityMarker.damaged { try writeMarker(for: key) }
         return key
     }
 
