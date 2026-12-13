@@ -52,6 +52,9 @@ struct A2ATransport: Sendable {
         self.session = session
     }
 
+    /// The same gateway and token over another session: the inbox stream's own, which a watchdog drop replaces (#931).
+    func on(_ session: URLSession) -> A2ATransport { A2ATransport(baseURL: baseURL, bearerToken: bearerToken, session: session) }
+
     /// The gateway's identifier grammar (DNS-1123 label).
     static func isValidAddressee(_ name: String) -> Bool {
         name.wholeMatch(of: /[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?/) != nil

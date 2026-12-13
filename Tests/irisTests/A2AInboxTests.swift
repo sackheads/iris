@@ -669,4 +669,48 @@ struct A2AInboxTests {
         try await Task.sleep(nanoseconds: 200_000_000)
         #expect(seen.isEmpty, "\(seen)")
     }
+
+    /// Records the sessions an inbox made for its stream, and which were thrown away.
+    final class SessionLog: NSObject, URLSessionDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _made = 0
+        private var _invalidated = 0
+        var made: Int { lock.withLock { _made } }
+        var invalidated: Int { lock.withLock { _invalidated } }
+        func make(_ configuration: URLSessionConfiguration) -> URLSession {
+            lock.withLock { _made += 1 }
+            return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        }
+        func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) { lock.withLock { _invalidated += 1 } }
+    }
+
+    @Test("a watchdog drop throws the stream's session away and reconnects on a new one; a stream the gateway closed keeps its session")
+    func watchdogDropRenewsSession() async throws {
+        let w = try World(); defer { w.done() }
+        let posts = Gateway(deliveries: [])
+        let scoped = MockURLProtocol.scopedSession { try posts.handle($0) }; defer { scoped.remove() }
+        let stuck = StuckGateway(opens: 1); defer { stuck.endAll() }
+        let sessions = SessionLog()
+        let inbox = w.inbox(session: scoped.session)
+        inbox.limits.idleSeconds = 0.3
+        let configuration = scoped.session.configuration
+        inbox.makeStreamSession = { sessions.make(configuration) }
+        A2ATransport.$scopedStreamBytes.withValue(stuck.open) { inbox.start() }
+        try await waitFor { stuck.attempts >= 2 }
+        #expect(sessions.made >= 2, "the reconnect after a watchdog drop runs on a new session")
+        try await waitFor { sessions.invalidated >= 1 }
+        await inbox.stop(signOff: false)
+
+        // The fake gateway answers each GET with its frames and closes the stream: an ordinary close.
+        let closing = Gateway(deliveries: [])
+        let scoped2 = MockURLProtocol.scopedSession { try closing.handle($0) }; defer { scoped2.remove() }
+        let kept = SessionLog()
+        let again = w.inbox(session: scoped2.session)
+        let configuration2 = scoped2.session.configuration
+        again.makeStreamSession = { kept.make(configuration2) }
+        again.start()
+        try await waitFor { closing.inboxGets >= 3 }
+        await again.stop(signOff: false)
+        #expect(kept.made == 1, "a server close reconnects on the same session: \(kept.made) made")
+    }
 }
