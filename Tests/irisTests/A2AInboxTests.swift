@@ -555,6 +555,8 @@ struct A2AInboxTests {
         }
 
         var isWaiting: Bool { lock.withLock { _waiting } }
+        /// Every byte handed over has been read, and the read is waiting again.
+        var isDrained: Bool { lock.withLock { _waiting && buffer.isEmpty } }
 
         var source: A2ATransport.PulledBytes { A2ATransport.PulledBytes(pull: { [self] in await pull() }) }
     }
@@ -638,18 +640,23 @@ struct A2AInboxTests {
         let statuses = Box<[A2AInbox.Status]>([])
         let held = Box<[A2AInbox.Held]>([])
         let inbox = deadStreamInbox(w, session: scoped.session, statuses: statuses, held: held)
+        // Long enough that the live connection can't go idle before its frame is handed over, on a loaded serial
+        // runner too (CI's merge run, #1732): the first connection still ends at this bound, which is all this needs.
+        inbox.limits.idleSeconds = 3
+        let stale = try Self.delivery(w.peer, taskId: "clomp--5ca1e5ca1e5c")
+        let live = try Self.delivery(w.peer, taskId: "clomp--11fe11fe11fe")
         A2ATransport.$scopedStreamBytes.withValue(stuck.open) { inbox.start() }
+        // Ordered by events, never by time: the reconnect has opened and attached its stream (open #2, waiting)...
         try await waitFor { stuck.streams.count == 2 && stuck.streams[1].isWaiting }
         guard stuck.streams.count == 2 else { await inbox.stop(signOff: false); return }
-        let stale = try Self.delivery(w.peer, taskId: "clomp--5ca1e5ca1e5c")
+        // ...then the dead connection's read wakes with a task and reads all of it...
         stuck.streams[0].wake("event: task-delivery\ndata: \(stale)\n\n")
-        try await Task.sleep(nanoseconds: 300_000_000)
-        #expect(held.value.isEmpty, "the dead connection's late frame reached the runner")
-        #expect(!posts.calls.contains { $0.contains("clomp--5ca1e5ca1e5c") }, "the dead connection's late frame was acked")
-        // The live connection still delivers.
-        let live = try Self.delivery(w.peer, taskId: "clomp--11fe11fe11fe")
+        try await waitFor { stuck.streams[0].isDrained }
+        // ...and only then does the live connection deliver.
         stuck.streams[1].wake("event: task-delivery\ndata: \(live)\n\n")
-        try await waitFor { held.value.count == 1 }
+        try await waitFor { held.value.count >= 1 }
+        #expect(held.value.map(\.envelope.taskId) == ["clomp--11fe11fe11fe"], "only the live connection's task is held")
+        #expect(!posts.calls.contains { $0.contains("clomp--5ca1e5ca1e5c") }, "the dead connection's late frame was acked")
         await inbox.stop(signOff: false)
     }
 
