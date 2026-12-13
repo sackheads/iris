@@ -9028,7 +9028,7 @@ class AppState {
     /// What every inbox of this launch has done, for Settings and the status file (#1729 S1). Process-lifetime.
     @ObservationIgnored nonisolated let a2aStats = A2AStats()
     /// Writes the status file while an inbox is open (#1729 S1).
-    @ObservationIgnored private var a2aStatusTimer: DispatchSourceTimer?
+    @ObservationIgnored private var a2aStatusFile: A2AStatusWriter?
     /// Logs the network path's changes while an inbox has been opened, so the next dropped stream names its cause.
     @ObservationIgnored private var a2aPathMonitor: NWPathMonitor?
     /// The last close's stop (and sign-off), still running: a new inbox starts only after it, or the old `DELETE` could
@@ -9064,13 +9064,18 @@ class AppState {
                 inbox.onTask = { [runner] held, route in await runner.accept(held, route: route) }
                 inbox.onCancel = { [runner] taskId, peer in await runner.cancel(taskId: taskId, peer: peer) }
                 inbox.activeTaskIds = runner.activeTaskIds
-                inbox.onStatus = { [weak self] status in Task { @MainActor in self?.a2aInboxStatus = status } }
+                // The file follows each change at once, not at its next tick (#1744).
+                let statusFile = a2aStatusFileWriter()
+                inbox.onStatus = { [weak self] status in
+                    statusFile.writeNow()
+                    Task { @MainActor in self?.a2aInboxStatus = status }
+                }
                 inbox.stats = a2aStats
                 // Both are logged by the inbox (#1729 S1).
                 inbox.onUnroutable = { [weak self] _ in Task { @MainActor in self?.a2aInboxUnroutable += 1 } }
                 a2aInboxUnroutable = 0
                 a2aInbox = inbox
-                startA2AStatusFile()
+                statusFile.start()
                 startA2APathMonitor()
                 let closing = a2aInboxClosing
                 // Only if it's still the inbox by then: a close in between would otherwise leave it started and orphaned,
@@ -9105,36 +9110,24 @@ class AppState {
         let earlier = a2aInboxClosing
         // A running task is stopped and answered `canceled` before the sign-off, which would fail it at the gateway with
         // no word to the peer (B2b-2, fork 3a).
-        let stats = a2aStats, url = a2aPaths.a2aStatusFile, timer = a2aStatusTimer
-        a2aStatusTimer = nil
+        let statusFile = a2aStatusFile
+        // Network changes are logged only while an inbox is open (#1744).
+        a2aPathMonitor?.cancel()
+        a2aPathMonitor = nil
         a2aInboxClosing = Task {
             await earlier?.value; await runner?.cancelAll(); await inbox.stop(signOff: signOff)
             // The last state stays readable, "stopped", while the app runs.
-            timer?.cancel()
-            Self.writeA2AStatus(stats, to: url)
+            statusFile?.stop()
         }
     }
 
-    /// Writes the status file now and every `A2AStatusFile.interval` seconds, off the main actor (#1729 S1).
-    private func startA2AStatusFile() {
-        a2aStatusTimer?.cancel()
-        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "iris.a2a.status-file"))
-        timer.schedule(deadline: .now(), repeating: A2AStatusFile.interval)
-        // Built off the main actor: a closure formed here would be main-actor-isolated and trap on the timer's queue.
-        timer.setEventHandler(handler: Self.a2aStatusWriter(a2aStats, to: a2aPaths.a2aStatusFile))
-        a2aStatusTimer = timer
-        timer.resume()
-    }
-
-    nonisolated static func a2aStatusWriter(_ stats: A2AStats, to url: URL) -> @Sendable () -> Void {
-        { writeA2AStatus(stats, to: url) }
-    }
-
-    nonisolated static func writeA2AStatus(_ stats: A2AStats, to url: URL) {
-        let contents = A2AStatusFile.Contents(pid: ProcessInfo.processInfo.processIdentifier, updatedAt: Date(), stats: stats.snapshot)
-        do { try A2AStatusFile.write(contents, to: url) } catch {
-            A2ALog.logger.error("couldn't write the a2a status file: \(error.localizedDescription, privacy: .public)")
-        }
+    /// The status file's writer, one per launch (#1729 S1). Its timer and handlers run on its own queue, built in a
+    /// nonisolated class: a closure formed in this main-actor class would trap there.
+    private func a2aStatusFileWriter() -> A2AStatusWriter {
+        if let writer = a2aStatusFile { return writer }
+        let writer = A2AStatusWriter(stats: a2aStats, url: a2aPaths.a2aStatusFile)
+        a2aStatusFile = writer
+        return writer
     }
 
     /// Quit: signs off within 1.5 s at most, before `_exit` (romar §4.5). The sign-off is a plain request on its own
@@ -9152,9 +9145,9 @@ class AppState {
             done.signal()
         }
         _ = done.wait(timeout: .now() + 1.5)
-        a2aStatusTimer?.cancel()
-        a2aStatusTimer = nil
-        try? FileManager.default.removeItem(at: a2aPaths.a2aStatusFile)
+        a2aPathMonitor?.cancel()
+        a2aPathMonitor = nil
+        if let statusFile = a2aStatusFile { statusFile.remove() } else { try? FileManager.default.removeItem(at: a2aPaths.a2aStatusFile) }
     }
 
     /// Once per launch (fork 4a): nothing of a peer's task survives a relaunch. Its working folders are removed, and a
@@ -9199,8 +9192,8 @@ class AppState {
         ]
     }
 
-    /// Logs the network path's changes once an inbox has opened in this launch: the status and interface kinds only,
-    /// never an address or a name (#1729 S1).
+    /// Logs the network path's changes while an inbox is open: the status and interface kinds only, never an address or
+    /// a name (#1729 S1). The close stops it (#1744).
     private func startA2APathMonitor() {
         guard a2aPathMonitor == nil else { return }
         let monitor = NWPathMonitor()
@@ -9209,7 +9202,7 @@ class AppState {
         a2aPathMonitor = monitor
     }
 
-    /// Off the main actor, as `a2aStatusWriter`: it runs on the monitor's queue.
+    /// Built off the main actor: it runs on the monitor's queue.
     nonisolated static func a2aPathLogger(_ stats: A2AStats) -> @Sendable (NWPath) -> Void {
         { path in
             stats.update { $0.networkChanges += 1 }
