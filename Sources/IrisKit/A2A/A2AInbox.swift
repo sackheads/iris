@@ -76,6 +76,12 @@ final class A2AInbox: @unchecked Sendable {
     /// task at 5 s and signs Iris off; the inbox reconnects, backing off (`nextAttempt`). Logged, and reported here.
     var onUnroutable: @Sendable (String) -> Void = { why in print("[A2A inbox] a delivery Iris can't ack or answer: \(why)") }
 
+    /// The inbox stream's own session, never the heartbeat's, the acks' or the client's (#931). When the watchdog ends a
+    /// stream the read never let go of, the session is thrown away with every stream it still holds, and the next try
+    /// opens a new connection rather than reusing one that may be what went wrong. Made from the transport's own
+    /// configuration, so it goes where the rest does; tests inject one.
+    var makeStreamSession: @Sendable () -> URLSession
+
     private let lock = NSLock()
     private var loop: Task<Void, Never>?
     /// Set by `stop`: a stopped inbox never starts again (dev-2: a deferred start racing a close).
@@ -91,6 +97,8 @@ final class A2AInbox: @unchecked Sendable {
         self.verifier = PeerSignatureVerifier(registry: registry, seenSet: seenSet)
         self.pause = pause
         self.onTask = onTask
+        let configuration = transport.session.configuration
+        self.makeStreamSession = { URLSession(configuration: configuration) }
     }
 
     // MARK: Lifecycle
@@ -117,11 +125,14 @@ final class A2AInbox: @unchecked Sendable {
 
     private func run() async {
         var attempt = 0
+        var streamSession = makeStreamSession()
+        defer { streamSession.invalidateAndCancel() }
         while !Task.isCancelled {
             if attempt == 0 { onStatus(.connecting) }
             var openedAt: Double?
+            var renewSession = false
             do {
-                for try await event in transport.inboxEvents(idleSeconds: limits.idleSeconds, clock: clock) {
+                for try await event in transport.on(streamSession).inboxEvents(idleSeconds: limits.idleSeconds, clock: clock) {
                     if event.event == A2ATransport.openEvent, openedAt == nil {
                         openedAt = clock.now()
                         startHeartbeat()
@@ -141,10 +152,17 @@ final class A2AInbox: @unchecked Sendable {
                     return
                 }
                 lastDrop = error.errorDescription ?? "\(error)"
+            } catch A2ATransport.StreamStop.idle {
+                lastDrop = A2AError.shown("\(A2ATransport.StreamStop.idle)")
+                renewSession = true
             } catch {
                 lastDrop = A2AError.shown("\(error)")
             }
             stopHeartbeat()
+            if renewSession {
+                streamSession.invalidateAndCancel()
+                streamSession = makeStreamSession()
+            }
             guard !Task.isCancelled else { break }
             attempt = Self.nextAttempt(after: attempt, lasted: openedAt.map { clock.now() - $0 }, healthy: limits.healthySeconds)
             // Off "open" as soon as the read ends, not after the wait: the wait can be 15 s (#931).
