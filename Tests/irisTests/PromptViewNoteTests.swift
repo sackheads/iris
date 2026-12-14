@@ -11,11 +11,13 @@ private struct SafeModel: CoreMLModelProtocol {
 /// (the common case) was stripped with no word of it, in any config with no model tier. After #1275 a file a tier
 /// judged safe is shown as written (`divergedLines == 0`), so the note now fires exactly when the view still
 /// differs: no tier, a tier that cleared only some lines, a role marker. Driven through a real `.main` turn.
+/// #1727: tier 1 keeps a plain rule, separator or heading in these files, so the fixtures use structure it still
+/// strips (a closed `### Notes ###` heading, a `----` rule) beside a kept frontmatter fence.
 @MainActor
 @Suite("a prompt file shown differently from the file says so (#1298)", .serialized, .timeLimit(.minutes(2)))
 struct PromptViewNoteTests {
-    private static let okf = "---\ntype: user\n---\n# About\n### Notes\n- likes terse answers\nEnd"
-    private static let agents = "# Rules\n### Build\nrun the tests\nEnd"
+    private static let okf = "---\ntype: user\n---\n# About\n### Notes ###\n- likes terse answers\n----\nEnd"
+    private static let agents = "# Rules\n### Build ###\nrun the tests\nEnd"
     private static let differs = IrisEngine.viewDiffersPromptNote
     private static let marker = IrisEngine.strippedMarkerPromptNote
 
