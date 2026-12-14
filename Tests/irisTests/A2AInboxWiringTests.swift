@@ -42,6 +42,7 @@ struct A2AInboxWiringTests {
         defer { scoped.remove() }
         let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("iris-a2a-wiring-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
+        state.a2aPaths = IrisPaths(root: root)
         let made = A2AInboxTests.Box(0)
         state.makeA2AInbox = { _ in
             made.mutate { $0 += 1 }
@@ -88,6 +89,9 @@ struct A2AInboxWiringTests {
         let reopened = TestClock.deadline(10)
         while deletesAtFirstGet.value["Bearer t3"] == nil, TestClock.now() < reopened { try await Task.sleep(nanoseconds: 20_000_000) }
         #expect((deletesAtFirstGet.value["Bearer t3"] ?? 0) >= 2, "the third inbox opened only after the second's sign-off: \(deletesAtFirstGet.value)")
+        // The old close's stop() runs after its sign-off and must not cancel the new inbox's status-file timer, or a
+        // quiet, healthy inbox reads stale (dev-3's #1745 review).
+        #expect(state.a2aStatusFile?.isTicking == true, "the reopened inbox's status file is still on its timer")
         state.closeA2AInbox(signOff: false)
 
         // Rapid on, off, on, off, on with no awaits between: a close racing a deferred start must not leave an earlier

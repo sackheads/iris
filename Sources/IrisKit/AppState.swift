@@ -9028,7 +9028,7 @@ class AppState {
     /// What every inbox of this launch has done, for Settings and the status file (#1729 S1). Process-lifetime.
     @ObservationIgnored nonisolated let a2aStats = A2AStats()
     /// Writes the status file while an inbox is open (#1729 S1).
-    @ObservationIgnored private var a2aStatusFile: A2AStatusWriter?
+    @ObservationIgnored private(set) var a2aStatusFile: A2AStatusWriter?
     /// Logs the network path's changes while an inbox has been opened, so the next dropped stream names its cause.
     @ObservationIgnored private var a2aPathMonitor: NWPathMonitor?
     /// The last close's stop (and sign-off), still running: a new inbox starts only after it, or the old `DELETE` could
@@ -9075,7 +9075,6 @@ class AppState {
                 inbox.onUnroutable = { [weak self] _ in Task { @MainActor in self?.a2aInboxUnroutable += 1 } }
                 a2aInboxUnroutable = 0
                 a2aInbox = inbox
-                statusFile.start()
                 startA2APathMonitor()
                 let closing = a2aInboxClosing
                 // Only if it's still the inbox by then: a close in between would otherwise leave it started and orphaned,
@@ -9095,6 +9094,9 @@ class AppState {
     /// Starts `inbox` only if it's still the one Settings asked for: a close since would leave it orphaned (dev-2).
     func startA2AInboxIfCurrent(_ inbox: A2AInbox) {
         guard a2aInbox === inbox else { return }
+        // Here, after the last close finished, never when the inbox is made: that close's `stop()` would cancel this
+        // inbox's timer (dev-3's #1745 review).
+        a2aStatusFileWriter().start()
         inbox.start()
     }
 
