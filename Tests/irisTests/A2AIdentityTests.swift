@@ -161,8 +161,10 @@ struct A2AIdentityTests {
         #expect(secrets["seed"] == nil, "the Ed25519 seed is removed")
         #expect(secrets["mldsa65Seed"] == key.base64Seed)
         #expect(Set(secrets.keys) == ["mldsa65Seed"], "never both")
-        #expect(store(keychain, marker).readMarker()
-                == A2AIdentityMarker(principal: "iris-dev", keyId: "iris-dev", publicKeyFingerprint: key.publicKeyFingerprint))
+        var recorded = store(keychain, marker).readMarker()
+        #expect(recorded?.rekeyedAt != nil, "the re-key's date, for Settings' note (#1753)")
+        recorded?.rekeyedAt = nil
+        #expect(recorded == A2AIdentityMarker(principal: "iris-dev", keyId: "iris-dev", publicKeyFingerprint: key.publicKeyFingerprint))
 
         // Stable from then on: the same key on every later load, and no further re-key.
         #expect(try store(keychain, marker).loadOrCreate().publicKeyWireString == key.publicKeyWireString)
@@ -223,8 +225,53 @@ struct A2AIdentityTests {
         #expect(key.base64Seed == mid["mldsa65Seed"], "the key minted the first time, not another")
         #expect(store(keychain, marker).readMarker()?.publicKeyFingerprint == key.publicKeyFingerprint)
         #expect(Set(keychain.secrets(service: KeychainManager.a2aSigningKeyService).keys) == ["mldsa65Seed"])
-        #expect(A2AIdentitySection.notes(marker: store(keychain, marker).readMarker(), fingerprint: key.publicKeyFingerprint, principal: "iris-dev").isEmpty,
-                "Settings shows no replaced-key note")
+        let notes = A2AIdentitySection.notes(marker: store(keychain, marker).readMarker(), fingerprint: key.publicKeyFingerprint, principal: "iris-dev")
+        #expect(notes.count == 1 && notes[0].hasPrefix(A2AIdentitySection.rekeyNotePrefix),
+                "Settings shows the re-key note (#1753), not a replaced-key one: \(notes)")
+    }
+
+    // MARK: #1753: the re-key's one-time note
+
+    @Test("#1753: a re-key records its date, and Settings says so once: the note goes on Copy Public Key or after 14 days")
+    func rekeyNoteShowsOnce() throws {
+        let (keychain, marker, done) = rig(); defer { done() }
+        _ = try legacyItem(keychain, marker)
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        var s = store(keychain, marker)
+        s.now = { at }
+        let key = try s.loadOrCreate()
+        #expect(s.readMarker()?.rekeyedAt == at)
+        let notes = A2AIdentitySection.notes(marker: s.readMarker(), fingerprint: key.publicKeyFingerprint, principal: "iris-dev", now: at)
+        #expect(notes == ["\(A2AIdentitySection.rekeyNotePrefix) on \(at.formatted(date: .long, time: .omitted)). Peers that pinned the old Ed25519 key need this one: Copy Public Key and send it."])
+        // A later load keeps the date: it isn't a second re-key.
+        #expect(try store(keychain, marker).loadOrCreate().publicKeyWireString == key.publicKeyWireString)
+        #expect(s.readMarker()?.rekeyedAt == at)
+        // 14 days on, it's gone by itself.
+        #expect(A2AIdentitySection.notes(marker: s.readMarker(), fingerprint: key.publicKeyFingerprint, principal: "iris-dev",
+                                         now: at.addingTimeInterval(14 * 24 * 60 * 60)).isEmpty)
+        // Copy Public Key ends it, and leaves the rest of the record as it was.
+        s.dismissRekeyNote()
+        #expect(s.readMarker() == A2AIdentityMarker(principal: "iris-dev", keyId: "iris-dev", publicKeyFingerprint: key.publicKeyFingerprint))
+        #expect(A2AIdentitySection.notes(marker: s.readMarker(), fingerprint: key.publicKeyFingerprint, principal: "iris-dev", now: at).isEmpty)
+    }
+
+    @Test("#1753: a first key, or one that never replaced an Ed25519 key, has no re-key note")
+    func noRekeyNoNote() throws {
+        let (keychain, marker, done) = rig(); defer { done() }
+        let key = try store(keychain, marker).loadOrCreate()
+        #expect(store(keychain, marker).readMarker()?.rekeyedAt == nil)
+        #expect(A2AIdentitySection.notes(marker: store(keychain, marker).readMarker(), fingerprint: key.publicKeyFingerprint, principal: "iris-dev").isEmpty)
+        // A record naming another key never carries this key's note.
+        let other = A2AIdentityMarker(principal: "iris-dev", keyId: "iris-dev", publicKeyFingerprint: "ab", rekeyedAt: Date())
+        #expect(A2AIdentitySection.rekeyNote(other, fingerprint: key.publicKeyFingerprint, now: Date()) == nil)
+    }
+
+    @Test("#1753: a marker written before the re-key date existed still decodes (Invariant 1), and a bad date is no note, not a damaged record")
+    func markerWithoutDateDecodes() throws {
+        let old = try JSONDecoder().decode(A2AIdentityMarker.self, from: Data(#"{"principal":"iris","keyId":"iris","publicKeyFingerprint":"ab"}"#.utf8))
+        #expect(old == A2AIdentityMarker(principal: "iris", keyId: "iris", publicKeyFingerprint: "ab"))
+        let bad = try JSONDecoder().decode(A2AIdentityMarker.self, from: Data(#"{"principal":"iris","keyId":"iris","publicKeyFingerprint":"ab","rekeyedAt":"soon"}"#.utf8))
+        #expect(bad.publicKeyFingerprint == "ab" && bad.rekeyedAt == nil)
     }
 
     @Test("the re-key still refuses where a mint would: blocked writes, an in-memory Keychain")

@@ -186,6 +186,14 @@ struct A2AClient: Sendable {
                                      decision: word, reason: reason))
     }
 
+    /// Whether the registry holds an `ed25519:` key for `peer` and no ML-DSA-65 one: a peer pinned before #1672 that
+    /// hasn't been re-pinned (#1753). A lookup for the message only; an unreadable registry reads as no.
+    static func holdsOnlyLegacyKey(_ registry: PeerKeyRegistry, for peer: String) -> Bool {
+        guard let keys = try? registry.list(profile: peer) else { return false }
+        return keys.contains { $0.publicKey.hasPrefix("ed25519:") }
+            && !keys.contains { $0.publicKey.hasPrefix(PeerSignatureDomain.keyWirePrefix) }
+    }
+
     /// The log's deadline line for an ask that ended on its deadline: Iris's own bound, or the gateway's word (#1744).
     static func noteDeadline(_ error: A2AStreamError, _ sent: Sent, stats: A2AStats? = nil) {
         let when: String
@@ -241,6 +249,10 @@ struct A2AClient: Sendable {
                         retry = true
                         break frames
                     case .refused(let reason, let envelopeId):
+                        // Still refused either way; only the message differs (#1753).
+                        if reason == PeerRejectReason.unknownKey.rawValue, Self.holdsOnlyLegacyKey(registry, for: sent.outstanding.addressee) {
+                            throw A2AStreamError.staleKey(peer: sent.outstanding.addressee, envelopeId: envelopeId)
+                        }
                         throw A2AStreamError.verificationFailed(peer: sent.outstanding.addressee, reason: reason, envelopeId: envelopeId)
                     case .unsupportedScheme(let scheme, let claimsAddressee):
                         throw A2AStreamError.unsupportedScheme(peer: sent.outstanding.addressee, scheme: scheme,
@@ -502,6 +514,8 @@ enum A2AClientError: Error, Equatable, LocalizedError {
 enum A2AStreamError: Error, Equatable, LocalizedError {
     /// A frame signed for this call failed verification; nothing after it is read.
     case verificationFailed(peer: String, reason: String, envelopeId: String?)
+    /// `unknown_key` from a peer whose only key here is its old Ed25519 one: refused like any other (#1753).
+    case staleKey(peer: String, envelopeId: String?)
     /// A frame signed under a scheme this Iris doesn't verify (`unsupported_scheme`): a peer still on Ed25519 (#1672).
     /// `claimsAddressee` false: the frame names another signer, so it isn't blamed on the peer.
     case unsupportedScheme(peer: String, scheme: String, claimsAddressee: Bool)
@@ -518,6 +532,8 @@ enum A2AStreamError: Error, Equatable, LocalizedError {
         switch self {
         case .verificationFailed(let peer, let reason, _):
             "\(peer)'s answer failed verification (\(reason)), so Iris stopped reading it; none of it is trusted."
+        case .staleKey(let peer, _):
+            "\(peer)'s answer is signed with an ML-DSA-65 key this Iris doesn't have: the key you have for \(peer) is its old Ed25519 one. Revoke it and add \(peer)'s new key in Settings → Integrations → A2A peers. Iris stopped reading the answer; none of it is trusted."
         case .unsupportedScheme(let peer, let scheme, true):
             "\(peer) signs with \(scheme); this Iris verifies only ML-DSA-65 (the peer needs to upgrade). Iris stopped reading its answer; none of it is trusted."
         case .unsupportedScheme(let peer, let scheme, false):
