@@ -85,6 +85,10 @@ final class A2AStats: @unchecked Sendable {
         var networkChanges = 0
         var lastError: String?
         var lastErrorAt: Date?
+        /// #1749: a setup mistake the inbox's own signals point to, in words a user can act on (`A2ASetupCheck`).
+        /// Optional, so a status file written before them still reads.
+        var secondHolder: String?
+        var principalMismatch: String?
     }
 
     private let lock = NSLock()
@@ -114,10 +118,15 @@ final class A2AStats: @unchecked Sendable {
         return "\(d.formatted(style)) (\(age.localizedString(for: d, relativeTo: now)))"
     }
 
+    /// #1749: the setup mistakes the snapshot names, one line each, first in Settings' inbox line and in `lines`.
+    static func setupLines(_ s: Snapshot) -> [String] {
+        [s.principalMismatch, s.secondHolder].compactMap { $0 }.map { "Setup: \($0)" }
+    }
+
     /// The snapshot as lines, the same in Settings and `iris --a2a-status`, with `time` for each moment.
     static func lines(_ s: Snapshot, time: (Date?) -> String = A2AStats.time) -> [String] {
         let finals = s.finalStates.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")
-        return [
+        return setupLines(s) + [
             "Connected since: \(time(s.connectedSince))",
             "Last data from the gateway: \(time(s.lastDataAt)); this connection: \(s.linesThisConnection) lines, \(s.deliveriesThisConnection) deliveries",
             "Reconnects: \(s.reconnects); last drop: \(s.lastDropReason ?? "none") at \(time(s.lastDropAt))",
@@ -133,6 +142,46 @@ final class A2AStats: @unchecked Sendable {
     func error(_ what: String) {
         let at = now()
         update { $0.lastError = what; $0.lastErrorAt = at }
+    }
+}
+
+/// #1749: the two setup mistakes that made the #1729 live check look like gateway trouble, told apart from the inbox's
+/// own signals. Detection and wording only: nothing here changes what the inbox does, how it backs off or whether it runs.
+enum A2ASetupCheck {
+    /// A second holder: the gateway keeps one inbox per principal, so a second app's `GET` closes this one, and the two
+    /// close each other at a steady interval (every 15-16 s in the live check, each app's reconnect wait). This many
+    /// server closes in a row, each within `secondHolderSpreadSeconds` of the others, at least `floor` seconds (a close
+    /// the moment it opens is something else) and shorter than a healthy connection, with no error among them. A network
+    /// drop ends in an error or the idle watchdog, never a clean close, so it breaks the run; a gateway restart closes once.
+    static let secondHolderCloses = 4
+    static let secondHolderSpreadSeconds: Double = 3
+
+    /// The note for a run of clean server closes, each the seconds that connection stayed open, oldest first; nil when
+    /// the last `secondHolderCloses` don't make the signature.
+    static func secondHolder(closes: [Double], healthy: Double, floor: Double) -> String? {
+        let run = closes.suffix(secondHolderCloses)
+        guard run.count == secondHolderCloses, let low = run.min(), let high = run.max(),
+              low >= floor, high < healthy, high - low <= secondHolderSpreadSeconds else { return nil }
+        let about = Int((run.reduce(0, +) / Double(run.count)).rounded())
+        return "Another app may be holding this principal's inbox: the gateway closed this one \(run.count) times in a row, each about \(about) s after it opened. Turn off Accept tasks from peers in the other Iris."
+    }
+
+    /// `recipient_mismatch` on this many deliveries in a row reads as a setup error, not routine refusals.
+    static let mismatchDeliveries = 2
+
+    /// The deliveries are addressed to `addressedTo` (the principal the gateway routed them to, so the token's), and this
+    /// Iris signs as `principal`. `addressedTo` is shown only when it's a principal name.
+    static func recipientMismatch(addressedTo: String?, principal: String) -> String {
+        let to = addressedTo.flatMap { A2AIdentity.isValidPrincipal($0) ? $0 : nil }
+        let them = to.map { "addressed to \($0)" } ?? "addressed to another principal"
+        return "Deliveries to this inbox are \(them), but this Iris signs as \(principal), so each is refused (recipient_mismatch). The gateway token \(to.map { "is probably \($0)'s" } ?? "isn't \(principal)'s"): use the gateway token issued for \(principal), or a Principal that matches the token."
+    }
+
+    /// A 403 that names a principal: the token isn't one for the inbox it was used on. Any other refusal is nil.
+    static func forbidden(_ error: Error, principal: String) -> String? {
+        guard case .http(403, let message) = error as? A2AError,
+              message.contains("/v1/agents/") || message.contains("principal") else { return nil }
+        return "The gateway refused this token for this inbox (HTTP 403: \(A2AError.shown(message))). This Iris signs as \(principal): use the gateway token issued for \(principal), or a Principal that matches the token."
     }
 }
 

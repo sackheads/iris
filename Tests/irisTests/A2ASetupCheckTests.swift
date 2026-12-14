@@ -1,0 +1,195 @@
+import Foundation
+import Testing
+@testable import IrisKit
+
+/// #1749: the two setup mistakes from the #1729 live check are named in Settings and `iris --a2a-status`: a second app
+/// holding this principal's inbox, and a token whose principal isn't the one Iris signs as. Detection and wording only;
+/// against a local fake gateway, never the live one.
+@Suite("A2A setup mistakes are named (#1749)", .timeLimit(.minutes(1)))
+struct A2ASetupCheckTests {
+    private struct World {
+        let root: URL
+        let iris = IrisSigningKey()
+        let peer = IrisSigningKey()
+        let registry: PeerKeyRegistry
+        init() throws {
+            root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("iris-a2a-setup-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            registry = PeerKeyRegistry(paths: IrisPaths(root: root))
+            try registry.enroll(RegisteredKey(profile: "clomp", keyId: "clomp", publicKey: peer.publicKeyWireString))
+        }
+        func done() { try? FileManager.default.removeItem(at: root) }
+
+        func inbox(session: URLSession = URLSession(configuration: .ephemeral)) -> A2AInbox {
+            A2AInbox(transport: A2ATransport(baseURL: URL(string: "https://gateway.test")!, bearerToken: "t", session: session),
+                     principal: "iris-dev", signingKey: { [iris] in iris }, registry: registry, seenSet: CallSeenSet(),
+                     pause: { _ in try await Task.sleep(nanoseconds: 20_000_000) })
+        }
+    }
+
+    /// A peer's task to Iris, signed by `key` as clomp.
+    private static func delivery(_ key: IrisSigningKey, to: String = "iris-dev",
+                                 envelopeId: String = "env-\(UUID().uuidString.lowercased())") throws -> String {
+        let taskId = "clomp--0123456789abcdef"
+        let envelope = A2AEnvelope(envelopeId: envelopeId, correlationId: "corr-1", taskId: taskId, contextId: "ctx-1",
+                                   ts: A2AInbox.rfc3339(Date()), from: .init(session: "clomp", profile: "clomp"), to: .init(profile: to),
+                                   payload: .message(A2AMessage(messageId: "msg-1", taskId: taskId, parts: [.text("hello")],
+                                                                metadata: .init(deadline: A2AInbox.rfc3339(Date().addingTimeInterval(300))))))
+        let parts = PeerSigner(key: key).sign(envelopeBytes: try envelope.signedBytes(), principal: "clomp", keyId: nil)
+        return String(decoding: try A2AWireFrame.bytes(for: parts), as: UTF8.self)
+    }
+
+    /// A gateway that answers every inbox GET with `inbox` and every POST 200.
+    private static func gateway(inbox: @escaping @Sendable () -> (Int, String)) -> (session: URLSession, remove: () -> Void) {
+        MockURLProtocol.scopedSession { request in
+            func reply(_ status: Int, _ type: String, _ body: String) -> (HTTPURLResponse, Data) {
+                (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": type])!, Data(body.utf8))
+            }
+            guard request.httpMethod == "GET" else { return reply(200, "application/json", #"{"ok":true}"#) }
+            let (status, body) = inbox()
+            return reply(status, status == 200 ? "text/event-stream" : "application/json", body)
+        }
+    }
+
+    /// One delivery through `handle`, its follow-up (the ack, any answer) awaited within a bound.
+    private func deliver(_ inbox: A2AInbox, _ frame: String) async throws {
+        if let followUp = await inbox.handle(frame) { _ = try await value(of: followUp, within: 10) }
+    }
+
+    /// Fails the test at its bound: a wait that ran out would otherwise let the expectations after it pass vacuously.
+    private func waitFor(_ done: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        let deadline = TestClock.deadline(10)
+        var happened = done()
+        while !happened, TestClock.now() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            happened = done()
+        }
+        if !happened { Issue.record("waited 10 s and it never happened", sourceLocation: sourceLocation) }
+    }
+
+    // MARK: A second holder
+
+    @Test("a steady run of short clean closes is the second-holder signature, in the issue's words")
+    func steadyRun() {
+        #expect(A2ASetupCheck.secondHolder(closes: [15, 16, 15, 15], healthy: 60, floor: 5)
+                == "Another app may be holding this principal's inbox: the gateway closed this one 4 times in a row, each about 15 s after it opened. Turn off Accept tasks from peers in the other Iris.")
+        #expect(A2ASetupCheck.secondHolder(closes: [40, 3, 15, 16, 15, 15], healthy: 60, floor: 5) != nil, "the last four decide")
+    }
+
+    @Test("a single close, too few, irregular, long, instant or spread-out closes stay quiet", arguments: [
+        [15.0], [15, 16, 15], [5, 30, 12, 50], [15, 15, 15, 19], [61, 61, 61, 61], [0.1, 0.1, 0.1, 0.1], [4, 5, 5, 5], [15, 15, 15, 60],
+    ])
+    func quiet(_ closes: [Double]) {
+        #expect(A2ASetupCheck.secondHolder(closes: closes, healthy: 60, floor: 5) == nil)
+    }
+
+    @Test("a close with an error, a watchdog drop or an unroutable delivery breaks the run; the note clears when it breaks")
+    func runBreaks() throws {
+        let w = try World(); defer { w.done() }
+        let inbox = w.inbox()
+        for _ in 0..<4 { inbox.noteClose(lasted: 15, unroutable: false) }
+        #expect(inbox.stats.snapshot.secondHolder != nil)
+        inbox.noteClose(lasted: nil, unroutable: false)
+        #expect(inbox.stats.snapshot.secondHolder == nil, "a network drop is no second holder, and ends the note")
+
+        for lasted in [15.0, 15, nil, 15, 15] { inbox.noteClose(lasted: lasted, unroutable: false) }
+        #expect(inbox.stats.snapshot.secondHolder == nil, "closes with an error among them stay quiet")
+
+        for _ in 0..<3 { inbox.noteClose(lasted: 15, unroutable: false) }
+        inbox.noteClose(lasted: 15, unroutable: true)
+        #expect(inbox.stats.snapshot.secondHolder == nil, "the gateway signing Iris off for an unroutable delivery isn't a second holder")
+        for _ in 0..<3 { inbox.noteClose(lasted: 15, unroutable: false) }
+        #expect(inbox.stats.snapshot.secondHolder == nil, "the run starts again after the break")
+        inbox.noteClose(lasted: 15, unroutable: false)
+        #expect(inbox.stats.snapshot.secondHolder != nil)
+    }
+
+    @Test("through the run loop: clean closes name a second holder; error drops never do")
+    func throughTheLoop() async throws {
+        let w = try World(); defer { w.done() }
+        // The fake gateway closes each stream as soon as it opens, so the floor comes off for this test.
+        let closing = Self.gateway { (200, ": connected\n\n: keepalive\n\n") }; defer { closing.remove() }
+        let inbox = w.inbox(session: closing.session)
+        inbox.limits.backoffSeconds = [0]
+        inbox.limits.secondHolderMinSeconds = 0
+        inbox.start()
+        try await waitFor { inbox.stats.snapshot.secondHolder != nil }
+        await inbox.stop(signOff: false)
+        let lines = A2AStats.lines(inbox.stats.snapshot)
+        #expect(lines.first?.hasPrefix("Setup: Another app may be holding this principal's inbox") == true, "\(lines)")
+
+        let failing = Self.gateway { (500, #"{"error":"boom"}"#) }; defer { failing.remove() }
+        let other = w.inbox(session: failing.session)
+        other.limits.backoffSeconds = [0]
+        other.limits.secondHolderMinSeconds = 0
+        other.start()
+        try await waitFor { other.stats.snapshot.reconnects >= 6 }
+        await other.stop(signOff: false)
+        #expect(other.stats.snapshot.secondHolder == nil, "an HTTP error each time is no clean close")
+    }
+
+    // MARK: A token for another principal
+
+    @Test("recipient_mismatch on consecutive deliveries names both principals; one alone, or an interrupted run, doesn't")
+    func recipientMismatch() async throws {
+        let w = try World(); defer { w.done() }
+        let gateway = Self.gateway { (200, "") }; defer { gateway.remove() }
+        let inbox = w.inbox(session: gateway.session)
+        try await deliver(inbox, try Self.delivery(w.peer, to: "iris"))
+        #expect(inbox.stats.snapshot.principalMismatch == nil, "one misaddressed delivery is a routine refusal")
+        try await deliver(inbox, try Self.delivery(IrisSigningKey()))
+        try await deliver(inbox, try Self.delivery(w.peer, to: "iris"))
+        #expect(inbox.stats.snapshot.principalMismatch == nil, "another refusal between them breaks the run")
+        try await deliver(inbox, try Self.delivery(w.peer, to: "iris"))
+        #expect(inbox.stats.snapshot.principalMismatch
+                == "Deliveries to this inbox are addressed to iris, but this Iris signs as iris-dev, so each is refused (recipient_mismatch). The gateway token is probably iris's: use the gateway token issued for iris-dev, or a Principal that matches the token.")
+        #expect(A2AStats.setupLines(inbox.stats.snapshot).count == 1)
+
+        try await deliver(inbox, try Self.delivery(w.peer))
+        #expect(inbox.stats.snapshot.principalMismatch == nil, "a verified delivery shows the setup is right")
+    }
+
+    @Test("an addressee that isn't a principal name is never shown")
+    func oddAddressee() {
+        let note = A2ASetupCheck.recipientMismatch(addressedTo: "Iris Dev\u{202E}", principal: "iris-dev")
+        #expect(note.contains("addressed to another principal") && note.contains("isn't iris-dev's") && !note.contains("\u{202E}"))
+    }
+
+    @Test("a 403 naming a principal stops the inbox with the setup error; other refusals keep their own words")
+    func forbidden() async throws {
+        let message = "forbidden: token is not authorized for /v1/agents/iris/*"
+        #expect(A2ASetupCheck.forbidden(A2AError.http(status: 403, message: message), principal: "iris-dev")
+                == "The gateway refused this token for this inbox (HTTP 403: \(message)). This Iris signs as iris-dev: use the gateway token issued for iris-dev, or a Principal that matches the token.")
+        #expect(A2ASetupCheck.forbidden(A2AError.http(status: 403, message: "taskId does not belong to principal iris"), principal: "iris-dev") != nil)
+        #expect(A2ASetupCheck.forbidden(A2AError.http(status: 403, message: "forbidden: missing read scope for clomp"), principal: "iris-dev") == nil)
+        #expect(A2ASetupCheck.forbidden(A2AError.http(status: 401, message: "unauthorized: /v1/agents/iris"), principal: "iris-dev") == nil)
+
+        let w = try World(); defer { w.done() }
+        let gateway = Self.gateway { (403, #"{"error":"\#(message)"}"#) }; defer { gateway.remove() }
+        let inbox = w.inbox(session: gateway.session)
+        inbox.start()
+        try await waitFor { inbox.stats.snapshot.state == "failed" }
+        let s = inbox.stats.snapshot
+        #expect(s.principalMismatch?.hasPrefix("The gateway refused this token for this inbox (HTTP 403") == true, "\(s)")
+        #expect(s.lastError == s.principalMismatch, "the stopped inbox says the same")
+        await inbox.stop(signOff: false)
+    }
+
+    // MARK: The status file
+
+    @Test("a status file written before #1749 still reads, and the CLI puts a setup line first")
+    func statusFile() throws {
+        var contents = A2AStatusFile.Contents(pid: 1, updatedAt: Date(timeIntervalSince1970: 1_800_000_000), stats: .init())
+        var json = try JSONSerialization.jsonObject(with: A2AStatusFile.encoder().encode(contents)) as! [String: Any]
+        var stats = json["stats"] as! [String: Any]
+        #expect(stats["secondHolder"] == nil && stats["principalMismatch"] == nil, "nil isn't written")
+        stats.removeValue(forKey: "secondHolder")
+        json["stats"] = stats
+        let old = try A2AStatusFile.decoder().decode(A2AStatusFile.Contents.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(old.stats.secondHolder == nil && old.stats.principalMismatch == nil)
+
+        contents.stats.secondHolder = "Another app may be holding this principal's inbox."
+        let rendered = A2AStatusCLI.render(contents).split(separator: "\n")
+        #expect(rendered.count > 1 && rendered[1] == "Setup: Another app may be holding this principal's inbox.", "\(rendered)")
+    }
+}
