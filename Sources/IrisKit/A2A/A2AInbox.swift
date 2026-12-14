@@ -21,7 +21,8 @@ final class A2AInbox: @unchecked Sendable {
         var heartbeatSeconds: Double = 15
         /// No byte for this long, the gateway's 15 s keepalive included: the connection is dropped and reopened.
         var idleSeconds: Double = 45
-        /// Waits before each reconnect, the last repeating (romar §4.6: 1 s, 2 s, 5 s, then 15 s).
+        /// Waits before each reconnect, the last repeating (romar §4.6: 1 s, 2 s, 5 s, then 15 s). Two apps holding one
+        /// inbox close each other at about the last wait, which the second-holder note's floor and band rest on (#1749).
         var backoffSeconds: [Double] = [1, 2, 5, 15]
         /// A connection that stayed open this long resets the backoff; a shorter one counts as another drop.
         var healthySeconds: Double = 60

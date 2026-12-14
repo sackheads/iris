@@ -76,6 +76,19 @@ struct A2ASetupCheckTests {
         #expect(A2ASetupCheck.secondHolder(closes: [40, 3, 15, 16, 15, 15], healthy: 60, floor: 5) != nil, "the last four decide")
     }
 
+    /// The planner's #1749 ask: the floor and the band rest on the cadence measured on 12-14 (15-16 s, two apps at the
+    /// same version), which is the last reconnect wait. A change to the backoff that moves it out of them fails here.
+    @Test("two holders' steady cadence, the last reconnect wait plus a connect, makes the signature; the ramp before it doesn't")
+    func tiedToTheBackoff() {
+        let limits = A2AInbox.Limits()
+        let steady = limits.backoffSeconds.last!
+        #expect(steady >= limits.secondHolderMinSeconds && steady + 1 < limits.healthySeconds)
+        #expect(A2ASetupCheck.secondHolder(closes: [steady, steady + 1, steady, steady + 1], healthy: limits.healthySeconds,
+                                           floor: limits.secondHolderMinSeconds) != nil)
+        #expect(A2ASetupCheck.secondHolder(closes: limits.backoffSeconds, healthy: limits.healthySeconds,
+                                           floor: limits.secondHolderMinSeconds) == nil, "the ramp up to it is irregular")
+    }
+
     @Test("a single close, too few, irregular, long, instant or spread-out closes stay quiet", arguments: [
         [15.0], [15, 16, 15], [5, 30, 12, 50], [15, 15, 15, 19], [61, 61, 61, 61], [0.1, 0.1, 0.1, 0.1], [4, 5, 5, 5], [15, 15, 15, 60],
     ])
