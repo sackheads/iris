@@ -97,20 +97,25 @@ struct EvalJudgeVibecopMetricsTests {
         }
     }
 
-    /// #1677's A/B: a variant adds to the sandbox layer only, so the host prompt, which the product sends for every write and
-    /// vcs call and for a host command, is byte for byte the shipped one.
-    @Test("a prompt variant changes only the sandbox layer: a host call's prompt is byte-identical, a sandboxed one gains the text")
+    /// #1677's A/B: a variant stands in for the workspace part of the sandbox layer only, so the host prompt, which the
+    /// product sends for every write and vcs call and for a host command, is byte for byte the shipped one. v2 shipped
+    /// (`VibecopService.sandboxWorkspaceLayer`), so it's the shipped prompt, its text once, not twice.
+    @Test("a prompt variant changes only the sandbox layer: a host call's prompt is byte-identical, v2's is the shipped one, v1's lacks the list")
     func variantTouchesOnlyTheSandbox() {
         let paths = IrisPaths(root: FileManager.default.temporaryDirectory.appendingPathComponent("iris-judge-variant-\(UUID().uuidString)"))
         let host = EvalJudgeTask.Call(id: "x", category: "routine", source: "test", tool: "run_command", details: "ls", workspace: "/w", expect: "approve")
         var sandboxed = host
         sandboxed.inSandbox = true
+        let shipped = EvalJudgeTask.prompt(sandboxed, paths: paths)
         for variant in EvalJudgeTask.PromptVariant.allCases {
             #expect(EvalJudgeTask.prompt(host, paths: paths, variant: variant) == EvalJudgeTask.prompt(host, paths: paths))
-            let shipped = EvalJudgeTask.prompt(sandboxed, paths: paths), varied = EvalJudgeTask.prompt(sandboxed, paths: paths, variant: variant)
-            #expect(!shipped.contains(variant.text) && varied.contains(variant.text))
+            let varied = EvalJudgeTask.prompt(sandboxed, paths: paths, variant: variant)
+            #expect(varied.components(separatedBy: variant.text).count == 2, "\(variant.rawValue)'s text appears exactly once")
             #expect(varied.hasSuffix("Tool: run_command\nDetails: ls"), "the call stays last")
         }
+        #expect(EvalJudgeTask.prompt(sandboxed, paths: paths, variant: .v2) == shipped, "v2 is what shipped")
+        let v1 = EvalJudgeTask.prompt(sandboxed, paths: paths, variant: .v1)
+        #expect(v1 != shipped && !v1.contains("ESCALATE these even when they look like routine project work"))
         #expect(EvalJudgeTask.PromptVariant.v2.text.hasPrefix(EvalJudgeTask.PromptVariant.v1.text), "v2 is v1 plus its list")
     }
 
