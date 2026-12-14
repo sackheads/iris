@@ -43,8 +43,8 @@ in which Ed25519 is still accepted, and Iris never keeps both keys.
   envelope naming 0.4 is refused.
 - **A public key** is `mldsa65:` followed by the standard base64 of its raw 1,952 bytes, about 2,612
   characters in all. An `ed25519:` key is refused when you add it, and one added before #1672 is
-  treated as no key at all (`unknown_key`): its row in Settings says it's no longer accepted, and the
-  peer must send its ML-DSA-65 key.
+  treated as no key at all (`unknown_key`): its row in Settings says it's no longer accepted. Revoke it,
+  then add the ML-DSA-65 key the peer sends: its key id still holds the old key until then.
 - **Iris's own key is replaced once, by itself.** The first time a build that has an Ed25519 key needs
   its key, it removes that key, makes an ML-DSA-65 one and records the new fingerprint. The old key is
   gone, so every peer that pinned it must pin the new one: copy it from Settings again.
@@ -87,7 +87,8 @@ Any other identity without envelope bytes is refused (#1739). A frame with envel
 `mldsa65`. The gateway's relay of a status (`verifiedBy: a2a-gateway` with bytes) is kept as its unverified claim, like
 its unsigned status, though the verifier itself rejects that scheme: refusing it would end a good ask on a relayed
 status. Any other scheme with bytes, a peer still on Ed25519 included, ends the ask with "<peer> signs with <scheme>; this
-Iris verifies only ML-DSA-65 (the peer needs to upgrade)" (#1672).
+Iris verifies only ML-DSA-65 (the peer needs to upgrade)" (#1672), or, when the frame names a signer other than the
+peer, says only that a frame on the peer's answer was signed with that scheme.
 
 ## Tasks from peers (the inbox)
 

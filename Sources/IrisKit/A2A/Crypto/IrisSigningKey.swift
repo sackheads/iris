@@ -144,8 +144,10 @@ public struct IrisSigningKeyStore: Sendable {
     /// never mint two different seeds; whichever runs second always sees what the first just
     /// wrote and returns that instead of generating its own.
     ///
-    /// #1672: an item holding only an Ed25519 seed is re-keyed once: the old seed is removed, an ML-DSA-65 key minted
-    /// and the marker rewritten. Peers must pin the new key; the old one is gone.
+    /// #1672: an item holding only an Ed25519 seed is re-keyed once: an ML-DSA-65 key is minted, the marker rewritten,
+    /// and only then the old seed removed, so a failed marker write leaves both and the next call finishes the re-key
+    /// (dev-2's #1752 review). An Ed25519 seed found beside an ML-DSA-65 one (that, or an older build's Make New Key
+    /// after a return to it) is the same unfinished re-key. Peers must pin the new key; the old one is gone.
     public func loadOrCreate() throws -> IrisSigningKey {
         if keychain.areWritesBlocked { throw StoreError.writesBlocked }
         if keychain.usesInMemoryStore && !allowEphemeral { throw StoreError.notPersistent }
@@ -153,20 +155,18 @@ public struct IrisSigningKeyStore: Sendable {
         var minted: IrisSigningKey?
         var corrupt = false
         var missing = false
-        var rekeyed = false
+        var rekeying = false
         try keychain.updateSecretsOrThrow(service: service) { secrets in
+            rekeying = secrets[Self.legacySeedKey] != nil
             if let seed = secrets[Self.seedKey] {
                 guard let existing = IrisSigningKey(base64Seed: seed) else {
                     corrupt = true
                     return
                 }
-                secrets[Self.legacySeedKey] = nil   // never both
                 minted = existing
                 return
             }
-            if secrets.removeValue(forKey: Self.legacySeedKey) != nil {
-                rekeyed = true
-            } else if recorded != nil {
+            if !rekeying, recorded != nil {
                 missing = true
                 return
             }
@@ -178,8 +178,11 @@ public struct IrisSigningKeyStore: Sendable {
         if corrupt { throw StoreError.corruptSeed }
         guard let key = minted else { throw StoreError.corruptSeed }
         // A key minted now, one that predates the marker, or one beside a damaged record is recorded, so a later loss is
-        // told apart from a first run (dev-1's #1491 review: a damaged record was never rewritten).
-        if rekeyed || recorded == nil || recorded?.publicKeyFingerprint == A2AIdentityMarker.damaged { try writeMarker(for: key) }
+        // told apart from a first run (dev-1's #1491 review: a damaged record was never rewritten). A marker naming
+        // another key is otherwise left as it is: Settings says the Keychain item was replaced.
+        if rekeying || recorded == nil || recorded?.publicKeyFingerprint == A2AIdentityMarker.damaged { try writeMarker(for: key) }
+        // The re-key's last step, after the marker names the new key: never both seeds from here on.
+        if rekeying { try keychain.updateSecretsOrThrow(service: service) { $0[Self.legacySeedKey] = nil } }
         return key
     }
 

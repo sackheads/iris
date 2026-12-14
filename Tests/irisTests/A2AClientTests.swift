@@ -537,7 +537,8 @@ struct A2AClientTests {
                                       })
         switch decided {
         case .verified: #expect(expected == "verified", "\(decided)")
-        case .unsupportedScheme(let shown): #expect(expected == "unsupported \(shown)", "\(decided)")
+        case .unsupportedScheme(let shown, let claimsAddressee):
+            #expect(expected == "unsupported \(shown)" && claimsAddressee, "\(decided)")
         case .unverified: #expect(expected == "unverified", "\(decided)")
         default: Issue.record("not an expected decision: \(decided)")
         }
@@ -556,8 +557,28 @@ struct A2AClientTests {
         peer = r.peer
         let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
         #expect(got.isEmpty, "nothing under the old scheme is yielded")
-        #expect(error as? A2AStreamError == .unsupportedScheme(peer: "clomp", scheme: "ed25519"), "\(String(describing: error))")
+        #expect(error as? A2AStreamError == .unsupportedScheme(peer: "clomp", scheme: "ed25519", claimsAddressee: true), "\(String(describing: error))")
         #expect((error as? A2AStreamError)?.errorDescription?.hasPrefix("clomp signs with ed25519; this Iris verifies only ML-DSA-65 (the peer needs to upgrade).") == true)
+    }
+
+    @Test("#1672: an other-scheme frame on the answer that names another signer isn't blamed on the peer (dev-1's #1752 review)")
+    func otherSchemeFromAnotherSignerIsNotBlamedOnThePeer() async throws {
+        var peer: Peer?
+        let r = try Self.rig([{ t, c in
+            let signed = try peer!.status("completed", final: true, taskId: t, correlationId: c)
+            let object = try #require(JSONSerialization.jsonObject(with: Data(signed.utf8)) as? [String: Any])
+            var identity = try #require(object["identity"] as? [String: Any])
+            identity["verifiedBy"] = "ed25519"
+            identity["principal"] = "mallory"
+            var forged = object
+            forged["identity"] = identity
+            return Self.sse([(1, "status-update", String(decoding: try JSONSerialization.data(withJSONObject: forged), as: UTF8.self))])
+        }]); defer { r.done() }
+        peer = r.peer
+        let (_, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(error as? A2AStreamError == .unsupportedScheme(peer: "clomp", scheme: "ed25519", claimsAddressee: false), "\(String(describing: error))")
+        let text = (error as? A2AStreamError)?.errorDescription ?? ""
+        #expect(text.hasPrefix("A frame on clomp's answer is signed with ed25519") && !text.contains("mallory") && !text.contains("needs to upgrade"), "\(text)")
     }
 
     @Test("a frame with an identity but no envelope bytes is refused, not taken for the gateway's flat status (dev-1)")

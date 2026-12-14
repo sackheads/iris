@@ -241,8 +241,9 @@ struct A2AClient: Sendable {
                         break frames
                     case .refused(let reason, let envelopeId):
                         throw A2AStreamError.verificationFailed(peer: sent.outstanding.addressee, reason: reason, envelopeId: envelopeId)
-                    case .unsupportedScheme(let scheme):
-                        throw A2AStreamError.unsupportedScheme(peer: sent.outstanding.addressee, scheme: scheme)
+                    case .unsupportedScheme(let scheme, let claimsAddressee):
+                        throw A2AStreamError.unsupportedScheme(peer: sent.outstanding.addressee, scheme: scheme,
+                                                               claimsAddressee: claimsAddressee)
                     case .defect(let message):
                         throw A2AStreamError.implementationDefect(message)
                     }
@@ -283,8 +284,9 @@ struct A2AClient: Sendable {
         case attestation
         case undecided(String)
         case refused(reason: String, envelopeId: String?)
-        /// Signed under a scheme Iris doesn't verify, named as `A2AWireFrame.schemeName` shows it.
-        case unsupportedScheme(String)
+        /// Signed under a scheme Iris doesn't verify, named as `A2AWireFrame.schemeName` shows it, and whether the frame
+        /// claims to be from the addressee. Nothing is verified yet, so it's only what the frame says (dev-1).
+        case unsupportedScheme(scheme: String, claimsAddressee: Bool)
         case defect(String)
     }
 
@@ -315,7 +317,8 @@ struct A2AClient: Sendable {
         if parts.verifiedBy != PeerSignatureDomain.directVerifiedBy {
             // A peer still on Ed25519, or any scheme Iris doesn't verify: refused by name, so the ask ends saying why
             // rather than as unverifiable frames ignored (romar#563's `unsupported_scheme`).
-            return .unsupportedScheme(A2AWireFrame.schemeName(parts.verifiedBy))
+            return .unsupportedScheme(scheme: A2AWireFrame.schemeName(parts.verifiedBy),
+                                      claimsAddressee: parts.principal == outstanding.addressee)
         }
         let context = VerificationContext(selfProfile: principal, channel: .events, outstanding: outstanding, now: now())
         do {
@@ -499,7 +502,8 @@ enum A2AStreamError: Error, Equatable, LocalizedError {
     /// A frame signed for this call failed verification; nothing after it is read.
     case verificationFailed(peer: String, reason: String, envelopeId: String?)
     /// A frame signed under a scheme this Iris doesn't verify (`unsupported_scheme`): a peer still on Ed25519 (#1672).
-    case unsupportedScheme(peer: String, scheme: String)
+    /// `claimsAddressee` false: the frame names another signer, so it isn't blamed on the peer.
+    case unsupportedScheme(peer: String, scheme: String, claimsAddressee: Bool)
     /// The stream closed with no verified end. `claim` is the last unverified status the gateway relayed.
     case endedWithoutVerifiedResult(dropped: Int, claim: A2AUnverifiedClaim?)
     /// The task's deadline (and its grace) passed with no verified end.
@@ -513,8 +517,10 @@ enum A2AStreamError: Error, Equatable, LocalizedError {
         switch self {
         case .verificationFailed(let peer, let reason, _):
             "\(peer)'s answer failed verification (\(reason)), so Iris stopped reading it; none of it is trusted."
-        case .unsupportedScheme(let peer, let scheme):
+        case .unsupportedScheme(let peer, let scheme, true):
             "\(peer) signs with \(scheme); this Iris verifies only ML-DSA-65 (the peer needs to upgrade). Iris stopped reading its answer; none of it is trusted."
+        case .unsupportedScheme(let peer, let scheme, false):
+            "A frame on \(peer)'s answer is signed with \(scheme), which this Iris doesn't verify (only ML-DSA-65). Iris stopped reading the answer; none of it is trusted."
         case .endedWithoutVerifiedResult(let dropped, let claim):
             "The answer ended without a verified result" + Self.note(dropped, claim)
         case .timedOut(let dropped, let claim):

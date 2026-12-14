@@ -830,7 +830,10 @@ struct A2AInboxTests {
         let inbox = w.inbox(session: scoped.session, held: held)
         inbox.limits.heartbeatSeconds = 0.05
         inbox.start()
-        try await waitFor { held.value.count == 1 && inbox.stats.snapshot.tasksRefused == 1 && inbox.stats.snapshot.lastDropReason != nil }
+        // The forged task's `rejected` is counted only once it's signed and posted, after the refusal is: wait for it too.
+        // ML-DSA-65 signing is slow enough under a parallel run that stopping on the refusal alone lost it (#1752).
+        try await waitFor { held.value.count == 1 && inbox.stats.snapshot.tasksRefused == 1 && inbox.stats.snapshot.lastDropReason != nil
+            && inbox.stats.snapshot.finalStates["rejected"] == 1 }
         await inbox.stop(signOff: false)
         let s = inbox.stats.snapshot
         #expect(s.tasksDelivered == 1 && s.tasksRefused == 1, "\(s)")

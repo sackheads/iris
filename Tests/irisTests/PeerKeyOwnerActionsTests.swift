@@ -59,7 +59,7 @@ struct PeerKeyOwnerActionsTests {
     @Test("a legacy ed25519: peer entry reads in Settings as needing a new key")
     func legacyEntryReadsAsNeedingANewKey() {
         let legacy = RegisteredKey(profile: "rune", keyId: "rune", publicKey: "ed25519:A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=")
-        #expect(A2APeersSection.legacyKeyNote(legacy) == "rune: Ed25519 key, no longer accepted: ask the peer for its ML-DSA-65 key")
+        #expect(A2APeersSection.legacyKeyNote(legacy) == "rune: Ed25519 key, no longer accepted: revoke it, then add the peer's ML-DSA-65 key")
         #expect(A2APeersSection.legacyKeyNote(RegisteredKey(profile: "rune", keyId: "rune", publicKey: Self.wire())) == nil)
     }
 
