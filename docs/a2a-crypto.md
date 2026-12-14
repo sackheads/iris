@@ -83,7 +83,11 @@ unsigned, and so is a duplicate key anywhere in the outer frame. On a stream of 
 unsigned status frames are kept only as its unverified claim, never as the answer (#931 A2). One that carries the
 gateway's own attestation (`verifiedBy: a2a-gateway`) and no envelope bytes, such as its `submitted` echo or its re-wrap
 of an unsigned post, is dropped: it claims nothing, so a frame that copies that attestation can't end or colour the task.
-Any other identity without envelope bytes is refused (#1739).
+Any other identity without envelope bytes is refused (#1739). A frame with envelope bytes is verified only under
+`mldsa65`. The gateway's relay of a status (`verifiedBy: a2a-gateway` with bytes) is kept as its unverified claim, like
+its unsigned status, though the verifier itself rejects that scheme: refusing it would end a good ask on a relayed
+status. Any other scheme with bytes, a peer still on Ed25519 included, ends the ask with "<peer> signs with <scheme>; this
+Iris verifies only ML-DSA-65 (the peer needs to upgrade)" (#1672).
 
 ## Tasks from peers (the inbox)
 
