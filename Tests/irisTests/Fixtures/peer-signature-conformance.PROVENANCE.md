@@ -5,15 +5,14 @@ syntax to carry this inline) from romar's conformance vector.
 
 - **Source:** romar `projects/active/a2a-gateway/peer-signature-conformance.json`
   (referenced by `peer-signature-spec.md` §9, the pure ML-DSA-65 clean break, romar#543).
-- **Source commit:** romar PR #563, head `048e2471`, **not yet merged** when vendored (#1672).
-  Once #563 merges, re-vendor this file from the merged commit's sha, confirm it is
-  byte-identical (or take the merged bytes), and replace this line with that sha.
-- **Git blob SHA (of this file):** `ede7be60272edc9784573d0a0baab012c65c7739`
+- **Source commit:** romar `61f0182d`, the merge of PR #563 (head `fc704005`).
+- **Git blob SHA (of this file):** `f609544581e7a6ebe451791fc15c617658bc574b`, the same as romar's own blob at `61f0182d`
   — verify with `git hash-object Tests/irisTests/Fixtures/peer-signature-conformance.json`
-- **sha256 (of this file):** `b2a4717739415fcf0549e047d02ea57eeab1922c60c375b8e1f304af93f37ac5`
-- **Size:** 242,040 bytes.
-- **Vendored by:** iris-dev-3, 2026-12-12, for #1672, from a copy of the PR head fetched for
-  the task.
+- **sha256 (of this file):** `379d8039222096814e8cca71027c1d0273a0041978a486df7bb3e5557a698bca`
+- **Size:** 239,398 bytes.
+- **Vendored by:** iris-dev-3, 2026-12-14, for #1672, from romar's merged commit. A first copy from
+  #563's head `048e2471` had two defective vectors (`unknown_key` listed the principal's real key, and
+  `principal_mismatch` registered a key other than the fixture's); both were fixed in #563 before it merged.
 - **CI-fetch alternative, not used:** this is a static vendored copy, not fetched from
   romar at CI time, so it cannot silently drift under us — re-vendoring (new commit SHA,
   new blob/sha256 above) is a deliberate, reviewed act, not something a CI run does for
