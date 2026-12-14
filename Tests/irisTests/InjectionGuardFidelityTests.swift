@@ -80,7 +80,9 @@ struct InjectionGuardFidelityTests {
 
         let calls = InjectionGuard.recordedFidelityCalls(contextTag: Self.readFileTag)
         #expect(calls.count > before, "the real read_file call site must reach classifyDetailed with this contextTag")
-        #expect(calls.last == .preserveWhenJudged)
+        // The calls since `before`, not `last`: other tests record `.off` under this tag in parallel (#1727's suite
+        // run failed on that order).
+        #expect(calls.dropFirst(before).contains(.preserveWhenJudged), "\(calls.dropFirst(before))")
     }
 
     /// #969 Gap 1: the real `run_command` call site, reading a file via `cat` the same way an
@@ -102,7 +104,9 @@ struct InjectionGuardFidelityTests {
 
         let calls = InjectionGuard.recordedFidelityCalls(contextTag: tag)
         #expect(calls.count > before, "the real run_command call site must reach classifyDetailed with this contextTag")
-        #expect(calls.last == .preserveWhenJudged)
+        // The calls since `before`, not `last`: other tests record `.off` under this tag in parallel (#1727's suite
+        // run failed on that order).
+        #expect(calls.dropFirst(before).contains(.preserveWhenJudged), "\(calls.dropFirst(before))")
     }
 
     /// #969 Gap 2: outside the carry path, deletion was silent — a model reading a `run_command`
@@ -206,10 +210,11 @@ struct InjectionGuardFidelityTests {
     /// argument, exactly as every other of the ~10 untrusted callers in the codebase calls it),
     /// defaults to `.off`. This is the behavior every existing caller keeps unchanged by this task.
     @Test func aDifferentCallSiteWithTheSameTagDefaultsToOff() async {
+        let before = InjectionGuard.recordedFidelityCalls(contextTag: Self.readFileTag).count
         _ = await InjectionGuard.sanitizeUntrustedCacheable("plain benign text", contextTag: Self.readFileTag,
                                                             maxTier: .tier1_structural, protectionEnabled: false)
         let calls = InjectionGuard.recordedFidelityCalls(contextTag: Self.readFileTag)
-        #expect(calls.last == .off, "a caller that does not pass fidelity: must default to .off")
+        #expect(calls.dropFirst(before).contains(.off), "a caller that does not pass fidelity: must default to .off")
     }
 
     /// The flag threads correctly through every untrusted entry point the brief names, not only

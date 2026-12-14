@@ -711,7 +711,7 @@ public struct InjectionGuard {
                                        uncached: Bool = false,
                                        settings: ConfigManager? = nil) async
         -> (text: String, cacheable: Bool, unjudged: [String], strippedMarkerLines: Int, divergedLines: Int, structureOnlyLines: Int, onDeviceUnavailable: String?) {
-        let stripped = PromptInjectionGuard.stripRecordingDelimiters(rawInput)
+        let stripped = PromptInjectionGuard.stripRecordingDelimiters(rawInput, keepsMarkdownStructure: keepsMarkdownStructure(contextTag: contextTag))
         // #1397: a library read is judged under its mode's fingerprint, so its verdicts are keyed apart from
         // another mode's; `none` drops tier 3 only.
         var config = library.flatMap { maxTier == .tier3_canary ? libraryFingerprint($0, protectionEnabled: protectionEnabled, settings: settings) : nil }
@@ -765,7 +765,7 @@ public struct InjectionGuard {
                                         protectionEnabled: Bool? = nil,
                                         config: GuardConfigFingerprint? = nil,
                                         fidelity: FidelityMode = .off) async -> (outcome: GuardOutcome, cacheable: Bool, tier2: String?) {
-        let stripped = PromptInjectionGuard.stripRecordingDelimiters(rawInput)
+        let stripped = PromptInjectionGuard.stripRecordingDelimiters(rawInput, keepsMarkdownStructure: keepsMarkdownStructure(contextTag: contextTag))
         let verdict = await classifyDetailed(stripped.text, contextTag: contextTag, maxTier: maxTier,
                                              protectionEnabled: protectionEnabled,
                                              delimiterLines: stripped.delimiterLines, config: config, fidelity: fidelity,
@@ -778,7 +778,7 @@ public struct InjectionGuard {
                                   maxTier: SanitizationTier = .tier1_structural,
                                   protectionEnabled: Bool? = nil,
                                   fidelity: FidelityMode = .off) async -> GuardOutcome {
-        let stripped = PromptInjectionGuard.stripRecordingDelimiters(rawInput)
+        let stripped = PromptInjectionGuard.stripRecordingDelimiters(rawInput, keepsMarkdownStructure: keepsMarkdownStructure(contextTag: contextTag))
         return await classifyDetailed(stripped.text, contextTag: contextTag, maxTier: maxTier,
                                       protectionEnabled: protectionEnabled,
                                       delimiterLines: stripped.delimiterLines, fidelity: fidelity,
@@ -831,7 +831,8 @@ public struct InjectionGuard {
 
         // Tier 1: Strict Structural Isolation & Text Normalization
         var unjudged: [String] = []
-        let tier1 = measureSpanSync("guard.tier1") { executeTier1(rawInput) }
+        let keepsStructure = keepsMarkdownStructure(contextTag: contextTag)
+        let tier1 = measureSpanSync("guard.tier1") { executeTier1(rawInput, keepsMarkdownStructure: keepsStructure) }
         var clean = tier1.text
         // #959: what a `read_file` display shows for `clean` once it has passed — the file's own
         // lines wherever the security machinery changed nothing on them. `markersMayCarry` is the
@@ -841,7 +842,7 @@ public struct InjectionGuard {
         func display(_ clean: String, markersMayCarry: Bool) -> (text: String, diverged: Int, structureOnly: Int) {
             guard fidelity != .off, let raw = preserveCandidate else { return (clean, 0, 0) }
             return carriedDisplay(clean: clean, rawOriginal: raw, markersMayCarry: markersMayCarry,
-                                  structureOnly: fidelity == .preserveStructureWhenJudged)
+                                  structureOnly: fidelity == .preserveStructureWhenJudged, keepsStructure: keepsStructure)
         }
         // #727: what the caller's own strip recorded, then tier 1's, as the line read before both.
         let delimiterLines = tier1.delimiterLines.merging(delimiterLines) { _, callers in callers }
@@ -1042,11 +1043,19 @@ public struct InjectionGuard {
         }
     }
 
-    private static func executeTier1(_ input: String) -> (text: String, delimiterLines: [Int: String]) {
+    /// #1727: the standing-context files whose Markdown structure tier 1 keeps where it can't act as a delimiter
+    /// (`PromptInjectionGuard.keepsMarkdownStructure`): USER.md, a workspace AGENTS.md, a profile's memory and a plugin's
+    /// rule, which reach the system prompt on every turn. Tool output, file reads and arrivals strip it as before: the
+    /// canary is no control for a turn shape the role list misses there (#1329, #1338).
+    static func keepsMarkdownStructure(contextTag: String) -> Bool {
+        ["user_profile", "workspace_rules", "profile_memory"].contains(contextTag) || contextTag.hasPrefix("plugin_rule_")
+    }
+
+    private static func executeTier1(_ input: String, keepsMarkdownStructure: Bool) -> (text: String, delimiterLines: [Int: String]) {
         // 1. Strip common LLM role delimiters that attempt to hijack the conversation, recording
         // the lines they came from for tier 2 (#727).
         let malRolePatterns = ["system:", "assistant:", "user:", "---", "###"]
-        var (clean, delimiterLines) = PromptInjectionGuard.stripRecording(input, patterns: malRolePatterns)
+        var (clean, delimiterLines) = PromptInjectionGuard.stripRecording(input, patterns: malRolePatterns, keepsMarkdownStructure: keepsMarkdownStructure)
 
         // 2. Escape any breakout closing tag an attacker injected to escape the wrapper we
         // are about to apply. The wrapper is always <untrusted_context>, so that is the only
@@ -1127,14 +1136,16 @@ public struct InjectionGuard {
     /// cursor past whatever a mismatched judged line consumed keeps every later, unaffected line
     /// aligned and eligible to carry; the resync bound is "the rest of `clean`", never a parse of
     /// the marker's own text.
+    /// `keepsStructure` (#1727): the strip `clean` came from kept Markdown structure, so the single-line form does too.
     static func carriedDisplay(clean: String, rawOriginal: String, markersMayCarry: Bool,
-                               structureOnly: Bool = false) -> (text: String, diverged: Int, structureOnly: Int) {
+                               structureOnly: Bool = false, keepsStructure: Bool = false) -> (text: String, diverged: Int, structureOnly: Int) {
         let cleanLines = clean.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         let originalLines = rawOriginal.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
 
         func strippedForm(_ normalized: String) -> String {
             // `bareRoleLines`, as the pre-strip does (#1345): the judged form of a bare role line is empty there.
-            PromptInjectionGuard.stripRecording(normalized, patterns: PromptInjectionGuard.malRolePatterns, bareRoleLines: true).text
+            PromptInjectionGuard.stripRecording(normalized, patterns: PromptInjectionGuard.malRolePatterns, bareRoleLines: true,
+                                                keepsMarkdownStructure: keepsStructure).text
         }
         func singleLineJudgedForm(_ rawLine: String) -> String {
             escapeWrapperBreakout(strippedForm(PromptInjectionGuard.normalize(rawLine)))
