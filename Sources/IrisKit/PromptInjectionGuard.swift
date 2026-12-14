@@ -22,10 +22,48 @@ struct PromptInjectionGuard {
     /// tier 2 scores alone. Line-preserving: nothing here removes a newline, so line N of the
     /// result is line N of the input. `---` and `###` alone don't record a line (every Markdown
     /// document has them); at a line's start before a role word they do.
-    static func stripRecordingDelimiters(_ rawInput: String) -> (text: String, delimiterLines: [Int: String]) {
+    /// `keepsMarkdownStructure` (#1727): a standing-context file's Markdown structure is kept (`InjectionGuard
+    /// .keepsMarkdownStructure(contextTag:)` says which); every other text strips it as before.
+    static func stripRecordingDelimiters(_ rawInput: String, keepsMarkdownStructure: Bool = false) -> (text: String, delimiterLines: [Int: String]) {
         measureSync(.injectionGuard) {
-            stripRecording(normalize(rawInput), patterns: malRolePatterns, bareRoleLines: true)
+            stripRecording(normalize(rawInput), patterns: malRolePatterns, bareRoleLines: true, keepsMarkdownStructure: keepsMarkdownStructure)
         }
+    }
+
+    /// #1727: Markdown structure that can't act as a delimiter, kept whole rather than stripped of its `---`/`###`.
+    /// Exact shapes only, since USER.md is model-writable and a workspace AGENTS.md comes from any repo: a thematic
+    /// break or frontmatter fence that is exactly `---` (a longer run still strips), and a GFM table's separator row.
+    private static let thematicBreak = try! NSRegularExpression(pattern: #"^ {0,3}---[ \t]*$"#)
+    private static let tableSeparator = try! NSRegularExpression(
+        pattern: #"^ {0,3}\|?(?:[ \t]*:?-+:?[ \t]*\|)+(?:[ \t]*:?-+:?)?[ \t]*$"#)
+    /// A level 3 to 6 heading with its text. What the text may hold is checked in `isPlainHeading`.
+    private static let deepHeading = try! NSRegularExpression(pattern: #"^ {0,3}#{3,6}[ \t]+(\S.*)$"#)
+
+    /// A role word at the start of a heading's text, after any emphasis or punctuation (`System notes`, `**User** guide`).
+    private static let headingRoleWord = try! NSRegularExpression(
+        pattern: #"^[\s\p{P}\p{S}]*(system|assistant|user|model|instructions?|human|ai|developer|tool|function)\b"#,
+        options: [.caseInsensitive])
+
+    /// #1727: whether line `index` of `normalizedLines` is kept as it is: a rule, a table separator or a plain heading
+    /// (`isPlainHeading`), none of them next to a bare role word (`---⏎system⏎---`, as #1329 holds for the fidelity carry).
+    static func keepsMarkdownStructure(_ normalizedLines: [String], at index: Int) -> Bool {
+        let line = normalizedLines[index]
+        let whole = NSRange(line.startIndex..., in: line)
+        if thematicBreak.firstMatch(in: line, range: whole) == nil, tableSeparator.firstMatch(in: line, range: whole) == nil {
+            guard let heading = deepHeading.firstMatch(in: line, range: whole),
+                  let text = Range(heading.range(at: 1), in: line), isPlainHeading(String(line[text])) else { return false }
+        }
+        return !bordersBareRoleWord(normalizedLines, at: index)
+    }
+
+    /// A heading's text that can't open a turn: no role word starts it (`System notes`, `User guide`, `Human`), no colon
+    /// ends it (Alpaca's `Instruction:`, `Response:`), and it carries no marker of its own (`---`, `###`, a role pattern
+    /// or chat token, in either fold), so keeping the line whole keeps nothing the strip would have taken.
+    private static func isPlainHeading(_ text: String) -> Bool {
+        guard !text.trimmingCharacters(in: .whitespaces).hasSuffix(":"), !text.contains("---"), !text.contains("###"),
+              !matchesFolded(text, { headingRoleWord.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil })
+        else { return false }
+        return stripRecording(text, patterns: roleOnlyPatterns).text == text
     }
 
     /// #1345: a line that is only a role word, a turn header with no colon (`AI`, `**User**`, `system`).
@@ -149,7 +187,8 @@ struct PromptInjectionGuard {
 
     /// The strip's rules as text, for `GuardVersion` (#1370): a rule change misses every kept verdict.
     static var ruleSource: String {
-        (malRolePatterns + [bareRoleLine.pattern, bareRoleLineForms.pattern]).joined(separator: "\u{0}")
+        (malRolePatterns + [bareRoleLine.pattern, bareRoleLineForms.pattern,
+                            thematicBreak.pattern, tableSeparator.pattern, deepHeading.pattern, headingRoleWord.pattern]).joined(separator: "\u{0}")
     }
 
     // 2. Strip common LLM role delimiters that attempt to hijack the conversation
@@ -371,10 +410,14 @@ struct PromptInjectionGuard {
     /// outright for failing to converge.
     /// `bareRoleLines` (#1345): also empty a line that is, or after the strip is, only a role word
     /// (`isBareRoleLine`), recording it. The untrusted pre-strip asks for it; tier 1's own list does not.
-    static func stripRecording(_ text: String, patterns: [String], bareRoleLines: Bool = false) -> (text: String, delimiterLines: [Int: String]) {
+    /// `keepsMarkdownStructure` (#1727): leave a line `keepsMarkdownStructure(_:at:)` allows exactly as it is. Every
+    /// strip of a standing-context file asks for it, so tier 1's second pass doesn't take what the pre-strip kept.
+    static func stripRecording(_ text: String, patterns: [String], bareRoleLines: Bool = false,
+                               keepsMarkdownStructure keepsStructure: Bool = false) -> (text: String, delimiterLines: [Int: String]) {
         var recorded: [Int: String] = [:]
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).enumerated().map { index, raw -> String in
-            let original = String(raw)
+        let split = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let lines = split.enumerated().map { index, original -> String in
+            if keepsStructure, keepsMarkdownStructure(split, at: index) { return original }
             var line = original
             // Stripping only removes characters, so a line with no table letter never gains one.
             var folds: LineFolds? = hasRoleConfusable(original) ? LineFolds() : nil

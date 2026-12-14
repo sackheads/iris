@@ -67,13 +67,15 @@ struct PromptFidelityTests {
         #expect(!system.contains("[Iris: one or more injection markers"), "nothing was stripped, so no note")
     }
 
-    @Test("control: with no model tier the strip is unchanged (` Notes`, no fences)")
-    func noTierStaysStripped() async throws {
-        let f = try fixture(user: Self.user, agents: Self.agents); defer { f.tearDown() }
+    /// #1727: plain structure no longer waits on a tier's judgement: tier 1 itself keeps it in these files.
+    /// Structure that could open a turn (`### System notes`, `#### Response:`) stays stripped with no tier.
+    @Test("with no model tier, plain structure is kept and the rest stays stripped (#1727)")
+    func noTierKeepsPlainStructure() async throws {
+        let f = try fixture(user: Self.user + "\n### System notes", agents: Self.agents + "\n#### Response:"); defer { f.tearDown() }
         let system = await f.system(tiers: nil)
-        #expect(system.contains("likes terse answers"), "the fixture reached the prompt")
-        #expect(!system.contains("### Notes") && !system.contains("### Build"))
-        #expect(!system.contains("type: user\nname: Brian\n---"))
+        #expect(system.contains("---\ntype: user\nname: Brian\n---\n# About\n### Notes\n- likes terse answers\n---\nEnd"), "USER.md as written")
+        #expect(system.contains("# Rules\n### Build\nrun the tests\n---\ndone"), "AGENTS.md as written")
+        #expect(!system.contains("### System notes") && !system.contains("#### Response:"), "\(system)")
     }
 
     /// The load-bearing safety pin: no tier that judged a line safe means nothing may be restored. A tier that
