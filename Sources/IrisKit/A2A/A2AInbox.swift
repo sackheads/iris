@@ -157,7 +157,6 @@ final class A2AInbox: @unchecked Sendable {
             var serverClosed = false
             let stats = stats
             let unroutableBefore = stats.snapshot.unroutable
-            let healthy = limits.healthySeconds
             let clock = clock
             // Reset before connecting, so no line of this connection can land before its own reset.
             stats.update { $0.linesThisConnection = 0; $0.deliveriesThisConnection = 0 }
@@ -167,7 +166,7 @@ final class A2AInbox: @unchecked Sendable {
                     let at = stats.now(); stats.update { $0.lastDataAt = at; $0.linesThisConnection += 1 }
                     // #1749: a connection that has held as long as a healthy one ends the second-holder note: the other
                     // app is gone. The gateway's 15 s keepalive brings this round while the inbox sits open.
-                    if let opened = currentOpenedAt, clock.now() - opened >= healthy { clearSecondHolder() }
+                    if let opened = currentOpenedAt { noteOpen(for: clock.now() - opened) }
                 }) {
                     if event.event == A2ATransport.openEvent, openedAt == nil {
                         openedAt = clock.now()
@@ -281,7 +280,9 @@ final class A2AInbox: @unchecked Sendable {
         }
     }
 
-    private func clearSecondHolder() {
+    /// The current connection has been open `seconds`: once that's as long as a healthy one, the other app is gone.
+    func noteOpen(for seconds: Double) {
+        guard seconds >= limits.healthySeconds else { return }
         lock.withLock { cleanCloses = [] }
         guard stats.snapshot.secondHolder != nil else { return }
         stats.update { $0.secondHolder = nil }

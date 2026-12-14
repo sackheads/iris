@@ -104,6 +104,19 @@ struct A2ASetupCheckTests {
         #expect(inbox.stats.snapshot.secondHolder != nil)
     }
 
+    @Test("a connection open as long as a healthy one clears the note, and the run starts over")
+    func healthyClears() throws {
+        let w = try World(); defer { w.done() }
+        let inbox = w.inbox()
+        for _ in 0..<4 { inbox.noteClose(lasted: 15, unroutable: false) }
+        inbox.noteOpen(for: 59)
+        #expect(inbox.stats.snapshot.secondHolder != nil, "not yet a healthy connection")
+        inbox.noteOpen(for: 60)
+        #expect(inbox.stats.snapshot.secondHolder == nil)
+        for _ in 0..<3 { inbox.noteClose(lasted: 15, unroutable: false) }
+        #expect(inbox.stats.snapshot.secondHolder == nil, "the closes before the healthy connection no longer count")
+    }
+
     @Test("through the run loop: clean closes name a second holder; error drops never do")
     func throughTheLoop() async throws {
         let w = try World(); defer { w.done() }
