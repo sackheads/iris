@@ -279,6 +279,31 @@ struct A2ASetupCheckTests {
         await inbox.stop(signOff: false)
     }
 
+    /// dev-2's #1758 review: Settings hands every inbox the same stats, so a note from an earlier inbox (a 403 the owner
+    /// has since fixed) must not stay on the next one that opens fine.
+    @Test("a new inbox's run starts with no note from an earlier inbox on the same stats")
+    func notesDontOutliveTheirInbox() async throws {
+        let w = try World(); defer { w.done() }
+        let shared = A2AStats()
+        let refusing = Self.gateway { (403, #"{"error":"forbidden: token is not authorized for /v1/agents/iris/*"}"#) }
+        defer { refusing.remove() }
+        let first = w.inbox(session: refusing.session)
+        first.stats = shared
+        first.start()
+        try await waitFor { shared.snapshot.state == "failed" }
+        await first.stop(signOff: false)
+        shared.update { $0.secondHolder = "a note from before" }
+        #expect(shared.snapshot.principalMismatch != nil)
+
+        let fixed = HeldOpen.session(); defer { fixed.remove() }
+        let second = w.inbox(session: fixed.session)
+        second.stats = shared
+        second.start()
+        try await waitFor { shared.snapshot.state == "open" }
+        #expect(shared.snapshot.principalMismatch == nil && shared.snapshot.secondHolder == nil, "\(shared.snapshot)")
+        await second.stop(signOff: false)
+    }
+
     // MARK: The status file
 
     @Test("a status file written before #1749 still reads, and the CLI puts a setup line first")
