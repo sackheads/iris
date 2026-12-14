@@ -3,14 +3,15 @@ import MarkdownUI
 import UniformTypeIdentifiers
 
 struct ChatView: View {
-    @State var state = AppState.shared
-    @State private var inputText = ""
+    @State var state: AppState
+    /// #1723: read only by the composer's own views, never by this body.
+    @State private var draft: ComposerDraft
     @State private var composerHeight: CGFloat = 24
     @State private var showCostBreakdown = false
     @State private var emojiModel = EmojiTokenModel()
     @State private var slashModel = SlashCommandModel()
     @State private var draftAttachments: [FileAttachment] = []
-    /// #933: Cmd-S's single stash slot. In-memory, like `inputText`/`draftAttachments` above —
+    /// #933: Cmd-S's single stash slot. In-memory, like `draft`/`draftAttachments` above —
     /// never persisted, and not reset on a conversation switch either, matching how those two
     /// already behave.
     @State private var stashedPrompt: String? = nil
@@ -109,7 +110,22 @@ struct ChatView: View {
         return id
     }
 
+    /// `state` defaults when called, so `WaitingView`'s branch that never builds a `ChatView` never reads `AppState.shared`.
+    /// `draft` is a test's, to type into the composer without the window.
+    init(state: AppState = .shared, draft: ComposerDraft = ComposerDraft()) {
+        _state = State(initialValue: state)
+        _draft = State(initialValue: draft)
+    }
+
+    #if DEBUG
+    /// Body runs, for the test that a composer keystroke skips this body (#1723).
+    @MainActor static var bodyRuns = 0
+    #endif
+
     var body: some View {
+        #if DEBUG
+        let _ = Self.bodyRuns += 1
+        #endif
         NavigationSplitView {
             VStack {
                 List(selection: $state.selectedConversationId) {
@@ -368,7 +384,7 @@ struct ChatView: View {
                                 note: state.thinkingNotes.note(for: conv.id),
                                 config: config,
                                 isThinking: state.isThinking(in: conv.id) || DebugForceAnimation.isOn(.dots),
-                                composerHasText: !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                draft: draft
                             )
                         }
                         // Claimed only while something is selected (#703): a handler that returns
@@ -1276,8 +1292,7 @@ struct ChatView: View {
     }
 
     private func submit(queue: Bool = false) {
-        let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty || !draftAttachments.isEmpty else { return }
+        guard draft.hasText || !draftAttachments.isEmpty else { return }
         selectedMessageIDs.removeAll()
         let attachments = draftAttachments
         draftAttachments = []
@@ -1287,8 +1302,8 @@ struct ChatView: View {
         // #933: the ordering — what's sent, then the field clearing, then a pending stash
         // refilling it right away rather than after the send resolves — is one pure step, so it
         // can be pinned by a test instead of only read off this call site.
-        let result = PromptStash.submitting(input: inputText, stash: stashedPrompt)
-        inputText = result.newInput
+        let result = PromptStash.submitting(input: draft.text, stash: stashedPrompt)
+        draft.text = result.newInput
         stashedPrompt = result.newStash
 
         state.sendMessage(result.send, attachments: attachments, queue: queue)
@@ -1311,8 +1326,8 @@ struct ChatView: View {
     /// with a non-empty attachment list and empty text is left as the existing no-op (nothing to
     /// stash) rather than silently dropping the attachment too.
     private func handleStash() {
-        let result = PromptStash.stashing(input: inputText, existingStash: stashedPrompt)
-        inputText = result.newInput
+        let result = PromptStash.stashing(input: draft.text, existingStash: stashedPrompt)
+        draft.text = result.newInput
         stashedPrompt = result.newStash
     }
 
@@ -1331,9 +1346,7 @@ struct ChatView: View {
     }
 
     private var messageInputBar: some View {
-        let isInputEmpty = inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let isSendDisabled = isInputEmpty && draftAttachments.isEmpty
-        return VStack(spacing: 8) {
+        VStack(spacing: 8) {
             AttachmentBarView(attachments: $draftAttachments)
             HStack(alignment: .bottom, spacing: 8) {
                 Button(action: selectAttachments) {
@@ -1345,7 +1358,7 @@ struct ChatView: View {
                 .help("Attach Files")
                 .padding(.bottom, 8)
 
-                ComposerTextView(text: $inputText, onSubmit: { submit(queue: false) }, onQueueSubmit: { submit(queue: true) }, emoji: emojiModel, slash: slashModel, onEscape: handleEscape, onStash: handleStash, onHeightChange: { composerHeight = $0 }, focusTrigger: $composerShouldFocus, onPasteAttachments: appendAttachments)
+                ComposerField(draft: draft) { ComposerTextView(text: $0, onSubmit: { submit(queue: false) }, onQueueSubmit: { submit(queue: true) }, emoji: emojiModel, slash: slashModel, onEscape: handleEscape, onStash: handleStash, onHeightChange: { composerHeight = $0 }, focusTrigger: $composerShouldFocus, onPasteAttachments: appendAttachments) }
                     .frame(height: min(max(composerHeight, 24), 120))
                     .onAppear { emojiModel.defaultTone = SkinTone(rawValue: config.defaultEmojiSkinTone) ?? .none }
                     .onChange(of: config.defaultEmojiSkinTone) { _, new in
@@ -1359,21 +1372,42 @@ struct ChatView: View {
                             .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
                     )
 
-                Button(action: {
+                ComposerSendButton(draft: draft, hasAttachments: !draftAttachments.isEmpty) {
                     let mods = NSApp.currentEvent?.modifierFlags.intersection([.command, .option]) ?? []
                     submit(queue: !mods.isEmpty)
-                }) {
-                    Image(systemName: "paperplane.fill")
-                        .foregroundColor(isSendDisabled ? .secondary : .irisIndigo)
                 }
-                .buttonStyle(.plain)
-                .disabled(isSendDisabled)
-                .help("Send (Return — steers running turn; ⌘-Return or ⌘/⌥-click queues for next turn)")
-                .padding(.bottom, 8)
             }
         }
         .padding()
         .background(.regularMaterial)
+    }
+}
+
+/// The composer's text view, built from a binding to the draft here rather than in `ChatView.body` (#1723): built there,
+/// a keystroke still re-ran that body, since SwiftUI read the draft's text for the view that created the binding.
+struct ComposerField: View {
+    let draft: ComposerDraft
+    let field: (Binding<String>) -> ComposerTextView
+
+    var body: some View { field(Bindable(draft).text) }
+}
+
+/// The composer's send button. It reads the draft in its own body (#1723), so `ChatView.body` doesn't on every key.
+struct ComposerSendButton: View {
+    let draft: ComposerDraft
+    let hasAttachments: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let isSendDisabled = !draft.hasText && !hasAttachments
+        Button(action: action) {
+            Image(systemName: "paperplane.fill")
+                .foregroundColor(isSendDisabled ? .secondary : .irisIndigo)
+        }
+        .buttonStyle(.plain)
+        .disabled(isSendDisabled)
+        .help("Send (Return — steers running turn; ⌘-Return or ⌘/⌥-click queues for next turn)")
+        .padding(.bottom, 8)
     }
 }
 
@@ -2567,14 +2601,15 @@ struct ThinkingBubbleOverlay: View {
     let note: ThinkingNotes.Note
     @Bindable var config: ConfigManager
     let isThinking: Bool
-    let composerHasText: Bool
+    /// Read here, not by `ChatView`, so a keystroke re-runs only this overlay (#1723).
+    let draft: ComposerDraft
     @State private var hoverClearTask: Task<Void, Never>?
 
     private var visible: Bool {
         note.shouldShowBubble(
             isThinking: isThinking,
             autoShow: config.autoShowThinkingBubble,
-            composerHasText: composerHasText
+            composerHasText: draft.hasText
         )
     }
 
