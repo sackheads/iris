@@ -65,6 +65,20 @@ struct ComposerDraftTests {
         #expect(ChatView.transcriptBuilds == builds, "the transcript List was rebuilt \(ChatView.transcriptBuilds - builds) times for two keystrokes")
     }
 
+    @Test("typing into the text view itself fills the draft and re-runs neither (dev-2's review)")
+    func typedKeystrokeSkipsBody() throws {
+        let (hosted, draft, _) = chat()
+        let tv = try #require(hosted.composer)
+        let before = ChatView.bodyRuns, builds = ChatView.transcriptBuilds
+        tv.insertText("h", replacementRange: tv.selectedRange())
+        hosted.settle()
+        tv.insertText("e", replacementRange: tv.selectedRange())
+        hosted.settle()
+        #expect(draft.text == "he", "the draft follows the text view")
+        #expect(ChatView.bodyRuns == before, "ChatView.body re-ran \(ChatView.bodyRuns - before) times for two typed keys")
+        #expect(ChatView.transcriptBuilds == builds, "the transcript List was rebuilt \(ChatView.transcriptBuilds - builds) times for two typed keys")
+    }
+
     @Test("control: a new message does re-run the body and rebuild the transcript")
     func newMessageRerunsBody() {
         let (hosted, _, a) = chat()
