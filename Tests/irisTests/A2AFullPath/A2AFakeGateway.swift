@@ -198,16 +198,20 @@ final class FakeA2AGateway: @unchecked Sendable {
     }
 
     private func ack(taskId: String, by principal: String) -> Server.Response {
-        lock.lock(); defer { lock.unlock() }
-        acks[taskId, default: 0] += 1
-        guard var task = tasks[taskId], task.addressee == principal, !task.terminal else {
-            return Self.json(409, ["error": "TaskAlreadyTerminal"])
-        }
-        task.acked = true
         let echo = Self.submittedEcho(taskId: taskId)
-        task.events.append(echo)
-        tasks[taskId] = task
-        for w in task.watchers { w.send(Self.event(id: task.events.count, echo)) }
+        // The echo goes out once, on the first ack, as romar's pendingAcks entry is gone after it; and after the lock,
+        // as events() and fail() send.
+        let outcome = lock.withLock { () -> (watchers: [Server.Stream], index: Int)? in
+            acks[taskId, default: 0] += 1
+            guard var task = tasks[taskId], task.addressee == principal, !task.terminal else { return nil }
+            guard !task.acked else { return ([], 0) }
+            task.acked = true
+            task.events.append(echo)
+            tasks[taskId] = task
+            return (task.watchers, task.events.count)
+        }
+        guard let outcome else { return Self.json(409, ["error": "TaskAlreadyTerminal"]) }
+        for w in outcome.watchers { w.send(Self.event(id: outcome.index, echo)) }
         return Self.json(200, [:])
     }
 
