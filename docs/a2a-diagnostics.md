@@ -38,6 +38,7 @@ It records:
 - why each stream ended: the gateway closed it, nothing arrived for 45 s, a network error with its code, or the gateway refused the token; with how long it was open and its lines and deliveries;
 - each delivery's decision and its ack time;
 - each status Iris posted;
+- each frame of an ask's answer that Iris didn't verify: its task and event ids, the peer (hashed), the frame's kind, its shape (`flat, no identity`, or `bytes` / `no bytes` with its `verifiedBy`), and whether it was ignored (kept as the gateway's unverified claim), dropped (the gateway's own attestation) or refused, with why. A `verifiedBy` that doesn't read as a scheme name shows only its length;
 - a task whose deadline passed, either way: a peer's before it ran or before it finished, or one Iris asked that ended with no verified answer by its deadline or on the gateway's `TaskDeadlineExpired`, with the task id, the peer (hashed) and the deadline;
 - failed heartbeats;
 - network path changes while an inbox is open (status and interface kinds only, no addresses);
