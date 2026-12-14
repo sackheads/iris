@@ -157,7 +157,11 @@ public struct IrisSigningKeyStore: Sendable {
     /// and only then the old seed removed, so a failed marker write leaves both and the next call finishes the re-key
     /// (dev-2's #1752 review). An Ed25519 seed found beside an ML-DSA-65 one (that, or an older build's Make New Key
     /// after a return to it) is the same unfinished re-key. Peers must pin the new key; the old one is gone.
-    public func loadOrCreate() throws -> IrisSigningKey {
+    public func loadOrCreate() throws -> IrisSigningKey { try loadOrCreate(notingRekey: true) }
+
+    /// `notingRekey` false: the person asked for this key (Make a New Key), so an Ed25519 seed it replaces is no key
+    /// peers pinned, and Settings shows no re-key note (#1753).
+    private func loadOrCreate(notingRekey: Bool) throws -> IrisSigningKey {
         if keychain.areWritesBlocked { throw StoreError.writesBlocked }
         if keychain.usesInMemoryStore && !allowEphemeral { throw StoreError.notPersistent }
         let recorded = readMarker()
@@ -200,7 +204,7 @@ public struct IrisSigningKeyStore: Sendable {
         // another key is otherwise left as it is: Settings says the Keychain item was replaced.
         if rekeying || recorded == nil || recorded?.publicKeyFingerprint == A2AIdentityMarker.damaged {
             // Peers pinned the Ed25519 key unless the marker already names this one, so Settings says so once (#1753).
-            let replaced = rekeying && recorded?.publicKeyFingerprint != key.publicKeyFingerprint
+            let replaced = notingRekey && rekeying && recorded?.publicKeyFingerprint != key.publicKeyFingerprint
             try writeMarker(for: key, rekeyedAt: replaced ? now() : recorded?.rekeyedAt)
         }
         // The re-key's last step, after the marker names the new key: never both seeds from here on.
@@ -225,7 +229,7 @@ public struct IrisSigningKeyStore: Sendable {
         if keychain.areWritesBlocked { throw StoreError.writesBlocked }
         if keychain.usesInMemoryStore && !allowEphemeral { throw StoreError.notPersistent }
         if let marker { try? FileManager.default.removeItem(at: marker) }
-        return try loadOrCreate()
+        return try loadOrCreate(notingRekey: false)
     }
 
     /// The marker as recorded, nil when there's none (or no marker file is kept). One that doesn't decode counts as
