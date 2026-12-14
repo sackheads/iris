@@ -157,13 +157,22 @@ public struct IrisSigningKeyStore: Sendable {
         var missing = false
         var rekeying = false
         try keychain.updateSecretsOrThrow(service: service) { secrets in
-            rekeying = secrets[Self.legacySeedKey] != nil
+            let legacy = secrets[Self.legacySeedKey]
+            rekeying = legacy != nil
             if let seed = secrets[Self.seedKey] {
                 guard let existing = IrisSigningKey(base64Seed: seed) else {
                     corrupt = true
                     return
                 }
                 minted = existing
+                return
+            }
+            // An Ed25519 seed alone is re-keyed only when the marker is absent or names that very key. One restored over a
+            // migrated item, whose marker names the lost ML-DSA-65 key, is that key gone missing, never a silent new key
+            // (dev-1's #1752 review).
+            if let legacy, let recorded, recorded.publicKeyFingerprint != Self.legacyFingerprint(legacy) {
+                rekeying = false
+                missing = true
                 return
             }
             if !rekeying, recorded != nil {
@@ -184,6 +193,14 @@ public struct IrisSigningKeyStore: Sendable {
         // The re-key's last step, after the marker names the new key: never both seeds from here on.
         if rekeying { try keychain.updateSecretsOrThrow(service: service) { $0[Self.legacySeedKey] = nil } }
         return key
+    }
+
+    /// The fingerprint a pre-#1672 build recorded for its Ed25519 key: the SHA-256, hex, of the raw public key. Nil for
+    /// a seed that isn't one.
+    static func legacyFingerprint(_ base64Seed: String) -> String? {
+        guard let seed = Data(base64Encoded: base64Seed), seed.count == 32,
+              let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: seed) else { return nil }
+        return SHA256.hash(data: key.publicKey.rawRepresentation).map { String(format: "%02x", $0) }.joined()
     }
 
     /// #1013 K4: the person's answer to `keyMissing`: forgets the lost key's marker and mints a new one. Refused while a

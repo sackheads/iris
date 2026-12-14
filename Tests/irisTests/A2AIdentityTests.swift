@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import CryptoKit
 @testable import IrisKit
 
 /// #1013 part 1 (K1, K3, K4): this build's own A2A key is made on first need, only where it lasts, and a lost one is
@@ -100,9 +101,41 @@ struct A2AIdentityTests {
         let seed = Data((0..<32).map { UInt8($0) })
         keychain.replaceSecrets(["seed": seed.base64EncodedString()], service: KeychainManager.a2aSigningKeyService)
         try FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(#"{"principal":"iris-dev","keyId":"iris-dev","publicKeyFingerprint":"\#(String(repeating: "ed", count: 32))"}"#.utf8)
-            .write(to: marker)
+        let fingerprint = try #require(IrisSigningKeyStore.legacyFingerprint(seed.base64EncodedString()))
+        try Data(#"{"principal":"iris-dev","keyId":"iris-dev","publicKeyFingerprint":"\#(fingerprint)"}"#.utf8).write(to: marker)
         return seed
+    }
+
+    @Test("the Ed25519 fingerprint is the one a pre-#1672 build recorded: the SHA-256 of the raw public key")
+    func legacyFingerprintMatchesTheOldBuilds() throws {
+        let key = Curve25519.Signing.PrivateKey()
+        let expected = SHA256.hash(data: key.publicKey.rawRepresentation).map { String(format: "%02x", $0) }.joined()
+        #expect(IrisSigningKeyStore.legacyFingerprint(key.rawRepresentation.base64EncodedString()) == expected)
+        #expect(IrisSigningKeyStore.legacyFingerprint("not a seed") == nil)
+    }
+
+    @Test("an Ed25519-only item restored over a migrated one is the ML-DSA-65 key gone missing, never a silent new key; Make a New Key recovers (dev-1's #1752 review)")
+    func restoredLegacyItemIsAMissingKey() throws {
+        let (keychain, marker, done) = rig(); defer { done() }
+        _ = try legacyItem(keychain, marker)
+        let migrated = try store(keychain, marker).loadOrCreate()
+        // A Keychain restore brings back the item as the old build left it.
+        keychain.replaceSecrets(["seed": Data((0..<32).map { UInt8($0) }).base64EncodedString()], service: KeychainManager.a2aSigningKeyService)
+
+        #expect(throws: IrisSigningKeyStore.StoreError.keyMissing(fingerprint: migrated.publicKeyFingerprint)) {
+            try store(keychain, marker).loadOrCreate()
+        }
+        #expect(keychain.secrets(service: KeychainManager.a2aSigningKeyService)["mldsa65Seed"] == nil, "nothing minted")
+        #expect(store(keychain, marker).readMarker()?.publicKeyFingerprint == migrated.publicKeyFingerprint, "the marker still names the lost key")
+        guard case .missing(let shown) = A2AIdentitySection.shown(marker: { store(keychain, marker).readMarker() }, { try store(keychain, marker).loadOrCreate() })
+        else { Issue.record("Settings doesn't say the key is missing"); return }
+        #expect(shown == migrated.publicKeyFingerprint)
+
+        // The recovery Settings offers: Make a New Key, which the Ed25519 seed doesn't block.
+        let fresh = try store(keychain, marker).makeNewKey()
+        #expect(fresh.publicKeyWireString != migrated.publicKeyWireString)
+        #expect(store(keychain, marker).readMarker()?.publicKeyFingerprint == fresh.publicKeyFingerprint)
+        #expect(Set(keychain.secrets(service: KeychainManager.a2aSigningKeyService).keys) == ["mldsa65Seed"])
     }
 
     @Test("an Ed25519-only item is re-keyed once: the old seed goes, an ML-DSA-65 key is minted and recorded, never both")
