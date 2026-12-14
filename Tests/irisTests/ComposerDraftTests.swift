@@ -54,23 +54,25 @@ struct ComposerDraftTests {
     func keystrokeSkipsBody() throws {
         let (hosted, draft, _) = chat()
         let tv = try #require(hosted.composer)
-        let before = ChatView.bodyRuns
-        #expect(before > 0, "the chat rendered")
+        let before = ChatView.bodyRuns, builds = ChatView.transcriptBuilds
+        #expect(before > 0 && builds > 0, "the chat and its transcript rendered")
         draft.text = "h"
         hosted.settle()
         draft.text = "he"
         hosted.settle()
         #expect(tv.string == "he", "the text view follows the draft")
         #expect(ChatView.bodyRuns == before, "ChatView.body re-ran \(ChatView.bodyRuns - before) times for two keystrokes")
+        #expect(ChatView.transcriptBuilds == builds, "the transcript List was rebuilt \(ChatView.transcriptBuilds - builds) times for two keystrokes")
     }
 
-    @Test("control: a change ChatView's body reads does re-run it")
-    func selectionRerunsBody() {
+    @Test("control: a new message does re-run the body and rebuild the transcript")
+    func newMessageRerunsBody() {
         let (hosted, _, a) = chat()
-        let before = ChatView.bodyRuns
-        a.createNewConversation(id: UUID())
+        let before = ChatView.bodyRuns, builds = ChatView.transcriptBuilds
+        a.appendMessage(role: .user, content: "a third question", to: a.selectedConversationId!)
         hosted.settle()
         #expect(ChatView.bodyRuns > before)
+        #expect(ChatView.transcriptBuilds > builds)
     }
 
     @Test("a draft emptied in code (a send, a stash) empties the text view")

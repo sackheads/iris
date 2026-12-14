@@ -118,8 +118,10 @@ struct ChatView: View {
     }
 
     #if DEBUG
-    /// Body runs, for the test that a composer keystroke skips this body (#1723).
+    /// Body runs, and builds of the transcript's `List` (its own closure, inside the split view's detail), for the test
+    /// that a composer keystroke skips both (#1723).
     @MainActor static var bodyRuns = 0
+    @MainActor static var transcriptBuilds = 0
     #endif
 
     var body: some View {
@@ -344,6 +346,9 @@ struct ChatView: View {
                 let conv = state.conversations[activeConvIndex]
                 VStack(spacing: 0) {
                     ScrollViewReader { proxy in
+                        #if DEBUG
+                        let _ = Self.transcriptBuilds += 1
+                        #endif
                         List(selection: $selectedMessageIDs) {
                             // Its own view, so a keystroke here doesn't re-run every row (#1472).
                             MessageRows(conversationId: conv.id, state: state, selectedMessageIDs: selectedMessageIDs)
