@@ -11,6 +11,8 @@ import Foundation
 ///   this call's `OutstandingRequest`), so a frame for another task or from another peer is refused, and a replay
 ///   within a call is caught by this call's own seen set.
 /// - **A signed frame that fails verification ends the stream** with `A2AStreamError.verificationFailed`.
+/// - **A frame signed under another scheme than ML-DSA-65** (a peer still on Ed25519) ends the stream with
+///   `A2AStreamError.unsupportedScheme`, naming the scheme (#1672).
 /// - **An unsigned frame** (the gateway's own `.supervisor` status, a relay attestation) can't be verified, so it's
 ///   dropped, counted and kept as an unverified claim. If the stream then closes with no verified end, it fails with
 ///   `endedWithoutVerifiedResult`, carrying that claim, never as the task's result.
@@ -239,6 +241,8 @@ struct A2AClient: Sendable {
                         break frames
                     case .refused(let reason, let envelopeId):
                         throw A2AStreamError.verificationFailed(peer: sent.outstanding.addressee, reason: reason, envelopeId: envelopeId)
+                    case .unsupportedScheme(let scheme):
+                        throw A2AStreamError.unsupportedScheme(peer: sent.outstanding.addressee, scheme: scheme)
                     case .defect(let message):
                         throw A2AStreamError.implementationDefect(message)
                     }
@@ -279,6 +283,8 @@ struct A2AClient: Sendable {
         case attestation
         case undecided(String)
         case refused(reason: String, envelopeId: String?)
+        /// Signed under a scheme Iris doesn't verify, named as `A2AWireFrame.schemeName` shows it.
+        case unsupportedScheme(String)
         case defect(String)
     }
 
@@ -300,8 +306,16 @@ struct A2AClient: Sendable {
         } catch {
             return .refused(reason: A2AError.shown("\(error)"), envelopeId: nil)
         }
-        if parts.verifiedBy != PeerSignatureDomain.directVerifiedBy {
+        if parts.verifiedBy == PeerSignatureDomain.gatewayVerifiedBy {
+            // The gateway's relay of a status (a supervisor's failure, say) is kept as its unverified claim: refusing it
+            // would end a good ask on a relayed status, and a claim can never become the result. romar's verifier
+            // rejects it (`gateway_attested_rejected`); this stream deliberately doesn't (planner's #1672 ruling).
             return .unverified(A2AUnverifiedClaim(envelopeBytes: parts.envelopeBytes))
+        }
+        if parts.verifiedBy != PeerSignatureDomain.directVerifiedBy {
+            // A peer still on Ed25519, or any scheme Iris doesn't verify: refused by name, so the ask ends saying why
+            // rather than as unverifiable frames ignored (romar#563's `unsupported_scheme`).
+            return .unsupportedScheme(A2AWireFrame.schemeName(parts.verifiedBy))
         }
         let context = VerificationContext(selfProfile: principal, channel: .events, outstanding: outstanding, now: now())
         do {
@@ -484,6 +498,8 @@ enum A2AClientError: Error, Equatable, LocalizedError {
 enum A2AStreamError: Error, Equatable, LocalizedError {
     /// A frame signed for this call failed verification; nothing after it is read.
     case verificationFailed(peer: String, reason: String, envelopeId: String?)
+    /// A frame signed under a scheme this Iris doesn't verify (`unsupported_scheme`): a peer still on Ed25519 (#1672).
+    case unsupportedScheme(peer: String, scheme: String)
     /// The stream closed with no verified end. `claim` is the last unverified status the gateway relayed.
     case endedWithoutVerifiedResult(dropped: Int, claim: A2AUnverifiedClaim?)
     /// The task's deadline (and its grace) passed with no verified end.
@@ -497,6 +513,8 @@ enum A2AStreamError: Error, Equatable, LocalizedError {
         switch self {
         case .verificationFailed(let peer, let reason, _):
             "\(peer)'s answer failed verification (\(reason)), so Iris stopped reading it; none of it is trusted."
+        case .unsupportedScheme(let peer, let scheme):
+            "\(peer) signs with \(scheme); this Iris verifies only ML-DSA-65 (the peer needs to upgrade). Iris stopped reading its answer; none of it is trusted."
         case .endedWithoutVerifiedResult(let dropped, let claim):
             "The answer ended without a verified result" + Self.note(dropped, claim)
         case .timedOut(let dropped, let claim):

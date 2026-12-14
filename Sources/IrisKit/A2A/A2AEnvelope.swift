@@ -27,9 +27,10 @@ enum A2AWireFrame {
             guard let decoded = Data(base64Encoded: sig) else { throw FrameDecodeError.invalidField("identity.sig") }
             signature = decoded
         } else {
-            // Anything else (a relay attestation, an `ed25519` frame) is refused by the verifier on `verifiedBy` before it
-            // reads a signature (`gateway_attested_rejected`, `unsupported_scheme`), so it keeps romar's own reason code
-            // rather than one about the sig (dev-1).
+            // Any other scheme's `sig` is never read: its caller decides on `verifiedBy` alone. A stream keeps the gateway's
+            // relay as an unverified claim and refuses any other scheme as `unsupported_scheme` (the client's `decide`), and
+            // the verifier refuses both (`gateway_attested_rejected`, `unsupported_scheme`), so neither is reported as a
+            // bad signature (dev-1).
             signature = Data()
         }
         return SignedFrameParts(principal: principal, keyId: identity.keyId, verifiedBy: verifiedBy,

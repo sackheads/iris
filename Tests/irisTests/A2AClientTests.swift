@@ -519,7 +519,32 @@ struct A2AClientTests {
         #expect(lines.first.map { !$0.reason.isEmpty && !"\($0)".contains("secret plan") } == true, "\(lines)")
     }
 
-    @Test("#1672: a peer's own completed status relabelled verifiedBy ed25519 is never taken as verified")
+    @Test("#1672: a frame with envelope bytes is verified only under mldsa65; ed25519 or an unknown scheme is refused by name, and the gateway's relay stays an unverified claim",
+          arguments: [("mldsa65", "verified"), ("ed25519", "unsupported ed25519"), ("x-quantum-9", "unsupported x-quantum-9"),
+                      (#"x\" the secret plan"#, "unsupported <18 chars, not a scheme name>"), ("ML-DSA-65", "unsupported ML-DSA-65"),
+                      ("a2a-gateway", "unverified")])
+    func withBytesByScheme(scheme: String, expected: String) throws {
+        let r = try Self.rig([]); defer { r.done() }
+        let signed = try r.peer.status("completed", final: true, taskId: "iris-dev--1", correlationId: "c")
+        let frame = signed.replacingOccurrences(of: #""verifiedBy":"mldsa65""#, with: #""verifiedBy":"\#(scheme)""#)
+        #expect(scheme == "mldsa65" || frame != signed, "precondition: the label was replaced")
+        let verifyCalls = A2AInboxTests.Box(0)
+        let decided = r.client.decide(.init(seq: 1, event: "status-update", data: frame),
+                                      outstanding: .init(addressee: "clomp", taskId: "iris-dev--1", correlationId: "c"),
+                                      verify: { parts, _ in
+                                          verifyCalls.mutate { $0 += 1 }
+                                          return try JSONDecoder().decode(A2AEnvelope.self, from: parts.envelopeBytes)
+                                      })
+        switch decided {
+        case .verified: #expect(expected == "verified", "\(decided)")
+        case .unsupportedScheme(let shown): #expect(expected == "unsupported \(shown)", "\(decided)")
+        case .unverified: #expect(expected == "unverified", "\(decided)")
+        default: Issue.record("not an expected decision: \(decided)")
+        }
+        #expect(verifyCalls.value == (expected == "verified" ? 1 : 0), "only an mldsa65 frame reaches the verifier")
+    }
+
+    @Test("#1672: a peer's own completed status relabelled verifiedBy ed25519 ends the ask, saying the peer needs to upgrade")
     func ed25519LabelIsNeverVerified() async throws {
         var peer: Peer?
         let r = try Self.rig([{ t, c in
@@ -531,8 +556,8 @@ struct A2AClientTests {
         peer = r.peer
         let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
         #expect(got.isEmpty, "nothing under the old scheme is yielded")
-        guard case .endedWithoutVerifiedResult(let dropped, _) = error as? A2AStreamError else { Issue.record("\(String(describing: error))"); return }
-        #expect(dropped == 1)
+        #expect(error as? A2AStreamError == .unsupportedScheme(peer: "clomp", scheme: "ed25519"), "\(String(describing: error))")
+        #expect((error as? A2AStreamError)?.errorDescription?.hasPrefix("clomp signs with ed25519; this Iris verifies only ML-DSA-65 (the peer needs to upgrade).") == true)
     }
 
     @Test("a frame with an identity but no envelope bytes is refused, not taken for the gateway's flat status (dev-1)")
