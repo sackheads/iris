@@ -464,31 +464,31 @@ struct A2AClientTests {
         var peer: Peer?
         let r = try Self.rig([{ t, c in
             let working = try peer!.status("working", final: false, taskId: t, correlationId: c)
+            let relayed = Data(Self.supervisorFailure(taskId: t, reason: "the secret plan").utf8).base64EncodedString()
             return Self.sse([
                 (1, "status-update", Self.supervisorFailure(taskId: t, reason: "the secret plan")),
-                (2, "status-update", working.replacingOccurrences(of: #""verifiedBy":"ed25519""#, with: #""verifiedBy":"ml-dsa-65""#)),
+                (2, "status-update", #"{"identity":{"verifiedBy":"a2a-gateway","principal":"clomp"},"envelopeBytes":"\#(relayed)"}"#),
                 (3, "status-update", Self.attestedSubmitted.replacingOccurrences(of: "iris-dev--1", with: t)),
-                (4, "artifact-update", working.replacingOccurrences(of: #""verifiedBy":"ed25519""#, with: #""verifiedBy":"x\" the secret plan""#)),
-                (5, "status-update", working),
-                (6, "status-update", try peer!.status("completed", final: true, taskId: t, correlationId: c))])
+                (4, "artifact-update", working),
+                (5, "status-update", try peer!.status("completed", final: true, taskId: t, correlationId: c))])
         }]); defer { r.done() }
         peer = r.peer
         let stream = A2ALog.$recordFrame.withValue(record) { r.client.stream(to: "clomp", .init(parts: [.text("hi")])) }
         let (got, error) = await Self.collect(stream)
         #expect(error == nil && got.count == 2, "it ends as before, on the peer's verified frames: \(String(describing: error))")
         let lines = seen.value
-        #expect(lines.map(\.eventId) == ["1", "2", "3", "4"], "one line per unverified frame, none for a verified one: \(lines)")
-        #expect(lines.map(\.shape) == ["flat, no identity", "bytes, verifiedBy=ml-dsa-65", "no bytes, verifiedBy=a2a-gateway",
-                                        "bytes, verifiedBy=<18 chars, not a scheme name>"], "\(lines.map(\.shape))")
-        #expect(lines.map(\.decision) == ["ignored", "ignored", "dropped", "ignored"])
-        #expect(lines.map(\.kind) == ["status", "status", "status", "artifact"])
+        #expect(lines.map(\.eventId) == ["1", "2", "3"], "one line per unverified frame, none for a verified one: \(lines)")
+        #expect(lines.map(\.shape) == ["flat, no identity", "bytes, verifiedBy=a2a-gateway", "no bytes, verifiedBy=a2a-gateway"],
+                "\(lines.map(\.shape))")
+        #expect(lines.map(\.decision) == ["ignored", "ignored", "dropped"])
+        #expect(lines.map(\.kind) == ["status", "status", "status"])
         #expect(lines.allSatisfy { $0.peer == "clomp" && $0.taskId.hasPrefix("iris-dev--") })
         let all = lines.map { "\($0)" }.joined()
         #expect(!all.contains("secret plan") && !all.contains("working"), "no payload and no peer-written text: \(all)")
     }
 
     @Test("a refused frame logs one line too, with the verifier's reason and never the frame's text (dev-3's #1750 review)",
-          arguments: ["no bytes", "bad signature"])
+          arguments: ["no bytes", "bad signature", "other scheme"])
     func refusedFrameLogged(case kind: String) async throws {
         let seen = A2AInboxTests.Box<[A2ALog.UnverifiedFrame]>([])
         let record: @Sendable (A2ALog.UnverifiedFrame) -> Void = { f in seen.mutate { $0.append(f) } }
@@ -497,6 +497,10 @@ struct A2AClientTests {
             let frame: String
             if kind == "no bytes" {
                 frame = #"{"identity":{"verifiedBy":"ed25519","principal":"clomp","sig":"AA=="},"payload":{"status":{"state":"failed","message":{"parts":[{"kind":"text","text":"the secret plan"}]}},"final":true}}"#
+            } else if kind == "other scheme" {
+                // The peer's signed frame, its text the secret, under a hostile scheme name (#1672's unsupported_scheme).
+                let signed = try peer!.status("the secret plan", final: true, taskId: t, correlationId: c)
+                frame = signed.replacingOccurrences(of: #""verifiedBy":"mldsa65""#, with: #""verifiedBy":"x\" the secret plan""#)
             } else {
                 // The peer's own signed frame, its text the secret, under a signature that isn't the peer's.
                 let signed = try peer!.status("the secret plan", final: true, taskId: t, correlationId: c)
@@ -512,10 +516,15 @@ struct A2AClientTests {
         peer = r.peer
         let stream = A2ALog.$recordFrame.withValue(record) { r.client.stream(to: "clomp", .init(parts: [.text("hi")])) }
         let (_, error) = await Self.collect(stream)
-        guard case .verificationFailed = error as? A2AStreamError else { Issue.record("\(String(describing: error))"); return }
+        switch (kind, error as? A2AStreamError) {
+        case ("other scheme", .unsupportedScheme?), (_, .verificationFailed?): break
+        default: Issue.record("\(String(describing: error))"); return
+        }
         let lines = seen.value
         #expect(lines.count == 1 && lines.first?.decision == "refused", "\(lines)")
-        #expect(lines.first?.shape == (kind == "no bytes" ? "no bytes, verifiedBy=ed25519" : "bytes, verifiedBy=ed25519"))
+        #expect(lines.first?.shape == ["no bytes": "no bytes, verifiedBy=ed25519", "bad signature": "bytes, verifiedBy=mldsa65",
+                                       "other scheme": "bytes, verifiedBy=<18 chars, not a scheme name>"][kind])
+        #expect(kind != "other scheme" || lines.first?.reason == "unsupported_scheme", "\(lines)")
         #expect(lines.first.map { !$0.reason.isEmpty && !"\($0)".contains("secret plan") } == true, "\(lines)")
     }
 

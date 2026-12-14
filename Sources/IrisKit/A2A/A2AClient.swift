@@ -173,9 +173,10 @@ struct A2AClient: Sendable {
         case .unverified:
             let flat = A2AWireFrame.shape(bytes) == "flat, no identity"
             (word, reason) = ("ignored", flat ? "no signature: the gateway's own status, kept as its claim"
-                                              : "not signed with \(PeerSigner.directVerifiedBy), kept as the gateway's claim")
+                                              : "the gateway's relay, kept as its claim")
         case .attestation: (word, reason) = ("dropped", "the gateway's own attestation, which claims nothing")
         case .refused(let why, _): (word, reason) = ("refused", why)
+        case .unsupportedScheme: (word, reason) = ("refused", PeerRejectReason.unsupportedScheme.rawValue)
         default: return
         }
         let kinds = ["status-update": "status", "artifact-update": "artifact", "message": "message"]
