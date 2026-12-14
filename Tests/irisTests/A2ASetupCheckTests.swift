@@ -114,13 +114,14 @@ struct A2ASetupCheckTests {
         for lasted in [15.0, 15, nil, 15, 15] { inbox.noteClose(lasted: lasted, unroutable: false) }
         #expect(inbox.stats.snapshot.secondHolder == nil, "closes with an error among them never raise it")
 
-        for _ in 0..<3 { inbox.noteClose(lasted: 15, unroutable: false) }
-        inbox.noteClose(lasted: 15, unroutable: true)
-        #expect(inbox.stats.snapshot.secondHolder == nil, "the gateway signing Iris off for an unroutable delivery isn't a second holder")
-        for _ in 0..<3 { inbox.noteClose(lasted: 15, unroutable: false) }
-        #expect(inbox.stats.snapshot.secondHolder == nil, "the count starts again after the break")
-        inbox.noteClose(lasted: 15, unroutable: false)
-        #expect(inbox.stats.snapshot.secondHolder != nil)
+        let fresh = w.inbox()
+        for _ in 0..<3 { fresh.noteClose(lasted: 15, unroutable: false) }
+        fresh.noteClose(lasted: 15, unroutable: true)
+        #expect(fresh.stats.snapshot.secondHolder == nil, "the gateway signing Iris off for an unroutable delivery isn't a second holder")
+        for _ in 0..<3 { fresh.noteClose(lasted: 15, unroutable: false) }
+        #expect(fresh.stats.snapshot.secondHolder == nil, "the count starts again after the break")
+        fresh.noteClose(lasted: 15, unroutable: false)
+        #expect(fresh.stats.snapshot.secondHolder != nil)
     }
 
     @Test("a connection open as long as a healthy one clears the note, and the run starts over")
