@@ -20,6 +20,30 @@ enum A2ALog {
     /// A test's view of `deadlinePassed`; nil in production.
     @TaskLocal static var recordDeadline: (@Sendable (DeadlinePassed) -> Void)?
 
+    /// A frame on an ask's answer stream that Iris didn't verify, and what was decided about it (#1748). The live check's
+    /// "3 unverifiable frames ignored" said nothing of what they were. No payload: the frame's shape, its `verifiedBy`
+    /// as a scheme name, and the reason.
+    struct UnverifiedFrame: Sendable, Equatable {
+        let taskId: String
+        let eventId: String
+        let peer: String
+        /// `status`, `artifact`, `message`, `none` or `other`, from the SSE event name.
+        let kind: String
+        /// From `A2AWireFrame.shape`.
+        let shape: String
+        /// `ignored` (kept as the gateway's unverified claim), `dropped` (the gateway's attestation) or `refused`.
+        let decision: String
+        let reason: String
+    }
+
+    /// A test's view of `unverifiedFrame`; nil in production.
+    @TaskLocal static var recordFrame: (@Sendable (UnverifiedFrame) -> Void)?
+
+    static func unverifiedFrame(_ f: UnverifiedFrame) {
+        logger.notice("ask \(f.taskId, privacy: .public) event \(f.eventId, privacy: .public) from \(f.peer, privacy: .private(mask: .hash)): \(f.kind, privacy: .public) frame, \(f.shape, privacy: .public): \(f.decision, privacy: .public) (\(f.reason, privacy: .public))")
+        recordFrame?(f)
+    }
+
     static func deadlinePassed(_ e: DeadlinePassed) {
         logger.notice("task \(e.taskId, privacy: .public) with \(e.peer, privacy: .private(mask: .hash)): deadline \(e.deadline, privacy: .public) passed \(e.when, privacy: .public)")
         recordDeadline?(e)

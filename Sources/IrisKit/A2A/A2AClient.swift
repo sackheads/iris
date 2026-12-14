@@ -160,6 +160,27 @@ struct A2AClient: Sendable {
         }
     }
 
+    /// The log's line for a frame of an ask's answer that wasn't verified (#1748). It only observes: what `decide`
+    /// returned is acted on as before.
+    static func noteUnverified(_ decision: Decision, _ event: A2ATransport.StreamEvent, _ sent: Sent) {
+        let bytes = Data(event.data.utf8)
+        let (word, reason): (String, String)
+        switch decision {
+        case .unverified:
+            let flat = A2AWireFrame.shape(bytes) == "flat, no identity"
+            (word, reason) = ("ignored", flat ? "no signature: the gateway's own status, kept as its claim"
+                                              : "not signed with \(PeerSigner.directVerifiedBy), kept as the gateway's claim")
+        case .attestation: (word, reason) = ("dropped", "the gateway's own attestation, which claims nothing")
+        case .refused(let why, _): (word, reason) = ("refused", why)
+        default: return
+        }
+        let kinds = ["status-update": "status", "artifact-update": "artifact", "message": "message"]
+        let kind = event.event.map { kinds[$0] ?? "other" } ?? "none"
+        A2ALog.unverifiedFrame(.init(taskId: sent.outstanding.taskId, eventId: event.seq.map(String.init) ?? "none",
+                                     peer: sent.outstanding.addressee, kind: kind, shape: A2AWireFrame.shape(bytes),
+                                     decision: word, reason: reason))
+    }
+
     /// The log's deadline line for an ask that ended on its deadline: Iris's own bound, or the gateway's word (#1744).
     static func noteDeadline(_ error: A2AStreamError, _ sent: Sent) {
         let when: String
@@ -191,7 +212,9 @@ struct A2AClient: Sendable {
                                               params: TaskParams(id: sent.outstanding.taskId), lastEventId: cursor,
                                               idleSeconds: limits.idleSeconds, boundUptime: bound, clock: clock)
                 frames: for try await event in events {
-                    switch decide(event, outstanding: sent.outstanding, verify: verify) {
+                    let decision = decide(event, outstanding: sent.outstanding, verify: verify)
+                    Self.noteUnverified(decision, event, sent)
+                    switch decision {
                     case .verified(let envelope):
                         cursor = event.seq ?? cursor
                         // Verified progress: the next drop starts a fresh count, so a long task survives periodic cuts (dev-2).
