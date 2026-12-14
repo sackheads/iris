@@ -238,6 +238,9 @@ final class A2AStatusWriter: @unchecked Sendable {
 
     func writeNow() { queue.async { [self] in write() } }
 
+    /// Whether the timer is running, after every call already made.
+    var isTicking: Bool { queue.sync { timer != nil } }
+
     /// Stops the timer and writes the last state once, so it stays readable ("stopped") while the app runs.
     func stop() {
         queue.async { [self] in
