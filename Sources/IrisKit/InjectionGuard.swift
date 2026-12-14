@@ -1176,6 +1176,8 @@ public struct InjectionGuard {
         var misaligned = false
         // #1329: structure carries only when no turn header is split around it, which takes the neighbours.
         let normalizedOriginal = structureOnly ? originalLines.map(PromptInjectionGuard.normalize) : []
+        // #1756: and as the strip leaves them, where a role word a chat token hid shows.
+        let strippedOriginal = normalizedOriginal.map(strippedForm)
         /// What to show for an aligned line, and whether it differs from the file's own.
         func shownForAligned(rawLine: String, cleanLine: String, at index: Int) -> String {
             let folded = rawLine.precomposedStringWithCompatibilityMapping
@@ -1201,7 +1203,8 @@ public struct InjectionGuard {
                 let carries = markerStripped && markersMayCarry
                     && (!structureOnly || (PromptInjectionGuard.isStructureOnlyMarkerLine(normalized)
                         && !(PromptInjectionGuard.isBareStructureLine(normalized)
-                             && PromptInjectionGuard.bordersBareRoleWord(normalizedOriginal, at: index))))
+                             && PromptInjectionGuard.bordersBareRoleWord(normalizedOriginal, at: index,
+                                                                        strippedLines: strippedOriginal))))
                 shown = carries ? escapeWrapperBreakout(normalized) : cleanLine
             } else {
                 shown = rawLine
