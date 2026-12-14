@@ -227,9 +227,12 @@ then the model-backed tiers when enabled) and is wrapped in an
 `<untrusted_context>` block before it reaches the prompt. Consequences
 for authors:
 
-- Role-delimiter strings (`system:`, `assistant:`, `user:`) and the
-  sequences `---` and `###` are stripped. Use `#` or `##` headings and
-  avoid horizontal rules.
+- Role-delimiter strings (`system:`, `assistant:`, `user:`) are stripped.
+  Markdown structure is kept where it can't act as a delimiter (#1727): a
+  rule that is exactly `---`, a table's separator row, and a `###` to
+  `######` heading whose text doesn't start with a role word, end with a
+  colon or hold a marker. Any other `---` or `###` is stripped, and so is
+  any of these next to a line that is only a role word.
 - If a model-backed tier's guard model is simply not downloaded, that
   tier is skipped (not blocked) and the rule still reaches the prompt
   through the remaining tiers — the state of a fresh install, since
