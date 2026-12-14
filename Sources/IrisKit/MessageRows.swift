@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// The transcript's rows, split out of `ChatView` so a keystroke in the composer, which changes only
-/// `ChatView`'s own `inputText`, does not re-run all of them: at 3,000 messages every key re-ran
-/// every row's closure, about 65 ms of main thread a key (#1472). SwiftUI skips this body when `==`
+/// The transcript's rows, split out of `ChatView` so a body re-run there does not re-run all of them: at
+/// 3,000 messages every composer key re-ran every row's closure, about 65 ms of main thread a key (#1472).
+/// A key no longer re-runs `ChatView.body` at all (`ComposerDraft`, #1723). SwiftUI skips this body when `==`
 /// holds. It takes the conversation's id, never the `Conversation` (whose `==` is identity), and reads
 /// the live value from `state` here, so an in-place edit still repaints its row (#223, #224).
 struct MessageRows: View, Equatable {

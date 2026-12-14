@@ -3,7 +3,7 @@ import Foundation
 /// The composer's Cmd-S prompt stash (#933, "steal a new feature from Claude Code"): Cmd-S stashes
 /// the composer's current text and clears the input; the next send refills it. One slot,
 /// in-memory — a restart losing it is acceptable, same as the rest of the composer's draft state
-/// (`ChatView`'s `inputText`/`draftAttachments`), which is never persisted either. Pure, so
+/// (`ChatView`'s `draft`/`draftAttachments`), which is never persisted either. Pure, so
 /// `ChatView`'s handlers are thin dispatchers onto it rather than untestable `@State` mutation.
 enum PromptStash {
     /// What Cmd-S does to the composer's current state. Whitespace-only input is treated as
