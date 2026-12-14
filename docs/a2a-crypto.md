@@ -46,8 +46,10 @@ in which Ed25519 is still accepted, and Iris never keeps both keys.
   treated as no key at all (`unknown_key`): its row in Settings says it's no longer accepted. Revoke it,
   then add the ML-DSA-65 key the peer sends: its key id still holds the old key until then.
 - **Iris's own key is replaced once, by itself.** The first time a build that has an Ed25519 key needs
-  its key, it removes that key, makes an ML-DSA-65 one and records the new fingerprint. The old key is
-  gone, so every peer that pinned it must pin the new one: copy it from Settings again.
+  its key, it makes an ML-DSA-65 one, records the new fingerprint and only then removes the old key. The old
+  key is gone, so every peer that pinned it must pin the new one: copy it from Settings again. That happens
+  only for the Ed25519 key the record names (or with no record): an Ed25519-only Keychain item restored
+  after the switch is read as the ML-DSA-65 key gone missing, and Settings offers Make a New Key.
 - **It needs macOS 26**, the first release whose CryptoKit has ML-DSA.
 
 ## Iris's own key in Settings
