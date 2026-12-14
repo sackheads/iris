@@ -31,7 +31,7 @@ enum EvalCLI {
            iris --eval run vibecop.judge --model ollama:<name>|llamacpp:<file>|cloud:<provider>/<model> [--arm vibecop|fleet|both|peer] [--thinking-level low|medium] [--gemini-auth adc|key] [--anthropic-auth vertex] [--in-sandbox] [--vibecop-variant v1|v2] [--dataset DIR] [--out DIR] [--allow-paid --max-dollars N | --estimate-only]
     --arm (vibecop.judge, default vibecop): fleet replays the fleet judge's own prompt and strict parse (#1534 S2); both runs each arm over the dataset under one --max-dollars cap, one result per arm; peer is the fleet judge as it reads a call in an A2A peer's task (#931 B2b), on a dataset whose rows name their peer (vibecop-judge/peer-v1)
     --in-sandbox (vibecop.judge): the Vibecop arm judges every call under the sandbox layer instead of the host one (#1677); its result ends `-sandbox`
-    --vibecop-variant v1|v2 (vibecop.judge, --arm vibecop): adds a candidate text to Vibecop's sandbox layer, for an A/B against the shipped prompt (#1677); the host prompt is unchanged
+    --vibecop-variant v1|v2 (vibecop.judge, --arm vibecop): puts a candidate text in place of the workspace part of Vibecop's sandbox layer, for an A/B against the shipped prompt (#1677; v2 is the shipped text); the host prompt is unchanged
     tasks: injection.classifier (onnx:, coreml:), injection.verdict (ollama:, llamacpp:, mlx:, cloud:), injection.stack, vibecop.judge
     """
 
