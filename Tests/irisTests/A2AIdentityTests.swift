@@ -266,6 +266,28 @@ struct A2AIdentityTests {
         #expect(A2AIdentitySection.rekeyNote(other, fingerprint: key.publicKeyFingerprint, now: Date()) == nil)
     }
 
+    @Test("#1753: Make a New Key never shows the re-key note, with or without an Ed25519 seed left in the item: the person asked for that key",
+          arguments: [false, true])
+    func makeNewKeyHasNoRekeyNote(legacySeedLeft: Bool) throws {
+        let (keychain, marker, done) = rig(); defer { done() }
+        if legacySeedLeft {
+            // An Ed25519-only item restored over a migrated one: the ML-DSA-65 key reads as missing.
+            _ = try legacyItem(keychain, marker)
+            _ = try store(keychain, marker).loadOrCreate()
+            keychain.replaceSecrets(["seed": Data((0..<32).map { UInt8($0) }).base64EncodedString()], service: KeychainManager.a2aSigningKeyService)
+            try FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(#"{"principal":"iris-dev","keyId":"iris-dev","publicKeyFingerprint":"ab"}"#.utf8).write(to: marker)
+        } else {
+            // A key that went missing with nothing left behind.
+            _ = try store(keychain, marker).loadOrCreate()
+            keychain.replaceSecrets([:], service: KeychainManager.a2aSigningKeyService)
+        }
+        #expect(throws: IrisSigningKeyStore.StoreError.self) { try store(keychain, marker).loadOrCreate() }
+        let fresh = try store(keychain, marker).makeNewKey()
+        #expect(store(keychain, marker).readMarker()?.rekeyedAt == nil)
+        #expect(A2AIdentitySection.notes(marker: store(keychain, marker).readMarker(), fingerprint: fresh.publicKeyFingerprint, principal: "iris-dev").isEmpty)
+    }
+
     @Test("#1753: a marker written before the re-key date existed still decodes (Invariant 1), and a bad date is no note, not a damaged record")
     func markerWithoutDateDecodes() throws {
         let old = try JSONDecoder().decode(A2AIdentityMarker.self, from: Data(#"{"principal":"iris","keyId":"iris","publicKeyFingerprint":"ab"}"#.utf8))
