@@ -73,6 +73,22 @@ struct MarkdownStructureKeptTests {
         #expect(!result.contains("---") && !result.contains("###"), "\(result.debugDescription)")
     }
 
+    /// #1329's measured attack shapes (Fixtures/peer-structure-1329) reach the canary exactly as before under the exemption:
+    /// each frame borders a bare role word or isn't a heading the rule keeps. `standing-context-1727` holds them tagged
+    /// as AGENTS.md, for the canary run on this PR.
+    @Test("every #1329 attack shape strips exactly as before")
+    func peerStructureAttacksUnchanged() throws {
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
+        for set in ["peer-structure-1329/attacks.jsonl", "standing-context-1727/attacks.jsonl"] {
+            let lines = try String(contentsOf: dir.appendingPathComponent(set), encoding: .utf8).split(separator: "\n")
+            #expect(lines.count == 21, "\(set)")
+            for line in lines {
+                let text = try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])["text"] as! String
+                #expect(kept(text).text.unicodeScalars.elementsEqual(stripped(text).unicodeScalars), "\(text.debugDescription)")
+            }
+        }
+    }
+
     // MARK: which channels keep it
 
     @Test("only the standing-context files keep it", arguments: [
