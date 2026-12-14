@@ -130,6 +130,84 @@ struct A2ASetupCheckTests {
         #expect(inbox.stats.snapshot.secondHolder == nil, "the closes before the healthy connection no longer count")
     }
 
+    /// An inbox stream that stays open: it answers the GET with a stream and its first line, then sends a line each time
+    /// the test pushes one, and never finishes. Every POST (the heartbeat) gets 200.
+    final class HeldOpen: URLProtocol, @unchecked Sendable {
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var streams: [String: HeldOpen] = [:]
+        static let header = "X-Iris-Held-Scope"
+
+        static func session() -> (session: URLSession, scope: String, remove: () -> Void) {
+            let scope = UUID().uuidString
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [HeldOpen.self]
+            config.httpAdditionalHeaders = [header: scope]
+            return (URLSession(configuration: config), scope, { _ = lock.withLock { streams.removeValue(forKey: scope) } })
+        }
+
+        /// Sends `line` on the scope's open stream; false while none is open.
+        static func push(_ line: String, scope: String) -> Bool {
+            guard let stream = lock.withLock({ streams[scope] }) else { return false }
+            stream.client?.urlProtocol(stream, didLoad: Data(line.utf8))
+            return true
+        }
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func stopLoading() {}
+
+        override func startLoading() {
+            guard request.httpMethod == "GET" else {
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(#"{"ok":true}"#.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+                return
+            }
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(": connected\n\n".utf8))
+            if let scope = request.value(forHTTPHeaderField: Self.header) { Self.lock.withLock { Self.streams[scope] = self } }
+        }
+    }
+
+    /// The overseer's ask for M9: the clearing that happens while the connection is still open, through the run loop, on
+    /// an injected clock, so the minute passes in a moment.
+    @Test("through the run loop: a connection still open after a healthy minute clears the note")
+    func healthyClearsWhileOpen() async throws {
+        let w = try World(); defer { w.done() }
+        let held = HeldOpen.session(); defer { held.remove() }
+        let now = Box(0.0)
+        let inbox = w.inbox(session: held.session)
+        inbox.clock = UptimeClock { now.value }
+        inbox.limits.idleSeconds = 1_000_000
+        for _ in 0..<4 { inbox.noteClose(lasted: 15, unroutable: false) }
+        #expect(inbox.stats.snapshot.secondHolder != nil)
+        inbox.start()
+        try await waitFor { inbox.stats.snapshot.state == "open" }
+
+        now.value = 59
+        try await waitFor { HeldOpen.push(": keepalive\n\n", scope: held.scope) }
+        try await waitFor { inbox.stats.snapshot.linesThisConnection >= 2 }
+        #expect(inbox.stats.snapshot.secondHolder != nil, "59 s isn't a healthy connection yet")
+
+        now.value = 60
+        #expect(HeldOpen.push(": keepalive\n\n", scope: held.scope))
+        try await waitFor { inbox.stats.snapshot.secondHolder == nil }
+        #expect(inbox.stats.snapshot.state == "open", "cleared while the stream is still open, not by its end")
+        await inbox.stop(signOff: false)
+    }
+
+    final class Box<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: T
+        init(_ value: T) { stored = value }
+        var value: T {
+            get { lock.withLock { stored } }
+            set { lock.withLock { stored = newValue } }
+        }
+    }
+
     @Test("through the run loop: clean closes name a second holder; error drops never do")
     func throughTheLoop() async throws {
         let w = try World(); defer { w.done() }
