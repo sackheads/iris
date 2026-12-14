@@ -1,8 +1,10 @@
 # Inspecting Iris's A2A inbox
 
-What Iris's inbox at the A2A gateway is doing can be read three ways, none of which needs the app's window. None of them ever shows a task's text, a token, a key or a signature. They show task ids, states, reasons, timings and counts, plus a peer's principal, which is hashed in the log. (#1729 S1)
+What Iris's inbox at the A2A gateway is doing can be read three ways, none of which needs the app's window. None of them ever shows a task's text, a token, a key or a signature. They show task ids, states, reasons, timings and counts, plus a peer's principal, which is hashed in the log. (#1729 S1) A setup mistake names this Iris's principal and the one its deliveries are addressed to, in full in Settings and the status file and hashed in the log (#1749).
 
 ## Settings
+
+A setup mistake Iris can name (below) shows under the inbox's status line, in orange, and as the first lines of Inbox details and `iris --a2a-status`.
 
 Settings → Integrations → A2A gateway → **Inbox details**, under the inbox's status line. It's re-read every 2 seconds and shows each time in your own time zone with how long ago it was (the file and `iris --a2a-status` use UTC):
 - the stream: connected since when, and the last data from the gateway (its 15 s keepalive counts);
@@ -14,6 +16,12 @@ Settings → Integrations → A2A gateway → **Inbox details**, under the inbox
 - the final states Iris posted;
 - network changes;
 - the last error.
+
+## Setup mistakes it names (#1749)
+
+Two mistakes made the #1729 live check look like gateway trouble. Iris names them from the inbox's own signals. It only says so: it reconnects, backs off and stops exactly as it would without the note.
+- **Another app holding this principal's inbox.** The gateway keeps one inbox per principal, so a second app (the installed Iris and a dev build, both with Accept tasks from peers on) closes this one each time it reconnects. The note shows after four clean closes by the gateway in a row, each at least 5 s after the inbox opened, within 3 s of each other, and under a minute. An error, the 45 s watchdog or an unroutable delivery breaks the run, so an ordinary network drop never shows it. It clears once a connection stays open a minute, or the run breaks. It reads: "Another app may be holding this principal's inbox: the gateway closed this one 4 times in a row, each about 15 s after it opened. Turn off Accept tasks from peers in the other Iris."
+- **A token for another principal.** Deliveries refused as `recipient_mismatch` twice in a row name the principal they're addressed to (the token's) and the one this Iris signs as. A verified delivery clears it. A 403 whose text names a principal (`forbidden: token is not authorized for /v1/agents/iris/*`) stops the inbox as before, and now says the token isn't for this inbox's principal.
 
 ## `iris --a2a-status`
 
@@ -41,5 +49,6 @@ It records:
 - each frame of an ask's answer that Iris didn't verify: its task and event ids, the peer (hashed), the frame's kind, its shape (`flat, no identity`, or `bytes` / `no bytes` with its `verifiedBy`), and whether it was ignored (kept as the gateway's unverified claim), dropped (the gateway's own attestation) or refused, with why. A `verifiedBy` that doesn't read as a scheme name shows only its length;
 - a task whose deadline passed, either way: a peer's before it ran or before it finished, or one Iris asked that ended with no verified answer by its deadline or on the gateway's `TaskDeadlineExpired`, with the task id, the peer (hashed) and the deadline;
 - failed heartbeats;
+- a setup mistake when it's first seen: the second holder's close times, or both principals (hashed);
 - network path changes while an inbox is open (status and interface kinds only, no addresses);
 - sleep and wake.
