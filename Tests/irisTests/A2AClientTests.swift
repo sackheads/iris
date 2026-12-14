@@ -451,6 +451,36 @@ struct A2AClientTests {
         #expect(got.count == 2, "only the peer's verified frames are yielded")
     }
 
+    @Test("each frame of an answer that isn't verified logs one line with its shape and why, never its text; a verified frame logs nothing, and the ask ends as it did (#1748)")
+    func unverifiedFramesLogged() async throws {
+        let seen = A2AInboxTests.Box<[A2ALog.UnverifiedFrame]>([])
+        let record: @Sendable (A2ALog.UnverifiedFrame) -> Void = { f in seen.mutate { $0.append(f) } }
+        var peer: Peer?
+        let r = try Self.rig([{ t, c in
+            let working = try peer!.status("working", final: false, taskId: t, correlationId: c)
+            return Self.sse([
+                (1, "status-update", Self.supervisorFailure(taskId: t, reason: "the secret plan")),
+                (2, "status-update", working.replacingOccurrences(of: #""verifiedBy":"ed25519""#, with: #""verifiedBy":"ml-dsa-65""#)),
+                (3, "status-update", Self.attestedSubmitted.replacingOccurrences(of: "iris-dev--1", with: t)),
+                (4, "artifact-update", working.replacingOccurrences(of: #""verifiedBy":"ed25519""#, with: #""verifiedBy":"x\" the secret plan""#)),
+                (5, "status-update", working),
+                (6, "status-update", try peer!.status("completed", final: true, taskId: t, correlationId: c))])
+        }]); defer { r.done() }
+        peer = r.peer
+        let stream = A2ALog.$recordFrame.withValue(record) { r.client.stream(to: "clomp", .init(parts: [.text("hi")])) }
+        let (got, error) = await Self.collect(stream)
+        #expect(error == nil && got.count == 2, "it ends as before, on the peer's verified frames: \(String(describing: error))")
+        let lines = seen.value
+        #expect(lines.map(\.eventId) == ["1", "2", "3", "4"], "one line per unverified frame, none for a verified one: \(lines)")
+        #expect(lines.map(\.shape) == ["flat, no identity", "bytes, verifiedBy=ml-dsa-65", "no bytes, verifiedBy=a2a-gateway",
+                                        "bytes, verifiedBy=<18 chars, not a scheme name>"], "\(lines.map(\.shape))")
+        #expect(lines.map(\.decision) == ["ignored", "ignored", "dropped", "ignored"])
+        #expect(lines.map(\.kind) == ["status", "status", "status", "artifact"])
+        #expect(lines.allSatisfy { $0.peer == "clomp" && $0.taskId.hasPrefix("iris-dev--") })
+        let all = lines.map { "\($0)" }.joined()
+        #expect(!all.contains("secret plan") && !all.contains("working"), "no payload and no peer-written text: \(all)")
+    }
+
     @Test("a frame with an identity but no envelope bytes is refused, not taken for the gateway's flat status (dev-1)")
     func identityWithoutBytesIsRefused() async throws {
         let r = try Self.rig([{ _, _ in

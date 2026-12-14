@@ -48,6 +48,22 @@ enum A2AWireFrame {
         return gatewayAttestations.contains(verifiedBy)
     }
 
+    /// The outer frame's shape, for the log (#1748): never its payload, and `verifiedBy` only when it reads as a scheme
+    /// name, since a peer writes it.
+    static func shape(_ bytes: Data) -> String {
+        guard let frame = try? JSONDecoder().decode(Outer.self, from: bytes) else { return "unreadable" }
+        guard let identity = frame.identity else { return "flat, no identity" }
+        let scheme = identity.verifiedBy.map(schemeName) ?? "none"
+        return "\(frame.envelopeBytes == nil ? "no bytes" : "bytes"), verifiedBy=\(scheme)"
+    }
+
+    /// `name` when it's a plausible scheme name (letters, digits, `.`, `_`, `-`, at most 32), else only its length.
+    static func schemeName(_ name: String) -> String {
+        let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+        guard !name.isEmpty, name.count <= 32, name.allSatisfy(allowed.contains) else { return "<\(name.count) chars, not a scheme name>" }
+        return name
+    }
+
     /// The outer frame for signed parts, as the bytes to send.
     static func bytes(for parts: SignedFrameParts) throws -> Data {
         let frame = Outer(identity: .init(verifiedBy: parts.verifiedBy, principal: parts.principal, keyId: parts.keyId,
