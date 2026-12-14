@@ -269,8 +269,7 @@ struct PeerSignatureConformanceTests {
             let (registry, tempDir) = freshRegistry()
             defer { try? FileManager.default.removeItem(at: tempDir) }
 
-            let pubkeys = try PeerSignatureFixtureDefects.pubkeys(for: vector.name, listed: vector.pubkeys,
-                                                                  principal: vector.frame.identity.principal)
+            let pubkeys = vector.pubkeys
             for (profile, wire) in pubkeys {
                 if wire.hasPrefix("mldsa65:") {
                     try registry.enroll(RegisteredKey(profile: profile, keyId: profile, publicKey: wire))

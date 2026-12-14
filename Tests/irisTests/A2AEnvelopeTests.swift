@@ -96,8 +96,7 @@ struct A2AEnvelopeTests {
         for vector in vectors {
             let name = vector["name"] as? String ?? "?"
             let reason = try #require(PeerRejectReason(rawValue: vector["reason"] as? String ?? ""), "\(name)")
-            let principal = ((vector["frame"] as? [String: Any])?["identity"] as? [String: Any])?["principal"] as? String ?? ""
-            let keys = try PeerSignatureFixtureDefects.pubkeys(for: name, listed: vector["pubkeys"] as? [String: String] ?? [:], principal: principal)
+            let keys = vector["pubkeys"] as? [String: String] ?? [:]
             let r = try Self.rig(keys); defer { try? FileManager.default.removeItem(at: r.dir) }
             let channel: A2AChannel = vector["expected_kind"] is NSNull || vector["expected_kind"] == nil ? .inbox : .events
             let outstanding = (vector["events_request"] as? [String: Any]).map {

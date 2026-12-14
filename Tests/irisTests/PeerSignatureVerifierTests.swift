@@ -176,8 +176,7 @@ struct PeerSignatureVerifierTests {
         outstanding: OutstandingRequest? = nil
     ) throws -> (SignedFrameParts, PeerKeyRegistry, URL, VerificationContext) {
         let (registry, tempDir) = freshRegistry()
-        let pubkeys = try PeerSignatureFixtureDefects.pubkeys(for: vector.name, listed: vector.pubkeys,
-                                                              principal: vector.frame.identity.principal)
+        let pubkeys = vector.pubkeys
         for (profile, wire) in pubkeys {
             if wire.hasPrefix("mldsa65:") {
                 try registry.enroll(RegisteredKey(profile: profile, keyId: profile, publicKey: wire))
@@ -235,8 +234,8 @@ struct PeerSignatureVerifierTests {
         }
     }
 
-    // Review Focus: a frame claiming `clomp` but whose key was never enrolled (enrolled as none,
-    // `PeerSignatureFixtureDefects`) — `unknown_key`, not any kind of partial trust.
+    // Review Focus: a frame claiming `clomp` but whose key was never enrolled (the vector lists none)
+    // — `unknown_key`, not any kind of partial trust.
     @Test("unknown_key: a principal with no enrolled key is rejected")
     func unknownKey() throws {
         let (frame, registry, tempDir, context) = try setup(for: try fixtureVector(named: "unknown_key"))
