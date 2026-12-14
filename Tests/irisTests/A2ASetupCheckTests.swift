@@ -181,10 +181,11 @@ struct A2ASetupCheckTests {
         let inbox = w.inbox(session: held.session)
         inbox.clock = UptimeClock { now.value }
         inbox.limits.idleSeconds = 1_000_000
-        for _ in 0..<4 { inbox.noteClose(lasted: 15, unroutable: false) }
-        #expect(inbox.stats.snapshot.secondHolder != nil)
         inbox.start()
         try await waitFor { inbox.stats.snapshot.state == "open" }
+        // After the run started, which clears any earlier inbox's note.
+        for _ in 0..<4 { inbox.noteClose(lasted: 15, unroutable: false) }
+        #expect(inbox.stats.snapshot.secondHolder != nil)
 
         now.value = 59
         try await waitFor { HeldOpen.push(": keepalive\n\n", scope: held.scope) }
