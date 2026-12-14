@@ -481,6 +481,38 @@ struct A2AClientTests {
         #expect(!all.contains("secret plan") && !all.contains("working"), "no payload and no peer-written text: \(all)")
     }
 
+    @Test("a refused frame logs one line too, with the verifier's reason and never the frame's text (dev-3's #1750 review)",
+          arguments: ["no bytes", "bad signature"])
+    func refusedFrameLogged(case kind: String) async throws {
+        let seen = A2AInboxTests.Box<[A2ALog.UnverifiedFrame]>([])
+        let record: @Sendable (A2ALog.UnverifiedFrame) -> Void = { f in seen.mutate { $0.append(f) } }
+        var peer: Peer?
+        let r = try Self.rig([{ t, c in
+            let frame: String
+            if kind == "no bytes" {
+                frame = #"{"identity":{"verifiedBy":"ed25519","principal":"clomp","sig":"AA=="},"payload":{"status":{"state":"failed","message":{"parts":[{"kind":"text","text":"the secret plan"}]}},"final":true}}"#
+            } else {
+                // The peer's own signed frame, its text the secret, under a signature that isn't the peer's.
+                let signed = try peer!.status("the secret plan", final: true, taskId: t, correlationId: c)
+                let object = try #require(JSONSerialization.jsonObject(with: Data(signed.utf8)) as? [String: Any])
+                var identity = try #require(object["identity"] as? [String: Any])
+                identity["sig"] = Data(repeating: 7, count: 64).base64EncodedString()
+                var forged = object
+                forged["identity"] = identity
+                frame = String(decoding: try JSONSerialization.data(withJSONObject: forged), as: UTF8.self)
+            }
+            return Self.sse([(1, "status-update", frame)])
+        }]); defer { r.done() }
+        peer = r.peer
+        let stream = A2ALog.$recordFrame.withValue(record) { r.client.stream(to: "clomp", .init(parts: [.text("hi")])) }
+        let (_, error) = await Self.collect(stream)
+        guard case .verificationFailed = error as? A2AStreamError else { Issue.record("\(String(describing: error))"); return }
+        let lines = seen.value
+        #expect(lines.count == 1 && lines.first?.decision == "refused", "\(lines)")
+        #expect(lines.first?.shape == (kind == "no bytes" ? "no bytes, verifiedBy=ed25519" : "bytes, verifiedBy=ed25519"))
+        #expect(lines.first.map { !$0.reason.isEmpty && !"\($0)".contains("secret plan") } == true, "\(lines)")
+    }
+
     @Test("a frame with an identity but no envelope bytes is refused, not taken for the gateway's flat status (dev-1)")
     func identityWithoutBytesIsRefused() async throws {
         let r = try Self.rig([{ _, _ in
