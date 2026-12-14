@@ -270,16 +270,20 @@ final class A2AInbox: @unchecked Sendable {
     /// One connection's end, for the second-holder signature: `lasted` is how long it stayed open when the gateway closed
     /// it cleanly, nil for any other end (an error, the watchdog, a close before it opened). A connection that saw a
     /// delivery Iris couldn't route is the gateway signing Iris off for it, not a second holder, so it breaks the run.
+    /// A break restarts the count but leaves a note up: a blip between two holders isn't the problem going away (the
+    /// minder). Only a healthy connection clears it (here, or `noteOpen` while one is still open), or a new inbox.
     func noteClose(lasted: Double?, unroutable: Bool) {
         let closes = lock.withLock { () -> [Double] in
             if let lasted, !unroutable, lasted < limits.healthySeconds { cleanCloses.append(lasted) } else { cleanCloses = [] }
             cleanCloses = Array(cleanCloses.suffix(A2ASetupCheck.secondHolderCloses))
             return cleanCloses
         }
-        let note = A2ASetupCheck.secondHolder(closes: closes, healthy: limits.healthySeconds, floor: limits.secondHolderMinSeconds)
+        if let lasted, lasted >= limits.healthySeconds { noteOpen(for: lasted); return }
+        guard let note = A2ASetupCheck.secondHolder(closes: closes, healthy: limits.healthySeconds,
+                                                    floor: limits.secondHolderMinSeconds, principal: principal) else { return }
         let was = stats.snapshot.secondHolder
         stats.update { $0.secondHolder = note }
-        if note != nil, was == nil {
+        if was == nil {
             A2ALog.logger.notice("inbox: \(closes.count) clean closes in a row, each \(closes.map { "\(Int($0)) s" }.joined(separator: ", "), privacy: .public) after opening: another app may hold this principal's inbox")
         }
     }

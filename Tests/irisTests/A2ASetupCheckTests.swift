@@ -69,11 +69,11 @@ struct A2ASetupCheckTests {
 
     // MARK: A second holder
 
-    @Test("a steady run of short clean closes is the second-holder signature, in the issue's words")
+    @Test("a steady run of short clean closes is the second-holder signature, worded for either app's window")
     func steadyRun() {
-        #expect(A2ASetupCheck.secondHolder(closes: [15, 16, 15, 15], healthy: 60, floor: 5)
-                == "Another app may be holding this principal's inbox: the gateway closed this one 4 times in a row, each about 15 s after it opened. Turn off Accept tasks from peers in the other Iris.")
-        #expect(A2ASetupCheck.secondHolder(closes: [40, 3, 15, 16, 15, 15], healthy: 60, floor: 5) != nil, "the last four decide")
+        #expect(A2ASetupCheck.secondHolder(closes: [15, 16, 15, 15], healthy: 60, floor: 5, principal: "iris-dev")
+                == "Another app may be holding iris-dev's inbox: the gateway closed this one 4 times in a row, each about 15 s after it opened. Only one app can hold it: turn off Accept tasks from peers in whichever one shouldn't receive iris-dev's tasks.")
+        #expect(A2ASetupCheck.secondHolder(closes: [40, 3, 15, 16, 15, 15], healthy: 60, floor: 5, principal: "iris-dev") != nil, "the last four decide")
     }
 
     /// The planner's #1749 ask: the floor and the band rest on the cadence measured on 12-14 (15-16 s, two apps at the
@@ -84,35 +84,41 @@ struct A2ASetupCheckTests {
         let steady = limits.backoffSeconds.last!
         #expect(steady >= limits.secondHolderMinSeconds && steady + 1 < limits.healthySeconds)
         #expect(A2ASetupCheck.secondHolder(closes: [steady, steady + 1, steady, steady + 1], healthy: limits.healthySeconds,
-                                           floor: limits.secondHolderMinSeconds) != nil)
+                                           floor: limits.secondHolderMinSeconds, principal: "iris-dev") != nil)
         #expect(A2ASetupCheck.secondHolder(closes: limits.backoffSeconds, healthy: limits.healthySeconds,
-                                           floor: limits.secondHolderMinSeconds) == nil, "the ramp up to it is irregular")
+                                           floor: limits.secondHolderMinSeconds, principal: "iris-dev") == nil, "the ramp up to it is irregular")
     }
 
     @Test("a single close, too few, irregular, long, instant or spread-out closes stay quiet", arguments: [
         [15.0], [15, 16, 15], [5, 30, 12, 50], [15, 15, 15, 19], [61, 61, 61, 61], [0.1, 0.1, 0.1, 0.1], [4, 5, 5, 5], [15, 15, 15, 60],
     ])
     func quiet(_ closes: [Double]) {
-        #expect(A2ASetupCheck.secondHolder(closes: closes, healthy: 60, floor: 5) == nil)
+        #expect(A2ASetupCheck.secondHolder(closes: closes, healthy: 60, floor: 5, principal: "iris-dev") == nil)
     }
 
-    @Test("a close with an error, a watchdog drop or an unroutable delivery breaks the run; the note clears when it breaks")
+    /// The minder's #1758 review: a break restarts the count but leaves the note up, so a blip between two holders doesn't
+    /// look like the problem going away; only a healthy connection clears it.
+    @Test("a close with an error, a watchdog drop or an unroutable delivery restarts the count; only a healthy close clears the note")
     func runBreaks() throws {
         let w = try World(); defer { w.done() }
         let inbox = w.inbox()
         for _ in 0..<4 { inbox.noteClose(lasted: 15, unroutable: false) }
         #expect(inbox.stats.snapshot.secondHolder != nil)
         inbox.noteClose(lasted: nil, unroutable: false)
-        #expect(inbox.stats.snapshot.secondHolder == nil, "a network drop is no second holder, and ends the note")
+        #expect(inbox.stats.snapshot.secondHolder != nil, "a blip between two holders leaves the note up")
+        inbox.noteClose(lasted: 15, unroutable: true)
+        #expect(inbox.stats.snapshot.secondHolder != nil, "so does an unroutable delivery")
+        inbox.noteClose(lasted: 60, unroutable: false)
+        #expect(inbox.stats.snapshot.secondHolder == nil, "a healthy connection ends it")
 
         for lasted in [15.0, 15, nil, 15, 15] { inbox.noteClose(lasted: lasted, unroutable: false) }
-        #expect(inbox.stats.snapshot.secondHolder == nil, "closes with an error among them stay quiet")
+        #expect(inbox.stats.snapshot.secondHolder == nil, "closes with an error among them never raise it")
 
         for _ in 0..<3 { inbox.noteClose(lasted: 15, unroutable: false) }
         inbox.noteClose(lasted: 15, unroutable: true)
         #expect(inbox.stats.snapshot.secondHolder == nil, "the gateway signing Iris off for an unroutable delivery isn't a second holder")
         for _ in 0..<3 { inbox.noteClose(lasted: 15, unroutable: false) }
-        #expect(inbox.stats.snapshot.secondHolder == nil, "the run starts again after the break")
+        #expect(inbox.stats.snapshot.secondHolder == nil, "the count starts again after the break")
         inbox.noteClose(lasted: 15, unroutable: false)
         #expect(inbox.stats.snapshot.secondHolder != nil)
     }
@@ -221,7 +227,7 @@ struct A2ASetupCheckTests {
         try await waitFor { inbox.stats.snapshot.secondHolder != nil }
         await inbox.stop(signOff: false)
         let lines = A2AStats.lines(inbox.stats.snapshot)
-        #expect(lines.first?.hasPrefix("Setup: Another app may be holding this principal's inbox") == true, "\(lines)")
+        #expect(lines.first?.hasPrefix("Setup: Another app may be holding iris-dev's inbox") == true, "\(lines)")
 
         let failing = Self.gateway { (500, #"{"error":"boom"}"#) }; defer { failing.remove() }
         let other = w.inbox(session: failing.session)
@@ -247,7 +253,7 @@ struct A2ASetupCheckTests {
         #expect(inbox.stats.snapshot.principalMismatch == nil, "another refusal between them breaks the run")
         try await deliver(inbox, try Self.delivery(w.peer, to: "iris"))
         #expect(inbox.stats.snapshot.principalMismatch
-                == "Deliveries to this inbox are addressed to iris, but this Iris signs as iris-dev, so each is refused (recipient_mismatch). The gateway token is probably iris's: use the gateway token issued for iris-dev, or a Principal that matches the token.")
+                == "Deliveries to this inbox are addressed to iris, but this Iris signs as iris-dev, so each is refused (recipient_mismatch). The gateway token is probably iris's: use the gateway token issued for iris-dev, or a Principal that matches the token, which every peer then has to add again.")
         #expect(A2AStats.setupLines(inbox.stats.snapshot).count == 1)
 
         try await deliver(inbox, try Self.delivery(w.peer))
@@ -264,8 +270,10 @@ struct A2ASetupCheckTests {
     func forbidden() async throws {
         let message = "forbidden: token is not authorized for /v1/agents/iris/*"
         #expect(A2ASetupCheck.forbidden(A2AError.http(status: 403, message: message), principal: "iris-dev")
-                == "The gateway refused this token for this inbox (HTTP 403: \(message)). This Iris signs as iris-dev: use the gateway token issued for iris-dev, or a Principal that matches the token.")
-        #expect(A2ASetupCheck.forbidden(A2AError.http(status: 403, message: "taskId does not belong to principal iris"), principal: "iris-dev") != nil)
+                == "The gateway refused this token for this inbox (HTTP 403: \(message)). This Iris signs as iris-dev: use the gateway token issued for iris-dev, or a Principal that matches the token, which every peer then has to add again.")
+        // The gateway's other 403s that mention a principal, for which the token advice is wrong (the minder).
+        #expect(A2ASetupCheck.forbidden(A2AError.http(status: 403, message: "executor principals are not gateway-managed"), principal: "iris-dev") == nil)
+        #expect(A2ASetupCheck.forbidden(A2AError.http(status: 403, message: "taskId does not belong to principal iris"), principal: "iris-dev") == nil)
         #expect(A2ASetupCheck.forbidden(A2AError.http(status: 403, message: "forbidden: missing read scope for clomp"), principal: "iris-dev") == nil)
         #expect(A2ASetupCheck.forbidden(A2AError.http(status: 401, message: "unauthorized: /v1/agents/iris"), principal: "iris-dev") == nil)
 

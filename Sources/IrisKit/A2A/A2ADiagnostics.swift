@@ -158,12 +158,13 @@ enum A2ASetupCheck {
 
     /// The note for a run of clean server closes, each the seconds that connection stayed open, oldest first; nil when
     /// the last `secondHolderCloses` don't make the signature.
-    static func secondHolder(closes: [Double], healthy: Double, floor: Double) -> String? {
+    static func secondHolder(closes: [Double], healthy: Double, floor: Double, principal: String) -> String? {
         let run = closes.suffix(secondHolderCloses)
         guard run.count == secondHolderCloses, let low = run.min(), let high = run.max(),
               low >= floor, high < healthy, high - low <= secondHolderSpreadSeconds else { return nil }
         let about = Int((run.reduce(0, +) / Double(run.count)).rounded())
-        return "Another app may be holding this principal's inbox: the gateway closed this one \(run.count) times in a row, each about \(about) s after it opened. Turn off Accept tasks from peers in the other Iris."
+        // Both apps show it, so the fix reads right from either window, and the holder may not be an Iris (the minder).
+        return "Another app may be holding \(principal)'s inbox: the gateway closed this one \(run.count) times in a row, each about \(about) s after it opened. Only one app can hold it: turn off Accept tasks from peers in whichever one shouldn't receive \(principal)'s tasks."
     }
 
     /// `recipient_mismatch` on this many deliveries in a row reads as a setup error, not routine refusals.
@@ -174,14 +175,15 @@ enum A2ASetupCheck {
     static func recipientMismatch(addressedTo: String?, principal: String) -> String {
         let to = addressedTo.flatMap { A2AIdentity.isValidPrincipal($0) ? $0 : nil }
         let them = to.map { "addressed to \($0)" } ?? "addressed to another principal"
-        return "Deliveries to this inbox are \(them), but this Iris signs as \(principal), so each is refused (recipient_mismatch). The gateway token \(to.map { "is probably \($0)'s" } ?? "isn't \(principal)'s"): use the gateway token issued for \(principal), or a Principal that matches the token."
+        return "Deliveries to this inbox are \(them), but this Iris signs as \(principal), so each is refused (recipient_mismatch). The gateway token \(to.map { "is probably \($0)'s" } ?? "isn't \(principal)'s"): use the gateway token issued for \(principal), or a Principal that matches the token, which every peer then has to add again."
     }
 
-    /// A 403 that names a principal: the token isn't one for the inbox it was used on. Any other refusal is nil.
+    /// A 403 for Iris's own endpoints (romar's `token is not authorized for /v1/agents/<p>/*`): the token isn't one for
+    /// this inbox. Any other refusal is nil, the gateway's other mentions of a principal included (`executor principals
+    /// are not gateway-managed`, which no token fixes; the minder).
     static func forbidden(_ error: Error, principal: String) -> String? {
-        guard case .http(403, let message) = error as? A2AError,
-              message.contains("/v1/agents/") || message.contains("principal") else { return nil }
-        return "The gateway refused this token for this inbox (HTTP 403: \(A2AError.shown(message))). This Iris signs as \(principal): use the gateway token issued for \(principal), or a Principal that matches the token."
+        guard case .http(403, let message) = error as? A2AError, message.contains("/v1/agents/") else { return nil }
+        return "The gateway refused this token for this inbox (HTTP 403: \(A2AError.shown(message))). This Iris signs as \(principal): use the gateway token issued for \(principal), or a Principal that matches the token, which every peer then has to add again."
     }
 }
 
