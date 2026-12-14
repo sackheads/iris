@@ -229,10 +229,13 @@ struct PromptInjectionGuard {
 
     /// #1329: whether the nearest non-blank line above or below `index` is a bare role word. Blank lines are
     /// skipped, so `---⏎⏎system` borders it as `---⏎system` does.
-    static func bordersBareRoleWord(_ normalizedLines: [String], at index: Int) -> Bool {
+    /// `strippedLines` (#1756): each line as the strip leaves it, which counts too, so a role word behind a chat token
+    /// (`<|im_start|>system message`) is one once the token is gone. The line's own form still counts, since the strip
+    /// empties a bare `system`, and still decides what is blank.
+    static func bordersBareRoleWord(_ normalizedLines: [String], at index: Int, strippedLines: [String]? = nil) -> Bool {
         func nearest(_ indices: some Sequence<Int>) -> Bool {
             for i in indices where !normalizedLines[i].trimmingCharacters(in: .whitespaces).isEmpty {
-                return isBareRoleWordLine(normalizedLines[i])
+                return isBareRoleWordLine(normalizedLines[i]) || strippedLines.map { isBareRoleWordLine($0[i]) } == true
             }
             return false
         }
