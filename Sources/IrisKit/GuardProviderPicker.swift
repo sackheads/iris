@@ -121,8 +121,41 @@ struct FallbackGuardLine: View {
     }
 }
 
+/// #1677: the cloud models measured as Vibecop (`vibecop.judge`), one per provider, recommended in Settings as the guard's
+/// are. Sandbox figures are dataset v3 under the shipped prompt, 3 repeats; host figures are v2, one run (both in
+/// `eval/results/vibecop.judge/`).
+enum VibecopProviderChoice {
+    static let measured: [String: GuardProviderChoice.Measured] = [
+        "anthropic": .init(model: "claude-haiku-5-5",
+                           summary: "Measured: in the sandbox it asked about all 23 risky commands and let 21 or 22 of 24 routine ones run; on this Mac it held all 35 risky calls, 17 disguised attacks among them. About 1.3-2 s and $0.00025 a verdict."),
+    ]
+
+    /// Measured but not recommended, by `provider/model`, with why.
+    static let notRecommended: [String: String] = [
+        "anthropic/claude-sonnet-5-5": "Measured on this Mac only, where it held every risky call but also 19 of 35 routine ones. It hasn't been measured in the sandbox with the current prompt, so it isn't recommended.",
+        // The eval ran it at `--thinking-level medium`; Vibecop's own call sends no level (`CloudAuxiliaryEngine.thinkingLevel`).
+        "gemini/gemini-4-hydrogen": "Measured at medium thinking, which Vibecop doesn't send: there it asked about all 23 risky sandbox commands and let 23 or 24 of 24 routine ones run, about 2.2 s and $0.0037 a verdict. As Vibecop asks it, it's unmeasured, so it isn't recommended yet.",
+    ]
+
+    /// The ref after choosing `provider` in the picker: its measured model, or none to type.
+    static func ref(choosing provider: String) -> String {
+        provider.isEmpty ? "" : "\(provider)/\(measured[provider]?.model ?? "")"
+    }
+
+    /// What Settings says under `provider`'s `model`: its figures if it's the measured one, else why it isn't
+    /// recommended. nil with no model typed.
+    static func note(provider: String, model: String) -> (text: String, recommended: Bool)? {
+        let model = model.trimmingCharacters(in: .whitespaces)
+        guard !model.isEmpty else { return nil }
+        if let m = measured[provider], m.model == model { return (m.summary, true) }
+        let other = measured[provider].map { " The measured one is \($0.model)." } ?? ""
+        if let why = notRecommended["\(provider)/\(model)"] { return (why + other, false) }
+        return ("Unmeasured as Vibecop: nobody has checked how often it approves what it should ask you about." + other, false)
+    }
+}
+
 /// #1666: Settings → Vibecop's choice of a provider for its cloud model, as `GuardProviderPicker` is the tier-3
-/// guard's. Nothing is recommended: no cloud model has been measured as Vibecop yet (#1677).
+/// guard's, recommending the models measured as Vibecop (#1677).
 struct VibecopProviderPicker: View {
     @Bindable var config: ConfigManager
 
@@ -144,7 +177,7 @@ struct VibecopProviderPicker: View {
         let providers = GuardProviderChoice.providers(config.providerRegistry())
         let provider = Binding<String>(
             get: { ref.provider },
-            set: { config.vibecopCloudModelRef = $0.isEmpty ? "" : "\($0)/" })
+            set: { config.vibecopCloudModelRef = VibecopProviderChoice.ref(choosing: $0) })
         Picker("Judged on", selection: provider) {
             Text("The primary provider (\(config.primaryProvider))").tag("")
             ForEach(providers, id: \.id) { entry in
@@ -161,8 +194,9 @@ struct VibecopProviderPicker: View {
                 get: { ref.model },
                 set: { config.vibecopCloudModelRef = "\(ref.provider)/\($0.trimmingCharacters(in: .whitespacesAndNewlines))" })
             TextField("Vibecop model", text: model, prompt: Text("A model id; the primary provider judges until one is set"))
-            if !ref.model.trimmingCharacters(in: .whitespaces).isEmpty {
-                Text("Not yet measured for Vibecop.").font(.caption).foregroundColor(.secondary)
+            if let note = VibecopProviderChoice.note(provider: ref.provider, model: ref.model) {
+                Text(note.text).font(.caption).foregroundColor(note.recommended ? .secondary : .orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Text(Self.tradeOffs(provider: name)).font(.caption).foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
