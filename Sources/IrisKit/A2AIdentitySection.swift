@@ -48,6 +48,11 @@ struct A2AIdentitySection: View {
                 Button("Copy Public Key") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(wire, forType: .string)
+                    // Copied to send on: the re-key note has done its job (#1753).
+                    if notes.contains(where: { $0.hasPrefix(Self.rekeyNotePrefix) }) {
+                        store.dismissRekeyNote()
+                        show()
+                    }
                 }
             case .missing(let fingerprint):
                 Text(verbatim: Self.missingText(fingerprint)).font(.caption).foregroundColor(.orange)
@@ -100,9 +105,10 @@ struct A2AIdentitySection: View {
 
     /// dev-2's #1491 notes: the key no longer matching what was recorded (its Keychain item was replaced from outside),
     /// and a principal changed since peers pinned it. Both say so; neither refuses.
-    nonisolated static func notes(marker: A2AIdentityMarker?, fingerprint: String, principal: String) -> [String] {
+    nonisolated static func notes(marker: A2AIdentityMarker?, fingerprint: String, principal: String, now: Date = Date()) -> [String] {
         guard let marker else { return [] }
         var notes: [String] = []
+        if let note = rekeyNote(marker, fingerprint: fingerprint, now: now) { notes.append(note) }
         if marker.publicKeyFingerprint != fingerprint {
             notes.append("This key isn't the one this Iris recorded (fingerprint \(grouped(marker.publicKeyFingerprint))): its Keychain item was replaced. Peers that pinned the recorded key won't accept it.")
         }
@@ -110,6 +116,17 @@ struct A2AIdentitySection: View {
             notes.append("Peers pinned this key under \(marker.principal). Signing as \(principal) means each of them registers it again under that name.")
         }
         return notes
+    }
+
+    nonisolated static let rekeyNotePrefix = "This Iris's peer key was replaced with an ML-DSA-65 key"
+    /// How long the re-key note shows if the key is never copied.
+    nonisolated static let rekeyNoteDays = 14
+
+    /// #1753: the one-time note after this build replaced its Ed25519 key, until Copy Public Key or 14 days.
+    nonisolated static func rekeyNote(_ marker: A2AIdentityMarker, fingerprint: String, now: Date) -> String? {
+        guard let at = marker.rekeyedAt, marker.publicKeyFingerprint == fingerprint,
+              now.timeIntervalSince(at) < Double(rekeyNoteDays) * 24 * 60 * 60 else { return nil }
+        return "\(rekeyNotePrefix) on \(at.formatted(date: .long, time: .omitted)). Peers that pinned the old Ed25519 key need this one: Copy Public Key and send it."
     }
 
     nonisolated static func missingText(_ fingerprint: String) -> String {

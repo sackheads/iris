@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import CryptoKit
 @testable import IrisKit
 
 /// #931 A2: the outbound client against a local fake gateway (`MockURLProtocol`, never the live one). Nothing in the
@@ -588,6 +589,51 @@ struct A2AClientTests {
         #expect(error as? A2AStreamError == .unsupportedScheme(peer: "clomp", scheme: "ed25519", claimsAddressee: false), "\(String(describing: error))")
         let text = (error as? A2AStreamError)?.errorDescription ?? ""
         #expect(text.hasPrefix("A frame on clomp's answer is signed with ed25519") && !text.contains("mallory") && !text.contains("needs to upgrade"), "\(text)")
+    }
+
+    @Test("#1753: unknown_key from a peer whose only key here is its old Ed25519 one is still refused, and the message says to re-pin it; with no such row it's the plain refusal",
+          arguments: [true, false])
+    func staleEd25519KeyIsNamed(legacyRow: Bool) async throws {
+        var peer: Peer?
+        let r = try Self.rig([{ t, c in Self.sse([(1, "status-update", try peer!.status("completed", final: true, taskId: t, correlationId: c))]) }])
+        defer { r.done() }
+        peer = r.peer
+        try r.client.registry.removePrincipal(r.peer.profile)
+        if legacyRow {
+            let legacy = RegisteredKey(profile: r.peer.profile, keyId: r.peer.profile,
+                                       publicKey: "ed25519:" + Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString())
+            try FileManager.default.createDirectory(at: r.client.registry.directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode([legacy]).write(to: r.client.registry.directory.appendingPathComponent("\(r.peer.profile).json"))
+        }
+        let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(got.isEmpty, "the peer's frame is still refused")
+        if legacyRow {
+            guard case .staleKey(peer: "clomp", _) = error as? A2AStreamError else { Issue.record("\(String(describing: error))"); return }
+            let text = (error as? A2AStreamError)?.errorDescription ?? ""
+            #expect(text.contains("old Ed25519 one") && text.contains("Settings → Integrations → A2A peers") && text.contains("none of it is trusted"), "\(text)")
+        } else {
+            guard case .verificationFailed(peer: "clomp", reason: "unknown_key", _) = error as? A2AStreamError else {
+                Issue.record("\(String(describing: error))"); return
+            }
+        }
+    }
+
+    @Test("#1753: a stale-key lookup is a lookup: an ML-DSA-65 key beside the Ed25519 one, or an unreadable registry, reads as no")
+    func holdsOnlyLegacyKeyIsALookup() throws {
+        let r = try Self.rig([]); defer { r.done() }
+        #expect(!A2AClient.holdsOnlyLegacyKey(r.client.registry, for: r.peer.profile), "only an ML-DSA-65 key")
+        let legacy = RegisteredKey(profile: r.peer.profile, keyId: "old",
+                                   publicKey: "ed25519:" + Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString())
+        let file = r.client.registry.directory.appendingPathComponent("\(r.peer.profile).json")
+        var rows = try JSONDecoder().decode([RegisteredKey].self, from: Data(contentsOf: file))
+        rows.append(legacy)
+        try JSONEncoder().encode(rows).write(to: file)
+        #expect(!A2AClient.holdsOnlyLegacyKey(r.client.registry, for: r.peer.profile), "both: the ML-DSA-65 one is there")
+        try JSONEncoder().encode([legacy]).write(to: file)
+        #expect(A2AClient.holdsOnlyLegacyKey(r.client.registry, for: r.peer.profile))
+        try Data("not json".utf8).write(to: file)
+        #expect(!A2AClient.holdsOnlyLegacyKey(r.client.registry, for: r.peer.profile))
+        #expect(!A2AClient.holdsOnlyLegacyKey(r.client.registry, for: "../etc"))
     }
 
     @Test("a frame with an identity but no envelope bytes is refused, not taken for the gateway's flat status (dev-1)")

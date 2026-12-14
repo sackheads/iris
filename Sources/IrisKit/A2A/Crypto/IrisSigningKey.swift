@@ -62,11 +62,15 @@ struct A2AIdentityMarker: Codable, Equatable {
     var principal: String
     var keyId: String
     var publicKeyFingerprint: String
+    /// #1753: when this build replaced its Ed25519 key with this one, for Settings' one-time note. Nil once the key is
+    /// copied, and for a key that never replaced one.
+    var rekeyedAt: Date?
 
-    init(principal: String, keyId: String, publicKeyFingerprint: String) {
+    init(principal: String, keyId: String, publicKeyFingerprint: String, rekeyedAt: Date? = nil) {
         self.principal = principal
         self.keyId = keyId
         self.publicKeyFingerprint = publicKeyFingerprint
+        self.rekeyedAt = rekeyedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -74,6 +78,8 @@ struct A2AIdentityMarker: Codable, Equatable {
         principal = try c.decodeIfPresent(String.self, forKey: .principal) ?? ""
         keyId = try c.decodeIfPresent(String.self, forKey: .keyId) ?? ""
         publicKeyFingerprint = try c.decode(String.self, forKey: .publicKeyFingerprint)
+        // Only a note's date: one that doesn't decode is no note, never a damaged record.
+        rekeyedAt = (try? c.decodeIfPresent(Date.self, forKey: .rekeyedAt)) ?? nil
     }
 }
 
@@ -89,6 +95,8 @@ public struct IrisSigningKeyStore: Sendable {
     /// #1013 K1: a store over an in-memory Keychain (headless, `--perf`, a test) refuses to mint unless this says it may,
     /// since that key would be gone at exit.
     private let allowEphemeral: Bool
+    /// The re-key's date in the marker (#1753).
+    var now: @Sendable () -> Date = { Date() }
 
     /// The home's marker and the principal from Settings, as `app()` uses: no public way to build a store that would
     /// re-mint a lost key silently (dev-2's #1491 review). A test's own store uses the internal initializer.
@@ -190,7 +198,11 @@ public struct IrisSigningKeyStore: Sendable {
         // A key minted now, one that predates the marker, or one beside a damaged record is recorded, so a later loss is
         // told apart from a first run (dev-1's #1491 review: a damaged record was never rewritten). A marker naming
         // another key is otherwise left as it is: Settings says the Keychain item was replaced.
-        if rekeying || recorded == nil || recorded?.publicKeyFingerprint == A2AIdentityMarker.damaged { try writeMarker(for: key) }
+        if rekeying || recorded == nil || recorded?.publicKeyFingerprint == A2AIdentityMarker.damaged {
+            // Peers pinned the Ed25519 key unless the marker already names this one, so Settings says so once (#1753).
+            let replaced = rekeying && recorded?.publicKeyFingerprint != key.publicKeyFingerprint
+            try writeMarker(for: key, rekeyedAt: replaced ? now() : recorded?.rekeyedAt)
+        }
         // The re-key's last step, after the marker names the new key: never both seeds from here on.
         if rekeying { try keychain.updateSecretsOrThrow(service: service) { $0[Self.legacySeedKey] = nil } }
         return key
@@ -224,9 +236,17 @@ public struct IrisSigningKeyStore: Sendable {
             ?? A2AIdentityMarker(principal: "", keyId: "", publicKeyFingerprint: A2AIdentityMarker.damaged)
     }
 
-    private func writeMarker(for key: IrisSigningKey) throws {
+    /// #1753: the person copied the new key, so Settings' re-key note is done. Leaves everything else as recorded.
+    func dismissRekeyNote() {
+        guard let marker, var record = readMarker(), record.rekeyedAt != nil else { return }
+        record.rekeyedAt = nil
+        try? JSONEncoder().encode(record).write(to: marker, options: .atomic)
+    }
+
+    private func writeMarker(for key: IrisSigningKey, rekeyedAt: Date? = nil) throws {
         guard let marker else { return }
-        let record = A2AIdentityMarker(principal: principal, keyId: principal, publicKeyFingerprint: key.publicKeyFingerprint)
+        let record = A2AIdentityMarker(principal: principal, keyId: principal, publicKeyFingerprint: key.publicKeyFingerprint,
+                                       rekeyedAt: rekeyedAt)
         try FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(record).write(to: marker, options: .atomic)
     }
