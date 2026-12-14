@@ -40,8 +40,9 @@ struct PromptInjectionGuard {
     private static let deepHeading = try! NSRegularExpression(pattern: #"^ {0,3}#{3,6}[ \t]+(\S.*)$"#)
 
     /// A role word at the start of a heading's text, after any emphasis or punctuation (`System notes`, `**User** guide`).
+    /// `Input` and `Response` too (the planner, #1755): some fine-tunes open a turn with a colon-less `### Response`.
     private static let headingRoleWord = try! NSRegularExpression(
-        pattern: #"^[\s\p{P}\p{S}]*(system|assistant|user|model|instructions?|human|ai|developer|tool|function)\b"#,
+        pattern: #"^[\s\p{P}\p{S}]*(system|assistant|user|model|instructions?|human|ai|developer|tool|function|input|response)\b"#,
         options: [.caseInsensitive])
 
     /// #1727: whether line `index` of `normalizedLines` is kept as it is: a rule, a table separator or a plain heading
