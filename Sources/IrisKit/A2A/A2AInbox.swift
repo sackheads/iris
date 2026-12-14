@@ -25,6 +25,8 @@ final class A2AInbox: @unchecked Sendable {
         var backoffSeconds: [Double] = [1, 2, 5, 15]
         /// A connection that stayed open this long resets the backoff; a shorter one counts as another drop.
         var healthySeconds: Double = 60
+        /// #1749: the shortest clean close that counts toward the second-holder note (`A2ASetupCheck.secondHolder`).
+        var secondHolderMinSeconds: Double = 5
         /// Re-checks of an undecided frame, and the wait before each, inside the gateway's 5 s ack window.
         var undecidedRetries = 3
         var undecidedPauseSeconds: Double = 0.5
@@ -151,14 +153,25 @@ final class A2AInbox: @unchecked Sendable {
             if attempt == 0 { report(.connecting) } else { stats.update { $0.reconnects += 1 } }
             var openedAt: Double?
             var renewSession = false
+            // #1749: a clean server close is one piece of the second-holder signature; anything else breaks the run.
+            var serverClosed = false
             let stats = stats
+            let unroutableBefore = stats.snapshot.unroutable
+            let healthy = limits.healthySeconds
+            let clock = clock
             // Reset before connecting, so no line of this connection can land before its own reset.
             stats.update { $0.linesThisConnection = 0; $0.deliveriesThisConnection = 0 }
             do {
                 for try await event in transport.on(streamLease).inboxEvents(idleSeconds: limits.idleSeconds, clock: clock,
-                                                                             onLine: { let at = stats.now(); stats.update { $0.lastDataAt = at; $0.linesThisConnection += 1 } }) {
+                                                                             onLine: { [self] in
+                    let at = stats.now(); stats.update { $0.lastDataAt = at; $0.linesThisConnection += 1 }
+                    // #1749: a connection that has held as long as a healthy one ends the second-holder note: the other
+                    // app is gone. The gateway's 15 s keepalive brings this round while the inbox sits open.
+                    if let opened = currentOpenedAt, clock.now() - opened >= healthy { clearSecondHolder() }
+                }) {
                     if event.event == A2ATransport.openEvent, openedAt == nil {
                         openedAt = clock.now()
+                        currentOpenedAt = openedAt
                         startHeartbeat()
                         A2ALog.logger.notice("inbox open (attempt \(attempt + 1))")
                         report(.connected)
@@ -169,12 +182,16 @@ final class A2AInbox: @unchecked Sendable {
                     await handle(event.data)
                 }
                 lastDrop = "the gateway closed the inbox"
+                serverClosed = true
             } catch is CancellationError {
                 break
             } catch let error as A2AError {
                 if case .http(let status, _) = error, status == 401 || status == 403 {
                     stopHeartbeat()
-                    let why = (error as LocalizedError).errorDescription ?? "the gateway refused Iris's token"
+                    // #1749: a 403 that names a principal is a token for another principal's inbox, said as such.
+                    let mismatch = A2ASetupCheck.forbidden(error, principal: principal)
+                    if let mismatch { notePrincipalMismatch(mismatch, addressedTo: nil) }
+                    let why = mismatch ?? (error as LocalizedError).errorDescription ?? "the gateway refused Iris's token"
                     A2ALog.logger.error("inbox refused by the gateway (HTTP \(status)); stopped until turned off and on")
                     report(.failed(why))
                     lock.withLock { loop = nil }
@@ -192,6 +209,7 @@ final class A2AInbox: @unchecked Sendable {
                 lastDrop = A2AError.shown("\(error)")
             }
             stopHeartbeat()
+            currentOpenedAt = nil
             if renewSession {
                 streamLease.retire()
                 streamLease = StreamSessionLease(makeStreamSession())
@@ -202,6 +220,8 @@ final class A2AInbox: @unchecked Sendable {
             stats.update { $0.lastDropReason = why; $0.lastDropAt = dropAt }
             let seen = stats.snapshot
             A2ALog.logger.notice("inbox stream ended: \(why, privacy: .public); open for \(openFor.map { "\($0) s" } ?? "never", privacy: .public), \(seen.linesThisConnection) lines, \(seen.deliveriesThisConnection) deliveries")
+            noteClose(lasted: serverClosed ? openedAt.map { clock.now() - $0 } : nil,
+                      unroutable: stats.snapshot.unroutable != unroutableBefore)
             attempt = Self.nextAttempt(after: attempt, lasted: openedAt.map { clock.now() - $0 }, healthy: limits.healthySeconds)
             // Off "open" as soon as the read ends, not after the wait: the wait can be 15 s (#931).
             report(.retrying(Self.dropNote(lastDrop, drops: attempt)))
@@ -230,6 +250,75 @@ final class A2AInbox: @unchecked Sendable {
         set { lock.withLock { _lastDrop = newValue } }
     }
     private var _lastDrop = ""
+
+    // MARK: Setup mistakes (#1749)
+
+    // Under `lock`: when the current connection opened (uptime), how long each clean server close in a row stayed
+    // open, and how many deliveries in a row were refused as `recipient_mismatch`.
+    private var _currentOpenedAt: Double?
+    private var cleanCloses: [Double] = []
+    private var mismatchRun = 0
+
+    private var currentOpenedAt: Double? {
+        get { lock.withLock { _currentOpenedAt } }
+        set { lock.withLock { _currentOpenedAt = newValue } }
+    }
+
+    /// One connection's end, for the second-holder signature: `lasted` is how long it stayed open when the gateway closed
+    /// it cleanly, nil for any other end (an error, the watchdog, a close before it opened). A connection that saw a
+    /// delivery Iris couldn't route is the gateway signing Iris off for it, not a second holder, so it breaks the run.
+    func noteClose(lasted: Double?, unroutable: Bool) {
+        let closes = lock.withLock { () -> [Double] in
+            if let lasted, !unroutable, lasted < limits.healthySeconds { cleanCloses.append(lasted) } else { cleanCloses = [] }
+            cleanCloses = Array(cleanCloses.suffix(A2ASetupCheck.secondHolderCloses))
+            return cleanCloses
+        }
+        let note = A2ASetupCheck.secondHolder(closes: closes, healthy: limits.healthySeconds, floor: limits.secondHolderMinSeconds)
+        let was = stats.snapshot.secondHolder
+        stats.update { $0.secondHolder = note }
+        if note != nil, was == nil {
+            A2ALog.logger.notice("inbox: \(closes.count) clean closes in a row, each \(closes.map { "\(Int($0)) s" }.joined(separator: ", "), privacy: .public) after opening: another app may hold this principal's inbox")
+        }
+    }
+
+    private func clearSecondHolder() {
+        lock.withLock { cleanCloses = [] }
+        guard stats.snapshot.secondHolder != nil else { return }
+        stats.update { $0.secondHolder = nil }
+        A2ALog.logger.notice("inbox: held for a healthy connection; the second-holder note is cleared")
+    }
+
+    /// One delivery's decision, for the principal-mismatch signature: `recipient_mismatch` counts, with the principal the
+    /// frame was addressed to; a verified task or cancel clears it; anything else ends the run without clearing.
+    func noteDelivery(_ disposition: Disposition, addressedTo: @autoclosure () -> String?) {
+        switch disposition {
+        case .refused(_, let reason) where reason == PeerRejectReason.recipientMismatch.rawValue:
+            let run = lock.withLock { mismatchRun += 1; return mismatchRun }
+            guard run >= A2ASetupCheck.mismatchDeliveries else { return }
+            let to = addressedTo()
+            notePrincipalMismatch(A2ASetupCheck.recipientMismatch(addressedTo: to, principal: principal), addressedTo: to)
+        case .held, .cancel:
+            lock.withLock { mismatchRun = 0 }
+            if stats.snapshot.principalMismatch != nil { stats.update { $0.principalMismatch = nil } }
+        default:
+            lock.withLock { mismatchRun = 0 }
+        }
+    }
+
+    /// Shown in full (Settings and the status file are the owner's); both principals hashed in the log.
+    private func notePrincipalMismatch(_ note: String, addressedTo: String?) {
+        let was = stats.snapshot.principalMismatch
+        stats.update { $0.principalMismatch = note }
+        guard was != note else { return }
+        A2ALog.logger.error("inbox setup: this Iris signs as \(self.principal, privacy: .private(mask: .hash)), the gateway's side names \(addressedTo ?? "a principal in its 403", privacy: .private(mask: .hash))")
+    }
+
+    /// The principal a delivered frame is addressed to, read only to name it: the verifier already refused it.
+    static func addressee(ofDelivery data: String) -> String? {
+        guard let parts = try? A2AWireFrame.parts(from: Data(data.utf8)),
+              let envelope = try? A2AEnvelope.decode(parts.envelopeBytes) else { return nil }
+        return envelope.toProfile
+    }
 
     // MARK: Heartbeat
 
@@ -308,6 +397,7 @@ final class A2AInbox: @unchecked Sendable {
     func handle(_ data: String) async -> Task<Void, Never>? {
         let arrived = clock.now()
         let disposition = decide(data)
+        noteDelivery(disposition, addressedTo: Self.addressee(ofDelivery: data))
         guard case .undecided = disposition else { return await act(on: disposition, arrived: arrived) }
         return Task { [self] in
             var current = disposition

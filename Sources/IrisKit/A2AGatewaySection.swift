@@ -46,6 +46,15 @@ struct A2AGatewaySection: View {
                 Text(verbatim: Self.describe(inboxStatus) + Self.describe(unroutable: unroutable)).font(.caption)
                     .foregroundColor({ if case .failed = inboxStatus { return Color.orange } else { return Color.secondary } }())
                 if let stats {
+                    // #1749: a setup mistake the inbox's signals point to, under its status; re-read like the details.
+                    TimelineView(.periodic(from: .now, by: 2)) { _ in
+                        let setup = A2AStats.setupLines(stats.snapshot)
+                        if !setup.isEmpty {
+                            Text(verbatim: setup.joined(separator: "\n")).font(.caption).foregroundColor(.orange)
+                        }
+                    }
+                }
+                if let stats {
                     // #1729 S1: re-read every 2 s; the counters change off the main actor, unobserved.
                     DisclosureGroup("Inbox details") {
                         TimelineView(.periodic(from: .now, by: 2)) { context in
