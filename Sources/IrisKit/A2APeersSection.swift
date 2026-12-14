@@ -203,7 +203,7 @@ struct A2APeersSection: View {
     /// #1672: a key enrolled before the clean break reads as needing a new key, never as a working one.
     nonisolated static func legacyKeyNote(_ key: RegisteredKey) -> String? {
         guard key.publicKey.hasPrefix("ed25519:") else { return nil }
-        return "\(key.keyId): Ed25519 key, no longer accepted: ask the peer for its ML-DSA-65 key"
+        return "\(key.keyId): Ed25519 key, no longer accepted: revoke it, then add the peer's ML-DSA-65 key"
     }
 
     /// The first 16 hex digits in groups of four; anything else as it is.

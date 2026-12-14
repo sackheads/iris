@@ -146,6 +146,43 @@ struct A2AIdentityTests {
         #expect(store(keychain, marker).readMarker()?.publicKeyFingerprint == key.publicKeyFingerprint)
     }
 
+    @Test("an older build's Make New Key, after a return to it and back, is an unfinished re-key: its seed goes and the marker names the key in use (dev-1's #1752 review)")
+    func olderBuildsNewKeyIsAnUnfinishedRekey() throws {
+        let (keychain, marker, done) = rig(); defer { done() }
+        let key = try store(keychain, marker).loadOrCreate()
+        // The older build found no "seed", made one with Make New Key, and recorded its own fingerprint.
+        keychain.updateSecrets(service: KeychainManager.a2aSigningKeyService) { $0["seed"] = Data(count: 32).base64EncodedString() }
+        try Data(#"{"principal":"iris-dev","keyId":"iris-dev","publicKeyFingerprint":"\#(String(repeating: "ed", count: 32))"}"#.utf8)
+            .write(to: marker)
+        #expect(try store(keychain, marker).loadOrCreate().publicKeyWireString == key.publicKeyWireString)
+        #expect(store(keychain, marker).readMarker()?.publicKeyFingerprint == key.publicKeyFingerprint)
+        #expect(Set(keychain.secrets(service: KeychainManager.a2aSigningKeyService).keys) == ["mldsa65Seed"])
+    }
+
+    @Test("a re-key whose marker write fails keeps the Ed25519 seed, and the next load finishes it: the marker names the new key, never the old one (dev-2's #1752 review)")
+    func rekeyWithAFailedMarkerWriteFinishesNextTime() throws {
+        let (keychain, marker, done) = rig(); defer { done() }
+        _ = try legacyItem(keychain, marker)
+        // The marker's folder is a file for the first load, so its write fails.
+        let folder = marker.deletingLastPathComponent()
+        let saved = folder.deletingLastPathComponent().appendingPathComponent("saved-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: saved) }
+        try FileManager.default.moveItem(at: folder, to: saved)
+        try Data().write(to: folder)
+        #expect(throws: (any Error).self) { try store(keychain, marker).loadOrCreate() }
+        let mid = keychain.secrets(service: KeychainManager.a2aSigningKeyService)
+        #expect(mid["seed"] != nil && mid["mldsa65Seed"] != nil, "the old seed stays until the marker names the new key")
+
+        try FileManager.default.removeItem(at: folder)
+        try FileManager.default.moveItem(at: saved, to: folder)
+        let key = try store(keychain, marker).loadOrCreate()
+        #expect(key.base64Seed == mid["mldsa65Seed"], "the key minted the first time, not another")
+        #expect(store(keychain, marker).readMarker()?.publicKeyFingerprint == key.publicKeyFingerprint)
+        #expect(Set(keychain.secrets(service: KeychainManager.a2aSigningKeyService).keys) == ["mldsa65Seed"])
+        #expect(A2AIdentitySection.notes(marker: store(keychain, marker).readMarker(), fingerprint: key.publicKeyFingerprint, principal: "iris-dev").isEmpty,
+                "Settings shows no replaced-key note")
+    }
+
     @Test("the re-key still refuses where a mint would: blocked writes, an in-memory Keychain")
     func rekeyRefusesWhereAMintWould() throws {
         let (keychain, marker, done) = rig(); defer { done() }
