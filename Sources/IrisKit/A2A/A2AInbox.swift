@@ -150,6 +150,9 @@ final class A2AInbox: @unchecked Sendable {
         // is being made on it.
         var streamLease = StreamSessionLease(makeStreamSession())
         defer { streamLease.retire() }
+        // #1749 (dev-2): the stats outlive an inbox (Settings hands each new one the same), so a note an earlier inbox
+        // raised, a refused token the owner has since fixed say, doesn't carry into this one.
+        stats.update { $0.secondHolder = nil; $0.principalMismatch = nil }
         while !Task.isCancelled {
             if attempt == 0 { report(.connecting) } else { stats.update { $0.reconnects += 1 } }
             var openedAt: Double?
