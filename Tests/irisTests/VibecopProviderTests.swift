@@ -655,7 +655,7 @@ struct VibecopProviderTests {
         let named = VibecopOutage.displayName(ref, config: config)
         let local = GuardTierHealth.shortName(ConfigManager.defaultLocalModel)
         #expect(said.value.count == 2 && said.value[0].contains("judges until"), "the fallback notice, then the timeout's: \(said.value)")
-        #expect(said.value.last == "Iris's default local model, \(local), didn't answer within 1 s while it judges for \(named), "
+        #expect(said.value.last == "Iris's default local model, \(local), didn't answer in time while it judges for \(named), "
                 + "so a call it's too slow for asks you.")
         #expect(!VibecopOutage.isAnnounced(ref), "the provider's outage notice isn't said for the stand-in's slowness")
         VibecopOutage.answered(ref: ref)
@@ -682,12 +682,12 @@ struct VibecopProviderTests {
         let ref = "gemini/model-\(UUID().uuidString)"
         let said = Locked<[String]>([])
         let sink: @MainActor (String) -> Bool = { line in said.mutate { $0.append(line) }; return true }
-        await VibecopOutage.standInTimedOut(ref: ref, named: "m on Gemini", localModel: "mine-it-q4.gguf", seconds: 35, announce: sink)
-        await VibecopOutage.standInTimedOut(ref: ref, named: "m on Gemini", localModel: "mine-it-q4.gguf", seconds: 35, announce: sink)
-        #expect(said.value == ["Your local Vibecop model, mine, didn't answer within 35 s while it judges for m on Gemini, "
+        await VibecopOutage.standInTimedOut(ref: ref, named: "m on Gemini", localModel: "mine-it-q4.gguf", announce: sink)
+        await VibecopOutage.standInTimedOut(ref: ref, named: "m on Gemini", localModel: "mine-it-q4.gguf", announce: sink)
+        #expect(said.value == ["Your local Vibecop model, mine, didn't answer in time while it judges for m on Gemini, "
                                + "so a call it's too slow for asks you."])
         VibecopOutage.answered(ref: ref)
-        await VibecopOutage.standInTimedOut(ref: ref, named: "m on Gemini", localModel: "mine-it-q4.gguf", seconds: 35, announce: sink)
+        await VibecopOutage.standInTimedOut(ref: ref, named: "m on Gemini", localModel: "mine-it-q4.gguf", announce: sink)
         #expect(said.value.count == 2, "a verdict ended the outage, so the next one is said again")
         VibecopOutage.answered(ref: ref)
     }

@@ -6603,7 +6603,7 @@ class AppState {
             let named = named ?? routedRef
             if let standIn = note.standIn {
                 // #1764: the provider had already failed and its stand-in was judging, so the stand-in was the slow one.
-                await VibecopOutage.standInTimedOut(ref: routedRef, named: named, localModel: standIn, seconds: Int(bound.seconds.rounded()))
+                await VibecopOutage.standInTimedOut(ref: routedRef, named: named, localModel: standIn)
             } else {
                 // A timeout asks, even with a stand-in (#1691): a call can make its judge slow, so it isn't evidence the
                 // provider is down.
