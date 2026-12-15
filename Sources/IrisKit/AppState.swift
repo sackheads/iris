@@ -6599,7 +6599,9 @@ class AppState {
             await boundedVibecopVerdict(seconds: seconds, deadline: bound, evaluate)
         }
         // #1666: a routed Vibecop that didn't answer in time is an outage too (an error has already said its own reason).
-        if verdict == nil, let routedRef {
+        // #1780: not when the caller was cancelled. The bound running out cancels only its own work, so a cancelled caller
+        // is the person's Stop: nothing timed out, and the once-per-outage notice is kept for a real timeout.
+        if verdict == nil, let routedRef, !Task.isCancelled {
             // #1768: every routed call with no verdict asks the person, whoever was slow; logged here, once per call.
             VibecopOutageLog.record(.asks)
             let named = named ?? routedRef

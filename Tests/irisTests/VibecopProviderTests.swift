@@ -659,8 +659,8 @@ struct VibecopProviderTests {
         let named = VibecopOutage.displayName(ref, config: config)
         let local = GuardTierHealth.shortName(ConfigManager.defaultLocalModel)
         #expect(said.value.count == 2 && said.value[0].contains("judges until"), "the fallback notice, then the timeout's: \(said.value)")
-        #expect(said.value.last == "Iris's default local model, \(local), didn't answer in time while it judges for \(named), "
-                + "so a call it's too slow for asks you.")
+        #expect(said.value.last == "Iris's default local model, \(local), is standing in for \(named) and didn't answer in time, "
+                + "so calls it can't judge in time ask you until \(named) answers again.")
         #expect(!VibecopOutage.isAnnounced(ref), "the provider's outage notice isn't said for the stand-in's slowness")
         VibecopOutage.answered(ref: ref)
     }
@@ -688,11 +688,64 @@ struct VibecopProviderTests {
         let sink: @MainActor (String) -> Bool = { line in said.mutate { $0.append(line) }; return true }
         await VibecopOutage.standInTimedOut(ref: ref, named: "m on Gemini", localModel: "mine-it-q4.gguf", announce: sink)
         await VibecopOutage.standInTimedOut(ref: ref, named: "m on Gemini", localModel: "mine-it-q4.gguf", announce: sink)
-        #expect(said.value == ["Your local Vibecop model, mine, didn't answer in time while it judges for m on Gemini, "
-                               + "so a call it's too slow for asks you."])
+        #expect(said.value == ["Your local Vibecop model, mine, is standing in for m on Gemini and didn't answer in time, "
+                               + "so calls it can't judge in time ask you until m on Gemini answers again."])
         VibecopOutage.answered(ref: ref)
         await VibecopOutage.standInTimedOut(ref: ref, named: "m on Gemini", localModel: "mine-it-q4.gguf", announce: sink)
         #expect(said.value.count == 2, "a verdict ended the outage, so the next one is said again")
+        VibecopOutage.answered(ref: ref)
+    }
+
+    /// `bounded` on a task of its own, cancelled as Stop cancels a turn: once `ready` holds, or at once when it's nil.
+    private func stopped(_ config: ConfigManager, ref: String, engines: [String: AuxiliaryInferenceEngine], health: GuardTierHealth,
+                         ready: (@Sendable () -> Bool)? = nil) async throws -> VibecopDecision? {
+        let task = Task { await self.bounded(config, ref: ref, seconds: 30, engines: engines, health: health) }
+        if let ready {
+            let deadline = TestClock.deadline(10)
+            while !ready(), TestClock.now() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            try #require(ready(), "the call never got there")
+        }
+        task.cancel()
+        return try await value(of: task, within: 10)
+    }
+
+    @Test("a Stop while the stand-in judges says no timeout notice, and the next real timeout is still said (#1780)")
+    func stopWhileStandInJudgesSaysNothing() async throws {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        let health = GuardTierHealth()
+        let said = Locked<[String]>([])
+        health.announce = { line in said.mutate { $0.append(line) }; return true }
+        let engines: [String: AuxiliaryInferenceEngine] = [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: Hanging()]
+        // Cancelled once the fallback notice is said: the stand-in is judging.
+        let decision = try await stopped(config, ref: ref, engines: engines, health: health, ready: { !said.value.isEmpty })
+        #expect(decision == nil, "a stopped call asks")
+        #expect(said.value.count == 1 && said.value[0].contains("judges until"), "only the fallback notice: \(said.value)")
+        #expect(!VibecopOutage.isAnnounced(ref))
+
+        // A real timeout in the same outage: the notice the Stop didn't spend.
+        _ = await bounded(config, ref: ref, seconds: 1, engines: engines, health: health)
+        #expect(said.value.count == 2 && said.value[1].contains("is standing in for"), "\(said.value)")
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("a Stop while the provider judges says no timeout notice, and the next real timeout is still said (#1780)")
+    func stopWhileProviderJudgesSaysNothing() async throws {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        let health = GuardTierHealth()
+        let said = Locked<[String]>([])
+        health.announce = { line in said.mutate { $0.append(line) }; return true }
+        let engines: [String: AuxiliaryInferenceEngine] = [routed: Hanging()]
+        // Wherever the cancel lands (before the call starts or mid-call), the caller is cancelled, and that's a Stop.
+        let decision = try await stopped(config, ref: ref, engines: engines, health: health)
+        #expect(decision == nil)
+        #expect(said.value.isEmpty, "\(said.value)")
+        #expect(!VibecopOutage.isAnnounced(ref), "the provider's notice is kept for a real timeout")
+
+        _ = await bounded(config, ref: ref, seconds: 1, engines: engines, health: health)
+        let named = VibecopOutage.displayName(ref, config: config)
+        #expect(said.value == [VibecopOutage.text(named: named, reason: "it didn't answer within 1 s")], "\(said.value)")
         VibecopOutage.answered(ref: ref)
     }
 
