@@ -135,7 +135,8 @@ public struct IrisSigningKeyStore: Sendable {
     /// #1672: the ML-DSA-65 seed. A new key, never the Ed25519 one's: both seeds are 32 bytes, and an old seed read as
     /// an ML-DSA seed would quietly become a different identity.
     private static let seedKey = "mldsa65Seed"
-    /// The Ed25519 seed from before #1672. Only ever removed, never read as key material.
+    /// The Ed25519 seed from before #1672. Never signs or verifies: read only to compare its fingerprint with the marker's
+    /// (`legacyFingerprint`), then removed.
     private static let legacySeedKey = "seed"
 
     /// Loads the persisted key, or mints and persists one if none exists yet. The absent-check,
