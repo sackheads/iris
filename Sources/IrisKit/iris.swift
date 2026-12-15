@@ -343,9 +343,10 @@ actor IrisEngine {
     /// main engine — none of which saw that tool call and none of which this method can reach.
     private var profileStamp: (path: String, stamp: GuardTextStamp)?
     private var cachedProfileText: GuardedPromptFile?
-    /// #1733: the USER.md text a rewrite was last refused for dropping structure the model's view hid. A second rewrite
-    /// of that same file, after the model was told, is written: the drop may be what the user asked for.
-    private var profileDropRefusedFor: String?
+    /// #1733: after `update_user_profile` was refused for dropping structure the model's view of USER.md hid, what the
+    /// model has read of USER.md with `read_file` since (raw, a first-party read). A rewrite that drops only lines it has
+    /// read there is written: the drop may be what the user asked for. nil when no refusal is pending.
+    private var profileReadsSinceRefusal: [String]?
 
     /// `AGENTS.md`'s guard-output cache, per workspace path (5a Task 7). A workspace path absent
     /// from `agentsStamp` means "not checked yet, or the file was missing last time" — both compare
@@ -507,9 +508,19 @@ actor IrisEngine {
         return PromptInjectionGuard.hiddenStructureLines(old).filter { !kept.contains($0.trimmingCharacters(in: .whitespaces)) }
     }
 
+    /// #1733: whether every dropped line is one the model has seen: none dropped, or each in a `read_file` of USER.md made
+    /// since the last refusal. A resent call with no read in between is refused again.
+    nonisolated static func profileDropSeen(_ dropped: [String], reads: [String]?) -> Bool {
+        guard !dropped.isEmpty else { return true }
+        guard let reads, !reads.isEmpty else { return false }
+        let seen = Set(reads.joined(separator: "\n").split(separator: "\n", omittingEmptySubsequences: false)
+            .map { PromptInjectionGuard.normalize(String($0)).trimmingCharacters(in: .whitespaces) })
+        return dropped.allSatisfy { line in seen.contains { $0.hasSuffix(line.trimmingCharacters(in: .whitespaces)) } }
+    }
+
     nonisolated static let profileDropRefusal = "Not written: USER.md has frontmatter or headings that this content drops, "
-        + "and your view of the file didn't show them. Read it with read_file and keep them, then call update_user_profile "
-        + "again. If dropping them is what the user wants, call it again with the same content."
+        + "and your view of the file didn't show them. Read the file with read_file first: then keep them, or, if dropping "
+        + "them is what the user wants, call update_user_profile again."
 
     nonisolated static func alteredFileNotice(file: String, stripped: Bool) -> String {
         let what = stripped ? "removed an injection marker from" : "changed how some lines look in"
@@ -8752,12 +8763,12 @@ actor IrisEngine {
                 blocks.joined(separator: "\n\n"),
                 contextTag: "tool_output_search_memory", maxTier: .tier3_canary, protectionEnabled: protectionEnabled)
         } else if functionCall.name == "update_user_profile", let content = functionCall.args["content"]?.stringValue {
-            let old = memory.getUserProfile()
-            if profileDropRefusedFor != old, !Self.droppedHiddenStructure(old: old, new: content).isEmpty {
-                profileDropRefusedFor = old
+            let dropped = Self.droppedHiddenStructure(old: memory.getUserProfile(), new: content)
+            if !Self.profileDropSeen(dropped, reads: profileReadsSinceRefusal) {
+                profileReadsSinceRefusal = []
                 result = Self.profileDropRefusal
             } else {
-                profileDropRefusedFor = nil
+                profileReadsSinceRefusal = nil
                 memory.updateUserProfile(content: content)
                 invalidateUserProfile()   // 5a Task 7: this engine must not keep serving the pre-write guarded text
                 result = "User profile updated."
@@ -9854,10 +9865,16 @@ actor IrisEngine {
         // that would mangle them on read-back do not apply. The rest of ~/.iris (library/, artifacts/)
         // is written unheld (#814), so a tainted turn's text can sit there: it is guarded below like
         // any file, or a later clean read would put it in front of the model unjudged (#1295).
+        // The engine's own memory home counts too: it is `IrisPaths.default` in the app, and a test's own root otherwise.
         if name == "read_file",
            let path = execArgs["path"]?.stringValue,
-           IrisPaths.default.isUnderIrisDir(path),
-           Self.isFirstPartyRead(ToolExecutor.resolvePath(path, cwd: cwd)) {
+           [IrisPaths.default, memory.paths].contains(where: { $0.isUnderIrisDir(path)
+               && Self.isFirstPartyRead(ToolExecutor.resolvePath(path, cwd: cwd), paths: $0) }) {
+            // #1733: what the model has now seen of USER.md, raw, after a refused rewrite.
+            if profileReadsSinceRefusal != nil,
+               IrisPaths.samePath(IrisPaths.realPath(ToolExecutor.resolvePath(path, cwd: cwd)), IrisPaths.realPath(memory.paths.userMd.path)) {
+                profileReadsSinceRefusal?.append(result)
+            }
             return result
         }
         // #1295 (b'): a library/artifacts file whose bytes a clean conversation of Iris's wrote is Iris's

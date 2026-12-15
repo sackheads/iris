@@ -3,8 +3,8 @@ import Testing
 @testable import IrisKit
 
 /// #1733: `update_user_profile` replaces USER.md whole, from the model's view of it. Structure the guard still hides
-/// there (#1727 keeps only the plain shapes) would be dropped by that rewrite without anyone seeing it, so the first
-/// such rewrite is refused with a pointer to `read_file`, and a second one of the same file goes through.
+/// there (#1727 keeps only the plain shapes) would be dropped by that rewrite without anyone seeing it, so such a
+/// rewrite is refused with a pointer to `read_file`, and is written only once the model has read the lines it drops.
 @Suite("update_user_profile keeps the structure the model's view of USER.md hid (#1733)", .timeLimit(.minutes(1)))
 struct ProfileHiddenStructureTests {
     @Test("hidden structure the rewrite drops is named; structure it keeps, or the model saw, isn't", arguments: [
@@ -28,50 +28,82 @@ struct ProfileHiddenStructureTests {
         #expect(IrisEngine.droppedHiddenStructure(old: old, new: new) == named)
     }
 
-    /// Driven through a real `.main` turn: two rewrites of the same file that drop a hidden heading. The first is refused
-    /// and leaves the file alone; the second, after the model was told, is written.
+    @Test("a drop is seen only once every dropped line was in a read since the refusal", arguments: [
+        ([String](), nil as [String]?, true),
+        (["### User preferences"], nil, false),
+        (["### User preferences"], [], false),
+        (["### User preferences"], ["# Me\n### User preferences\n- tea"], true),
+        (["### User preferences"], ["     2\t### User preferences"], true),
+        (["### User preferences", "----"], ["# Me\n### User preferences"], false),
+        (["### User preferences", "----"], ["### User preferences", "----\nx"], true),
+    ] as [([String], [String]?, Bool)])
+    func seen(_ dropped: [String], _ reads: [String]?, _ expected: Bool) {
+        #expect(IrisEngine.profileDropSeen(dropped, reads: reads) == expected)
+    }
+
+    /// Driven through a real `.main` turn. A model told no that just resends the call is refused again; one that reads
+    /// the file first has seen what it drops, and is written (the planner's ruling).
     @MainActor
-    @Test("the first rewrite that drops hidden structure is refused; the same rewrite again is written")
-    func refusedOnceThenWritten() async throws {
-        let (app, id, paths, done) = try session(user: "# Me\n### User preferences\n- tea", calls: ["# Me\n- coffee", "# Me\n- coffee"])
+    @Test("refused, then the same rewrite resent without a read: refused again, the file untouched")
+    func resendWithoutReadIsRefused() async throws {
+        let (app, id, paths, done) = try session(user: "# Me\n### User preferences\n- tea",
+                                                 steps: [.write("# Me\n- coffee"), .write("# Me\n- coffee")])
         defer { done() }
         #expect(await finished(app, id))
-        #expect(results(app, id) == [IrisEngine.profileDropRefusal, "User profile updated."])
+        #expect(results(app, id) == [IrisEngine.profileDropRefusal, IrisEngine.profileDropRefusal])
+        #expect(try String(contentsOf: paths.userMd, encoding: .utf8) == "# Me\n### User preferences\n- tea")
+    }
+
+    @MainActor
+    @Test("refused, then read with read_file, then resent: written")
+    func readThenResendIsWritten() async throws {
+        let (app, id, paths, done) = try session(user: "# Me\n### User preferences\n- tea",
+                                                 steps: [.write("# Me\n- coffee"), .read, .write("# Me\n- coffee")])
+        defer { done() }
+        #expect(await finished(app, id))
+        let got = results(app, id)
+        #expect(got.count == 3 && got.first == IrisEngine.profileDropRefusal && got.last == "User profile updated.", "\(got)")
+        #expect(got.dropFirst().first?.contains("### User preferences") == true, "the read showed the hidden heading raw")
         #expect(try String(contentsOf: paths.userMd, encoding: .utf8) == "# Me\n- coffee")
+    }
+
+    @MainActor
+    @Test("a read made before the refusal doesn't count")
+    func readBeforeRefusalDoesNotCount() async throws {
+        let (app, id, paths, done) = try session(user: "# Me\n### User preferences\n- tea",
+                                                 steps: [.read, .write("# Me\n- coffee")])
+        defer { done() }
+        #expect(await finished(app, id))
+        #expect(results(app, id).last == IrisEngine.profileDropRefusal)
+        #expect(try String(contentsOf: paths.userMd, encoding: .utf8) == "# Me\n### User preferences\n- tea")
     }
 
     @MainActor
     @Test("control: a rewrite that keeps the hidden structure is written the first time")
     func keepingIsWritten() async throws {
         let (app, id, paths, done) = try session(user: "# Me\n### User preferences\n- tea",
-                                                 calls: ["# Me\n### User preferences\n- coffee"])
+                                                 steps: [.write("# Me\n### User preferences\n- coffee")])
         defer { done() }
         #expect(await finished(app, id))
         #expect(results(app, id) == ["User profile updated."])
         #expect(try String(contentsOf: paths.userMd, encoding: .utf8) == "# Me\n### User preferences\n- coffee")
     }
 
-    @MainActor
-    @Test("a refusal is for that file only: once USER.md changes, a new drop is refused again")
-    func refusalFollowsTheFile() async throws {
-        let (app, id, paths, done) = try session(user: "# Me\n### User preferences\n- tea",
-                                                 calls: ["# Me\n- coffee", "# Me\n### User preferences\n- coffee\n----\nx", "x"])
-        defer { done() }
-        #expect(await finished(app, id))
-        #expect(results(app, id) == [IrisEngine.profileDropRefusal, "User profile updated.", IrisEngine.profileDropRefusal])
-        #expect(try String(contentsOf: paths.userMd, encoding: .utf8) == "# Me\n### User preferences\n- coffee\n----\nx")
-    }
-
     // MARK: Rig
 
     @MainActor
-    private func session(user: String, calls: [String]) throws -> (AppState, UUID, IrisPaths, () -> Void) {
+    enum Step { case write(String), read }
+
+    private func session(user: String, steps: [Step]) throws -> (AppState, UUID, IrisPaths, () -> Void) {
         let paths = IrisPaths(root: FileManager.default.temporaryDirectory.appendingPathComponent("iris-1733-\(UUID().uuidString)"))
         try FileManager.default.createDirectory(at: paths.memoryDir, withIntermediateDirectories: true)
         try user.write(to: paths.userMd, atomically: true, encoding: .utf8)
-        var script: [[ScriptedStreamClient.Step]] = calls.enumerated().map { index, content in
-            [.event(.functionCall(FunctionCall(name: "update_user_profile", args: ["content": .string(content)], id: "c\(index)"))),
-             .event(.done(finishReason: "tool_use"))]
+        var script: [[ScriptedStreamClient.Step]] = steps.enumerated().map { index, step in
+            let call = switch step {
+            case .write(let content): FunctionCall(name: "update_user_profile", args: ["content": .string(content)], id: "c\(index)")
+            case .read: FunctionCall(name: "read_file", args: ["path": .string(paths.userMd.path)], id: "c\(index)")
+            }
+            return [.event(.functionCall(call)), .event(.done(finishReason: "tool_use"))]
         }
         script.append([.event(.textDelta("done")), .event(.done(finishReason: nil))])
         let app = AppState()
