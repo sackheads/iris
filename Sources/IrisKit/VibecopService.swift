@@ -464,8 +464,9 @@ final class VibecopService: @unchecked Sendable {
                     // An Ollama stand-in can have quit since it loaded: then drop it and let the next candidate judge (#1710).
                     // Only when it's really gone, by a fresh look at `/api/tags`: a verdict the bound cancelled, or a slow
                     // reply from a daemon that still serves the tag, keeps the person's pick (dev-1's review).
+                    // Cancelled again after the ask too: the bound can land during it, and a cancelled ask reads as "not served" (#1715).
                     if decision == nil, local.engineType == .ollama, !Task.isCancelled,
-                       !(await availability.ollamaServesNow(local.modelPathOrName)) {
+                       !(await availability.ollamaServesNow(local.modelPathOrName)), !Task.isCancelled {
                         VibecopOutage.dropStandIn(local, ref: routedRef, manager: manager)
                         if let next = await VibecopOutage.fallbackConfig(settings, availability: availability,
                                                                          excluding: local.modelPathOrName) {
@@ -490,10 +491,26 @@ final class VibecopService: @unchecked Sendable {
     private static func standInVerdict(prompt: String, local: AuxiliaryModelConfig, manager: AuxiliaryModelManager) async -> VibecopDecision? {
         // #1708: counted in flight from before the load, so a release can't take the engine under this call.
         await FallbackEngineRelease.current.judging(local.role) {
-            guard let stand = try? await manager.getEngine(for: local.role, config: local),
-                  let (parsed, _) = try? await verdict(prompt: prompt, engine: stand) else { return nil }
+            guard let stand = try? await manager.getEngine(for: local.role, config: local) else { return nil }
+            if local.engineType == .ollama { await coldBudget(for: stand) }
+            guard let (parsed, _) = try? await verdict(prompt: prompt, engine: stand) else { return nil }
             return parsed ?? VibecopDecision(decision: "ESCALATE", reason: "Failed to parse Vibecop response. Defaulting to escalate.")
         }
+    }
+
+    /// The bound the call runs under (`AppState.boundedVibecopVerdict`), for `coldBudget` to move out.
+    @TaskLocal static var bound: ExtendableDeadline?
+
+    /// #1713: a cold Ollama stand-in gets the budget a cold Ollama Vibecop gets (`AppState.ollamaVibecopBudget`), by moving
+    /// the call's bound out; the routed call before it kept its own. The probe's own time is added first, as it is outside
+    /// the primary's bound. Measured cold on this Mac's stand-in, 1 load in 5 fit 5 s and 4 in 5 fit 30 s.
+    static func coldBudget(for engine: any AuxiliaryInferenceEngine, bound: ExtendableDeadline? = VibecopService.bound) async {
+        guard let bound else { return }
+        bound.extend(toAtLeast: AppState.ollamaProbeTimeoutSeconds)
+        let seconds = await AppState.ollamaVibecopBudget(configured: 0, probeSeconds: AppState.ollamaProbeTimeoutSeconds) {
+            await engine.isModelLoaded()
+        }
+        if seconds > 0 { bound.extend(toAtLeast: seconds) }
     }
 
     /// The metrics live on the main actor, and are not awaited: the verdict is bounded

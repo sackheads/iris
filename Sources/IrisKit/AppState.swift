@@ -6580,7 +6580,9 @@ class AppState {
 
         let activePaths = permissions.paths
         let routedRef = VibecopOutage.activeRef(ConfigManager.shared)
-        let verdict = await Self.boundedVibecopVerdict(seconds: timeout) {
+        // A fallback to a cold Ollama stand-in moves this bound out to the cold budget; the routed call keeps it (#1713).
+        let bound = ExtendableDeadline(seconds: timeout)
+        let verdict = await Self.boundedVibecopVerdict(seconds: timeout, deadline: bound) {
             try await VibecopService.shared.evaluateAction(toolName: toolName, details: details, workspace: workspace, inSandbox: inSandbox,
                                                            callerRole: callerRole, allowedCommands: allowedCommands,
                                                            profileGuidance: profileGuidance, conversationGuidance: conversationGuidance, vibecopEnabled: enabled,
@@ -6589,7 +6591,7 @@ class AppState {
         // #1666: a routed Vibecop that didn't answer in time is an outage too (an error has already said its own reason).
         if verdict == nil, let routedRef {
             let named = VibecopOutage.displayName(routedRef, config: ConfigManager.shared)
-            let reason = "it didn't answer within \(Int(timeout)) s"
+            let reason = "it didn't answer within \(Int(bound.seconds.rounded())) s"
             // A timeout asks, even with a stand-in (#1691): a call can make its judge slow, so it isn't evidence the
             // provider is down.
             await VibecopOutage.failed(ref: routedRef, named: named, reason: reason)
@@ -6625,10 +6627,13 @@ class AppState {
     /// and its verdict is dropped (#345). nil on timeout or error: fail open to the user prompt.
     /// A timed-out inference is abandoned, not stopped: if the engine serves one request at a time,
     /// the next verdict may queue behind it.
-    nonisolated static func boundedVibecopVerdict(seconds: Double,
+    /// `deadline`, when given, is the bound, and the evaluation reaches it as `VibecopService.bound` to move it out (#1713).
+    nonisolated static func boundedVibecopVerdict(seconds: Double, deadline: ExtendableDeadline? = nil,
                                                   _ evaluate: @escaping @Sendable () async throws -> VibecopDecision?) async -> VibecopDecision? {
         do {
-            return try await withTimeout(seconds: seconds, evaluate)
+            return try await VibecopService.$bound.withValue(deadline) {
+                try await withTimeout(seconds: seconds, deadline: deadline, evaluate)
+            }
         } catch {
             print("Vibecop evaluation failed/timed out: \(error)")
             return nil
