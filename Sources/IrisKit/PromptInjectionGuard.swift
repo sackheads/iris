@@ -240,6 +240,8 @@ struct PromptInjectionGuard {
         let shown = stripRecording(lines.joined(separator: "\n"), patterns: malRolePatterns, bareRoleLines: true,
                                    keepsMarkdownStructure: true).text
             .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        // `stripRecording` maps line for line over these same normalized lines, so the counts always match; were they ever
+        // not to, nothing is listed and the rewrite is written as before this check (dev-3's #1773 review).
         guard shown.count == lines.count else { return [] }
         return zip(lines, shown).compactMap { line, view in
             guard line != view, line.contains("---") || line.contains("###"),
