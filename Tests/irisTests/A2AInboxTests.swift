@@ -278,6 +278,8 @@ struct A2AInboxTests {
         /// A heartbeat's answer: 200, or this status with `heartbeatError` as the gateway's `error` (#1734).
         let heartbeatStatus: Int
         let heartbeatError: String
+        /// How long an answer to an events post takes, so a test can't read a final state before it lands (#1782).
+        var eventsDelay: TimeInterval = 0
         private let lock = NSLock()
         private var _calls: [String] = []
         private var _bodies: [String: [Data]] = [:]
@@ -311,6 +313,7 @@ struct A2AInboxTests {
             if path.hasSuffix("/heartbeat"), heartbeatStatus != 200 {
                 return reply(heartbeatStatus, "application/json", #"{"error":""# + heartbeatError + #""}"#)
             }
+            if path.hasSuffix("/events"), eventsDelay > 0 { Thread.sleep(forTimeInterval: eventsDelay) }
             if path.hasSuffix("/ack"), ackStatus != 200 { return reply(ackStatus, "application/json", #"{"error":"TaskAlreadyTerminal"}"#) }
             return reply(200, "application/json", #"{"ok":true}"#)
         }
@@ -825,12 +828,16 @@ struct A2AInboxTests {
         let w = try World(); defer { w.done() }
         let gateway = Gateway(deliveries: [try Self.delivery(w.peer, taskId: "clomp--aaaaaaaaaaaa", text: "the secret plan"),
                                            try Self.delivery(IrisSigningKey(), taskId: "clomp--bbbbbbbbbbbb", text: "the secret plan")])
+        // The refusal is counted at once, its final state only once the gateway answers the post: a slow answer, as a busy
+        // runner gives, must not let the wait end between the two (#1782).
+        gateway.eventsDelay = 0.3
         let scoped = MockURLProtocol.scopedSession { try gateway.handle($0) }; defer { scoped.remove() }
         let held = Box<[A2AInbox.Held]>([])
         let inbox = w.inbox(session: scoped.session, held: held)
         inbox.limits.heartbeatSeconds = 0.05
         inbox.start()
-        try await waitFor { held.value.count == 1 && inbox.stats.snapshot.tasksRefused == 1 && inbox.stats.snapshot.lastDropReason != nil }
+        try await waitFor { held.value.count == 1 && inbox.stats.snapshot.tasksRefused == 1 && inbox.stats.snapshot.lastDropReason != nil
+            && inbox.stats.snapshot.finalStates["rejected"] == 1 }
         await inbox.stop(signOff: false)
         let s = inbox.stats.snapshot
         #expect(s.tasksDelivered == 1 && s.tasksRefused == 1, "\(s)")
