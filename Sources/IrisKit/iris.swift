@@ -347,8 +347,9 @@ actor IrisEngine {
     /// model has read of USER.md with `read_file` since (raw, a first-party read). A rewrite that drops only lines it has
     /// read there is written: the drop may be what the user asked for. nil when no refusal is pending.
     private var profileReadsSinceRefusal: [String]?
-    /// The home whose SOUL, USER, memory.md, skills, rules and config a `read_file` returns raw. Always `IrisPaths.default`
-    /// in the app; a test passes its own root, so its temp home reads as the app's does (#1733).
+    /// The home whose SOUL, USER, memory.md, skills, rules and config a `read_file` returns raw, skipping the guard. Tests
+    /// only: the app always uses `IrisPaths.default`, and any other value widens which reads skip the guard, so a new call
+    /// site needs a reason to pass one (#1733, the planner's review).
     private let firstPartyRoot: IrisPaths
 
     /// `AGENTS.md`'s guard-output cache, per workspace path (5a Task 7). A workspace path absent

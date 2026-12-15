@@ -108,9 +108,9 @@ struct ProfileHiddenStructureTests {
 
     // MARK: Rig
 
-    @MainActor
     enum Step { case write(String), read }
 
+    @MainActor
     private func session(user: String, steps: [Step], firstPartyRoot: IrisPaths? = nil) throws -> (AppState, UUID, IrisPaths, () -> Void) {
         let paths = IrisPaths(root: FileManager.default.temporaryDirectory.appendingPathComponent("iris-1733-\(UUID().uuidString)"))
         try FileManager.default.createDirectory(at: paths.memoryDir, withIntermediateDirectories: true)
