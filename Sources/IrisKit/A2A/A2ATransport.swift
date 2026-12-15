@@ -106,9 +106,10 @@ struct A2ATransport: Sendable {
         let data: String
     }
 
-    /// Why an event stream stopped on Iris's side: no byte for `idle` seconds (the gateway's keepalive is 15 s), or
-    /// the caller's absolute bound passed.
-    enum StreamStop: Error, Equatable { case idle, bound }
+    /// Why an event stream stopped on Iris's side: no byte for `idle` seconds (the gateway's keepalive is 15 s),
+    /// the caller's absolute bound passed, or the gateway said no stream is attached (`detached`, a heartbeat's 409
+    /// `InboxStreamNotConnected`, romar#560 §4.2, #1734).
+    enum StreamStop: Error, Equatable { case idle, bound, detached }
 
     /// A JSON-RPC call answered with an SSE stream (`tasks/resubscribe`). `lastEventId` resumes strictly after that
     /// sequence; nil replays from the task's first event. Every stream ends: at the server's close, at `idleSeconds`
@@ -146,7 +147,7 @@ struct A2ATransport: Sendable {
     /// while its heartbeats kept it "online" at the gateway (#931). Whatever that read yields after is dropped, since a
     /// finished continuation takes nothing, so a stale connection can't deliver a task or move a cursor.
     private func sse(idleSeconds: Double, boundUptime: Double, clock: UptimeClock, announceOpen: Bool = false,
-                     onLine: (@Sendable () -> Void)? = nil,
+                     onLine: (@Sendable () -> Void)? = nil, stopper: StreamStopper? = nil,
                      make: @escaping @Sendable () throws -> (URLRequest, @Sendable (Data) throws -> Void))
         -> AsyncThrowingStream<StreamEvent, Error> {
         AsyncThrowingStream { continuation in
@@ -179,6 +180,7 @@ struct A2ATransport: Sendable {
                 task.cancel()
                 continuation.finish(throwing: watchdog.stop ?? StreamStop.idle)
             }
+            stopper?.attach(watchdog)
             continuation.onTermination = { _ in task.cancel(); watchdog.cancel() }
         }
     }
@@ -232,11 +234,12 @@ struct A2ATransport: Sendable {
     /// event is always `openEvent`, Iris's own, once the gateway has answered 200 with a stream: the gateway's
     /// `: connected` is an SSE comment, which no event carries.
     /// `onLine` runs for every line the gateway sends, its `: keepalive` comments included (#1729 S1's last data).
-    func inboxEvents(idleSeconds: Double, clock: UptimeClock = .live,
+    /// `stopper` ends it from outside, as the watchdog would (#1734).
+    func inboxEvents(idleSeconds: Double, clock: UptimeClock = .live, stopper: StreamStopper? = nil,
                      onLine: (@Sendable () -> Void)? = nil) -> AsyncThrowingStream<StreamEvent, Error> {
         let url = agentURL(["inbox"])
         let token = bearerToken
-        return sse(idleSeconds: idleSeconds, boundUptime: .infinity, clock: clock, announceOpen: true, onLine: onLine) {
+        return sse(idleSeconds: idleSeconds, boundUptime: .infinity, clock: clock, announceOpen: true, onLine: onLine, stopper: stopper) {
             var request = URLRequest(url: url)
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -474,6 +477,7 @@ final class StreamWatchdog: @unchecked Sendable {
     private var last: Double
     private var stopped: A2ATransport.StreamStop?
     private var timer: DispatchSourceTimer?
+    private var onStop: (@Sendable () -> Void)?
 
     init(idleSeconds: Double, boundUptime: Double, clock: UptimeClock = .live) {
         self.idleSeconds = idleSeconds
@@ -488,6 +492,7 @@ final class StreamWatchdog: @unchecked Sendable {
     func touch() { let now = clock.now(); lock.withLock { last = now } }
 
     func start(onStop: @escaping @Sendable () -> Void) {
+        lock.withLock { self.onStop = onStop }
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "iris.a2a.stream-watchdog"))
         let tick = max(0.05, min(idleSeconds / 4, 1))
         timer.schedule(deadline: .now() + tick, repeating: tick)
@@ -508,6 +513,39 @@ final class StreamWatchdog: @unchecked Sendable {
     func cancel() {
         let timer = lock.withLock { () -> DispatchSourceTimer? in defer { self.timer = nil }; return self.timer }
         timer?.cancel()
+    }
+
+    /// Ends the stream now, for `reason`, as a timer firing would; a no-op once it has stopped.
+    func stopNow(_ reason: A2ATransport.StreamStop) {
+        let fire = lock.withLock { () -> (@Sendable () -> Void)? in
+            guard stopped == nil else { return nil }
+            stopped = reason
+            return onStop
+        }
+        guard let fire else { return }
+        cancel()
+        fire()
+    }
+}
+
+/// Ends one open stream from outside it (#1734): the inbox's heartbeat, told by the gateway that no stream is
+/// attached. A stop asked before the stream has its watchdog lands once it does.
+final class StreamStopper: @unchecked Sendable {
+    private let lock = NSLock()
+    private var watchdog: StreamWatchdog?
+    private var pending: A2ATransport.StreamStop?
+
+    func attach(_ watchdog: StreamWatchdog) {
+        let pending = lock.withLock { () -> A2ATransport.StreamStop? in self.watchdog = watchdog; return self.pending }
+        if let pending { watchdog.stopNow(pending) }
+    }
+
+    func stop(_ reason: A2ATransport.StreamStop) {
+        let watchdog = lock.withLock { () -> StreamWatchdog? in
+            if self.watchdog == nil { pending = reason }
+            return self.watchdog
+        }
+        watchdog?.stopNow(reason)
     }
 }
 

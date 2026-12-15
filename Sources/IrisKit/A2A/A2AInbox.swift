@@ -166,9 +166,11 @@ final class A2AInbox: @unchecked Sendable {
             let clock = clock
             // Reset before connecting, so no line of this connection can land before its own reset.
             stats.update { $0.linesThisConnection = 0; $0.deliveriesThisConnection = 0 }
+            // This connection's own: a heartbeat's 409 ends this read, never a later one (#1734).
+            let stopper = StreamStopper()
             do {
                 for try await event in transport.on(streamLease).inboxEvents(idleSeconds: limits.idleSeconds, clock: clock,
-                                                                             onLine: { [self] in
+                                                                             stopper: stopper, onLine: { [self] in
                     let at = stats.now(); stats.update { $0.lastDataAt = at; $0.linesThisConnection += 1 }
                     // #1749: a connection that has held as long as a healthy one ends the second-holder note: the other
                     // app is gone. The gateway's 15 s keepalive brings this round while the inbox sits open.
@@ -177,7 +179,7 @@ final class A2AInbox: @unchecked Sendable {
                     if event.event == A2ATransport.openEvent, openedAt == nil {
                         openedAt = clock.now()
                         currentOpenedAt = openedAt
-                        startHeartbeat()
+                        startHeartbeat(ending: stopper)
                         A2ALog.logger.notice("inbox open (attempt \(attempt + 1))")
                         report(.connected)
                     }
@@ -204,10 +206,14 @@ final class A2AInbox: @unchecked Sendable {
                 }
                 lastDrop = error.errorDescription ?? "\(error)"
             } catch let stop as A2ATransport.StreamStop {
-                lastDrop = stop == .idle ? "nothing from the gateway for \(Int(limits.idleSeconds)) s" : "the stream's time limit passed"
-                // Only a watchdog drop: the read may never have let go, so its connection is suspect. A clean close or
+                switch stop {
+                case .idle: lastDrop = "nothing from the gateway for \(Int(limits.idleSeconds)) s"
+                case .bound: lastDrop = "the stream's time limit passed"
+                case .detached: lastDrop = "the gateway reported no inbox stream attached (heartbeat 409)"
+                }
+                // Only a drop Iris made: the read may never have let go, so its connection is suspect. A clean close or
                 // an HTTP error came over a connection that worked, and keeps it.
-                renewSession = stop == .idle
+                renewSession = stop != .bound
             } catch let error as URLError {
                 lastDrop = "network error \(error.code.rawValue) (\(error.localizedDescription))"
             } catch {
@@ -334,7 +340,9 @@ final class A2AInbox: @unchecked Sendable {
     // MARK: Heartbeat
 
     /// Every `heartbeatSeconds` on a dispatch timer (Invariant 4), never `Task.sleep`, listing the running task's id.
-    func startHeartbeat() {
+    /// `ending`: the open stream a 409 `InboxStreamNotConnected` ends, so the inbox reconnects within one beat rather than
+    /// after the idle watchdog (romar#560 §4.2 and §4.6.3: the client MUST reconnect, #1734). Any other answer changes nothing.
+    func startHeartbeat(ending stream: StreamStopper? = nil) {
         stopHeartbeat()
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "iris.a2a.inbox-heartbeat"))
         timer.schedule(deadline: .now(), repeating: limits.heartbeatSeconds)
@@ -345,9 +353,19 @@ final class A2AInbox: @unchecked Sendable {
             let body = Self.heartbeatBody(active())
             Task {
                 do {
-                    _ = try await transport.postAgent(["heartbeat"], body: body)
+                    let answer = try await transport.postAgent(["heartbeat"], body: body)
                     let at = stats.now()
-                    stats.update { $0.heartbeatsSent += 1; $0.lastHeartbeatAt = at }
+                    if case .conflict(let why) = answer {
+                        stats.update { $0.heartbeatsFailed += 1 }
+                        stats.error("heartbeat: 409 \(why)")
+                        A2ALog.logger.error("heartbeat failed: 409 \(why, privacy: .public)")
+                    } else {
+                        stats.update { $0.heartbeatsSent += 1; $0.lastHeartbeatAt = at }
+                    }
+                    if answer == .conflict(Self.streamNotConnected) {
+                        A2ALog.logger.error("heartbeat: the gateway has no inbox stream attached; reconnecting")
+                        stream?.stop(.detached)
+                    }
                 } catch {
                     stats.update { $0.heartbeatsFailed += 1 }
                     stats.error("heartbeat: \(A2AError.shown("\(error)"))")
@@ -358,6 +376,9 @@ final class A2AInbox: @unchecked Sendable {
         lock.withLock { heartbeat = timer }
         timer.resume()
     }
+
+    /// The gateway's 409 error for a heartbeat with no inbox stream attached (romar#560).
+    static let streamNotConnected = "InboxStreamNotConnected"
 
     static func heartbeatBody(_ ids: [String]) -> Data {
         (try? JSONSerialization.data(withJSONObject: ["activeTaskIds": ids], options: [.sortedKeys])) ?? Data(#"{"activeTaskIds":[]}"#.utf8)
