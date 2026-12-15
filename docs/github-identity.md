@@ -11,7 +11,7 @@ and with `CODEOWNERS = * @<you>` nobody — including you — can approve your o
 fixes part one (she authors as herself); CODEOWNERS plus an approval gate fix part two for
 *other* routine PRs (yours, or `sackheads-bot`'s): she can clear them without that being a blank
 check. GitHub still blocks an author approving their own PR, so an account-authored PR still
-needs a second code owner — see "The one open decision" below.
+needs a second code owner — see "The account's own PRs" below.
 
 **The one thing locked down is approval, not contribution.** Iris pushes and opens PRs as
 the account freely. What stays under you is approval of anything that matters:
@@ -137,8 +137,8 @@ happens: a repo not on the list sends nothing.
   CODEOWNERS feature resolves ownership from the PR's current diff only — verified empirically
   (#1186): renaming a real `docs/plans/` file to a plain `docs/` path requested the broader `/docs/`
   owner set, not `@bnaylor` alone. A raw `gh pr review --approve` run directly with the account's
-  or `sackheads-bot`'s credential, bypassing this tool, has no equivalent check and is **out of
-  policy** for approving anything that CODEOWNERS alone would route to a bot.
+  credential, bypassing this tool, has no equivalent check and is **out of
+  policy** for approving anything that CODEOWNERS alone would route to the account.
 
 The token itself is read from the Keychain only inside the client that makes these calls; it never
 appears in a prompt, a tool argument, a tool result, or an error string (scrubbed as hygiene, not
@@ -222,8 +222,8 @@ not retried: fix the token or username (or press Check token).
    - Commit a `.github/CODEOWNERS` file:
      ```
      * @bnaylor
-     /docs/          @bnaylor @<account> @sackheads-bot
-     /assets/        @bnaylor @<account> @sackheads-bot
+     /docs/          @bnaylor @<account>
+     /assets/        @bnaylor @<account>
      /docs/**/plans/ @bnaylor
      /docs/**/specs/ @bnaylor
      /.github/CODEOWNERS @bnaylor
@@ -232,8 +232,9 @@ not retried: fix the token or username (or press Check token).
      can approve code or test changes. `@bnaylor` is listed on the `/docs/` and `/assets/` lines too:
      GitHub takes a file's owners from the last matching pattern, not every pattern that matches, so
      without you there the top `* @bnaylor` line would not apply and your own approval would not
-     clear a docs PR (approval is what sends a PR to the merge queue). The bots' approvals still
-     count there. The two `**` lines are later and more specific, so they win: they take
+     clear a docs PR (approval is what sends a PR to the merge queue). The account's approval still
+     counts there. `sackheads-bot` is not an owner: every agent session
+     posts as it, so its approval would let a session clear its own docs PR. The two `**` lines are later and more specific, so they win: they take
      `docs/plans`, `docs/specs`, `docs/superpowers/plans` and `docs/superpowers/specs` back to you
      alone, because those hold instructions sessions execute and a docs-only PR runs no CI. `**`
      matches zero or more folders, which is why one line covers both depths. CODEOWNERS patterns are
@@ -267,14 +268,14 @@ Once both the GitHub-side and Mac-side setup are done, Iris can already **approv
 routine PRs** (yours, or `sackheads-bot`'s) as the account — that's the main clickhole relief, and
 it works without anything further.
 
-### The one open decision: `sackheads-bot`
+### The account's own PRs
 
-`CODEOWNERS` names `@bnaylor`, `@<account>` and `@sackheads-bot` as owners of `/docs/` and `/assets/`.
+`CODEOWNERS` names `@bnaylor` and `@<account>` as owners of `/docs/` and `/assets/`.
 The account approving *other* routine PRs works today. Its *own* authored PRs
 (`vcs`'s `pr_create`) can't be self-approved — GitHub blocks an author approving their own PR —
-so an Iris-authored routine PR still needs a second code owner's approval: either you approve it
-yourself (you are an owner there), or a second proxy giving `sackheads-bot` the same tooling (tracked as
-a follow-up, #1170, not part of this slice).
+so an Iris-authored routine PR needs your approval (you are an owner there). `sackheads-bot` was
+once an owner there too, with a second proxy for it planned (#1170); it no longer is, because every
+agent session posts as it, so its approval would let a session clear its own PR.
 
 ## Known limitations
 
@@ -289,8 +290,8 @@ a follow-up, #1170, not part of this slice).
   at all — is exactly the silent fall-back to your own ambient SSH key that this feature exists to
   prevent. In practice this only bites a checkout that deliberately keeps a second, unrelated
   remote whose name happens to extend an allowed one.
-- **Iris-authored routine PRs need a second approver** until the `sackheads-bot` follow-up lands
-  (see above).
+- **Iris-authored routine PRs need your approval**: no other owner of `/docs/` or `/assets/` can
+  approve them (see above).
 
 ## Review focus
 
