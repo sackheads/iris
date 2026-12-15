@@ -42,6 +42,8 @@ struct A2AClient: Sendable {
     /// For tests: stands in for `verifyAndAdmit`, to reach outcomes this channel can't produce on its own (a full seen
     /// set, a caller defect).
     var verifyOverride: (@Sendable (SignedFrameParts, VerificationContext) throws -> A2AEnvelope)?
+    /// Where an ask whose deadline passed is kept for Settings and `iris --a2a-status` (#1747); the app's `a2aStats`.
+    var stats: A2AStats?
 
     // MARK: Card
 
@@ -155,7 +157,7 @@ struct A2AClient: Sendable {
     /// Follows a sent task's events to their end. Internal so a test can follow a task it set up itself.
     func follow(_ sent: Sent, yield: (A2AEnvelope) -> Void) async throws {
         do { try await followEvents(sent, yield: yield) } catch let error as A2AStreamError {
-            Self.noteDeadline(error, sent)
+            Self.noteDeadline(error, sent, stats: stats)
             throw error
         }
     }
@@ -182,7 +184,7 @@ struct A2AClient: Sendable {
     }
 
     /// The log's deadline line for an ask that ended on its deadline: Iris's own bound, or the gateway's word (#1744).
-    static func noteDeadline(_ error: A2AStreamError, _ sent: Sent) {
+    static func noteDeadline(_ error: A2AStreamError, _ sent: Sent, stats: A2AStats? = nil) {
         let when: String
         switch error {
         case .endedWithoutVerifiedResult(_, let claim) where claim?.reason == "TaskDeadlineExpired",
@@ -192,7 +194,7 @@ struct A2AClient: Sendable {
         default: return
         }
         A2ALog.deadlinePassed(.init(taskId: sent.outstanding.taskId, peer: sent.outstanding.addressee,
-                                    deadline: rfc3339(sent.deadline), when: when))
+                                    deadline: rfc3339(sent.deadline), when: when), stats: stats)
     }
 
     private func followEvents(_ sent: Sent, yield: (A2AEnvelope) -> Void) async throws {

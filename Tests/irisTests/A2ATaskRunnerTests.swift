@@ -269,6 +269,8 @@ struct A2ATaskRunnerTests {
         let (late, lateRoute) = held(taskId: "rune--cccccccccccc", deadline: past)
         await A2ALog.$recordDeadline.withValue(record) { await runner.accept(late, route: lateRoute) }
         #expect(seen.value == [.init(taskId: "rune--cccccccccccc", peer: "rune", deadline: A2AInbox.rfc3339(past), when: "before it ran")])
+        // #1747: kept for Settings and the status file too, the peer named in the clear.
+        #expect(r.state.a2aStats.snapshot.lastDeadline.map { [$0.taskId, $0.peer, $0.when] } == ["rune--cccccccccccc", "rune", "before it ran"])
 
         let d = try rig(); defer { done(d) }
         let parked = Parked()
@@ -280,6 +282,7 @@ struct A2ATaskRunnerTests {
         await A2ALog.$recordDeadline.withValue(record) { await second.tick() }
         #expect(seen.value.last == .init(taskId: route.taskId, peer: "rune", deadline: A2AInbox.rfc3339(deadline), when: "before it finished"))
         #expect(seen.value.count == 2)
+        #expect(d.state.a2aStats.snapshot.lastDeadline.map { [$0.taskId, $0.peer, $0.when] } == [route.taskId, "rune", "before it finished"])
         parked.gate.open()
     }
 
