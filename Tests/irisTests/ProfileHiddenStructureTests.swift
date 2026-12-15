@@ -90,8 +90,9 @@ struct ProfileHiddenStructureTests {
         defer { done() }
         #expect(await finished(app, id))
         let got = results(app, id)
-        #expect(got.count == 3 && got.last == IrisEngine.profileDropRefusal, "\(got)")
-        #expect(got.dropFirst().first?.contains("### User preferences") == false, "the read was guarded: \(got.dropFirst().first ?? "")")
+        // A guarded read also taints the conversation, so the resend may be held rather than refused: either way, unwritten.
+        #expect(got.first == IrisEngine.profileDropRefusal && !got.contains("User profile updated."), "\(got)")
+        #expect(got.count >= 2 && got[1].contains("### User preferences") == false, "the read was guarded: \(got)")
         #expect(try String(contentsOf: paths.userMd, encoding: .utf8) == "# Me\n### User preferences\n- tea")
     }
 
