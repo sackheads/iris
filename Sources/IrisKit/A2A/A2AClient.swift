@@ -175,7 +175,7 @@ struct A2AClient: Sendable {
             (word, reason) = ("ignored", flat ? "no signature: the gateway's own status, kept as its claim"
                                               : "the gateway's relay, kept as its claim")
         case .attestation: (word, reason) = ("dropped", "the gateway's own attestation, which claims nothing")
-        case .refused(let why, _): (word, reason) = ("refused", why)
+        case .refused(let why, _, _): (word, reason) = ("refused", why)
         case .unsupportedScheme: (word, reason) = ("refused", PeerRejectReason.unsupportedScheme.rawValue)
         default: return
         }
@@ -248,9 +248,11 @@ struct A2AClient: Sendable {
                         guard undecided <= limits.undecidedRetries else { throw A2AStreamError.undecided(reason) }
                         retry = true
                         break frames
-                    case .refused(let reason, let envelopeId):
-                        // Still refused either way; only the message differs (#1753).
-                        if reason == PeerRejectReason.unknownKey.rawValue, Self.holdsOnlyLegacyKey(registry, for: sent.outstanding.addressee) {
+                    case .refused(let reason, let envelopeId, let claimsAddressee):
+                        // Still refused either way; only the message differs (#1753). Only for a frame that names the
+                        // addressee as its signer: another principal's unknown key isn't the addressee's to re-pin (dev-1).
+                        if reason == PeerRejectReason.unknownKey.rawValue, claimsAddressee,
+                           Self.holdsOnlyLegacyKey(registry, for: sent.outstanding.addressee) {
                             throw A2AStreamError.staleKey(peer: sent.outstanding.addressee, envelopeId: envelopeId)
                         }
                         throw A2AStreamError.verificationFailed(peer: sent.outstanding.addressee, reason: reason, envelopeId: envelopeId)
@@ -296,7 +298,8 @@ struct A2AClient: Sendable {
         /// The gateway's own attested flat status: nothing to verify and nothing claimed.
         case attestation
         case undecided(String)
-        case refused(reason: String, envelopeId: String?)
+        /// `claimsAddressee`: the frame names the addressee as its signer. Only what it says, as for `unsupportedScheme`.
+        case refused(reason: String, envelopeId: String?, claimsAddressee: Bool = false)
         /// Signed under a scheme Iris doesn't verify, named as `A2AWireFrame.schemeName` shows it, and whether the frame
         /// claims to be from the addressee. Nothing is verified yet, so it's only what the frame says (dev-1).
         case unsupportedScheme(scheme: String, claimsAddressee: Bool)
@@ -340,7 +343,8 @@ struct A2AClient: Sendable {
             switch error.reason {
             case .duplicateEnvelopeId: return .redelivered
             case .seenSetUnavailable, .seenSetFull: return .undecided(error.reason.rawValue)
-            default: return .refused(reason: error.reason.rawValue, envelopeId: error.envelopeId)
+            default: return .refused(reason: error.reason.rawValue, envelopeId: error.envelopeId,
+                                     claimsAddressee: parts.principal == outstanding.addressee)
             }
         } catch RegistryError.unavailable {
             return .undecided("the peer key registry couldn't be read")

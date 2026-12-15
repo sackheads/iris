@@ -618,6 +618,27 @@ struct A2AClientTests {
         }
     }
 
+    @Test("#1753: unknown_key on a frame that names another signer is the plain refusal, even with the addressee pinned only under Ed25519 (dev-1)")
+    func staleKeyOnlyForTheAddresseesOwnFrame() async throws {
+        var peer: Peer?
+        let r = try Self.rig([{ t, c in
+            Self.sse([(1, "status-update", try peer!.frame(.statusUpdate(A2AStatusUpdate(taskId: t, status: A2AStatus(state: "completed"), isFinal: true)),
+                                                           taskId: t, correlationId: c, from: "mallory"))])
+        }])
+        defer { r.done() }
+        peer = r.peer
+        try r.client.registry.removePrincipal(r.peer.profile)
+        let legacy = RegisteredKey(profile: r.peer.profile, keyId: r.peer.profile,
+                                   publicKey: "ed25519:" + Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString())
+        try FileManager.default.createDirectory(at: r.client.registry.directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode([legacy]).write(to: r.client.registry.directory.appendingPathComponent("\(r.peer.profile).json"))
+        let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(got.isEmpty)
+        guard case .verificationFailed(peer: "clomp", reason: "unknown_key", _) = error as? A2AStreamError else {
+            Issue.record("mallory's frame isn't clomp's stale key: \(String(describing: error))"); return
+        }
+    }
+
     @Test("#1753: a stale-key lookup is a lookup: an ML-DSA-65 key beside the Ed25519 one, or an unreadable registry, reads as no")
     func holdsOnlyLegacyKeyIsALookup() throws {
         let r = try Self.rig([]); defer { r.done() }
