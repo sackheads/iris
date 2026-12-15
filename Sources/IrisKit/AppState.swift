@@ -6600,6 +6600,8 @@ class AppState {
         }
         // #1666: a routed Vibecop that didn't answer in time is an outage too (an error has already said its own reason).
         if verdict == nil, let routedRef {
+            // #1768: every routed call with no verdict asks the person, whoever was slow; logged here, once per call.
+            VibecopOutageLog.record(.asks)
             let named = named ?? routedRef
             if let standIn = note.standIn {
                 // #1764: the provider had already failed and its stand-in was judging, so the stand-in was the slow one.

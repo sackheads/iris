@@ -481,9 +481,13 @@ struct VibecopProviderTests {
 
     /// A stand-in whose verdict never comes, so the caller's bound cancels it.
     private final class Hanging: AuxiliaryInferenceEngine, @unchecked Sendable {
+        /// Set once `generate` has begun, so a test can cancel a verdict that's really under way.
+        private let started: Locked<Bool>?
+        init(started: Locked<Bool>? = nil) { self.started = started }
         func loadModel(config: AuxiliaryModelConfig) async throws {}
         func unloadModel() async {}
         func generate(prompt: String, jsonSchema: String?) async throws -> String {
+            started?.mutate { $0 = true }
             try await Task.sleep(for: .seconds(30))
             return "{\"decision\":\"APPROVE\",\"reason\":\"late\"}"
         }
@@ -877,23 +881,45 @@ struct VibecopProviderTests {
         VibecopOutage.answered(ref: ref)
     }
 
-    @Test("with nothing to stand in, the call that asks is logged, and so is the verdict that ends it (#1768)")
+    /// The routed call as `AppState.consultVibecop` makes it, through `routedVibecopVerdict`: bounded, and a call with no
+    /// verdict asks.
+    private func consulted(_ config: ConfigManager, ref: String, engines: [String: AuxiliaryInferenceEngine],
+                           health: GuardTierHealth) async -> VibecopDecision? {
+        await AppState.routedVibecopVerdict(seconds: 5, routedRef: ref, named: VibecopOutage.displayName(ref, config: config)) {
+            await self.judge(config, engines: engines, health: health)
+        }
+    }
+
+    @Test("with nothing to stand in, each call that asks is logged once, and so is the verdict that ends it (#1768, dev-3's review)")
     func outageLogWithNoStandIn() async {
         let ref = "gemini/model-\(UUID().uuidString)"
         let (config, suite) = settings(ref: ref); defer { teardown(suite) }
         let health = GuardTierHealth()
         health.announce = { _ in true }
         let verdict = "{\"decision\":\"ESCALATE\",\"reason\":\"r\"}"
+        let engines: [String: AuxiliaryInferenceEngine] = [routed: Flaky([nil, nil, verdict], failing: down)]
         let events = await logged {
-            _ = await judge(config, engines: [routed: Flaky([nil, nil, verdict], failing: down)], health: health)
-            _ = await judge(config, engines: [routed: Flaky([nil, nil, verdict], failing: down)], health: health)
+            _ = await consulted(config, ref: ref, engines: engines, health: health)
+            _ = await consulted(config, ref: ref, engines: engines, health: health)
         }
         #expect(events == [.asks, .asks], "one per call, not once per outage: the gaps between calls are what's measured")
         let ended = await logged {
-            _ = await judge(config, engines: [routed: Flaky([verdict])], health: health)
+            _ = await consulted(config, ref: ref, engines: engines, health: health)
         }
         guard case .recovered = ended.first, ended.count == 1 else { Issue.record("\(ended)"); return }
         VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("an errored call alone logs no ask: its caller does, once, or a failed call would count twice (#1768, dev-3's review)")
+    func outageLogErrorLogsNoAsk() async {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        let health = GuardTierHealth()
+        health.announce = { _ in true }
+        let events = await logged { _ = await judge(config, engines: [routed: Flaky([], failing: down)], health: health) }
+        #expect(events.isEmpty, "\(events)")
+        VibecopOutage.answered(ref: ref)
+        VibecopOutageLog.answered(ref: ref)
     }
 
     @Test("a stand-in the call's cancellation stops is logged as cut off, not as failed (#1768)")
@@ -903,16 +929,39 @@ struct VibecopProviderTests {
         let health = GuardTierHealth()
         health.announce = { _ in true }
         let events = Locked<[VibecopOutageLog.Event]>([])
-        let engines: [String: AuxiliaryInferenceEngine] = [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: Hanging()]
+        let started = Locked(false)
+        let engines: [String: AuxiliaryInferenceEngine] = [routed: Flaky([], failing: down),
+                                                           CloudAuxiliaryEngine.vibecopFallbackRole: Hanging(started: started)]
         let task = Task { @MainActor in
             await VibecopOutageLog.$recordEvent.withValue({ event in events.mutate { $0.append(event) } }) {
                 await self.judge(config, engines: engines, health: health)
             }
         }
-        try await Task.sleep(for: .milliseconds(300))
+        // Cancelled once the stand-in is judging, not after a fixed wait a busy main actor can outlast (dev-3's review).
+        let deadline = TestClock.deadline(10)
+        while !started.value, TestClock.now() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(started.value, "the stand-in never began")
         task.cancel()
         _ = try await value(of: task, within: 10)
         guard events.value.count == 2, case .standInCutOff(.llamaCPP, _) = events.value[1] else { Issue.record("\(events.value)"); return }
+        VibecopOutage.answered(ref: ref)
+        VibecopOutageLog.answered(ref: ref)
+    }
+
+    @Test("a stand-in that runs out the bound asks too, and is logged as cut off then asking (#1768 on #1764)")
+    func outageLogStandInTimeoutAsks() async throws {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        let health = GuardTierHealth()
+        health.announce = { _ in true }
+        let engines: [String: AuxiliaryInferenceEngine] = [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: Hanging()]
+        let events = await logged {
+            _ = await AppState.routedVibecopVerdict(seconds: 1, routedRef: ref, named: VibecopOutage.displayName(ref, config: config)) {
+                await self.judge(config, engines: engines, health: health)
+            }
+        }
+        #expect(events.first == .fellBack(engine: .llamaCPP, loaded: true), "\(events)")
+        #expect(events.filter { $0 == .asks }.count == 1, "the call asks once, though the stand-in was the slow one: \(events)")
         VibecopOutage.answered(ref: ref)
         VibecopOutageLog.answered(ref: ref)
     }

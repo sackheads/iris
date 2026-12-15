@@ -35,7 +35,6 @@ enum VibecopOutage {
     static func failed(ref: String, named: String? = nil, reason: String,
                        announce: (@MainActor (String) -> Bool)? = nil) async {
         VibecopOutageLog.failed(ref: ref)
-        VibecopOutageLog.record(.asks)
         guard !announced.withLock({ $0.contains(ref) }) else { return }
         let line = text(named: named ?? ref, reason: reason)
         let placed = await MainActor.run { (announce ?? GuardTierHealth.current.announce)?(line) ?? false }
