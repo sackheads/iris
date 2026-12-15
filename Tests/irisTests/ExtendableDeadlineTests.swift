@@ -9,6 +9,8 @@ struct ExtendableDeadlineTests {
     func extendedWorkFinishes() async throws {
         let deadline = ExtendableDeadline(seconds: 0.2)
         let value = try await withTimeout(seconds: 0.2, deadline: deadline) {
+            // After the timer is armed, so the move has to reschedule it (the reviews).
+            try await Task.sleep(for: .milliseconds(50))
             deadline.extend(toAtLeast: 3)
             try await Task.sleep(for: .milliseconds(600))
             return 7

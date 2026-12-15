@@ -459,6 +459,7 @@ final class VibecopService: @unchecked Sendable {
                 let availability = VibecopOutage.scopedAvailability ?? .live
                 if error is CloudAuxiliaryEngine.ProviderUnavailable,
                    var local = await VibecopOutage.fallbackConfig(settings, availability: availability) {
+                    Self.holdForProbe(local)
                     await VibecopOutage.fellBack(ref: routedRef, named: named, reason: reason, localModel: local.modelPathOrName)
                     var decision = await Self.standInVerdict(prompt: prompt, local: local, manager: manager)
                     // An Ollama stand-in can have quit since it loaded: then drop it and let the next candidate judge (#1710).
@@ -471,6 +472,7 @@ final class VibecopService: @unchecked Sendable {
                         if let next = await VibecopOutage.fallbackConfig(settings, availability: availability,
                                                                          excluding: local.modelPathOrName) {
                             local = next
+                            Self.holdForProbe(next)
                             await VibecopOutage.fellBack(ref: routedRef, named: named, reason: reason, localModel: next.modelPathOrName)
                             decision = await Self.standInVerdict(prompt: prompt, local: next, manager: manager)
                         }
@@ -500,6 +502,12 @@ final class VibecopService: @unchecked Sendable {
 
     /// The bound the call runs under (`AppState.boundedVibecopVerdict`), for `coldBudget` to move out.
     @TaskLocal static var bound: ExtendableDeadline?
+
+    /// #1713: as soon as an Ollama stand-in is chosen, the bound holds for its probe, so the notice and the engine's load
+    /// before `coldBudget` (main actor hops) can't run it out first (dev-1's review).
+    static func holdForProbe(_ local: AuxiliaryModelConfig, bound: ExtendableDeadline? = VibecopService.bound) {
+        if local.engineType == .ollama { bound?.extend(toAtLeast: AppState.ollamaProbeTimeoutSeconds) }
+    }
 
     /// #1713: a cold Ollama stand-in gets the budget a cold Ollama Vibecop gets (`AppState.ollamaVibecopBudget`), by moving
     /// the call's bound out; the routed call before it kept its own. The probe's own time is added first, as it is outside

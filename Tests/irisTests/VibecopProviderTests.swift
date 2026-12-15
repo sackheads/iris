@@ -517,7 +517,7 @@ struct VibecopProviderTests {
     /// An Ollama stand-in that answers after `delay`, and says whether its model is loaded.
     private final class Slow: AuxiliaryInferenceEngine, @unchecked Sendable {
         let loaded: Bool, delay: Duration
-        init(loaded: Bool, delay: Duration = .milliseconds(700)) { self.loaded = loaded; self.delay = delay }
+        init(loaded: Bool, delay: Duration = .milliseconds(1500)) { self.loaded = loaded; self.delay = delay }
         func loadModel(config: AuxiliaryModelConfig) async throws {}
         func unloadModel() async {}
         func isModelLoaded() async -> Bool { loaded }
@@ -529,9 +529,9 @@ struct VibecopProviderTests {
 
     /// `judge` under a bound of `seconds`, as `consultVibecop` runs it.
     private func boundedJudge(_ config: ConfigManager, engines: [String: AuxiliaryInferenceEngine], seconds: Double,
-                              deadline: ExtendableDeadline) async -> VibecopDecision? {
+                              deadline: ExtendableDeadline, onNotice: @escaping @Sendable () -> Void = {}) async -> VibecopDecision? {
         let health = GuardTierHealth()
-        health.announce = { _ in true }
+        health.announce = { _ in onNotice(); return true }
         let serving = VibecopOutage.Availability(ollamaServes: { _ in true }, mlxDownloaded: { _ in false }, ollamaServesNow: { _ in true })
         return await VibecopOutage.$scopedRecord.withValue(.init(initialState: nil)) {
             await VibecopOutage.$scopedAvailability.withValue(serving) {
@@ -556,24 +556,27 @@ struct VibecopProviderTests {
         let ref = "gemini/model-\(UUID().uuidString)"
         let (config, suite) = settings(ref: ref); defer { teardown(suite) }
         ollamaPick(config)
-        let deadline = ExtendableDeadline(seconds: 0.3)
+        let deadline = ExtendableDeadline(seconds: 1)
+        let atNotice = Locked<Double>(0)
         let decision = await boundedJudge(config, engines: [routed: Flaky([], failing: down),
                                                             CloudAuxiliaryEngine.vibecopFallbackRole: Slow(loaded: false)],
-                                          seconds: 0.3, deadline: deadline)
+                                          seconds: 1, deadline: deadline, onNotice: { atNotice.mutate { $0 = deadline.seconds } })
         #expect(decision?.reason == "stand-in", "\(String(describing: decision))")
+        // Held for the probe once the stand-in is chosen, before the notice's main-actor hop (dev-1's review).
+        #expect(atNotice.value >= AppState.ollamaProbeTimeoutSeconds, "the bound at the notice: \(atNotice.value)")
         #expect(deadline.seconds >= AppState.ollamaColdBudgetSeconds)
         VibecopOutage.answered(ref: ref)
     }
 
-    @Test("control: a warm Ollama stand-in keeps the routed bound, so the same slow reply is cut off (#1713)")
+    @Test("control: a warm Ollama stand-in gets only the probe's 5 s, not the cold budget, so a slow reply is cut off (#1713)")
     func warmStandInKeepsTheBound() async {
         let ref = "gemini/model-\(UUID().uuidString)"
         let (config, suite) = settings(ref: ref); defer { teardown(suite) }
         ollamaPick(config)
-        let deadline = ExtendableDeadline(seconds: 0.3)
+        let deadline = ExtendableDeadline(seconds: 1)
         let decision = await boundedJudge(config, engines: [routed: Flaky([], failing: down),
                                                             CloudAuxiliaryEngine.vibecopFallbackRole: Slow(loaded: true, delay: .seconds(6))],
-                                          seconds: 0.3, deadline: deadline)
+                                          seconds: 1, deadline: deadline)
         #expect(decision == nil, "\(String(describing: decision))")
         #expect(deadline.seconds < AppState.ollamaColdBudgetSeconds, "only the probe's own time was added: \(deadline.seconds)")
         VibecopOutage.answered(ref: ref)
@@ -584,10 +587,10 @@ struct VibecopProviderTests {
         let ref = "gemini/model-\(UUID().uuidString)"
         let (config, suite) = settings(ref: ref); defer { teardown(suite) }
         ollamaPick(config)
-        let deadline = ExtendableDeadline(seconds: 0.3)
-        let decision = await boundedJudge(config, engines: [routed: Slow(loaded: false)], seconds: 0.3, deadline: deadline)
+        let deadline = ExtendableDeadline(seconds: 1)
+        let decision = await boundedJudge(config, engines: [routed: Slow(loaded: false)], seconds: 1, deadline: deadline)
         #expect(decision == nil)
-        #expect(abs(deadline.seconds - 0.3) < 0.01, "\(deadline.seconds)")
+        #expect(abs(deadline.seconds - 1) < 0.01, "\(deadline.seconds)")
     }
 
     @Test("a stand-in failure whose /api/tags ask the bound cancels keeps the pick (#1715)")
