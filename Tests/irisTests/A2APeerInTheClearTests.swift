@@ -18,6 +18,38 @@ struct A2APeerInTheClearTests {
         #expect(line == "Last deadline passed: task clomp--0123456789ab with clomp, deadline 2026-12-15T01:00:00Z, before it finished, at 2027-01-15T08:00:00Z")
     }
 
+    /// #1770: the deadline is a moment like the line's `at`, so Settings shows it local with an age and the CLI in UTC,
+    /// rather than the stored RFC 3339 string the owner had to convert.
+    @Test("the deadline is shown through the line's time: local with an age in Settings, UTC in the CLI, as written if unparseable")
+    func deadlineThroughTime() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let locale = Locale(identifier: "en_US")
+        // 2027-01-15 20:00 UTC, 12:00 PM in Los Angeles; the deadline was twelve minutes earlier.
+        let now = Date(timeIntervalSince1970: 1_800_000_000 + 12 * 3600)
+        let due = now.addingTimeInterval(-12 * 60)
+        func line(_ deadline: String, settings: Bool) -> String? {
+            var s = A2AStats.Snapshot()
+            s.lastDeadline = .init(taskId: "clomp--0123456789ab", peer: "clomp", deadline: deadline, when: "before it finished", at: now)
+            let lines = settings ? A2AStats.lines(s, time: { A2AStats.localTime($0, now: now, calendar: calendar, locale: locale) })
+                                 : A2AStats.lines(s)
+            return lines.first { $0.hasPrefix("Last deadline passed:") }
+        }
+        var clock = Date.FormatStyle(date: .omitted, time: .standard, locale: locale, calendar: calendar)
+        clock.timeZone = calendar.timeZone
+        // As Iris writes it, with fractional seconds, and with an offset: each is the same moment.
+        for stored in ["2027-01-15T19:48:00Z", "2027-01-15T19:48:00.000Z", "2027-01-15T11:48:00-08:00"] {
+            let settings = try #require(line(stored, settings: true))
+            #expect(settings.contains("deadline \(due.formatted(clock)) (") && settings.contains("ago), before it finished"), "\(settings)")
+            #expect(!settings.contains(stored), "not the stored string: \(settings)")
+            #expect(line(stored, settings: false)?.contains("deadline 2027-01-15T19:48:00Z, before it finished") == true, "the CLI's is UTC")
+        }
+        for unparseable in ["tomorrow-ish", ""] {
+            #expect(line(unparseable, settings: true)?.contains("deadline \(unparseable), before it finished") == true)
+            #expect(line(unparseable, settings: false)?.contains("deadline \(unparseable), before it finished") == true)
+        }
+    }
+
     @Test("A2ALog.deadlinePassed keeps it in the stats it's given, stamped with their clock")
     func keptInStats() {
         let stats = A2AStats()

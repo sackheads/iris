@@ -141,6 +141,12 @@ final class A2AStats: @unchecked Sendable {
         [s.principalMismatch, s.secondHolder].compactMap { $0 }.map { "Setup: \($0)" }
     }
 
+    /// A deadline as stored (RFC 3339, as Iris wrote it), shown through `time` like the line's other moments (#1770); as
+    /// written when it doesn't parse.
+    static func deadline(_ rfc3339: String, _ time: (Date?) -> String) -> String {
+        A2ATaskRunner.date(rfc3339).map { time($0) } ?? rfc3339
+    }
+
     /// The snapshot as lines, the same in Settings and `iris --a2a-status`, with `time` for each moment.
     static func lines(_ s: Snapshot, time: (Date?) -> String = A2AStats.time) -> [String] {
         let finals = s.finalStates.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")
@@ -152,7 +158,7 @@ final class A2AStats: @unchecked Sendable {
             "Tasks: \(s.tasksDelivered) delivered, \(s.tasksRefused) refused, \(s.duplicates) duplicate, \(s.unroutable) unroutable; last \(time(s.lastDeliveryAt))",
             "Acks: \(s.acksFailed) failed; last \(s.lastAckMs.map { "\($0) ms" } ?? "none"), slowest \(s.maxAckMs.map { "\($0) ms" } ?? "none")",
             "Answers: \(finals.isEmpty ? "none" : finals); \(s.postsFailed) posts failed",
-            "Last deadline passed: \(s.lastDeadline.map { "task \($0.taskId) with \($0.peer), deadline \($0.deadline), \($0.when), at \(time($0.at))" } ?? "none")",
+            "Last deadline passed: \(s.lastDeadline.map { "task \($0.taskId) with \($0.peer), deadline \(deadline($0.deadline, time)), \($0.when), at \(time($0.at))" } ?? "none")",
             "Network changes: \(s.networkChanges)",
             "Last error: \(s.lastError ?? "none") at \(time(s.lastErrorAt))",
         ]
