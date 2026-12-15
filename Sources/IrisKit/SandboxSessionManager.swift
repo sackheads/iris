@@ -221,8 +221,7 @@ actor SandboxSessionManager {
         // Recreate if the workspace, the mount list or the network changed (agent-initiated — not a "loss").
         // Each is said, since the turn asking may not be the one that installed things (#1646, #1720).
         if let s = sessions[id], s.mountedWorkspace != workspace || s.mounts != mounts || s.network != network {
-            // A network change not yet said, by a replace whose own call ran nothing, is kept.
-            switchedSessions[id] = Replaced(network: s.network != network ? network : switchedSessions[id]?.network)
+            switchedSessions[id] = Replaced(network: s.network != network ? network : nil)
             await removeContainer(s.name)
             sessions[id] = nil
         }
