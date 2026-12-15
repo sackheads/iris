@@ -62,6 +62,8 @@ final class A2AInbox: @unchecked Sendable {
     let principal: String
     let signingKey: @Sendable () throws -> IrisSigningKey
     let verifier: PeerSignatureVerifier
+    /// Read only to say whether a refused frame's claimed sender is a pinned peer's name (#1771); the verifier does the trusting.
+    let registry: PeerKeyRegistry
     var limits = Limits()
     var now: @Sendable () -> Date = { Date() }
     var clock: UptimeClock = .live
@@ -102,6 +104,7 @@ final class A2AInbox: @unchecked Sendable {
         self.principal = principal
         self.signingKey = signingKey
         self.verifier = PeerSignatureVerifier(registry: registry, seenSet: seenSet)
+        self.registry = registry
         self.pause = pause
         self.onTask = onTask
         let configuration = transport.session.configuration
@@ -337,6 +340,11 @@ final class A2AInbox: @unchecked Sendable {
         return envelope.toProfile
     }
 
+    /// The principal a delivered frame claims to be signed by, read only to name it: nothing about it is verified (#1771).
+    static func claimedSender(ofDelivery data: String) -> String? {
+        (try? A2AWireFrame.parts(from: Data(data.utf8)))?.principal
+    }
+
     // MARK: Heartbeat
 
     /// Every `heartbeatSeconds` on a dispatch timer (Invariant 4), never `Task.sleep`, listing the running task's id.
@@ -430,7 +438,9 @@ final class A2AInbox: @unchecked Sendable {
         let arrived = clock.now()
         let disposition = decide(data)
         noteDelivery(disposition, addressedTo: Self.addressee(ofDelivery: data))
-        guard case .undecided = disposition else { return await act(on: disposition, arrived: arrived) }
+        guard case .undecided = disposition else {
+            return await act(on: disposition, arrived: arrived, claimed: Self.claimedSender(ofDelivery: data))
+        }
         return Task { [self] in
             var current = disposition
             var retries = 0
@@ -440,17 +450,17 @@ final class A2AInbox: @unchecked Sendable {
                 try? await pause(limits.undecidedPauseSeconds)
                 current = decide(data)
             }
-            await act(on: current, arrived: arrived)?.value
+            await act(on: current, arrived: arrived, claimed: Self.claimedSender(ofDelivery: data))?.value
         }
     }
 
     /// Acks inline, in the read loop, so the next delivery's 5 s window isn't spent waiting on this one; the task's run
     /// and any answer happen after it, off the loop (dev-1). Returns that follow-up, for tests to await.
     @discardableResult
-    func act(on disposition: Disposition, arrived: Double? = nil) async -> Task<Void, Never>? {
+    func act(on disposition: Disposition, arrived: Double? = nil, claimed: @autoclosure () -> String? = nil) async -> Task<Void, Never>? {
         let arrived = arrived ?? clock.now()
         func ack(_ route: Route) async -> Bool { await self.ack(route, arrived: arrived) }
-        record(disposition)
+        record(disposition, claimed: claimed())
         switch disposition {
         case .held(let held, let route):
             guard await ack(route) else { return nil }
@@ -540,7 +550,9 @@ final class A2AInbox: @unchecked Sendable {
 
     /// The two-phase ack (romar §4.3). False when the gateway refused it or it couldn't be sent: the task isn't Iris's.
     /// One delivery's decision, to the stats and the log: its task id and the peer's principal (hashed), never its text.
-    private func record(_ disposition: Disposition) {
+    /// A refusal also keeps its frame's `claimed` sender, as the frame says it (#1771): in the clear for the owner in the
+    /// stats, hashed in the log.
+    private func record(_ disposition: Disposition, claimed: @autoclosure () -> String?) {
         let at = stats.now()
         switch disposition {
         case .held(let held, let route):
@@ -552,11 +564,13 @@ final class A2AInbox: @unchecked Sendable {
             stats.update { $0.duplicates += 1 }
             A2ALog.logger.notice("task \(route.taskId, privacy: .public): a duplicate, acked and dropped")
         case .refused(let route, let reason):
-            stats.update { $0.tasksRefused += 1; $0.lastDeliveryAt = at }
-            A2ALog.logger.notice("task \(route.taskId, privacy: .public) refused: \(reason, privacy: .public)")
+            let sender = claimed()
+            stats.update { $0.tasksRefused += 1; $0.lastDeliveryAt = at; $0.lastRefused = refusal(route, reason, sender, at) }
+            A2ALog.logger.notice("task \(route.taskId, privacy: .public) refused: \(reason, privacy: .public); claimed sender \(sender ?? "none", privacy: .private(mask: .hash))")
         case .undecided(let route, let reason):
-            stats.update { $0.tasksRefused += 1; $0.lastDeliveryAt = at }
-            A2ALog.logger.notice("task \(route.taskId, privacy: .public) undecided: \(reason, privacy: .public)")
+            let sender = claimed()
+            stats.update { $0.tasksRefused += 1; $0.lastDeliveryAt = at; $0.lastRefused = refusal(route, reason, sender, at) }
+            A2ALog.logger.notice("task \(route.taskId, privacy: .public) undecided: \(reason, privacy: .public); claimed sender \(sender ?? "none", privacy: .private(mask: .hash))")
         case .defect(let message):
             stats.error("verifier defect")
             A2ALog.logger.fault("an Iris bug in verifying a delivery: \(message, privacy: .public)")
@@ -566,6 +580,12 @@ final class A2AInbox: @unchecked Sendable {
             A2ALog.logger.error("a delivery Iris can't ack or answer: \(why, privacy: .public)")
         }
         onCounts()
+    }
+
+    /// The claim as shown (`A2AError.shown`), and whether it's exactly a pinned peer's name: a forged frame can carry one.
+    private func refusal(_ route: Route, _ reason: String, _ claim: String?, _ at: Date) -> A2AStats.Refused {
+        A2AStats.Refused(taskId: route.taskId, claimed: claim.map(A2AError.shown),
+                         pinned: claim.map { registry.principals().contains($0) } ?? false, reason: reason, at: at)
     }
 
     /// Bounded as a whole by what's left of the window since `arrived`, so a slow gateway can't stretch it past (dev-1);

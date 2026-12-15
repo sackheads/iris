@@ -98,6 +98,20 @@ final class A2AStats: @unchecked Sendable {
         /// #1747: the last task whose deadline passed, either way, with its peer's principal in the clear (`A2ALog.deadlinePassed`).
         /// Optional, so a status file written before it still reads.
         var lastDeadline: Deadline?
+        /// #1771: the last delivery refused (or left undecided) at the inbox, with the principal its frame claims to be
+        /// from, in the clear. Optional, so a status file written before it still reads.
+        var lastRefused: Refused?
+    }
+
+    /// Nothing here is verified: a refused frame's sender is only what the frame says, so it's shown as a claim.
+    struct Refused: Codable, Equatable, Sendable {
+        let taskId: String
+        /// Through `A2AError.shown` (no control characters, at most 200); nil when the frame named none it could be read for.
+        let claimed: String?
+        /// The claim is exactly a pinned peer's name, which a forged frame can carry as easily as any other.
+        let pinned: Bool
+        let reason: String
+        let at: Date
     }
 
     struct Deadline: Codable, Equatable, Sendable {
@@ -173,6 +187,14 @@ final class A2AStats: @unchecked Sendable {
         return "task \(d.taskId) with \(d.peer), deadline \(clock(due)), \(d.when)\(late), at \(time(d.at))"
     }
 
+    /// The last refusal's line: its claimed sender always marked unverified, and a pinned peer's name said to be only a
+    /// claim, so it never reads as that peer being refused (#1771).
+    static func refusedLine(_ r: Refused, time: (Date?) -> String) -> String {
+        let who = r.claimed.map { r.pinned ? "claims to be \($0) (pinned); not verified" : "claimed sender \"\($0)\" (not a pinned peer); not verified" }
+            ?? "no claimed sender"
+        return "task \(r.taskId), \(who); \(r.reason), at \(time(r.at))"
+    }
+
     /// The snapshot as lines, the same in Settings and `iris --a2a-status`, with `time` for each moment and, in Settings,
     /// `clock` for a moment shown without its age.
     static func lines(_ s: Snapshot, time: (Date?) -> String = A2AStats.time, clock: ((Date) -> String)? = nil) -> [String] {
@@ -185,6 +207,7 @@ final class A2AStats: @unchecked Sendable {
             "Tasks: \(s.tasksDelivered) delivered, \(s.tasksRefused) refused, \(s.duplicates) duplicate, \(s.unroutable) unroutable; last \(time(s.lastDeliveryAt))",
             "Acks: \(s.acksFailed) failed; last \(s.lastAckMs.map { "\($0) ms" } ?? "none"), slowest \(s.maxAckMs.map { "\($0) ms" } ?? "none")",
             "Answers: \(finals.isEmpty ? "none" : finals); \(s.postsFailed) posts failed",
+            "Last refused: \(s.lastRefused.map { refusedLine($0, time: time) } ?? "none")",
             "Last deadline passed: \(s.lastDeadline.map { deadlineLine($0, time: time, clock: clock) } ?? "none")",
             "Network changes: \(s.networkChanges)",
             "Last error: \(s.lastError ?? "none") at \(time(s.lastErrorAt))",
