@@ -58,7 +58,8 @@ struct A2AGatewaySection: View {
                     // #1729 S1: re-read every 2 s; the counters change off the main actor, unobserved.
                     DisclosureGroup("Inbox details") {
                         TimelineView(.periodic(from: .now, by: 2)) { context in
-                            Text(verbatim: A2AStats.lines(stats.snapshot, time: { A2AStats.localTime($0, now: context.date) })
+                            Text(verbatim: A2AStats.lines(stats.snapshot, time: { A2AStats.localTime($0, now: context.date) },
+                                                         clock: { A2AStats.localClock($0, now: context.date) })
                                 .joined(separator: "\n"))
                                 .font(.caption.monospaced()).foregroundColor(.secondary)
                         }

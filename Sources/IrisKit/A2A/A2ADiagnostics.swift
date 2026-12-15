@@ -127,13 +127,28 @@ final class A2AStats: @unchecked Sendable {
     /// today shows its date too.
     static func localTime(_ d: Date?, now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
         guard let d else { return "never" }
-        var style = Date.FormatStyle(date: calendar.isDate(d, inSameDayAs: now) ? .omitted : .abbreviated, time: .standard,
-                                     locale: locale, calendar: calendar)
-        style.timeZone = calendar.timeZone
         let age = RelativeDateTimeFormatter()
         age.locale = locale
         age.calendar = calendar
-        return "\(d.formatted(style)) (\(age.localizedString(for: d, relativeTo: now)))"
+        return "\(localClock(d, now: now, calendar: calendar, locale: locale)) (\(age.localizedString(for: d, relativeTo: now)))"
+    }
+
+    /// `localTime` without the age, for a moment whose line already gives one (#1779).
+    static func localClock(_ d: Date, now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
+        var style = Date.FormatStyle(date: calendar.isDate(d, inSameDayAs: now) ? .omitted : .abbreviated, time: .standard,
+                                     locale: locale, calendar: calendar)
+        style.timeZone = calendar.timeZone
+        return d.formatted(style)
+    }
+
+    /// How long after its deadline a task's deadline was seen to pass, in whole seconds, minutes or hours (#1779). Nil
+    /// when it was seen before the deadline, which a clock change could do.
+    static func gap(_ seconds: TimeInterval) -> String? {
+        guard seconds >= 0 else { return nil }
+        let s = Int(seconds.rounded())
+        if s < 60 { return "\(s) s" }
+        if s < 3600 { return "\(s / 60) min" }
+        return s % 3600 / 60 == 0 ? "\(s / 3600) h" : "\(s / 3600) h \(s % 3600 / 60) min"
     }
 
     /// #1749: the setup mistakes the snapshot names, one line each, first in Settings' inbox line and in `lines`.
@@ -147,8 +162,20 @@ final class A2AStats: @unchecked Sendable {
         A2ATaskRunner.date(rfc3339).map { time($0) } ?? rfc3339
     }
 
-    /// The snapshot as lines, the same in Settings and `iris --a2a-status`, with `time` for each moment.
-    static func lines(_ s: Snapshot, time: (Date?) -> String = A2AStats.time) -> [String] {
+    /// The last deadline's line. With `clock` (Settings), the deadline is a clock time and the line says how late it
+    /// was seen, since its own age would repeat `at`'s (#1779); without it (the CLI and the file), as #1770 made it.
+    static func deadlineLine(_ d: Deadline, time: (Date?) -> String, clock: ((Date) -> String)?) -> String {
+        guard let clock else { return "task \(d.taskId) with \(d.peer), deadline \(deadline(d.deadline, time)), \(d.when), at \(time(d.at))" }
+        guard let due = A2ATaskRunner.date(d.deadline) else {
+            return "task \(d.taskId) with \(d.peer), deadline \(d.deadline), \(d.when), at \(time(d.at))"
+        }
+        let late = gap(d.at.timeIntervalSince(due)).map { ", \($0) after it" } ?? ""
+        return "task \(d.taskId) with \(d.peer), deadline \(clock(due)), \(d.when)\(late), at \(time(d.at))"
+    }
+
+    /// The snapshot as lines, the same in Settings and `iris --a2a-status`, with `time` for each moment and, in Settings,
+    /// `clock` for a moment shown without its age.
+    static func lines(_ s: Snapshot, time: (Date?) -> String = A2AStats.time, clock: ((Date) -> String)? = nil) -> [String] {
         let finals = s.finalStates.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")
         return setupLines(s) + [
             "Connected since: \(time(s.connectedSince))",
@@ -158,7 +185,7 @@ final class A2AStats: @unchecked Sendable {
             "Tasks: \(s.tasksDelivered) delivered, \(s.tasksRefused) refused, \(s.duplicates) duplicate, \(s.unroutable) unroutable; last \(time(s.lastDeliveryAt))",
             "Acks: \(s.acksFailed) failed; last \(s.lastAckMs.map { "\($0) ms" } ?? "none"), slowest \(s.maxAckMs.map { "\($0) ms" } ?? "none")",
             "Answers: \(finals.isEmpty ? "none" : finals); \(s.postsFailed) posts failed",
-            "Last deadline passed: \(s.lastDeadline.map { "task \($0.taskId) with \($0.peer), deadline \(deadline($0.deadline, time)), \($0.when), at \(time($0.at))" } ?? "none")",
+            "Last deadline passed: \(s.lastDeadline.map { deadlineLine($0, time: time, clock: clock) } ?? "none")",
             "Network changes: \(s.networkChanges)",
             "Last error: \(s.lastError ?? "none") at \(time(s.lastErrorAt))",
         ]
