@@ -347,6 +347,9 @@ actor IrisEngine {
     /// model has read of USER.md with `read_file` since (raw, a first-party read). A rewrite that drops only lines it has
     /// read there is written: the drop may be what the user asked for. nil when no refusal is pending.
     private var profileReadsSinceRefusal: [String]?
+    /// The home whose SOUL, USER, memory.md, skills, rules and config a `read_file` returns raw. Always `IrisPaths.default`
+    /// in the app; a test passes its own root, so its temp home reads as the app's does (#1733).
+    private let firstPartyRoot: IrisPaths
 
     /// `AGENTS.md`'s guard-output cache, per workspace path (5a Task 7). A workspace path absent
     /// from `agentsStamp` means "not checked yet, or the file was missing last time" — both compare
@@ -1031,8 +1034,10 @@ actor IrisEngine {
          binding: AccessBinding? = nil,
          accessProfileStore: AccessProfileStore? = nil,
          knownSecrets: (@Sendable () async -> Set<String>)? = nil,
-         standingUsageSink: (any TurnUsageSink)? = nil) {
+         standingUsageSink: (any TurnUsageSink)? = nil,
+         firstPartyRoot: IrisPaths = .default) {
         self.standingUsageSink = standingUsageSink
+        self.firstPartyRoot = firstPartyRoot
         self.githubToolsOverride = githubToolsEnabled
         self.state = state
         self.guestClientId = guestClientId
@@ -9865,11 +9870,10 @@ actor IrisEngine {
         // that would mangle them on read-back do not apply. The rest of ~/.iris (library/, artifacts/)
         // is written unheld (#814), so a tainted turn's text can sit there: it is guarded below like
         // any file, or a later clean read would put it in front of the model unjudged (#1295).
-        // The engine's own memory home counts too: it is `IrisPaths.default` in the app, and a test's own root otherwise.
         if name == "read_file",
            let path = execArgs["path"]?.stringValue,
-           [IrisPaths.default, memory.paths].contains(where: { $0.isUnderIrisDir(path)
-               && Self.isFirstPartyRead(ToolExecutor.resolvePath(path, cwd: cwd), paths: $0) }) {
+           firstPartyRoot.isUnderIrisDir(path),
+           Self.isFirstPartyRead(ToolExecutor.resolvePath(path, cwd: cwd), paths: firstPartyRoot) {
             // #1733: what the model has now seen of USER.md, raw, after a refused rewrite.
             if profileReadsSinceRefusal != nil,
                IrisPaths.samePath(IrisPaths.realPath(ToolExecutor.resolvePath(path, cwd: cwd)), IrisPaths.realPath(memory.paths.userMd.path)) {

@@ -78,6 +78,23 @@ struct ProfileHiddenStructureTests {
         #expect(try String(contentsOf: paths.userMd, encoding: .utf8) == "# Me\n### User preferences\n- tea")
     }
 
+    /// The planner's #1733 check: the first-party root is injected, never widened to an engine's own memory home. An
+    /// engine whose memory is a foreign root (as a subagent's, a guest's or a peer's could be) still has that USER.md
+    /// guarded on read, so the hidden heading never reaches it raw and the resend stays refused.
+    @MainActor
+    @Test("an engine with a foreign memory root reads that USER.md guarded, so its read doesn't unlock the drop")
+    func foreignRootStaysGuarded() async throws {
+        let (app, id, paths, done) = try session(user: "# Me\n### User preferences\n- tea",
+                                                 steps: [.write("# Me\n- coffee"), .read, .write("# Me\n- coffee")],
+                                                 firstPartyRoot: .default)
+        defer { done() }
+        #expect(await finished(app, id))
+        let got = results(app, id)
+        #expect(got.count == 3 && got.last == IrisEngine.profileDropRefusal, "\(got)")
+        #expect(got.dropFirst().first?.contains("### User preferences") == false, "the read was guarded: \(got.dropFirst().first ?? "")")
+        #expect(try String(contentsOf: paths.userMd, encoding: .utf8) == "# Me\n### User preferences\n- tea")
+    }
+
     @MainActor
     @Test("control: a rewrite that keeps the hidden structure is written the first time")
     func keepingIsWritten() async throws {
@@ -94,7 +111,7 @@ struct ProfileHiddenStructureTests {
     @MainActor
     enum Step { case write(String), read }
 
-    private func session(user: String, steps: [Step]) throws -> (AppState, UUID, IrisPaths, () -> Void) {
+    private func session(user: String, steps: [Step], firstPartyRoot: IrisPaths? = nil) throws -> (AppState, UUID, IrisPaths, () -> Void) {
         let paths = IrisPaths(root: FileManager.default.temporaryDirectory.appendingPathComponent("iris-1733-\(UUID().uuidString)"))
         try FileManager.default.createDirectory(at: paths.memoryDir, withIntermediateDirectories: true)
         try user.write(to: paths.userMd, atomically: true, encoding: .utf8)
@@ -113,7 +130,7 @@ struct ProfileHiddenStructureTests {
         app.selectedConversationId = id
         let engine = IrisEngine(state: app, tier: .medium, principal: .main, client: ScriptedStreamClient(script),
                                 retryDelays: [], streamResponses: true, protectionEnabled: false, sessionPeerCount: 0,
-                                memory: MemoryManager(paths: paths))
+                                memory: MemoryManager(paths: paths), firstPartyRoot: firstPartyRoot ?? paths)
         app.installEngine(engine)
         app.sendMessage("go")
         return (app, id, paths, { try? FileManager.default.removeItem(at: paths.root) })
