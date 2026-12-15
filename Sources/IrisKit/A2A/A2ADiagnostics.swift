@@ -284,7 +284,8 @@ enum A2AStatusCLI {
 }
 
 /// Writes the status file on a queue of its own: on a timer, which may ride other wakeups, and at once when the inbox's
-/// state changes (#1744), a delivery is decided or a final state is posted (#1747). Every write and the quit's removal go through that one queue, so nothing is written after it.
+/// state changes (#1744), a delivery is decided or a final state is posted (#1747). Every write and the quit's removal go
+/// through that one queue, so nothing is written after it.
 final class A2AStatusWriter: @unchecked Sendable {
     private let stats: A2AStats
     private let url: URL
