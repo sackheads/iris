@@ -13,7 +13,7 @@
 # for the gateway's go.mod, and its modules). Nothing here is used by CI (#1731 is that question).
 set -euo pipefail
 
-ROMAR_SHA=f0aeb75a26c4a1477642eabbfa8845cc1bf93a35   # romar main, 2026-12-12
+ROMAR_SHA=b0b7d158e4573ce5850967cad5ec75c658135d1d   # romar main, 2026-12-15: ML-DSA-65 (#596) and signed .supervisor failures (#597)
 NATS_VERSION=v2.15.1                                   # what the gateway's go.mod pins
 
 out=${1:-${TMPDIR:-/tmp}/iris-a2a-gateway}
