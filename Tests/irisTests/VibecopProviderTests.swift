@@ -738,9 +738,13 @@ struct VibecopProviderTests {
         health.announce = { line in said.mutate { $0.append(line) }; return true }
         let engines: [String: AuxiliaryInferenceEngine] = [routed: Hanging()]
         // Wherever the cancel lands (before the call starts or mid-call), the caller is cancelled, and that's a Stop.
-        let decision = try await stopped(config, ref: ref, engines: engines, health: health)
+        let events = Locked<[VibecopOutageLog.Event]>([])
+        let decision = try await VibecopOutageLog.$recordEvent.withValue({ event in events.mutate { $0.append(event) } }) {
+            try await stopped(config, ref: ref, engines: engines, health: health)
+        }
         #expect(decision == nil)
         #expect(said.value.isEmpty, "\(said.value)")
+        #expect(!events.value.contains(.asks), "a Stop isn't logged as a call that asks (#1768): \(events.value)")
         #expect(!VibecopOutage.isAnnounced(ref), "the provider's notice is kept for a real timeout")
 
         _ = await bounded(config, ref: ref, seconds: 1, engines: engines, health: health)
