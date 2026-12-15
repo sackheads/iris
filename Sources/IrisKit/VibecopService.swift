@@ -34,6 +34,8 @@ enum VibecopOutage {
     /// Says `ref`'s outage unless it has been said; marked said only once a notice was placed.
     static func failed(ref: String, named: String? = nil, reason: String,
                        announce: (@MainActor (String) -> Bool)? = nil) async {
+        VibecopOutageLog.failed(ref: ref)
+        VibecopOutageLog.record(.asks)
         guard !announced.withLock({ $0.contains(ref) }) else { return }
         let line = text(named: named ?? ref, reason: reason)
         let placed = await MainActor.run { (announce ?? GuardTierHealth.current.announce)?(line) ?? false }
@@ -456,6 +458,7 @@ final class VibecopService: @unchecked Sendable {
             let (parsed, replies) = try await Self.verdict(prompt: prompt, engine: engine)
             if let routedRef {
                 VibecopOutage.answered(ref: routedRef)
+                VibecopOutageLog.answered(ref: routedRef)
                 await MainActor.run { GuardTierHealth.current.clearVibecopFallback() }
                 // #1708: the provider is back, so the stand-in can go once it has been quiet long enough.
                 FallbackEngineRelease.current.providerAnswered(CloudAuxiliaryEngine.vibecopFallbackRole)
@@ -486,6 +489,7 @@ final class VibecopService: @unchecked Sendable {
                 let reason = (error as? CloudAuxiliaryEngine.ProviderUnavailable)?.detail
                     ?? (error as? LocalizedError)?.errorDescription ?? (error as? APIError)?.message ?? "\(error)"
                 let named = VibecopOutage.displayName(routedRef, config: settings)
+                VibecopOutageLog.failed(ref: routedRef)
                 // #1691 (Brian: "Fall back, loudly"): the local Vibecop model judges in its place when it's there, and only
                 // for a provider down by evidence the judged call can't cause (`ProviderUnavailable`, as #1662's guard): a
                 // refusal or a 400 the call drew asks, so a call can't choose the weaker judge.
@@ -529,12 +533,20 @@ final class VibecopService: @unchecked Sendable {
     /// a verdict escalates, as Vibecop's always does.
     private static func standInVerdict(prompt: String, local: AuxiliaryModelConfig, manager: AuxiliaryModelManager) async -> VibecopDecision? {
         // #1708: counted in flight from before the load, so a release can't take the engine under this call.
-        await FallbackEngineRelease.current.judging(local.role) {
+        VibecopOutageLog.record(.fellBack(engine: local.engineType, loaded: manager.hasEngine(for: local.role)))
+        let start = UptimeClock.live.now()
+        let decision = await FallbackEngineRelease.current.judging(local.role) { () -> VibecopDecision? in
             guard let stand = try? await manager.getEngine(for: local.role, config: local) else { return nil }
             if local.engineType == .ollama { await coldBudget(for: stand) }
             guard let (parsed, _) = try? await verdict(prompt: prompt, engine: stand) else { return nil }
             return parsed ?? VibecopDecision(decision: "ESCALATE", reason: "Failed to parse Vibecop response. Defaulting to escalate.")
         }
+        // #1768: a cancelled call (the bound or Stop) is told apart from a stand-in that answered or couldn't judge.
+        let ms = Int((UptimeClock.live.seconds(since: start) * 1000).rounded())
+        VibecopOutageLog.record(Task.isCancelled ? .standInCutOff(engine: local.engineType, ms: ms)
+                                : decision == nil ? .standInFailed(engine: local.engineType, ms: ms)
+                                : .standInAnswered(engine: local.engineType, ms: ms))
+        return decision
     }
 
     /// The bound the call runs under (`AppState.boundedVibecopVerdict`), for `coldBudget` to move out.
