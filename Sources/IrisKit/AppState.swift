@@ -6580,21 +6580,35 @@ class AppState {
 
         let activePaths = permissions.paths
         let routedRef = VibecopOutage.activeRef(ConfigManager.shared)
-        // A fallback to a cold Ollama stand-in moves this bound out to the cold budget; the routed call keeps it (#1713).
-        let bound = ExtendableDeadline(seconds: timeout)
-        let verdict = await Self.boundedVibecopVerdict(seconds: timeout, deadline: bound) {
+        let named = routedRef.map { VibecopOutage.displayName($0, config: ConfigManager.shared) }
+        return await Self.routedVibecopVerdict(seconds: timeout, routedRef: routedRef, named: named) {
             try await VibecopService.shared.evaluateAction(toolName: toolName, details: details, workspace: workspace, inSandbox: inSandbox,
                                                            callerRole: callerRole, allowedCommands: allowedCommands,
                                                            profileGuidance: profileGuidance, conversationGuidance: conversationGuidance, vibecopEnabled: enabled,
                                                            paths: activePaths)
         }
+    }
+
+    /// The bounded verdict (`boundedVibecopVerdict`) and, when a routed one didn't come in time, whose time ran out.
+    nonisolated static func routedVibecopVerdict(seconds: Double, routedRef: String?, named: String?,
+                                                 _ evaluate: @escaping @Sendable () async throws -> VibecopDecision?) async -> VibecopDecision? {
+        let note = VibecopOutage.CallNote()
+        // A fallback to a cold Ollama stand-in moves this bound out to the cold budget; the routed call keeps it (#1713).
+        let bound = ExtendableDeadline(seconds: seconds)
+        let verdict = await VibecopOutage.$callNote.withValue(note) {
+            await boundedVibecopVerdict(seconds: seconds, deadline: bound, evaluate)
+        }
         // #1666: a routed Vibecop that didn't answer in time is an outage too (an error has already said its own reason).
         if verdict == nil, let routedRef {
-            let named = VibecopOutage.displayName(routedRef, config: ConfigManager.shared)
-            let reason = "it didn't answer within \(Int(bound.seconds.rounded())) s"
-            // A timeout asks, even with a stand-in (#1691): a call can make its judge slow, so it isn't evidence the
-            // provider is down.
-            await VibecopOutage.failed(ref: routedRef, named: named, reason: reason)
+            let named = named ?? routedRef
+            if let standIn = note.standIn {
+                // #1764: the provider had already failed and its stand-in was judging, so the stand-in was the slow one.
+                await VibecopOutage.standInTimedOut(ref: routedRef, named: named, localModel: standIn, seconds: Int(bound.seconds.rounded()))
+            } else {
+                // A timeout asks, even with a stand-in (#1691): a call can make its judge slow, so it isn't evidence the
+                // provider is down.
+                await VibecopOutage.failed(ref: routedRef, named: named, reason: "it didn't answer within \(Int(bound.seconds.rounded())) s")
+            }
         }
         return verdict
     }

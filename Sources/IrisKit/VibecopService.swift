@@ -10,6 +10,8 @@ enum VibecopOutage {
     /// #1691 (dev-1's review): the stand-in's notice has its own record, so an earlier "asks you" notice for the same
     /// outage (a refusal, a timeout) can't silence the "weaker judge" one.
     private static let fellBackAnnounced = OSAllocatedUnfairLock(initialState: Set<String>())
+    /// #1764: the stand-in running out the bound has its own record too, said once per outage as the others are.
+    private static let standInSlowAnnounced = OSAllocatedUnfairLock(initialState: Set<String>())
 
     /// `named` is the model and provider as the person knows them ("claude-haiku-5-5 on Anthropic"), as #1668's notice says.
     static func text(named: String, reason: String) -> String {
@@ -41,11 +43,12 @@ enum VibecopOutage {
     static func answered(ref: String) {
         announced.withLock { _ = $0.remove(ref) }
         fellBackAnnounced.withLock { _ = $0.remove(ref) }
+        standInSlowAnnounced.withLock { _ = $0.remove(ref) }
     }
 
     /// #1691 (Brian: "Fall back, loudly"): the local Vibecop model judges while `ref`'s provider is down. The light says so
     /// until a verdict from `ref` clears it; the notice is said once per outage, as `failed`'s is.
-    static func fellBack(ref: String, named: String, reason: String, localModel: String,
+    static func fellBack(ref: String, named: String, reason: String, localModel: String, engine: AuxiliaryEngineType,
                          announce: (@MainActor (String) -> Bool)? = nil) async {
         let whose = whose(localModel)
         let local = await MainActor.run { () -> String in
@@ -55,11 +58,40 @@ enum VibecopOutage {
         }
         guard !fellBackAnnounced.withLock({ $0.contains(ref) }) else { return }
         let line = "Vibecop couldn't get a verdict from \(named) (\(reason)), so \(whose), \(local), judges until "
-            + "\(named) answers again. It's a weaker judge. What it approves runs as Vibecop's would: in the sandbox, changes to your "
+            + "\(named) answers again.\(loadClause(engine)) It's a weaker judge. What it approves runs as Vibecop's would: in the sandbox, changes to your "
             + "workspace included; on this Mac itself, only commands that read."
         let placed = await MainActor.run { (announce ?? GuardTierHealth.current.announce)?(line) ?? false }
         if placed { fellBackAnnounced.withLock { _ = $0.insert(ref) } }
     }
+
+    /// #1767: an Ollama stand-in may load before its first verdict, with nothing new on screen meanwhile, so its notice
+    /// says how long that can take (the cold budget, `VibecopService.coldBudget`).
+    static func loadClause(_ engine: AuxiliaryEngineType) -> String {
+        engine == .ollama ? " Its first verdict can take up to \(Int(AppState.ollamaColdBudgetSeconds)) s while Ollama loads it." : ""
+    }
+
+    /// #1764: the stand-in, not the provider, ran out the call's bound. The provider's own notice is left as it was: it
+    /// has already said the provider is down, and this call asks you.
+    static func standInTimedOut(ref: String, named: String, localModel: String, seconds: Int,
+                                announce: (@MainActor (String) -> Bool)? = nil) async {
+        guard !standInSlowAnnounced.withLock({ $0.contains(ref) }) else { return }
+        let whose = whose(localModel)
+        let placed = await MainActor.run { () -> Bool in
+            let line = "\(whose.prefix(1).uppercased() + whose.dropFirst()), \(GuardTierHealth.shortName(localModel)), didn't answer "
+                + "within \(seconds) s while it judges for \(named), so a call it's too slow for asks you."
+            return (announce ?? GuardTierHealth.current.announce)?(line) ?? false
+        }
+        if placed { standInSlowAnnounced.withLock { _ = $0.insert(ref) } }
+    }
+
+    /// The stand-in a call fell back to, if it did, for the caller that bounds it (`AppState.routedVibecopVerdict`): the
+    /// verdict alone can't say whose time ran out (#1764).
+    final class CallNote: Sendable {
+        private let model = OSAllocatedUnfairLock<String?>(initialState: nil)
+        var standIn: String? { model.withLock { $0 } }
+        func judging(_ local: String) { model.withLock { $0 = local } }
+    }
+    @TaskLocal static var callNote: CallNote?
 
     /// What the stand-in is to the person, for its notice, its light and its ask (I-162).
     static func whose(_ localModel: String) -> String {
@@ -460,7 +492,9 @@ final class VibecopService: @unchecked Sendable {
                 if error is CloudAuxiliaryEngine.ProviderUnavailable,
                    var local = await VibecopOutage.fallbackConfig(settings, availability: availability) {
                     Self.holdForProbe(local)
-                    await VibecopOutage.fellBack(ref: routedRef, named: named, reason: reason, localModel: local.modelPathOrName)
+                    VibecopOutage.callNote?.judging(local.modelPathOrName)
+                    await VibecopOutage.fellBack(ref: routedRef, named: named, reason: reason, localModel: local.modelPathOrName,
+                                                 engine: local.engineType)
                     var decision = await Self.standInVerdict(prompt: prompt, local: local, manager: manager)
                     // An Ollama stand-in can have quit since it loaded: then drop it and let the next candidate judge (#1710).
                     // Only when it's really gone, by a fresh look at `/api/tags`: a verdict the bound cancelled, or a slow
@@ -473,7 +507,9 @@ final class VibecopService: @unchecked Sendable {
                                                                          excluding: local.modelPathOrName) {
                             local = next
                             Self.holdForProbe(next)
-                            await VibecopOutage.fellBack(ref: routedRef, named: named, reason: reason, localModel: next.modelPathOrName)
+                            VibecopOutage.callNote?.judging(next.modelPathOrName)
+                            await VibecopOutage.fellBack(ref: routedRef, named: named, reason: reason, localModel: next.modelPathOrName,
+                                                         engine: next.engineType)
                             decision = await Self.standInVerdict(prompt: prompt, local: next, manager: manager)
                         }
                     }

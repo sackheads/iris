@@ -547,6 +547,20 @@ struct VibecopProviderTests {
         }
     }
 
+    /// The routed call and its bound, as `AppState.consultVibecop` makes it, with `engines` standing in for the real ones.
+    private func bounded(_ config: ConfigManager, ref: String, seconds: Double, engines: [String: AuxiliaryInferenceEngine],
+                         health: GuardTierHealth) async -> VibecopDecision? {
+        await GuardTierHealth.$scoped.withValue(health) {
+            await AuxiliaryModelManager.$scopedEngines.withValue(engines) {
+                await AppState.routedVibecopVerdict(seconds: seconds, routedRef: ref,
+                                                    named: VibecopOutage.displayName(ref, config: config)) {
+                    try await VibecopService.shared.evaluateAction(toolName: "run_command", details: "ls", workspace: nil,
+                                                                   vibecopEnabled: true, settings: config)
+                }
+            }
+        }
+    }
+
     private func ollamaPick(_ config: ConfigManager) {
         config.vibecopEngine = "ollama"; config.vibecopModel = "gemma4:12b-\(UUID().uuidString.prefix(8))"; config.vibecopEngine = "cloud"
     }
@@ -625,6 +639,79 @@ struct VibecopProviderTests {
         #expect(await OllamaEngine.serves(tag, tags: { Data("{\"models\":[{\"name\":\"\(tag)\"}]}".utf8) }))
         #expect(await OllamaEngine.serves(tag, tags: { nil }), "the yes is held")
         #expect(await !VibecopOutage.Availability.live.ollamaServesNow(tag), "the fresh ask doesn't read the held yes")
+    }
+
+    @Test("a stand-in that runs out the bound is named as the slow one; the provider's notice isn't said for it (#1764)")
+    func standInTimeoutNamesTheStandIn() async {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        let health = GuardTierHealth()
+        let said = Locked<[String]>([])
+        health.announce = { line in said.mutate { $0.append(line) }; return true }
+        let decision = await bounded(config, ref: ref, seconds: 1,
+                                     engines: [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: Hanging()],
+                                     health: health)
+        #expect(decision == nil, "the call asks")
+        let named = VibecopOutage.displayName(ref, config: config)
+        let local = GuardTierHealth.shortName(ConfigManager.defaultLocalModel)
+        #expect(said.value.count == 2 && said.value[0].contains("judges until"), "the fallback notice, then the timeout's: \(said.value)")
+        #expect(said.value.last == "Iris's default local model, \(local), didn't answer within 1 s while it judges for \(named), "
+                + "so a call it's too slow for asks you.")
+        #expect(!VibecopOutage.isAnnounced(ref), "the provider's outage notice isn't said for the stand-in's slowness")
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("a routed call that runs out the bound itself still says the provider didn't answer in time (#1666, #1764)")
+    func providerTimeoutNamesTheProvider() async {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        let health = GuardTierHealth()
+        let said = Locked<[String]>([])
+        health.announce = { line in said.mutate { $0.append(line) }; return true }
+        let decision = await bounded(config, ref: ref, seconds: 1,
+                                     engines: [routed: Hanging(), CloudAuxiliaryEngine.vibecopFallbackRole: Flaky(["{\"decision\":\"APPROVE\",\"reason\":\"local\"}"])],
+                                     health: health)
+        #expect(decision == nil)
+        let named = VibecopOutage.displayName(ref, config: config)
+        #expect(said.value == [VibecopOutage.text(named: named, reason: "it didn't answer within 1 s")], "\(said.value)")
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("the stand-in's timeout is said once per outage, and again after a verdict ends it; the person's model is named as theirs (#1764)")
+    func standInTimeoutOncePerOutage() async {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let said = Locked<[String]>([])
+        let sink: @MainActor (String) -> Bool = { line in said.mutate { $0.append(line) }; return true }
+        await VibecopOutage.standInTimedOut(ref: ref, named: "m on Gemini", localModel: "mine-it-q4.gguf", seconds: 35, announce: sink)
+        await VibecopOutage.standInTimedOut(ref: ref, named: "m on Gemini", localModel: "mine-it-q4.gguf", seconds: 35, announce: sink)
+        #expect(said.value == ["Your local Vibecop model, mine, didn't answer within 35 s while it judges for m on Gemini, "
+                               + "so a call it's too slow for asks you."])
+        VibecopOutage.answered(ref: ref)
+        await VibecopOutage.standInTimedOut(ref: ref, named: "m on Gemini", localModel: "mine-it-q4.gguf", seconds: 35, announce: sink)
+        #expect(said.value.count == 2, "a verdict ended the outage, so the next one is said again")
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("an Ollama stand-in's notice says its first verdict can take up to 30 s; a llama.cpp or MLX one's doesn't (#1767)")
+    func ollamaNoticeSaysTheLoad() async {
+        let said = Locked<[String]>([])
+        let sink: @MainActor (String) -> Bool = { line in said.mutate { $0.append(line) }; return true }
+        let health = GuardTierHealth()
+        await GuardTierHealth.$scoped.withValue(health) {
+            for engine in [AuxiliaryEngineType.ollama, .llamaCPP, .mlx] {
+                let ref = "gemini/model-\(UUID().uuidString)"
+                await VibecopOutage.fellBack(ref: ref, named: "m on Gemini", reason: "unreachable.", localModel: "gemma4:12b",
+                                             engine: engine, announce: sink)
+                VibecopOutage.answered(ref: ref)
+            }
+        }
+        #expect(said.value.count == 3)
+        #expect(said.value[0] == "Vibecop couldn't get a verdict from m on Gemini (unreachable.), so your local Vibecop model, gemma4:12b, "
+                + "judges until m on Gemini answers again. Its first verdict can take up to 30 s while Ollama loads it. It's a weaker "
+                + "judge. What it approves runs as Vibecop's would: in the sandbox, changes to your workspace included; on this Mac "
+                + "itself, only commands that read.")
+        #expect(!said.value[1].contains("Ollama") && !said.value[2].contains("Ollama"), "\(said.value)")
+        #expect(said.value[1] == said.value[2], "llama.cpp and MLX say the same")
     }
 
     @Test("an Ollama pick stands in when the daemon serves its tag, else the default; so does an MLX pick that's downloaded (#1697)")
