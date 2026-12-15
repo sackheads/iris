@@ -12,6 +12,7 @@ Settings → Integrations → A2A gateway → **Inbox details**, under the inbox
 - reconnects, and the last drop's reason and time;
 - heartbeats sent and failed;
 - tasks delivered, refused, duplicate and unroutable;
+- the last task refused (or left undecided) at the inbox: its task id, the reason, and the principal its frame claims to be from, in the clear, marked as a claim that isn't verified. A claim that names a peer you've added says "claims to be <peer> (pinned); not verified", because a forged frame can carry any name; anything else shows in quotes as the claimed sender, with control characters removed and at most 200 characters (#1771);
 - acks that failed, and the last and slowest ack time;
 - the final states Iris posted;
 - the last task whose deadline passed, either way (one a peer sent, or one Iris asked), the line a live check looks for (#1747): its task id, the peer, the deadline (a time like the others, shown as stored only if it can't be read, #1770), and whether it passed before the task ran, before it finished, with no verified answer, or at the gateway (`TaskDeadlineExpired`). Here the deadline is a clock time without its own age, followed by how long after it Iris saw it pass ("3 s after it"), since its age would repeat the line's last time (#1779); the file and `iris --a2a-status` keep both in UTC;
@@ -45,7 +46,7 @@ log show --last 1h --predicate 'subsystem == "com.bnaylor.iris" && category == "
 It records:
 - the inbox opening and closing;
 - why each stream ended: the gateway closed it, nothing arrived for 45 s, a heartbeat's 409 said the gateway held no stream for Iris (#1734), a network error with its code, or the gateway refused the token; with how long it was open and its lines and deliveries;
-- each delivery's decision and its ack time;
+- each delivery's decision and its ack time, and for a refused or undecided one the principal its frame claims to be from (hashed);
 - each status Iris posted;
 - each frame of an ask's answer that Iris didn't verify: its task and event ids, the peer (hashed), the frame's kind, its shape (`flat, no identity`, or `bytes` / `no bytes` with its `verifiedBy`), and whether it was ignored (kept as the gateway's unverified claim), dropped (the gateway's own attestation) or refused, with why. A `verifiedBy` that doesn't read as a scheme name shows only its length;
 - a task whose deadline passed, either way: a peer's before it ran or before it finished, or one Iris asked that ended with no verified answer by its deadline or on the gateway's `TaskDeadlineExpired`, with the task id, the peer (hashed) and the deadline;

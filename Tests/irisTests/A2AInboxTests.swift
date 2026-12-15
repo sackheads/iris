@@ -902,4 +902,71 @@ struct A2AInboxTests {
         #expect(held.value.count == 1 && s.duplicates == 1, "\(s)")
         #expect(s.deliveriesThisConnection == 2, "the duplicate is a frame the gateway delivered: \(s)")
     }
+
+    // MARK: #1771: the last refusal, with its claimed sender
+
+    /// `frame` through `handle`, with no ack sent (this counts the decision only), and the stats' last refusal.
+    private func lastRefused(_ w: World, _ frame: String) async -> A2AStats.Refused? {
+        let inbox = w.inbox()
+        inbox.limits.ackWindowSeconds = 0
+        await inbox.handle(frame)?.value
+        return inbox.stats.snapshot.lastRefused
+    }
+
+    @Test("a refused frame claiming a pinned peer's name says it's only a claim: never that the peer was refused (#1771)")
+    func refusedClaimingAPinnedPeer() async throws {
+        let w = try World(); defer { w.done() }
+        let r = try #require(await lastRefused(w, try Self.delivery(IrisSigningKey(), taskId: "clomp--cccccccccccc")))
+        #expect(r == A2AStats.Refused(taskId: "clomp--cccccccccccc", claimed: "clomp", pinned: true, reason: "invalid_signature", at: r.at))
+        let line = A2AStats.refusedLine(r, time: A2AStats.time)
+        #expect(line == "task clomp--cccccccccccc, claims to be clomp (pinned); not verified; invalid_signature, at \(A2AStats.time(r.at))")
+        #expect(A2AStats.lines(.init(lastRefused: r)).contains("Last refused: \(line)"))
+    }
+
+    @Test("an unpinned hostile claim is shown quoted, as a claim, without its control or bidi characters and capped (#1771)")
+    func refusedClaimingAnUnpinnedName() async throws {
+        let w = try World(); defer { w.done() }
+        let hostile = "rune\u{202E}\u{07}\u{1B}[31m\n" + String(repeating: "x", count: 400)
+        let r = try #require(await lastRefused(w, try Self.delivery(IrisSigningKey(), from: hostile, taskId: "clomp--dddddddddddd")))
+        let claimed = try #require(r.claimed)
+        #expect(!r.pinned && claimed.count == 200 && claimed.hasPrefix("rune[31m") && claimed == A2AError.shown(hostile))
+        #expect(!claimed.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }, "no control or bidi: \(claimed.debugDescription)")
+        let line = A2AStats.refusedLine(r, time: A2AStats.time)
+        #expect(line.hasPrefix("task clomp--dddddddddddd, claimed sender \"\(claimed)\" (not a pinned peer); not verified; "), "\(line)")
+        #expect(!line.contains("\n") && !line.contains("\u{202E}"))
+    }
+
+    @Test("a pinned peer's name with anything around it isn't pinned: only an exact name is (#1771)")
+    func nearPinnedIsNotPinned() async throws {
+        let w = try World(); defer { w.done() }
+        for claim in ["clomp-", "CLOMP", "clomp\u{200B}"] {
+            let r = try #require(await lastRefused(w, try Self.delivery(IrisSigningKey(), from: claim)), "\(claim)")
+            #expect(!r.pinned, "\(claim.debugDescription)")
+        }
+    }
+
+    @Test("Settings and the CLI render the same facts; only the time differs (#1771)")
+    func refusedSameFactsBothWays() throws {
+        let at = Date(timeIntervalSince1970: 1_900_000_000)
+        let s = A2AStats.Snapshot(lastRefused: .init(taskId: "clomp--eeeeeeeeeeee", claimed: "clomp", pinned: true, reason: "unknown_key", at: at))
+        func refusal(_ lines: [String]) -> String? { lines.first { $0.hasPrefix("Last refused:") } }
+        let cli = try #require(refusal(A2AStats.lines(s)))
+        let settings = try #require(refusal(A2AStats.lines(s, time: { A2AStats.localTime($0, now: at) })))
+        #expect(cli.replacingOccurrences(of: A2AStats.time(at), with: "T") == settings.replacingOccurrences(of: A2AStats.localTime(at, now: at), with: "T"))
+        #expect(A2AStats.lines(.init()).contains("Last refused: none"))
+    }
+
+    @Test("a status file written before the field still reads, and one with it round-trips (#1771)")
+    func refusedInTheStatusFile() throws {
+        let r = A2AStats.Refused(taskId: "clomp--ffffffffffff", claimed: "x\"y", pinned: false, reason: "unknown_key",
+                                 at: Date(timeIntervalSince1970: 1_900_000_000))
+        let data = try A2AStatusFile.encoder().encode(A2AStatusFile.Contents(pid: 1, updatedAt: Date(), stats: .init(lastRefused: r)))
+        let back = try A2AStatusFile.decoder().decode(A2AStatusFile.Contents.self, from: data)
+        #expect(back.stats.lastRefused == r)
+        var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var stats = try #require(json["stats"] as? [String: Any])
+        stats.removeValue(forKey: "lastRefused"); json["stats"] = stats
+        let old = try A2AStatusFile.decoder().decode(A2AStatusFile.Contents.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(old.stats.lastRefused == nil)
+    }
 }
