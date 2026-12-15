@@ -231,6 +231,22 @@ struct PromptInjectionGuard {
 
     /// The role and chat-template patterns: `malRolePatterns` without the two Markdown-only ones.
     private static let roleOnlyPatterns = malRolePatterns.filter { !markdownOnly.contains($0) }
+
+    /// #1733: the `---`/`###` structure lines of a standing-context file that its no-tier view still hides (#1727 keeps
+    /// only the plain shapes), normalized as the guard reads them. A line hidden for a role marker isn't structure, so
+    /// it isn't listed.
+    static func hiddenStructureLines(_ text: String) -> [String] {
+        let lines = normalize(text).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let shown = stripRecording(lines.joined(separator: "\n"), patterns: malRolePatterns, bareRoleLines: true,
+                                   keepsMarkdownStructure: true).text
+            .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard shown.count == lines.count else { return [] }
+        return zip(lines, shown).compactMap { line, view in
+            guard line != view, line.contains("---") || line.contains("###"),
+                  stripRecording(line, patterns: roleOnlyPatterns).text == line else { return nil }
+            return line
+        }
+    }
     /// A standalone run of `---` or `###` (a fence, a rule, a heading marker): bounded by whitespace or the line's ends.
     private static let standaloneStructure = try! NSRegularExpression(pattern: #"(?<!\S)(?:-{3,}|#{3,})(?!\S)"#)
 
