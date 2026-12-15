@@ -421,15 +421,48 @@ struct SandboxSessionManagerTests {
         #expect(!after.hasPrefix("[sandbox]"), "written once: \(after)")
     }
 
-    @Test("a changed workspace recreates without the switch notice: it's said only for a network change")
-    func workspaceChangeNoSwitchNotice() async {
+    /// #1720: a workspace or mount change replaces the container too, and its first result says so.
+    @Test("a changed workspace, and a changed mount list, each prefix the workspace-or-mounts notice once; an unchanged call doesn't")
+    func workspaceOrMountChangeCarriesNotice() async {
+        let rt = MockRuntime()
+        let m = mgr(rt)
+        let id = UUID()
+        let first = await m.run(command: "a", conversationId: id, workspace: "/ws")
+        #expect(!first.hasPrefix("[sandbox]"), "a first create says nothing")
+        let same = await m.run(command: "b", conversationId: id, workspace: "/ws")
+        #expect(!same.hasPrefix("[sandbox]"), "an unchanged call says nothing: \(same)")
+        let moved = await m.run(command: "c", conversationId: id, workspace: "/other")
+        #expect(moved.hasPrefix(SandboxSessionManager.mountsChangedNotice + "\n\n"), "workspace moved: \(moved)")
+        let again = await m.run(command: "d", conversationId: id, workspace: "/other")
+        #expect(!again.hasPrefix("[sandbox]"), "only the run that got the new container carries it")
+        let mounted = await m.run(command: "e", conversationId: id, workspace: "/other", extraMounts: ["/data:ro"])
+        #expect(mounted.hasPrefix(SandboxSessionManager.mountsChangedNotice + "\n\n"), "a mount added: \(mounted)")
+        let unmounted = await m.run(command: "f", conversationId: id, workspace: "/other")
+        #expect(unmounted.hasPrefix(SandboxSessionManager.mountsChangedNotice + "\n\n"), "a mount dropped: \(unmounted)")
+        #expect(rt.createdCount == 4)
+    }
+
+    @Test("a network and a mount change together give one notice, the network's, not two stacked (#1720)")
+    func networkAndMountsOneNotice() async {
+        let rt = MockRuntime()
+        let m = mgr(rt)
+        let id = UUID()
+        _ = await m.run(command: "owner", conversationId: id, workspace: "/ws", network: .default)
+        let out = await m.run(command: "guest", conversationId: id, workspace: "/other", network: .isolated)
+        #expect(out.hasPrefix(SandboxSessionManager.toIsolatedNotice + "\n\n"), "\(out)")
+        #expect(out.components(separatedBy: "[sandbox]").count == 2, "one notice: \(out)")
+    }
+
+    @Test("a lost container after a workspace change gets the reset notice, alone (#1720)")
+    func lostAfterMountChangeKeepsResetNotice() async {
         let rt = MockRuntime()
         let m = mgr(rt)
         let id = UUID()
         _ = await m.run(command: "a", conversationId: id, workspace: "/ws")
+        await m.reapIdle(olderThan: 60, now: Date().addingTimeInterval(3600))
         let out = await m.run(command: "b", conversationId: id, workspace: "/other")
-        #expect(rt.createdCount == 2)
-        #expect(!out.hasPrefix("[sandbox]"), "\(out)")
+        #expect(out.hasPrefix(SandboxSessionManager.resetNotice + "\n\n"), "\(out)")
+        #expect(out.components(separatedBy: "[sandbox]").count == 2, "one notice: \(out)")
     }
 
     @Test("a lost container still gets the reset notice, not the switch notice")

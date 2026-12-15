@@ -15,7 +15,7 @@ file written with `write_file` is visible to your commands at that path.
 ## What persists, what doesn't
 
 - **Disk state persists** in your container: packages you install, files you create, and build
-  artifacts remain available to later commands. Install or build once, then reuse — don't
+  artifacts remain available to later commands, until the container is replaced (below). Install or build once, then reuse — don't
   reinstall every command.
 - **Shell state does NOT persist across separate `run_command` calls.** Each command is a fresh
   process, so `cd` and `export` do not carry over. Instead:
@@ -47,3 +47,11 @@ command in the new container carries one of:
 
 > `[sandbox] This turn has the network, unlike the last sandboxed turn ...`: re-run any setup before
 > relying on it.
+
+A change of working directory, or of the folders a job mounts, also starts a new container, since
+they're fixed when it's made. Its first command carries:
+
+> `[sandbox] The workspace or mounts changed since the last sandboxed command, so this command ran in a new container; anything installed or cached outside the workspace was cleared ...`:
+> re-run any setup before relying on it.
+
+When the network changed too, you see only the network's notice.

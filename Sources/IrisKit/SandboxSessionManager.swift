@@ -58,7 +58,14 @@ actor SandboxSessionManager {
     private var lostSessions: Set<UUID> = []
     /// Conversations whose container was removed for a network-mode change (#1646). Kept until a
     /// command runs in the new one, so a call that returned before creating it doesn't lose the notice.
-    private var switchedSessions: Set<UUID> = []
+    /// Why a conversation's container was replaced, until a command's result has said so (#1646, #1720).
+    private var switchedSessions: [UUID: Replaced] = [:]
+
+    /// A replaced container's cause: the new network when that changed, else a changed workspace or mount list (the
+    /// only other reason a container is replaced).
+    struct Replaced: Equatable {
+        var network: NetworkMode?
+    }
     /// In-flight create tasks keyed by conversationId. Concurrent first-commands await the same
     /// task instead of each spawning their own container.
     private var creating: [UUID: Task<Void, Error>] = [:]
@@ -134,6 +141,21 @@ actor SandboxSessionManager {
         network == .default ? toNetworkNotice : toIsolatedNotice
     }
 
+    /// Prefixed when a call's workspace or mounts differ from its live container's, so the container was
+    /// replaced (#1720): the working directory moved, or a granted job's mounts differ from the last call's.
+    static let mountsChangedNotice = """
+    [sandbox] The workspace or mounts changed since the last sandboxed command, so this command ran \
+    in a new container; anything installed or cached outside the workspace was cleared (your \
+    workspace files on disk are untouched). Re-run any setup (installs/builds) before relying on it.
+    """
+
+    /// The one notice a replaced container's first result carries. A network change says its own, since without internet
+    /// a reinstall can't work; it already says the container is new and what that cleared, so a mount change beside it
+    /// adds nothing a second notice would.
+    static func replacedNotice(_ why: Replaced) -> String {
+        why.network.map(networkSwitchNotice(to:)) ?? mountsChangedNotice
+    }
+
     static let toIsolatedNotice = """
     [sandbox] This turn has no internet (a guest-steered turn, or a job granted no network), unlike \
     the last sandboxed turn, so this command ran in a new container; anything installed or cached \
@@ -197,9 +219,10 @@ actor SandboxSessionManager {
         } + repos.flatMap(\.mounts)
 
         // Recreate if the workspace, the mount list or the network changed (agent-initiated — not a "loss").
-        // A network change is said so, since the turn asking may not be the one that installed things (#1646).
+        // Each is said, since the turn asking may not be the one that installed things (#1646, #1720).
         if let s = sessions[id], s.mountedWorkspace != workspace || s.mounts != mounts || s.network != network {
-            if s.network != network { switchedSessions.insert(id) }
+            // A network change not yet said, by a replace whose own call ran nothing, is kept.
+            switchedSessions[id] = Replaced(network: s.network != network ? network : switchedSessions[id]?.network)
             await removeContainer(s.name)
             sessions[id] = nil
         }
@@ -207,7 +230,7 @@ actor SandboxSessionManager {
         // Capture whether this call is responsible for (re)creating the session BEFORE
         // awaiting, so the reset notice fires correctly even when multiple callers race.
         let created = (sessions[id] == nil)
-        let networkSwitched = created && switchedSessions.contains(id)
+        let replaced = created ? switchedSessions[id] : nil
         let rwSources = Self.readWriteMounts(workspace: workspace, extra: extraMounts).map(\.source)
         var starts: [String: [String]] = [:]
         if created {
@@ -278,7 +301,7 @@ actor SandboxSessionManager {
             let r = try await runtime.exec(name: name(for: id), workdir: workdir, command: command,
                                            timeoutSeconds: timeoutSeconds, outputLimit: OutputCap.drainBytes)
             sessions[id]?.lastUsed = Date()
-            return await noted(decorate(format(r), notice: wasLost && created, switched: networkSwitched ? network : nil, for: id))
+            return await noted(decorate(format(r), notice: wasLost && created, switched: replaced, for: id))
         } catch {
             // A deadline is the command's answer, not a dead container. The session is intact and
             // re-running would spend the same wall clock over again, so this one does not go down
@@ -289,12 +312,12 @@ actor SandboxSessionManager {
                 // recreated the container and by no other, so a timeout on that very call would
                 // otherwise be the thing that loses it for good.
                 return await noted(decorate(ToolExecutor.commandTimedOutMessage(seconds: timeoutSeconds.map(Double.init) ?? elapsed),
-                                      notice: wasLost && created, switched: networkSwitched ? network : nil, for: id))
+                                      notice: wasLost && created, switched: replaced, for: id))
             }
             // Nor is a cancelled turn a dead container. Tearing the session down and building a
             // new one to retry a command nobody is waiting for is work for its own sake.
             if error is CancellationError {
-                return await noted(decorate("Error: the command was cancelled.", notice: wasLost && created, switched: networkSwitched ? network : nil, for: id))
+                return await noted(decorate("Error: the command was cancelled.", notice: wasLost && created, switched: replaced, for: id))
             }
             // Closed under the running command: the run is over, so there is nothing to heal.
             if closed.contains(id) { return Self.closedMidCommandError }
@@ -398,7 +421,7 @@ actor SandboxSessionManager {
         if let s = sessions[id] { await removeContainer(s.name) }
         sessions[id] = nil
         lostSessions.remove(id)
-        switchedSessions.remove(id)
+        switchedSessions[id] = nil
     }
 
     /// Ends this conversation's container and refuses it another for the life of the process
@@ -621,10 +644,10 @@ actor SandboxSessionManager {
         return result.isEmpty ? "Success" : result
     }
 
-    private func decorate(_ output: String, notice: Bool, switched network: NetworkMode? = nil, for id: UUID) -> String {
-        guard notice || network != nil else { return output }
-        switchedSessions.remove(id)
-        guard notice else { return Self.networkSwitchNotice(to: network ?? .default) + "\n\n" + output }
+    private func decorate(_ output: String, notice: Bool, switched: Replaced? = nil, for id: UUID) -> String {
+        guard notice || switched != nil else { return output }
+        switchedSessions[id] = nil
+        guard notice else { return Self.replacedNotice(switched ?? Replaced()) + "\n\n" + output }
         lostSessions.remove(id)
         return Self.resetNotice + "\n\n" + output
     }
