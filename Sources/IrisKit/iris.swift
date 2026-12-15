@@ -343,6 +343,9 @@ actor IrisEngine {
     /// main engine — none of which saw that tool call and none of which this method can reach.
     private var profileStamp: (path: String, stamp: GuardTextStamp)?
     private var cachedProfileText: GuardedPromptFile?
+    /// #1733: the USER.md text a rewrite was last refused for dropping structure the model's view hid. A second rewrite
+    /// of that same file, after the model was told, is written: the drop may be what the user asked for.
+    private var profileDropRefusedFor: String?
 
     /// `AGENTS.md`'s guard-output cache, per workspace path (5a Task 7). A workspace path absent
     /// from `agentsStamp` means "not checked yet, or the file was missing last time" — both compare
@@ -495,6 +498,18 @@ actor IrisEngine {
         guard principal == .main, stripped > 0 || diverged > structureOnly else { return }
         pendingGuardNotices.append(Self.alteredFileNotice(file: file, stripped: stripped > 0))
     }
+
+    /// #1733: the structure lines of `old` that the model's view of USER.md hid and `new` doesn't keep. A rewrite from
+    /// that view would drop them without anyone seeing it.
+    nonisolated static func droppedHiddenStructure(old: String, new: String) -> [String] {
+        let kept = Set(PromptInjectionGuard.normalize(new).split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) })
+        return PromptInjectionGuard.hiddenStructureLines(old).filter { !kept.contains($0.trimmingCharacters(in: .whitespaces)) }
+    }
+
+    nonisolated static let profileDropRefusal = "Not written: USER.md has frontmatter or headings that this content drops, "
+        + "and your view of the file didn't show them. Read it with read_file and keep them, then call update_user_profile "
+        + "again. If dropping them is what the user wants, call it again with the same content."
 
     nonisolated static func alteredFileNotice(file: String, stripped: Bool) -> String {
         let what = stripped ? "removed an injection marker from" : "changed how some lines look in"
@@ -8737,9 +8752,16 @@ actor IrisEngine {
                 blocks.joined(separator: "\n\n"),
                 contextTag: "tool_output_search_memory", maxTier: .tier3_canary, protectionEnabled: protectionEnabled)
         } else if functionCall.name == "update_user_profile", let content = functionCall.args["content"]?.stringValue {
-            memory.updateUserProfile(content: content)
-            invalidateUserProfile()   // 5a Task 7: this engine must not keep serving the pre-write guarded text
-            result = "User profile updated."
+            let old = memory.getUserProfile()
+            if profileDropRefusedFor != old, !Self.droppedHiddenStructure(old: old, new: content).isEmpty {
+                profileDropRefusedFor = old
+                result = Self.profileDropRefusal
+            } else {
+                profileDropRefusedFor = nil
+                memory.updateUserProfile(content: content)
+                invalidateUserProfile()   // 5a Task 7: this engine must not keep serving the pre-write guarded text
+                result = "User profile updated."
+            }
         } else if functionCall.name == "update_soul", let content = functionCall.args["content"]?.stringValue {
             memory.updateSoul(content: content)
             systemPrompt = nil   // invalidate cache so the new SOUL loads next turn
