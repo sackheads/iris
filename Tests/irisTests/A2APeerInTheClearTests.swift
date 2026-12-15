@@ -113,27 +113,70 @@ struct A2APeerInTheClearTests {
         #expect(kept.taskId == task.value)
     }
 
+    /// Every `\(…, privacy: …)` in `text`: its expression and its privacy, nested parentheses and string literals read
+    /// through, so `\(peer.lowercased(), …)` and `\(String(describing: peer), …)` are seen whole (dev-2's review).
+    static func interpolations(_ text: String) -> [(expr: String, privacy: String)] {
+        let chars = Array(text)
+        var found: [(String, String)] = []
+        var i = 0
+        while i + 1 < chars.count {
+            guard chars[i] == "\\", chars[i + 1] == "(" else { i += 1; continue }
+            var k = i + 2, depth = 1, quoted = false
+            while k < chars.count, depth > 0 {
+                if chars[k] == "\"" { quoted.toggle() } else if !quoted { depth += chars[k] == "(" ? 1 : chars[k] == ")" ? -1 : 0 }
+                k += 1
+            }
+            let body = String(chars[(i + 2)..<max(i + 2, k - 1)])
+            if let r = body.range(of: #",\s*privacy:\s*"#, options: [.regularExpression, .backwards]) {
+                found.append((String(body[..<r.lowerBound]), String(body[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)))
+            }
+            i += 2
+        }
+        return found
+    }
+
+    /// Words that name who Iris talks to: a peer, an addressee, a profile or session, the token's owner, this Iris's own.
+    static let namesSomeone = try! NSRegularExpression(
+        pattern: #"peer|principal|addressee|addressed|profile|owner|sender|session|signer|identity|\bfrom\b"#, options: [.caseInsensitive])
+
+    @Test("the scan reads whole interpolations and flags every shape that names someone", arguments: [
+        (#"\(held.peer, privacy: .public)"#, true), (#"\(envelope.fromProfile, privacy: .public)"#, true),
+        (#"\(e.from.profile, privacy: .public)"#, true), (#"\(String(describing: peer), privacy: .public)"#, true),
+        (#"\(peer.lowercased(), privacy: .public)"#, true), (#"\(owner, privacy: .public)"#, true),
+        (#"\(route.taskId, privacy: .public)"#, false), (#"\(held.peer, privacy: .private(mask: .hash))"#, false),
+        (#"\(reason.prefix(3), privacy: .public)"#, false),
+    ])
+    func scanShapes(_ line: String, _ flagged: Bool) throws {
+        let found = Self.interpolations("log(\"x \(line) y\")")
+        let one = try #require(found.first, "\(line)")
+        #expect(found.count == 1)
+        let names = Self.namesSomeone.firstMatch(in: one.expr, range: NSRange(one.expr.startIndex..., in: one.expr)) != nil
+        #expect((one.privacy.hasPrefix(".public") && names) == flagged, "\(one)")
+    }
+
     /// The unified log reaches any process of the user and every sysdiagnose, so a principal is logged hashed, and an edit
-    /// that logs one `.public` fails here. A pin on the source, as the log can't be read back in a test.
-    @Test("every a2a log line that names a principal hashes it")
+    /// that logs one `.public` fails here. A pin on the source, as the log can't be read back in a test. Inverted, so a
+    /// spelling nobody listed still has to clear it: every public interpolation is checked for a name (dev-2's review).
+    @Test("no a2a log line names a peer, an addressee or a principal in public; those that name one hash it")
     func logHashesPrincipals() throws {
         let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/IrisKit/A2A")
         let files = try #require(FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)?.allObjects as? [URL])
             .filter { $0.pathExtension == "swift" }
         #expect(files.count >= 10, "found the a2a sources: \(files.count)")
-        // An interpolation whose value names a principal: a peer, the addressee, this Iris's own, or the 403's.
-        let names = try NSRegularExpression(pattern: #"\\\(\s*[\w.]*\b(peer|principal|addressee|addressedTo)\b[^)]*?,\s*privacy:\s*(\.\w+(?:\(mask:\s*\.\w+\))?)"#)
-        var hashed = 0
+        var publics = 0, hashed = 0
         for file in files {
-            let text = try String(contentsOf: file, encoding: .utf8)
-            for m in names.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-                let privacy = String(text[Range(m.range(at: 2), in: text)!])
-                let at = String(text[Range(m.range, in: text)!])
-                #expect(privacy == ".private(mask: .hash)", "\(file.lastPathComponent): \(at)")
-                if privacy == ".private(mask: .hash)" { hashed += 1 }
+            for (expr, privacy) in Self.interpolations(try String(contentsOf: file, encoding: .utf8)) {
+                let names = Self.namesSomeone.firstMatch(in: expr, range: NSRange(expr.startIndex..., in: expr)) != nil
+                if privacy.hasPrefix(".public") {
+                    publics += 1
+                    #expect(!names, "\(file.lastPathComponent): \(expr) is public")
+                } else if names {
+                    #expect(privacy == ".private(mask: .hash)", "\(file.lastPathComponent): \(expr) is \(privacy)")
+                    hashed += 1
+                }
             }
         }
-        #expect(hashed >= 6, "the scan saw the lines it pins: \(hashed)")
+        #expect(publics >= 20 && hashed >= 6, "the scan saw the lines it pins: \(publics) public, \(hashed) hashed")
     }
 }
