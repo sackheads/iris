@@ -14,7 +14,7 @@ Settings → Integrations → A2A gateway → **Inbox details**, under the inbox
 - tasks delivered, refused, duplicate and unroutable;
 - acks that failed, and the last and slowest ack time;
 - the final states Iris posted;
-- the last task whose deadline passed, either way (one a peer sent, or one Iris asked): its task id, the peer, the deadline, and whether it passed before the task ran, before it finished, with no verified answer, or at the gateway (`TaskDeadlineExpired`), the line a live check looks for (#1747);
+- the last task whose deadline passed, either way (one a peer sent, or one Iris asked): its task id, the peer, the deadline (a time like the others, shown as stored only if it can't be read, #1770), and whether it passed before the task ran, before it finished, with no verified answer, or at the gateway (`TaskDeadlineExpired`), the line a live check looks for (#1747);
 - network changes;
 - the last error.
 
