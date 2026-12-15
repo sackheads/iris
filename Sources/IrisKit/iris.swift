@@ -519,7 +519,9 @@ actor IrisEngine {
         guard let reads, !reads.isEmpty else { return false }
         let seen = Set(reads.joined(separator: "\n").split(separator: "\n", omittingEmptySubsequences: false)
             .map { PromptInjectionGuard.normalize(String($0)).trimmingCharacters(in: .whitespaces) })
-        return dropped.allSatisfy { line in seen.contains { $0.hasSuffix(line.trimmingCharacters(in: .whitespaces)) } }
+        // Whole lines only: a first-party read is raw, with no line-number prefix, and a longer line isn't this one
+        // (dev-2's review: `#### User notes` doesn't show `### User notes`).
+        return dropped.allSatisfy { seen.contains($0.trimmingCharacters(in: .whitespaces)) }
     }
 
     nonisolated static let profileDropRefusal = "Not written: USER.md has frontmatter or headings that this content drops, "

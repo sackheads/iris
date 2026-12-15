@@ -34,7 +34,11 @@ struct ProfileHiddenStructureTests {
         (["### User preferences"], nil, false),
         (["### User preferences"], [], false),
         (["### User preferences"], ["# Me\n### User preferences\n- tea"], true),
-        (["### User preferences"], ["     2\t### User preferences"], true),
+        (["### User preferences"], ["  ### User preferences  "], true),
+        // A longer line that ends the same way isn't the dropped one (dev-2's review).
+        (["### User notes"], ["#### User notes"], false),
+        (["----"], ["Notes -----"], false),
+        (["### Title ###"], ["#### Title ###"], false),
         (["### User preferences", "----"], ["# Me\n### User preferences"], false),
         (["### User preferences", "----"], ["### User preferences", "----\nx"], true),
     ] as [([String], [String]?, Bool)])
