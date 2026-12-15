@@ -514,6 +514,116 @@ struct VibecopProviderTests {
         VibecopOutage.answered(ref: ref)
     }
 
+    /// An Ollama stand-in that answers after `delay`, and says whether its model is loaded.
+    private final class Slow: AuxiliaryInferenceEngine, @unchecked Sendable {
+        let loaded: Bool, delay: Duration
+        init(loaded: Bool, delay: Duration = .milliseconds(700)) { self.loaded = loaded; self.delay = delay }
+        func loadModel(config: AuxiliaryModelConfig) async throws {}
+        func unloadModel() async {}
+        func isModelLoaded() async -> Bool { loaded }
+        func generate(prompt: String, jsonSchema: String?) async throws -> String {
+            try await Task.sleep(for: delay)
+            return "{\"decision\":\"APPROVE\",\"reason\":\"stand-in\"}"
+        }
+    }
+
+    /// `judge` under a bound of `seconds`, as `consultVibecop` runs it.
+    private func boundedJudge(_ config: ConfigManager, engines: [String: AuxiliaryInferenceEngine], seconds: Double,
+                              deadline: ExtendableDeadline) async -> VibecopDecision? {
+        let health = GuardTierHealth()
+        health.announce = { _ in true }
+        let serving = VibecopOutage.Availability(ollamaServes: { _ in true }, mlxDownloaded: { _ in false }, ollamaServesNow: { _ in true })
+        return await VibecopOutage.$scopedRecord.withValue(.init(initialState: nil)) {
+            await VibecopOutage.$scopedAvailability.withValue(serving) {
+                await GuardTierHealth.$scoped.withValue(health) {
+                    await AuxiliaryModelManager.$scopedEngines.withValue(engines) {
+                        await AppState.boundedVibecopVerdict(seconds: seconds, deadline: deadline) {
+                            try await VibecopService.shared.evaluateAction(toolName: "run_command", details: "ls", workspace: nil,
+                                                                           vibecopEnabled: true, settings: config)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func ollamaPick(_ config: ConfigManager) {
+        config.vibecopEngine = "ollama"; config.vibecopModel = "gemma4:12b-\(UUID().uuidString.prefix(8))"; config.vibecopEngine = "cloud"
+    }
+
+    @Test("a cold Ollama stand-in moves the call's bound out to the cold budget, and judges past the routed bound (#1713)")
+    func coldStandInGetsTheColdBudget() async {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        ollamaPick(config)
+        let deadline = ExtendableDeadline(seconds: 0.3)
+        let decision = await boundedJudge(config, engines: [routed: Flaky([], failing: down),
+                                                            CloudAuxiliaryEngine.vibecopFallbackRole: Slow(loaded: false)],
+                                          seconds: 0.3, deadline: deadline)
+        #expect(decision?.reason == "stand-in", "\(String(describing: decision))")
+        #expect(deadline.seconds >= AppState.ollamaColdBudgetSeconds)
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("control: a warm Ollama stand-in keeps the routed bound, so the same slow reply is cut off (#1713)")
+    func warmStandInKeepsTheBound() async {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        ollamaPick(config)
+        let deadline = ExtendableDeadline(seconds: 0.3)
+        let decision = await boundedJudge(config, engines: [routed: Flaky([], failing: down),
+                                                            CloudAuxiliaryEngine.vibecopFallbackRole: Slow(loaded: true, delay: .seconds(6))],
+                                          seconds: 0.3, deadline: deadline)
+        #expect(decision == nil, "\(String(describing: decision))")
+        #expect(deadline.seconds < AppState.ollamaColdBudgetSeconds, "only the probe's own time was added: \(deadline.seconds)")
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("a routed call that never falls back keeps its own bound (#1713)")
+    func routedCallKeepsItsBound() async {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        ollamaPick(config)
+        let deadline = ExtendableDeadline(seconds: 0.3)
+        let decision = await boundedJudge(config, engines: [routed: Slow(loaded: false)], seconds: 0.3, deadline: deadline)
+        #expect(decision == nil)
+        #expect(abs(deadline.seconds - 0.3) < 0.01, "\(deadline.seconds)")
+    }
+
+    @Test("a stand-in failure whose /api/tags ask the bound cancels keeps the pick (#1715)")
+    func cancelDuringTheAskKeepsThePick() async throws {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        ollamaPick(config)
+        let health = GuardTierHealth()
+        health.announce = { _ in true }
+        // The verdict fails for a reason other than cancellation; the bound then lands during the ask.
+        let cancelling = VibecopOutage.Availability(ollamaServes: { _ in true }, mlxDownloaded: { _ in false },
+                                                    ollamaServesNow: { _ in withUnsafeCurrentTask { $0?.cancel() }; return false })
+        let record = VibecopOutage.StandInRecord(initialState: nil)
+        let local = Flaky([nil, "{\"decision\":\"APPROVE\",\"reason\":\"default\"}"])
+        let engines: [String: AuxiliaryInferenceEngine] = [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: local]
+        // Its own task, since the stub cancels the task it runs on.
+        let task = Task { @MainActor in
+            await VibecopOutage.$scopedRecord.withValue(record) {
+                await VibecopOutage.$scopedAvailability.withValue(cancelling) { await self.judge(config, engines: engines, health: health) }
+            }
+        }
+        let decision = try await value(of: task, within: 10)
+        #expect(record.withLock { $0?.engine } == .ollama, "the pick still stands in")
+        #expect(local.calls == 1, "the default wasn't tried: \(String(describing: decision))")
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("the drop's check asks /api/tags fresh: a held yes doesn't keep a stand-in that's gone (#1715)")
+    func freshAskIgnoresTheHeldAnswer() async {
+        // A tag no daemon serves, held as served in the shared answer. Only this test's key.
+        let tag = "iris-test-\(UUID().uuidString.prefix(8)):none"
+        #expect(await OllamaEngine.serves(tag, tags: { Data("{\"models\":[{\"name\":\"\(tag)\"}]}".utf8) }))
+        #expect(await OllamaEngine.serves(tag, tags: { nil }), "the yes is held")
+        #expect(await !VibecopOutage.Availability.live.ollamaServesNow(tag), "the fresh ask doesn't read the held yes")
+    }
+
     @Test("an Ollama pick stands in when the daemon serves its tag, else the default; so does an MLX pick that's downloaded (#1697)")
     func standInOnOllamaAndMLX() async throws {
         let record = VibecopOutage.StandInRecord(initialState: nil)  // its own, not the process's (Invariant 7)

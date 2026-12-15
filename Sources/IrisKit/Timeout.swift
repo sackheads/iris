@@ -14,7 +14,10 @@ struct TimeoutError: Error, Equatable {}
 ///
 /// Not a task group: a group does not return until every child has finished, so an operation
 /// that ignored cancellation used to hold this for its whole duration (#345).
-func withTimeout<T: Sendable>(seconds: Double, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+///
+/// `deadline`, when given, is the bound instead of `seconds`, and the work may move it later while it runs (#1713).
+func withTimeout<T: Sendable>(seconds: Double, deadline: ExtendableDeadline? = nil,
+                              _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
     let race = TimeoutRace<T>()
     return try await withTaskCancellationHandler {
         // Unstructured on purpose, so nothing here waits for it; `Task {}` rather than detached
@@ -27,14 +30,48 @@ func withTimeout<T: Sendable>(seconds: Double, _ operation: @escaping @Sendable 
                 // `run_command`'s kill with that (#372). This fires on a thread of its own, and
                 // `settle` cancels the work from there — which runs its `onCancel` synchronously.
                 let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "iris.timeout"))
-                timer.schedule(deadline: .now() + min(max(0, seconds.isNaN ? 0 : seconds), 1e9))
                 timer.setEventHandler { race.settle(.failure(TimeoutError())) }
+                if let deadline { deadline.attach(timer) } else { timer.schedule(deadline: .now() + clampedSeconds(seconds)) }
                 timer.resume()
                 return timer
             })
         return try await race.wait()
     } onCancel: {
         race.settle(.failure(CancellationError()))
+    }
+}
+
+private func clampedSeconds(_ seconds: Double) -> Double { min(max(0, seconds.isNaN ? 0 : seconds), 1e9) }
+
+/// A `withTimeout` bound the work may push later, never earlier (#1713): a routed Vibecop call keeps its own bound, and only a
+/// fallback to a cold Ollama stand-in moves it out, to the cold budget. On dispatch time, so a sleep doesn't count (#608).
+final class ExtendableDeadline: @unchecked Sendable {
+    private let lock = NSLock()
+    private let start = DispatchTime.now()
+    private var deadline: DispatchTime
+    private var timer: DispatchSourceTimer?
+
+    init(seconds: Double) { deadline = start + clampedSeconds(seconds) }
+
+    /// The bound as it stands, in seconds from its start.
+    var seconds: Double { lock.withLock { Double(deadline.uptimeNanoseconds - start.uptimeNanoseconds) / 1e9 } }
+
+    /// Moves the deadline to `seconds` from now, if that is later than it is.
+    func extend(toAtLeast seconds: Double) {
+        lock.withLock {
+            let later = DispatchTime.now() + clampedSeconds(seconds)
+            guard later > deadline else { return }
+            deadline = later
+            timer?.schedule(deadline: later)
+        }
+    }
+
+    /// Under the lock, so an extension can't land between reading the deadline and scheduling it.
+    fileprivate func attach(_ timer: DispatchSourceTimer) {
+        lock.withLock {
+            self.timer = timer
+            timer.schedule(deadline: deadline)
+        }
     }
 }
 
