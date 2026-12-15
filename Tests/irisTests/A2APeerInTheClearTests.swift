@@ -50,6 +50,50 @@ struct A2APeerInTheClearTests {
         }
     }
 
+    /// #1779: in Settings the deadline's own age repeated `at`'s, seconds apart, so it's a clock time there and the line
+    /// says how late the deadline was seen to pass. The CLI's line is #1770's, byte for byte.
+    @Test("Settings: the deadline as a clock time and how late it was seen; the CLI's line unchanged", arguments: [
+        (3.0, "3 s"), (2 * 3600 + 5 * 60.0, "2 h 5 min"),
+    ])
+    func deadlineGapInSettings(_ late: TimeInterval, _ said: String) throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let locale = Locale(identifier: "en_US")
+        let now = Date(timeIntervalSince1970: 1_800_000_000 + 12 * 3600)
+        let due = Date(timeIntervalSince1970: 1_800_000_000)   // 2027-01-15 08:00 UTC
+        let stored = "2027-01-15T08:00:00Z"
+        var s = A2AStats.Snapshot()
+        s.lastDeadline = .init(taskId: "clomp--0123456789ab", peer: "clomp", deadline: stored, when: "before it finished",
+                               at: due.addingTimeInterval(late))
+        let settings = A2AStats.lines(s, time: { A2AStats.localTime($0, now: now, calendar: calendar, locale: locale) },
+                                      clock: { A2AStats.localClock($0, now: now, calendar: calendar, locale: locale) })
+            .first { $0.hasPrefix("Last deadline passed:") }
+        var clock = Date.FormatStyle(date: .omitted, time: .standard, locale: locale, calendar: calendar)
+        clock.timeZone = calendar.timeZone
+        let at = A2AStats.localTime(due.addingTimeInterval(late), now: now, calendar: calendar, locale: locale)
+        #expect(settings == "Last deadline passed: task clomp--0123456789ab with clomp, deadline \(due.formatted(clock)), before it finished, \(said) after it, at \(at)")
+        #expect(settings?.components(separatedBy: " ago)").count == 2, "one age, on at: \(settings ?? "")")
+        let cli = A2AStats.lines(s).first { $0.hasPrefix("Last deadline passed:") }
+        #expect(cli == "Last deadline passed: task clomp--0123456789ab with clomp, deadline \(stored), before it finished, at \(A2AStats.time(s.lastDeadline?.at))")
+    }
+
+    @Test("Settings: an unparseable deadline is shown as written, with no gap")
+    func unparseableDeadlineHasNoGap() {
+        var s = A2AStats.Snapshot()
+        s.lastDeadline = .init(taskId: "clomp--0123456789ab", peer: "clomp", deadline: "tomorrow-ish", when: "before it ran",
+                               at: Date(timeIntervalSince1970: 1_800_000_000))
+        let line = A2AStats.lines(s, time: { _ in "AT" }, clock: { _ in "CLOCK" }).first { $0.hasPrefix("Last deadline passed:") }
+        #expect(line == "Last deadline passed: task clomp--0123456789ab with clomp, deadline tomorrow-ish, before it ran, at AT")
+    }
+
+    @Test("the gap is whole seconds, minutes or hours, and none when the deadline was seen before it", arguments: [
+        (0.4, "0 s"), (3.0, "3 s"), (59.4, "59 s"), (60.0, "1 min"), (3599.0, "59 min"), (3600.0, "1 h"),
+        (3 * 3600 + 120.0, "3 h 2 min"), (-5.0, nil),
+    ] as [(TimeInterval, String?)])
+    func gapUnits(_ seconds: TimeInterval, _ said: String?) {
+        #expect(A2AStats.gap(seconds) == said)
+    }
+
     @Test("A2ALog.deadlinePassed keeps it in the stats it's given, stamped with their clock")
     func keptInStats() {
         let stats = A2AStats()
