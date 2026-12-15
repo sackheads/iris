@@ -819,4 +819,101 @@ struct VibecopProviderTests {
         // dev-1's review: a refusal or a 4xx comes from a model that did answer, so the notice doesn't say "couldn't reach".
         #expect(text == "Vibecop couldn't get a verdict from claude-haiku-5-5 on Anthropic (HTTP 529), so calls it would judge ask you until it answers again.")
     }
+
+    // MARK: #1768: the outage in the unified log
+
+    /// `evaluateAction`'s log events for `body`, on a ref of its own.
+    private func logged(_ body: () async -> Void) async -> [VibecopOutageLog.Event] {
+        let events = Locked<[VibecopOutageLog.Event]>([])
+        await VibecopOutageLog.$recordEvent.withValue({ event in events.mutate { $0.append(event) } }) { await body() }
+        return events.value
+    }
+
+    @Test("each logged line is the event, the engine kind and numbers, and nothing else (#1768)")
+    func outageLogLines() {
+        let lines = [VibecopOutageLog.Event.asks, .fellBack(engine: .ollama, loaded: false), .standInAnswered(engine: .llamaCPP, ms: 812),
+                     .standInFailed(engine: .mlx, ms: 3), .standInCutOff(engine: .ollama, ms: 10_000), .recovered(ms: 1_200_000)]
+            .map(VibecopOutageLog.line)
+        #expect(lines == ["asks", "fell-back engine=ollama loaded=false", "stand-in-answered engine=llama_cpp ms=812",
+                          "stand-in-failed engine=mlx ms=3", "stand-in-cut-off engine=ollama ms=10000", "recovered ms=1200000"])
+    }
+
+    @Test("an outage's length runs from its first failure to the provider's next verdict, on the clock given; a verdict with no outage logs nothing (#1768)")
+    func outageLogDuration() async {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let time = OSAllocatedUnfairLock(initialState: 100.0)
+        let clock = UptimeClock { time.withLock { $0 } }
+        let events = await logged {
+            VibecopOutageLog.answered(ref: ref, clock: clock)               // no outage: nothing
+            VibecopOutageLog.failed(ref: ref, clock: clock)
+            time.withLock { $0 = 105 }
+            VibecopOutageLog.failed(ref: ref, clock: clock)                 // the same outage: its start stays
+            time.withLock { $0 = 112.5 }
+            VibecopOutageLog.answered(ref: ref, clock: clock)
+            VibecopOutageLog.answered(ref: ref, clock: clock)               // already over
+        }
+        #expect(events == [.recovered(ms: 12_500)])
+    }
+
+    @Test("through evaluateAction: a stand-in's call is logged with its engine and outcome, and the provider's verdict ends the outage (#1768)")
+    func outageLogThroughAStandIn() async throws {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        let health = GuardTierHealth()
+        health.announce = { _ in true }
+        let verdict = "{\"decision\":\"ESCALATE\",\"reason\":\"r\"}"
+        let engines: [String: AuxiliaryInferenceEngine] = [routed: Flaky([nil, nil, verdict], failing: down),
+                                                           CloudAuxiliaryEngine.vibecopFallbackRole: Flaky([verdict])]
+        let events = await logged {
+            _ = await judge(config, engines: engines, health: health)       // the stand-in answers
+            _ = await judge(config, engines: engines, health: health)       // the stand-in has no reply left: it fails
+            _ = await judge(config, engines: engines, health: health)       // the provider is back
+        }
+        try #require(events.count == 5, "\(events)")
+        #expect(events[0] == .fellBack(engine: .llamaCPP, loaded: true), "a scoped engine is one Iris holds")
+        guard case .standInAnswered(.llamaCPP, _) = events[1] else { Issue.record("\(events)"); return }
+        #expect(events[2] == .fellBack(engine: .llamaCPP, loaded: true))
+        guard case .standInFailed(.llamaCPP, _) = events[3], case .recovered = events[4] else { Issue.record("\(events)"); return }
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("with nothing to stand in, the call that asks is logged, and so is the verdict that ends it (#1768)")
+    func outageLogWithNoStandIn() async {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        let health = GuardTierHealth()
+        health.announce = { _ in true }
+        let verdict = "{\"decision\":\"ESCALATE\",\"reason\":\"r\"}"
+        let events = await logged {
+            _ = await judge(config, engines: [routed: Flaky([nil, nil, verdict], failing: down)], health: health)
+            _ = await judge(config, engines: [routed: Flaky([nil, nil, verdict], failing: down)], health: health)
+        }
+        #expect(events == [.asks, .asks], "one per call, not once per outage: the gaps between calls are what's measured")
+        let ended = await logged {
+            _ = await judge(config, engines: [routed: Flaky([verdict])], health: health)
+        }
+        guard case .recovered = ended.first, ended.count == 1 else { Issue.record("\(ended)"); return }
+        VibecopOutage.answered(ref: ref)
+    }
+
+    @Test("a stand-in the call's cancellation stops is logged as cut off, not as failed (#1768)")
+    func outageLogCutOff() async throws {
+        let ref = "gemini/model-\(UUID().uuidString)"
+        let (config, suite) = settings(ref: ref); defer { teardown(suite) }
+        let health = GuardTierHealth()
+        health.announce = { _ in true }
+        let events = Locked<[VibecopOutageLog.Event]>([])
+        let engines: [String: AuxiliaryInferenceEngine] = [routed: Flaky([], failing: down), CloudAuxiliaryEngine.vibecopFallbackRole: Hanging()]
+        let task = Task { @MainActor in
+            await VibecopOutageLog.$recordEvent.withValue({ event in events.mutate { $0.append(event) } }) {
+                await self.judge(config, engines: engines, health: health)
+            }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        task.cancel()
+        _ = try await value(of: task, within: 10)
+        guard events.value.count == 2, case .standInCutOff(.llamaCPP, _) = events.value[1] else { Issue.record("\(events.value)"); return }
+        VibecopOutage.answered(ref: ref)
+        VibecopOutageLog.answered(ref: ref)
+    }
 }
