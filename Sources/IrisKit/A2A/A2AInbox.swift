@@ -74,6 +74,8 @@ final class A2AInbox: @unchecked Sendable {
     /// The tasks running now, which every heartbeat lists so the gateway keeps them in flight (romar §4.2).
     var activeTaskIds: @Sendable () -> [String] = { [] }
     var onStatus: @Sendable (Status) -> Void = { _ in }
+    /// A delivery was decided or a task's final state posted: the counts the status file shows moved (#1747).
+    var onCounts: @Sendable () -> Void = {}
     var onDefect: @Sendable (String) -> Void = { _ in }
     /// A delivery with no task id the gateway could have routed: it can't be acked or answered, so the gateway fails the
     /// task at 5 s and signs Iris off; the inbox reconnects, backing off (`nextAttempt`). Logged, and reported here.
@@ -542,6 +544,7 @@ final class A2AInbox: @unchecked Sendable {
             stats.error("a delivery Iris couldn't route")
             A2ALog.logger.error("a delivery Iris can't ack or answer: \(why, privacy: .public)")
         }
+        onCounts()
     }
 
     /// Bounded as a whole by what's left of the window since `arrived`, so a slow gateway can't stretch it past (dev-1);
@@ -612,7 +615,10 @@ final class A2AInbox: @unchecked Sendable {
                                                                               principal: principal, keyId: nil))
             switch try await transport.postAgent(["tasks", route.taskId, "events"], body: frame) {
             case .ok:
-                if final { stats.update { $0.finalStates[state, default: 0] += 1 } }
+                if final {
+                    stats.update { $0.finalStates[state, default: 0] += 1 }
+                    onCounts()
+                }
                 A2ALog.logger.info("task \(route.taskId, privacy: .public): posted \(state, privacy: .public)\(final ? " (final)" : "", privacy: .public)")
                 return .posted
             case .conflict:

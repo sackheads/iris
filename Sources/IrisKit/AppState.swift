@@ -9070,6 +9070,8 @@ class AppState {
                     statusFile.writeNow()
                     Task { @MainActor in self?.a2aInboxStatus = status }
                 }
+                // So do its counts, on each delivery decision and final state; keepalives ride the tick (#1747).
+                inbox.onCounts = { statusFile.writeNow() }
                 inbox.stats = a2aStats
                 // Both are logged by the inbox (#1729 S1).
                 inbox.onUnroutable = { [weak self] _ in Task { @MainActor in self?.a2aInboxUnroutable += 1 } }

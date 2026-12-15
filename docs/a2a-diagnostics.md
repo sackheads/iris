@@ -27,7 +27,7 @@ Two mistakes made the #1729 live check look like gateway trouble. Iris names the
 
 While the app runs with an inbox open, it writes the same state to `run/a2a-status.json` in its home:
 - the home is `~/.iris` for the installed app, and `~/.iris-dev` or `IRIS_DEV_HOME` for a dev build;
-- it's mode 600, replaced atomically each time the inbox's state changes, and every 30 s between;
+- it's mode 600, replaced atomically each time the inbox's state changes, a delivery is decided or a task's final state is posted (#1747), and every 30 s between, so its delivery and answer counts are current at once, while the stream's lines and last data (the keepalives) can be up to 30 s behind;
 - it's removed on quit. Turning inbound off leaves it in place, reading `stopped`, until Iris quits.
 
 `iris --a2a-status`, run from the same build, prints it. It reads only its own build's home, never another's. A file whose process is gone, or that hasn't been updated for 90 s, is reported as `stale` with exit code 2, so a crash's leftover never reads as live. The counters are process-lifetime: each launch starts at zero, and nothing is read back.
