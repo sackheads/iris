@@ -43,7 +43,7 @@ log show --last 1h --predicate 'subsystem == "com.bnaylor.iris" && category == "
 
 It records:
 - the inbox opening and closing;
-- why each stream ended: the gateway closed it, nothing arrived for 45 s, a network error with its code, or the gateway refused the token; with how long it was open and its lines and deliveries;
+- why each stream ended: the gateway closed it, nothing arrived for 45 s, a heartbeat's 409 said the gateway held no stream for Iris (#1734), a network error with its code, or the gateway refused the token; with how long it was open and its lines and deliveries;
 - each delivery's decision and its ack time;
 - each status Iris posted;
 - each frame of an ask's answer that Iris didn't verify: its task and event ids, the peer (hashed), the frame's kind, its shape (`flat, no identity`, or `bytes` / `no bytes` with its `verifiedBy`), and whether it was ignored (kept as the gateway's unverified claim), dropped (the gateway's own attestation) or refused, with why. A `verifiedBy` that doesn't read as a scheme name shows only its length;

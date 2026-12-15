@@ -275,6 +275,9 @@ struct A2AInboxTests {
         let deliveries: [String]
         let ackStatus: Int
         let inboxStatus: Int
+        /// A heartbeat's answer: 200, or this status with `heartbeatError` as the gateway's `error` (#1734).
+        let heartbeatStatus: Int
+        let heartbeatError: String
         private let lock = NSLock()
         private var _calls: [String] = []
         private var _bodies: [String: [Data]] = [:]
@@ -283,8 +286,9 @@ struct A2AInboxTests {
         var inboxGets: Int { lock.withLock { _inboxGets } }
         func bodies(_ path: String) -> [Data] { lock.withLock { _bodies[path] ?? [] } }
 
-        init(deliveries: [String], ackStatus: Int = 200, inboxStatus: Int = 200) {
+        init(deliveries: [String], ackStatus: Int = 200, inboxStatus: Int = 200, heartbeatStatus: Int = 200, heartbeatError: String = "") {
             self.deliveries = deliveries; self.ackStatus = ackStatus; self.inboxStatus = inboxStatus
+            self.heartbeatStatus = heartbeatStatus; self.heartbeatError = heartbeatError
         }
 
         func handle(_ request: URLRequest) throws -> (HTTPURLResponse, Data) {
@@ -303,6 +307,9 @@ struct A2AInboxTests {
                 let once = lock.withLock { _inboxGets == 1 }
                 let events = once ? deliveries.map { "event: task-delivery\ndata: \($0)\n\n" }.joined() : ""
                 return reply(200, "text/event-stream", ": connected\n\n: keepalive\n\n" + events)
+            }
+            if path.hasSuffix("/heartbeat"), heartbeatStatus != 200 {
+                return reply(heartbeatStatus, "application/json", #"{"error":""# + heartbeatError + #""}"#)
             }
             if path.hasSuffix("/ack"), ackStatus != 200 { return reply(ackStatus, "application/json", #"{"error":"TaskAlreadyTerminal"}"#) }
             return reply(200, "application/json", #"{"ok":true}"#)
@@ -633,6 +640,53 @@ struct A2AInboxTests {
         #expect(posts.calls.filter { $0.hasSuffix("/heartbeat") }.count <= beats + 1, "heartbeats stop with the read: they kept Iris online at the gateway")
         #expect(beats > 0, "it was heartbeating while open")
         try await waitFor { stuck.attempts >= 2 }
+        await inbox.stop(signOff: false)
+    }
+
+    // MARK: A heartbeat the gateway answers with no stream attached (#1734, romar#560)
+
+    /// An inbox over a stream that stays open and silent, with an idle bound far past the test, so only a heartbeat can end it.
+    private func detachedInbox(_ w: World, gateway: Gateway, stuck: StuckGateway, statuses: Box<[A2AInbox.Status]>,
+                               scoped: URLSession) -> A2AInbox {
+        let inbox = deadStreamInbox(w, session: scoped, statuses: statuses, held: Box([]))
+        inbox.limits.idleSeconds = 60
+        A2ATransport.$scopedStreamBytes.withValue(stuck.open) { inbox.start() }
+        return inbox
+    }
+
+    @Test("a heartbeat answered 409 InboxStreamNotConnected ends the open read and reconnects within a beat, not at the idle bound (#1734)")
+    func heartbeatDetachedReconnects() async throws {
+        let w = try World(); defer { w.done() }
+        let posts = Gateway(deliveries: [], heartbeatStatus: 409, heartbeatError: A2AInbox.streamNotConnected)
+        let scoped = MockURLProtocol.scopedSession { try posts.handle($0) }; defer { scoped.remove() }
+        let stuck = StuckGateway(opens: 2); defer { stuck.endAll() }
+        let statuses = Box<[A2AInbox.Status]>([])
+        let inbox = detachedInbox(w, gateway: posts, stuck: stuck, statuses: statuses, scoped: scoped.session)
+        try await waitFor { statuses.value.contains(.connected) }
+        let opened = TestClock.now()
+        try await waitFor { stuck.attempts >= 2 }
+        #expect(TestClock.seconds(since: opened) < 5, "reconnected at \(TestClock.seconds(since: opened)) s, with a 0.05 s beat and a 60 s idle bound")
+        #expect(statuses.value.contains { if case .retrying(let why) = $0 { why.contains("no inbox stream attached") } else { false } },
+                "\(statuses.value)")
+        #expect(stuck.streams.first?.isWaiting == true, "the first read was ended for its reader, not by a byte")
+        await inbox.stop(signOff: false)
+    }
+
+    @Test("control: a 200 heartbeat, or a 409 with another error, leaves the open stream alone (#1734)", arguments: [
+        (200, ""), (409, "TaskAlreadyTerminal"),
+    ])
+    func heartbeatOtherAnswersKeepStream(_ answer: (Int, String)) async throws {
+        let w = try World(); defer { w.done() }
+        let posts = Gateway(deliveries: [], heartbeatStatus: answer.0, heartbeatError: answer.1)
+        let scoped = MockURLProtocol.scopedSession { try posts.handle($0) }; defer { scoped.remove() }
+        let stuck = StuckGateway(opens: 2); defer { stuck.endAll() }
+        let statuses = Box<[A2AInbox.Status]>([])
+        let inbox = detachedInbox(w, gateway: posts, stuck: stuck, statuses: statuses, scoped: scoped.session)
+        try await waitFor { statuses.value.contains(.connected) }
+        try await waitFor { posts.calls.filter { $0.hasSuffix("/heartbeat") }.count >= 5 }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(stuck.attempts == 1, "reconnected on a heartbeat answered \(answer.0) \(answer.1)")
+        #expect(statuses.value.last == .connected)
         await inbox.stop(signOff: false)
     }
 
