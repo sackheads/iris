@@ -71,14 +71,15 @@ enum VibecopOutage {
     }
 
     /// #1764: the stand-in, not the provider, ran out the call's bound. The provider's own notice is left as it was: it
-    /// has already said the provider is down, and this call asks you.
-    static func standInTimedOut(ref: String, named: String, localModel: String, seconds: Int,
+    /// has already said the provider is down, and this call asks you. No number: the stand-in started after the routed
+    /// call had spent some of the bound, so it had less than all of it (dev-2's review).
+    static func standInTimedOut(ref: String, named: String, localModel: String,
                                 announce: (@MainActor (String) -> Bool)? = nil) async {
         guard !standInSlowAnnounced.withLock({ $0.contains(ref) }) else { return }
         let whose = whose(localModel)
         let placed = await MainActor.run { () -> Bool in
             let line = "\(whose.prefix(1).uppercased() + whose.dropFirst()), \(GuardTierHealth.shortName(localModel)), didn't answer "
-                + "within \(seconds) s while it judges for \(named), so a call it's too slow for asks you."
+                + "in time while it judges for \(named), so a call it's too slow for asks you."
             return (announce ?? GuardTierHealth.current.announce)?(line) ?? false
         }
         if placed { standInSlowAnnounced.withLock { _ = $0.insert(ref) } }
