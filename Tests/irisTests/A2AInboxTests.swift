@@ -647,9 +647,11 @@ struct A2AInboxTests {
 
     /// An inbox over a stream that stays open and silent, with an idle bound far past the test, so only a heartbeat can end it.
     private func detachedInbox(_ w: World, gateway: Gateway, stuck: StuckGateway, statuses: Box<[A2AInbox.Status]>,
-                               scoped: URLSession) -> A2AInbox {
+                               scoped: URLSession, sessions: SessionLog = SessionLog()) -> A2AInbox {
         let inbox = deadStreamInbox(w, session: scoped, statuses: statuses, held: Box([]))
         inbox.limits.idleSeconds = 60
+        let configuration = scoped.configuration
+        inbox.makeStreamSession = { sessions.make(configuration) }
         A2ATransport.$scopedStreamBytes.withValue(stuck.open) { inbox.start() }
         return inbox
     }
@@ -661,7 +663,8 @@ struct A2AInboxTests {
         let scoped = MockURLProtocol.scopedSession { try posts.handle($0) }; defer { scoped.remove() }
         let stuck = StuckGateway(opens: 2); defer { stuck.endAll() }
         let statuses = Box<[A2AInbox.Status]>([])
-        let inbox = detachedInbox(w, gateway: posts, stuck: stuck, statuses: statuses, scoped: scoped.session)
+        let sessions = SessionLog()
+        let inbox = detachedInbox(w, gateway: posts, stuck: stuck, statuses: statuses, scoped: scoped.session, sessions: sessions)
         try await waitFor { statuses.value.contains(.connected) }
         let opened = TestClock.now()
         try await waitFor { stuck.attempts >= 2 }
@@ -669,6 +672,12 @@ struct A2AInboxTests {
         #expect(statuses.value.contains { if case .retrying(let why) = $0 { why.contains("no inbox stream attached") } else { false } },
                 "\(statuses.value)")
         #expect(stuck.streams.first?.isWaiting == true, "the first read was ended for its reader, not by a byte")
+        // dev-1's review: the read may never let go, so its session is thrown away as after a watchdog drop.
+        #expect(sessions.made >= 2, "the reconnect runs on a new session: \(sessions.made) made")
+        try await waitFor { sessions.invalidated >= 1 }
+        // ...and a 409 heartbeat is a failed one, never counted as sent.
+        let beats = inbox.stats.snapshot
+        #expect(beats.heartbeatsFailed >= 1 && beats.heartbeatsSent == 0, "sent \(beats.heartbeatsSent), failed \(beats.heartbeatsFailed)")
         await inbox.stop(signOff: false)
     }
 
