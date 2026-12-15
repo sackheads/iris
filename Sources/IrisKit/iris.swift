@@ -465,6 +465,23 @@ actor IrisEngine {
     /// file a tier judged safe, so a cleared file carries no note.
     nonisolated static let viewDiffersPromptNote = "[Iris: some lines of the file content below are shown differently from the file (Markdown fences, headings), altered by the injection guard. Rewriting the file from this view will save the altered version.]"
 
+    /// #1774 (planner's ruling (a)): when the prompt's view of USER.md hides structure a rewrite could drop, the
+    /// declaration of the tool that rewrites it says to read the file first, so #1733's refusal is only the backstop. Keyed
+    /// on the refusal's own predicate (`hiddenStructureLines`), whichever note the prompt chose: a role-word heading
+    /// (`### User preferences`) gets the marker note. Only when the owner can `read_file` it exactly; a plain profile keeps
+    /// the description byte for byte. Neutral wording, never naming markers (#1209); the read it points to is the one the
+    /// note already offers and the refusal already sends the model to.
+    nonisolated static let userProfileReadFirstClause = " Some lines of USER.md are not shown in the system prompt as they are in the file: read it with read_file first, and keep what you don't mean to change."
+
+    nonisolated static func userProfileReadFirst(file: String, readablePath: String?) -> Bool {
+        readablePath != nil && !PromptInjectionGuard.hiddenStructureLines(file).isEmpty
+    }
+
+    nonisolated static func userProfileDescription(readFirst: Bool) -> String {
+        "Rewrite USER.md, keeping its existing content, when the user asks you to remember a durable fact or preference about themselves, such as their name, tools, or how they like answers. Keep it concise."
+            + (readFirst ? userProfileReadFirstClause : "")
+    }
+
     /// One note for a prompt file: the marker note if a role marker was stripped, else the differs note if any
     /// line is shown differently, else nothing. `readablePath` is the file's path when the model can read its
     /// exact text with `read_file` on this turn (see `userMdReadablePath`), and nil when it cannot.
@@ -624,10 +641,14 @@ actor IrisEngine {
     /// #1289) is likewise read by the caller through `AppState.isGuestOriginTurn`, the established
     /// pattern (`AppState.swift`'s other call sites), not inferred here from `self.binding` -- a
     /// `.main` engine's own binding never reflects a per-turn guest steer.
+    /// `userMdReadFirst` comes back true when the prompt's view of USER.md hides structure and the owner can `read_file`
+    /// it (#1774), for `update_user_profile`'s declaration on the same turn.
     private func assembledSystemPrompt(workspacePath: String?, additionalRoots: [String] = [], agentProfile: AgentProfile? = nil,
-                                       binding: AccessBinding, profileId: String?, isGuestOriginTurn: Bool) async -> Content {
+                                       binding: AccessBinding, profileId: String?, isGuestOriginTurn: Bool,
+                                       userMdReadFirst: inout Bool) async -> Content {
         var composed = await composedSystemPrompt(workspacePath: workspacePath, additionalRoots: additionalRoots, agentProfile: agentProfile,
-                                                   binding: binding, profileId: profileId, isGuestOriginTurn: isGuestOriginTurn)
+                                                   binding: binding, profileId: profileId, isGuestOriginTurn: isGuestOriginTurn,
+                                                   userMdReadFirst: &userMdReadFirst)
         // After the cached composition, never inside it: the date must not freeze in a cache entry.
         // Not for a guest: the line carries the owner's IANA time zone (#1066). #974 Task 13 (W1
         // review, dev-2/the planner): a non-owner binding gets the date in UTC instead -- the
@@ -648,7 +669,9 @@ actor IrisEngine {
     func setWallClockForTesting(_ clock: @escaping @Sendable () -> Date) { wallClock = clock }
 
     private func composedSystemPrompt(workspacePath: String?, additionalRoots: [String] = [], agentProfile: AgentProfile? = nil,
-                                      binding: AccessBinding, profileId: String?, isGuestOriginTurn: Bool) async -> Content {
+                                      binding: AccessBinding, profileId: String?, isGuestOriginTurn: Bool,
+                                      userMdReadFirst: inout Bool) async -> Content {
+        userMdReadFirst = false
         // #1066: a guest gets its own text and nothing of the owner's. First, ahead of every read of
         // SOUL.md, USER.md, AGENTS.md, the skills catalogue and the profile below.
         if principal == .mcpGuest {
@@ -669,9 +692,10 @@ actor IrisEngine {
         let profileText: String?
         if includesOwnerProfile {
             let file = await guardedUserProfileText()
+            let readable = Self.userMdReadablePath(isOwner: binding.isOwner, path: userMdPath, irisPaths: memory.paths)
             profileText = Self.notingViewDiffers(file.text, stripped: file.strippedMarkers, diverged: file.divergedLines,
-                                                 readablePath: Self.userMdReadablePath(isOwner: binding.isOwner, path: userMdPath,
-                                                                                       irisPaths: memory.paths))
+                                                 readablePath: readable)
+            userMdReadFirst = Self.userProfileReadFirst(file: memory.getUserProfile(), readablePath: readable)
         } else {
             profileText = nil
         }
@@ -4577,8 +4601,10 @@ actor IrisEngine {
         // turn gets back the identical `Content` it got last time, keeping the system prompt
         // byte-stable for the provider's prompt cache (5a §0.2). #962's additionalRoots feed in
         // the same way workspacePath does.
+        var userMdReadFirst = false
         let currentSystemPrompt = await assembledSystemPrompt(workspacePath: workspacePath, additionalRoots: additionalRoots, agentProfile: agentProfile,
-                                                               binding: turnBinding, profileId: turnProfileId, isGuestOriginTurn: turnIsGuestOrigin)
+                                                               binding: turnBinding, profileId: turnProfileId, isGuestOriginTurn: turnIsGuestOrigin,
+                                                               userMdReadFirst: &userMdReadFirst)
         for notice in pendingGuardNotices {
             await pushToUI(role: .system, text: notice, conversationId: conversationId)
         }
@@ -4907,7 +4933,7 @@ actor IrisEngine {
         ))
         toolsList.append(FunctionDeclaration(
             name: "update_user_profile",
-            description: "Rewrite USER.md, keeping its existing content, when the user asks you to remember a durable fact or preference about themselves, such as their name, tools, or how they like answers. Keep it concise.",
+            description: Self.userProfileDescription(readFirst: userMdReadFirst),
             parameters: Schema(
                 type: "OBJECT",
                 properties: [
