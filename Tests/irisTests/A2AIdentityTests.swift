@@ -97,6 +97,17 @@ struct A2AIdentityTests {
     // MARK: #1672: the one automatic re-key from Ed25519
 
     /// An item as a pre-#1672 build left it: the Ed25519 seed under "seed", and the marker recording its fingerprint.
+    @Test("a damaged marker beside an Ed25519-only item is a past key gone missing, not a re-key (dev-2's #1752 review)")
+    func damagedMarkerWithLegacyOnlyIsMissing() throws {
+        let (keychain, marker, done) = rig(); defer { done() }
+        keychain.replaceSecrets(["seed": Data((0..<32).map { UInt8($0) }).base64EncodedString()], service: KeychainManager.a2aSigningKeyService)
+        try FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("not json".utf8).write(to: marker)
+        #expect(throws: IrisSigningKeyStore.StoreError.keyMissing(fingerprint: "unknown")) { try store(keychain, marker).loadOrCreate() }
+        #expect(keychain.secrets(service: KeychainManager.a2aSigningKeyService)["mldsa65Seed"] == nil, "nothing minted")
+        #expect(keychain.secrets(service: KeychainManager.a2aSigningKeyService)["seed"] != nil, "the old seed is kept")
+    }
+
     private func legacyItem(_ keychain: KeychainManager, _ marker: URL) throws -> Data {
         let seed = Data((0..<32).map { UInt8($0) })
         keychain.replaceSecrets(["seed": seed.base64EncodedString()], service: KeychainManager.a2aSigningKeyService)
