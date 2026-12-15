@@ -93,7 +93,7 @@ final class A2ATaskRunner {
         guard let state else { return }
         let deadline = Self.date(held.envelope.deadline) ?? now().addingTimeInterval(limits.runningSeconds)
         guard deadline > now() else {
-            A2ALog.deadlinePassed(.init(taskId: route.taskId, peer: held.peer, deadline: A2AInbox.rfc3339(deadline), when: "before it ran"))
+            A2ALog.deadlinePassed(.init(taskId: route.taskId, peer: held.peer, deadline: A2AInbox.rfc3339(deadline), when: "before it ran"), stats: state.a2aStats)
             _ = await post(route, "rejected", "The task's deadline had passed, so nothing ran.", true)
             return
         }
@@ -205,7 +205,8 @@ final class A2ATaskRunner {
 
         if now() >= running.deadline {
             A2ALog.deadlinePassed(.init(taskId: running.route.taskId, peer: running.peer,
-                                        deadline: A2AInbox.rfc3339(running.deadline), when: "before it finished"))
+                                        deadline: A2AInbox.rfc3339(running.deadline), when: "before it finished"),
+                                stats: state.a2aStats)
             return await finish("failed", text: "The task's deadline passed before it finished.")
         }
         if running.ranFor >= limits.runningSeconds {

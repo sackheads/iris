@@ -1,0 +1,139 @@
+import Foundation
+import Testing
+@testable import IrisKit
+
+/// #1747 (Brian's (d)): the peer's principal shows in the clear where only the owner reads it, Settings and
+/// `iris --a2a-status` (and the status file both read), and stays hashed in the unified log.
+@Suite("A2A: the peer in the clear for the owner, hashed in the log (#1747)", .timeLimit(.minutes(1)))
+struct A2APeerInTheClearTests {
+    private static let deadline = A2AStats.Deadline(taskId: "clomp--0123456789ab", peer: "clomp", deadline: "2026-12-15T01:00:00Z",
+                                                    when: "before it finished", at: Date(timeIntervalSince1970: 1_800_000_000))
+
+    @Test("the last deadline that passed is a line of its own, naming the peer in the clear; none says so")
+    func deadlineLine() {
+        var s = A2AStats.Snapshot()
+        #expect(A2AStats.lines(s).contains("Last deadline passed: none"))
+        s.lastDeadline = Self.deadline
+        let line = A2AStats.lines(s).first { $0.hasPrefix("Last deadline passed:") }
+        #expect(line == "Last deadline passed: task clomp--0123456789ab with clomp, deadline 2026-12-15T01:00:00Z, before it finished, at 2027-01-15T08:00:00Z")
+    }
+
+    @Test("A2ALog.deadlinePassed keeps it in the stats it's given, stamped with their clock")
+    func keptInStats() {
+        let stats = A2AStats()
+        let at = Date(timeIntervalSince1970: 1_900_000_000)
+        stats.now = { at }
+        A2ALog.deadlinePassed(.init(taskId: "rune--cccccccccccc", peer: "rune", deadline: "2026-12-15T01:00:00Z", when: "before it ran"), stats: stats)
+        #expect(stats.snapshot.lastDeadline == .init(taskId: "rune--cccccccccccc", peer: "rune", deadline: "2026-12-15T01:00:00Z",
+                                                     when: "before it ran", at: at))
+    }
+
+    @Test("the status file carries it, mode 600 under the home, and `iris --a2a-status` prints the peer in the clear")
+    func statusFileAndCLI() throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("iris-a2a-clear-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = IrisPaths(root: root)
+        var s = A2AStats.Snapshot()
+        s.lastDeadline = Self.deadline
+        let contents = A2AStatusFile.Contents(pid: 42, updatedAt: Date(timeIntervalSince1970: 1_800_000_000), stats: s)
+        try A2AStatusFile.write(contents, to: paths.a2aStatusFile)
+        let mode = try FileManager.default.attributesOfItem(atPath: paths.a2aStatusFile.path)[.posixPermissions] as? Int
+        #expect(mode == 0o600, "the owner's own: it names who Iris talks to")
+        #expect(paths.a2aStatusFile.path.hasPrefix(root.path), "under the home")
+        let data = try #require(FileManager.default.contents(atPath: paths.a2aStatusFile.path))
+        #expect(try A2AStatusFile.decoder().decode(A2AStatusFile.Contents.self, from: data).stats.lastDeadline == Self.deadline)
+        #expect(A2AStatusCLI.render(contents).contains("with clomp, deadline 2026-12-15T01:00:00Z"))
+    }
+
+    @Test("a status file written before the field still reads, with no deadline")
+    func olderFileReads() throws {
+        var json = try JSONSerialization.jsonObject(with: A2AStatusFile.encoder().encode(
+            A2AStatusFile.Contents(pid: 42, updatedAt: Date(), stats: .init()))) as! [String: Any]
+        var stats = json["stats"] as! [String: Any]
+        stats.removeValue(forKey: "lastDeadline")
+        json["stats"] = stats
+        let decoded = try A2AStatusFile.decoder().decode(A2AStatusFile.Contents.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(decoded.stats.lastDeadline == nil)
+    }
+
+    /// The gateway's own failure on the deadline (unsigned, from `a2a-gateway`), as `A2AClientTests` streams it.
+    private static func deadlineExpired(taskId: String) -> String {
+        let frame = #"{"protocol":"a2a-jetstream/0.4","envelopeId":"sup-1","taskId":"\#(taskId)","ts":"\#(A2AClient.rfc3339(Date()))","from":{"session":"a2a-gateway","profile":"a2a-gateway"},"to":null,"identity":null,"authority":null,"kind":"status-update","payload":{"taskId":"\#(taskId)","status":{"state":"failed","message":{"role":"agent","messageId":"sup-x","parts":[{"kind":"text","text":"TaskDeadlineExpired"}]}},"final":true}}"#
+        return "id: 7\nevent: status-update\ndata: \(frame)\n\n: keepalive\n\n"
+    }
+
+    /// Accepts the send and answers the follow with the gateway's deadline failure. Built outside the `@MainActor` test, so
+    /// the loader's thread can call it.
+    private static func gateway(_ task: A2AInboxTests.Box<String?>) -> @Sendable (URLRequest) throws -> (HTTPURLResponse, Data) {
+        { request in
+            let body = try #require(request.bodyData.flatMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+            func reply(_ type: String, _ text: String) -> (HTTPURLResponse, Data) {
+                (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": type])!, Data(text.utf8))
+            }
+            if body["method"] as? String == "message/send" {
+                let frame = try JSONSerialization.data(withJSONObject: try #require((body["params"] as? [String: Any])?["frame"]))
+                let id = try A2AEnvelope.decode(try A2AWireFrame.parts(from: frame).envelopeBytes).taskId ?? ""
+                task.value = id
+                return reply("application/json", #"{"jsonrpc":"2.0","id":"\#(body["id"] as? String ?? "")","result":{"kind":"task","id":"\#(id)","status":{"state":"submitted"}}}"#)
+            }
+            return reply("text/event-stream", deadlineExpired(taskId: try #require(task.value)))
+        }
+    }
+
+    /// `/a2a`'s client on the fake gateway, made off the main actor as the ask makes it.
+    private static func client(session: URLSession, registry: PeerKeyRegistry) -> @Sendable () throws -> A2AClient {
+        let iris = IrisSigningKey()
+        return {
+            var client = A2AClient(transport: A2ATransport(baseURL: URL(string: "https://gateway.test")!, bearerToken: "t", session: session),
+                                   principal: "iris-dev", signingKey: { iris }, registry: registry)
+            client.pause = { _ in }
+            return client
+        }
+    }
+
+    @MainActor
+    @Test("an /a2a ask that ends on its deadline leaves the peer, in the clear, in the app's stats")
+    func askThroughTheComposer() async throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("iris-a2a-clear-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let state = AppState(store: try ConversationStore.inMemory(), tier2Provisioning: .provisioned, tier3Provisioning: .provisioned,
+                             createIfEmpty: false, emitLaunchNotices: false)
+        state.permissions = PermissionManager(paths: IrisPaths(root: root.appendingPathComponent("iris-home")))
+        _ = state.createNewConversation(isBackground: false, select: true)
+        let task = A2AInboxTests.Box<String?>(nil)
+        let scoped = MockURLProtocol.scopedSession(Self.gateway(task))
+        defer { scoped.remove() }
+        state.a2aClient = Self.client(session: scoped.session,
+                                      registry: PeerKeyRegistry(paths: IrisPaths(root: root.appendingPathComponent("peers"))))
+        state.sendMessage("/a2a ask clomp hello")
+        let deadline = TestClock.deadline(10)
+        while state.a2aStats.snapshot.lastDeadline == nil, TestClock.now() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        let kept = try #require(state.a2aStats.snapshot.lastDeadline)
+        #expect(kept.peer == "clomp" && kept.when == "at the gateway (TaskDeadlineExpired)", "\(kept)")
+        #expect(kept.taskId == task.value)
+    }
+
+    /// The unified log reaches any process of the user and every sysdiagnose, so a principal is logged hashed, and an edit
+    /// that logs one `.public` fails here. A pin on the source, as the log can't be read back in a test.
+    @Test("every a2a log line that names a principal hashes it")
+    func logHashesPrincipals() throws {
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/IrisKit/A2A")
+        let files = try #require(FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)?.allObjects as? [URL])
+            .filter { $0.pathExtension == "swift" }
+        #expect(files.count >= 10, "found the a2a sources: \(files.count)")
+        // An interpolation whose value names a principal: a peer, the addressee, this Iris's own, or the 403's.
+        let names = try NSRegularExpression(pattern: #"\\\(\s*[\w.]*\b(peer|principal|addressee|addressedTo)\b[^)]*?,\s*privacy:\s*(\.\w+(?:\(mask:\s*\.\w+\))?)"#)
+        var hashed = 0
+        for file in files {
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for m in names.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                let privacy = String(text[Range(m.range(at: 2), in: text)!])
+                let at = String(text[Range(m.range, in: text)!])
+                #expect(privacy == ".private(mask: .hash)", "\(file.lastPathComponent): \(at)")
+                if privacy == ".private(mask: .hash)" { hashed += 1 }
+            }
+        }
+        #expect(hashed >= 6, "the scan saw the lines it pins: \(hashed)")
+    }
+}

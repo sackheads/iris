@@ -9007,6 +9007,13 @@ class AppState {
 
     /// #931 A2b: the A2A client this conversation's `/a2a` uses. Tests inject a client on a fake gateway.
     @ObservationIgnored var a2aClient: () throws -> A2AClient = { try A2AClient.live() }
+
+    /// `/a2a`'s client: an ask whose deadline passes shows in Settings and `iris --a2a-status` too (#1747).
+    nonisolated static func a2aAskClient(_ make: () throws -> A2AClient, stats: A2AStats) throws -> A2AClient {
+        var client = try make()
+        client.stats = stats
+        return client
+    }
     /// #931 A3: the home whose exchange keeps a peer's files, and whose root `/a2a ask --file` refuses to send from.
     @ObservationIgnored var a2aPaths: IrisPaths = .default
 
@@ -9254,6 +9261,7 @@ class AppState {
             return
         }
         let makeClient = a2aClient
+        let stats = a2aStats
         let paths = a2aPaths
         let ledger = store.artifacts
         let capBytes = Int64(ConfigManager.shared.artifactExchangeCapMB) * 1024 * 1024
@@ -9267,7 +9275,7 @@ class AppState {
             case .ask(let peer, let text, let filePath):
                 var principal: String?
                 do {
-                    let client = try makeClient()
+                    let client = try Self.a2aAskClient(makeClient, stats: stats)
                     principal = client.principal
                     let taskId = client.mintTaskId()
                     var parts: [A2APart] = [.text(text)]

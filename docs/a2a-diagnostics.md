@@ -1,6 +1,6 @@
 # Inspecting Iris's A2A inbox
 
-What Iris's inbox at the A2A gateway is doing can be read three ways, none of which needs the app's window. None of them ever shows a task's text, a token, a key or a signature. They show task ids, states, reasons, timings and counts, plus a peer's principal, which is hashed in the log. (#1729 S1) A setup mistake names this Iris's principal and the one its deliveries are addressed to, in full in Settings and the status file and hashed in the log (#1749).
+What Iris's inbox at the A2A gateway is doing can be read three ways, none of which needs the app's window. None of them ever shows a task's text, a token, a key or a signature. They show task ids, states, reasons, timings and counts, plus a peer's principal. (#1729 S1) Settings and `iris --a2a-status` (with the status file both read) name the peer in the clear: only you read them, on this Mac, and the file is mode 600 in Iris's home. The log hashes it, which still tells you whether two lines are the same peer: the unified log is readable by any process running as you, and it goes into every sysdiagnose, which people attach to bug reports (#1747). A setup mistake names this Iris's principal and the one its deliveries are addressed to, in full in Settings and the status file and hashed in the log (#1749).
 
 ## Settings
 
@@ -14,6 +14,7 @@ Settings → Integrations → A2A gateway → **Inbox details**, under the inbox
 - tasks delivered, refused, duplicate and unroutable;
 - acks that failed, and the last and slowest ack time;
 - the final states Iris posted;
+- the last task whose deadline passed, either way (one a peer sent, or one Iris asked): its task id, the peer, the deadline, and whether it passed before the task ran, before it finished, with no verified answer, or at the gateway (`TaskDeadlineExpired`), the line a live check looks for (#1747);
 - network changes;
 - the last error.
 

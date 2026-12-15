@@ -44,7 +44,13 @@ enum A2ALog {
         recordFrame?(f)
     }
 
-    static func deadlinePassed(_ e: DeadlinePassed) {
+    /// Also kept in `stats`, when given, with the peer in the clear: Settings and the status file are the owner's own, read on
+    /// this Mac, where the unified log reaches any process of the user and every sysdiagnose (#1747, Brian's (d)).
+    static func deadlinePassed(_ e: DeadlinePassed, stats: A2AStats? = nil) {
+        if let stats {
+            let at = stats.now()
+            stats.update { $0.lastDeadline = .init(taskId: e.taskId, peer: e.peer, deadline: e.deadline, when: e.when, at: at) }
+        }
         logger.notice("task \(e.taskId, privacy: .public) with \(e.peer, privacy: .private(mask: .hash)): deadline \(e.deadline, privacy: .public) passed \(e.when, privacy: .public)")
         recordDeadline?(e)
     }
@@ -89,6 +95,18 @@ final class A2AStats: @unchecked Sendable {
         /// Optional, so a status file written before them still reads.
         var secondHolder: String?
         var principalMismatch: String?
+        /// #1747: the last task whose deadline passed, either way, with its peer's principal in the clear (`A2ALog.deadlinePassed`).
+        /// Optional, so a status file written before it still reads.
+        var lastDeadline: Deadline?
+    }
+
+    struct Deadline: Codable, Equatable, Sendable {
+        let taskId: String
+        let peer: String
+        /// RFC 3339, as Iris parsed it.
+        let deadline: String
+        let when: String
+        let at: Date
     }
 
     private let lock = NSLock()
@@ -134,6 +152,7 @@ final class A2AStats: @unchecked Sendable {
             "Tasks: \(s.tasksDelivered) delivered, \(s.tasksRefused) refused, \(s.duplicates) duplicate, \(s.unroutable) unroutable; last \(time(s.lastDeliveryAt))",
             "Acks: \(s.acksFailed) failed; last \(s.lastAckMs.map { "\($0) ms" } ?? "none"), slowest \(s.maxAckMs.map { "\($0) ms" } ?? "none")",
             "Answers: \(finals.isEmpty ? "none" : finals); \(s.postsFailed) posts failed",
+            "Last deadline passed: \(s.lastDeadline.map { "task \($0.taskId) with \($0.peer), deadline \($0.deadline), \($0.when), at \(time($0.at))" } ?? "none")",
             "Network changes: \(s.networkChanges)",
             "Last error: \(s.lastError ?? "none") at \(time(s.lastErrorAt))",
         ]

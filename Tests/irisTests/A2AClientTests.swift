@@ -385,9 +385,14 @@ struct A2AClientTests {
                                signingKey: { iris }, registry: PeerKeyRegistry(paths: IrisPaths(root: dir)))
         client.limits = .init(idleSeconds: 30, reconnects: 2, undecidedRetries: 2, backoffSeconds: [0], graceSeconds: 0.3)
         client.pause = { _ in }
+        let stats = A2AStats()
+        client.stats = stats
         let bound = A2ALog.$recordDeadline.withValue(record) { client.stream(to: "clomp", .init(parts: [.text("hi")], deadlineSeconds: 1)) }
         _ = await Self.collect(bound)
         #expect(seen.value.map(\.when) == ["at the gateway (TaskDeadlineExpired)", "with no verified answer"], "\(seen.value)")
+        // #1747: kept for Settings and the status file too, the peer named in the clear.
+        #expect(stats.snapshot.lastDeadline.map { [$0.peer, $0.when] } == ["clomp", "with no verified answer"])
+        #expect(stats.snapshot.lastDeadline?.taskId == seen.value.last?.taskId)
     }
 
     @Test("a relay attestation mid-stream is dropped as unverified, never a failed signature, and the verified end still lands (dev-2)")
