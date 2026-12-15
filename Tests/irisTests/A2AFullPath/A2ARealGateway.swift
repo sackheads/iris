@@ -26,6 +26,12 @@ final class RealA2AGateway: A2AGatewayFixture, @unchecked Sendable {
     private let natsPort: UInt16
     private let dir: URL
     private let tokensFile: URL
+    /// #597's gateway signs its `.supervisor` failures and won't start without a seed (romar#598 in prod); a fresh one per
+    /// run here, never `-allow-unsigned-supervisor`, so a test can pin `supervisorPublicKeyWire` as a test home would.
+    private let seedFile: URL
+    let supervisorSeed = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+    /// The gateway's `.supervisor` key, as a peer registry stores it: `mldsa65:` + standard base64.
+    var supervisorPublicKeyWire: String? { IrisSigningKey(base64Seed: supervisorSeed.base64EncodedString())?.publicKeyWireString }
     private let lock = NSLock()
     private var nats: Process?
     private var gateway: Process?
@@ -44,6 +50,8 @@ final class RealA2AGateway: A2AGatewayFixture, @unchecked Sendable {
              "permissions": principal == "iris" ? [String: [String]]() : ["iris": ["submit", "read", "cancel"]], "limits": ["rateLimitRpm": 6000, "maxConcurrentTasks": 8, "maxOpenSSE": 4]]
         }
         try JSONSerialization.data(withJSONObject: ["tokens": entries]).write(to: tokensFile)
+        seedFile = dir.appendingPathComponent("signing-seed")
+        try Data(supervisorSeed.base64EncodedString().utf8).write(to: seedFile)
         natsPort = try Self.freePort()
         port = try Self.freePort()
         let n = Process()
@@ -68,7 +76,8 @@ final class RealA2AGateway: A2AGatewayFixture, @unchecked Sendable {
     private func startGateway(provision: Bool = false) throws {
         let g = Process()
         g.executableURL = URL(fileURLWithPath: Self.gatewayBin!)
-        g.arguments = ["-listen", "127.0.0.1:\(port)", "-nats-url", "nats://127.0.0.1:\(natsPort)", "-tokens-file", tokensFile.path]
+        g.arguments = ["-listen", "127.0.0.1:\(port)", "-nats-url", "nats://127.0.0.1:\(natsPort)", "-tokens-file", tokensFile.path,
+                       "-signing-seed-file", seedFile.path]
             + (provision ? ["-provision"] : [])
         g.standardOutput = FileHandle.nullDevice
         let log = dir.appendingPathComponent("gateway.log").path
