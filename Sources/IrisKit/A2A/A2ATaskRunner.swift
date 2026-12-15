@@ -267,7 +267,7 @@ final class A2ATaskRunner {
 
     // MARK: Helpers
 
-    static func date(_ rfc3339: String?) -> Date? {
+    nonisolated static func date(_ rfc3339: String?) -> Date? {
         guard let rfc3339 else { return nil }
         let plain = ISO8601DateFormatter()
         plain.formatOptions = [.withInternetDateTime]
