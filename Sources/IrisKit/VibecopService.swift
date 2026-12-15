@@ -79,8 +79,8 @@ enum VibecopOutage {
         guard !standInSlowAnnounced.withLock({ $0.contains(ref) }) else { return }
         let whose = whose(localModel)
         let placed = await MainActor.run { () -> Bool in
-            let line = "\(whose.prefix(1).uppercased() + whose.dropFirst()), \(GuardTierHealth.shortName(localModel)), didn't answer "
-                + "in time while it judges for \(named), so a call it's too slow for asks you."
+            let line = "\(whose.prefix(1).uppercased() + whose.dropFirst()), \(GuardTierHealth.shortName(localModel)), is standing in "
+                + "for \(named) and didn't answer in time, so calls it can't judge in time ask you until \(named) answers again."
             return (announce ?? GuardTierHealth.current.announce)?(line) ?? false
         }
         if placed { standInSlowAnnounced.withLock { _ = $0.insert(ref) } }
