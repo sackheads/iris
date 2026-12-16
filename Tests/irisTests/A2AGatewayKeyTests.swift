@@ -45,6 +45,21 @@ struct A2AGatewayKeyTests {
         #expect(!actions.registry.principals().contains(A2AGatewayKeyStore.principal))
     }
 
+    @Test("a registry file under the gateway's name, hand-placed or from an older build, resolves to no key (dev-2's review)")
+    func registryIgnoresTheGatewaysName() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1761-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let registry = PeerKeyRegistry(paths: IrisPaths(root: root))
+        let key = IrisSigningKey()
+        for name in [A2AGatewayKeyStore.principal, "clomp"] {
+            try FileManager.default.createDirectory(at: registry.directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode([RegisteredKey(profile: name, keyId: name, publicKey: key.publicKeyWireString)])
+                .write(to: registry.directory.appendingPathComponent("\(name).json"))
+        }
+        #expect(try registry.resolve(principal: A2AGatewayKeyStore.principal, keyId: nil) == nil)
+        #expect(try registry.resolve(principal: "clomp", keyId: nil) != nil, "control: the same file under a peer's name resolves")
+    }
+
     /// The paths that write the signing item, each run with a gateway key pinned beside the seed.
     enum Writer: String, CaseIterable, Sendable {
         case firstMint, laterLoad, ed25519Rekey, restoredLegacyThenMakeNewKey, signingKeyLostThenMakeNewKey

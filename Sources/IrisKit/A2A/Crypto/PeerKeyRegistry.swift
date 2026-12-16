@@ -107,6 +107,9 @@ struct PeerKeyRegistry: Sendable {
     /// to `principal`, the "my own name is my default key id" convention.
     func resolve(principal: String, keyId: String?) throws -> MLDSA65.PublicKey? {
         guard Self.isSafeName(principal) else { return nil }
+        // #1761 (dev-2's review): the gateway's name is no peer's, so a file under it (hand-placed, or from before the
+        // peer form refused it) answers nothing; its key lives in `A2AGatewayKeyStore`.
+        guard principal != A2AGatewayKeyStore.principal else { return nil }
         let records = try load(principal)
         let wantedKeyId = keyId ?? principal
         guard let record = records.first(where: { $0.profile == principal && $0.keyId == wantedKeyId }) else {
