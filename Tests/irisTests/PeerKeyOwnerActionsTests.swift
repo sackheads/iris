@@ -195,9 +195,31 @@ struct PeerKeyOwnerActionsTests {
         try actions.add(principal: "rune", keyId: nil, publicKey: first).get()
         #expect(actions.add(principal: "rune", keyId: nil, publicKey: Self.wire()).failed == .keyIdTaken(principal: "rune", keyId: "rune"))
         #expect(replace(actions, Self.wire(), opened: nil).failed == .keyIdTaken(principal: "rune", keyId: "rune"), "no row opened it")
-        // Opened from a legacy row elsewhere, then pointed at rune's ML-DSA-65 id: the ordinary add, refused.
-        #expect(replace(actions, Self.wire(), opened: .init(principal: "clomp", keyId: "clomp")).failed == .keyIdTaken(principal: "rune", keyId: "rune"))
         #expect(try actions.registry.list(profile: "rune").map(\.publicKey) == [first])
+    }
+
+    @Test("#1754: Replace Key replaces the row the form was opened from, never an add beside it or a refusal to revoke first (the minder's review)")
+    func replaceKeyIgnoresEditedFields() throws {
+        let (actions, _, done) = rig(); defer { done() }
+        let laptop = RegisteredKey(profile: "rune", keyId: "laptop", publicKey: Self.wire())
+        let legacy = RegisteredKey(profile: "rune", keyId: "rune", publicKey: Self.ed25519Wire)
+        func pinBoth() throws {
+            try FileManager.default.createDirectory(at: actions.registry.directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode([legacy, laptop]).write(to: actions.registry.directory.appendingPathComponent("rune.json"))
+        }
+        func rows() throws -> [RegisteredKey] { try actions.registry.list(profile: "rune").sorted { $0.keyId < $1.keyId } }
+        // Each edit, to a new id, to rune's taken `laptop` id, or to another principal, still replaces rune's legacy row alone.
+        for (principal, keyId) in [("rune", "other"), ("rune", "laptop"), ("clomp", "clomp")] {
+            try pinBoth()
+            let key = Self.wire()
+            try replace(actions, key, principal: principal, keyId: keyId).get()
+            #expect(try rows() == [laptop, RegisteredKey(profile: "rune", keyId: "rune", publicKey: key)], "\(principal)/\(keyId)")
+            #expect(try actions.registry.list(profile: "clomp").isEmpty)
+        }
+        // Opened from a row that isn't legacy: refused, and nothing changes.
+        try pinBoth()
+        #expect(replace(actions, Self.wire(), opened: .init(principal: "rune", keyId: "laptop")).failed == .notLegacy)
+        #expect(try rows() == [laptop, legacy])
     }
 }
 

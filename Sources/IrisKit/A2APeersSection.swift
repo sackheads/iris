@@ -45,8 +45,9 @@ struct A2APeersSection: View {
                 peerRow(principal, keys: (try? registry.list(profile: principal)) ?? [])
             }
             if adding {
-                TextField("Principal", text: $draftPrincipal)
-                TextField("Key id (defaults to the principal)", text: $draftKeyId)
+                // Replace mode replaces the row it was opened from, so its name and id can't be edited (the minder's #1792 review).
+                TextField("Principal", text: $draftPrincipal).disabled(replacing != nil)
+                TextField("Key id (defaults to the principal)", text: $draftKeyId).disabled(replacing != nil)
                 // Multi-line: an ML-DSA-65 key is about 2,600 characters, often pasted wrapped.
                 TextField("Public key (mldsa65:…)", text: $draftKey, axis: .vertical)
                     .lineLimit(3...8)
@@ -198,10 +199,8 @@ struct A2APeersSection: View {
     /// that row's, else the ordinary add, whose refusal of a second key under a key id is unchanged (#1754).
     nonisolated static func save(_ actions: PeerKeyOwnerActions, replacing: Replacing?, principal: String, keyId: String,
                      publicKey: String) -> Result<Void, PeerKeyOwnerActions.Failure> {
-        let id = keyId.isEmpty ? principal : keyId
-        if let replacing, replacing == Replacing(principal: principal, keyId: id) {
-            return actions.replaceLegacyKey(principal: principal, keyId: id, publicKey: publicKey)
-        }
+        // Replace Key replaces the row the form was opened from, whatever the fields say: never an add beside it.
+        if let replacing { return actions.replaceLegacyKey(principal: replacing.principal, keyId: replacing.keyId, publicKey: publicKey) }
         return actions.add(principal: principal, keyId: keyId, publicKey: publicKey)
     }
 
