@@ -15,6 +15,10 @@ struct A2APeersSection: View {
     @State private var draftKey = ""
     @State private var error: String?
     @State private var confirming: Confirm?
+    /// #1754: the legacy row whose Add New Key… opened the form; its key is replaced, not added beside.
+    @State private var replacing: Replacing?
+
+    struct Replacing: Equatable { let principal: String; let keyId: String }
 
     enum Confirm: Identifiable, Equatable {
         case revoke(principal: String, keyId: String)
@@ -48,8 +52,8 @@ struct A2APeersSection: View {
                     .lineLimit(3...8)
                     .font(.system(.caption, design: .monospaced))
                 HStack {
-                    Button("Add Key") { add() }.disabled(draftPrincipal.isEmpty || draftKey.isEmpty)
-                    Button("Cancel") { adding = false; error = nil }
+                    Button(replacing == nil ? "Add Key" : "Replace Key") { add() }.disabled(draftPrincipal.isEmpty || draftKey.isEmpty)
+                    Button("Cancel") { adding = false; replacing = nil; error = nil }
                 }
             } else {
                 Button("Add Peer Key…") { adding = true }
@@ -87,6 +91,13 @@ struct A2APeersSection: View {
                             .font(.system(.caption, design: .monospaced))
                     }
                     Spacer()
+                    if Self.legacyKeyNote(key) != nil {
+                        // #1754: one step, the principal and key id filled in; the Ed25519 key goes only once the new one is saved.
+                        Button("Add New Key…") {
+                            draftPrincipal = principal; draftKeyId = key.keyId; draftKey = ""
+                            replacing = Replacing(principal: principal, keyId: key.keyId); error = nil; adding = true
+                        }
+                    }
                     Button("Revoke…") { confirming = .revoke(principal: principal, keyId: key.keyId) }
                 }
             }
@@ -163,9 +174,9 @@ struct A2APeersSection: View {
     }
 
     private func add() {
-        switch actions.add(principal: draftPrincipal, keyId: draftKeyId, publicKey: draftKey) {
+        switch Self.save(actions, replacing: replacing, principal: draftPrincipal, keyId: draftKeyId, publicKey: draftKey) {
         case .success:
-            error = nil; adding = false; draftPrincipal = ""; draftKeyId = ""; draftKey = ""
+            error = nil; adding = false; replacing = nil; draftPrincipal = ""; draftKeyId = ""; draftKey = ""
         case .failure(let why):
             error = why.message
         }
@@ -181,6 +192,17 @@ struct A2APeersSection: View {
         if case .failure(let why) = result { error = why.message } else { error = nil }
         confirming = nil
         revision += 1
+    }
+
+    /// The form's save: the legacy row's replace when it was opened from that row and its principal and key id are still
+    /// that row's, else the ordinary add, whose refusal of a second key under a key id is unchanged (#1754).
+    nonisolated static func save(_ actions: PeerKeyOwnerActions, replacing: Replacing?, principal: String, keyId: String,
+                     publicKey: String) -> Result<Void, PeerKeyOwnerActions.Failure> {
+        let id = keyId.isEmpty ? principal : keyId
+        if let replacing, replacing == Replacing(principal: principal, keyId: id) {
+            return actions.replaceLegacyKey(principal: principal, keyId: id, publicKey: publicKey)
+        }
+        return actions.add(principal: principal, keyId: keyId, publicKey: publicKey)
     }
 
     nonisolated static func title(_ which: Confirm) -> String {
@@ -202,8 +224,8 @@ struct A2APeersSection: View {
 
     /// #1672: a key enrolled before the clean break reads as needing a new key, never as a working one.
     nonisolated static func legacyKeyNote(_ key: RegisteredKey) -> String? {
-        guard key.publicKey.hasPrefix("ed25519:") else { return nil }
-        return "\(key.keyId): Ed25519 key, no longer accepted: revoke it, then add the peer's ML-DSA-65 key"
+        guard key.publicKey.hasPrefix(PeerKeyRegistry.legacyKeyPrefix) else { return nil }
+        return "\(key.keyId): Ed25519 key, no longer accepted: use Add New Key… to replace it with the peer's ML-DSA-65 key"
     }
 
     /// The first 16 hex digits in groups of four; anything else as it is.

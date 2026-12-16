@@ -19,6 +19,12 @@ struct RegisteredKey: Codable, Sendable, Equatable {
     // decode for every already-written record, which quarantines a whole principal's file.
 }
 
+/// Thrown by `replaceLegacy` when the key id holds no `ed25519:` key to replace (#1754).
+struct PeerKeyNotLegacyError: Error, Equatable {
+    let profile: String
+    let keyId: String
+}
+
 /// Thrown by `enroll` when `keyId` is already registered for that profile under a *different*
 /// public key. Silent replacement would let one enroll call quietly substitute another peer's
 /// key; rotating a key is `revoke` then `enroll`, never a second `enroll` of the same id.
@@ -152,6 +158,30 @@ struct PeerKeyRegistry: Sendable {
             try save(records, for: key.profile)
         }
     }
+
+    /// #1754: replaces the Ed25519 key a peer was pinned under before #1672 with its ML-DSA-65 key, under the same key id,
+    /// in one write under the profile's lock: both happen or neither does. Only for that: a key id whose key isn't an
+    /// `ed25519:` one, or that has no key, throws `PeerKeyNotLegacyError`, so `enroll`'s refusal of a second key under a
+    /// key id still holds everywhere else. Returns the Ed25519 key it replaced.
+    @discardableResult
+    func replaceLegacy(_ key: RegisteredKey) throws -> String {
+        guard Self.isSafeName(key.profile) else { throw RegistryError.unavailable }
+        guard Self.parsePublicKey(key.publicKey) != nil else { throw RegistryError.unavailable }
+        return try withLock(for: key.profile) {
+            var records = try load(key.profile)
+            guard let index = records.firstIndex(where: { $0.keyId == key.keyId }),
+                  records[index].publicKey.hasPrefix(Self.legacyKeyPrefix) else {
+                throw PeerKeyNotLegacyError(profile: key.profile, keyId: key.keyId)
+            }
+            let replaced = records[index].publicKey
+            records[index] = key
+            try save(records, for: key.profile)
+            return replaced
+        }
+    }
+
+    /// The wire prefix of a key pinned before #1672, which nothing verifies any more.
+    static let legacyKeyPrefix = "ed25519:"
 
     /// Removes the key `keyId` (defaulting to `profile`, matching `resolve`'s convention) from
     /// that profile's keyset. Takes effect for the very next `resolve` call. A no-op if no such

@@ -59,7 +59,7 @@ struct PeerKeyOwnerActionsTests {
     @Test("a legacy ed25519: peer entry reads in Settings as needing a new key")
     func legacyEntryReadsAsNeedingANewKey() {
         let legacy = RegisteredKey(profile: "rune", keyId: "rune", publicKey: "ed25519:A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=")
-        #expect(A2APeersSection.legacyKeyNote(legacy) == "rune: Ed25519 key, no longer accepted: revoke it, then add the peer's ML-DSA-65 key")
+        #expect(A2APeersSection.legacyKeyNote(legacy) == "rune: Ed25519 key, no longer accepted: use Add New Key… to replace it with the peer's ML-DSA-65 key")
         #expect(A2APeersSection.legacyKeyNote(RegisteredKey(profile: "rune", keyId: "rune", publicKey: Self.wire())) == nil)
     }
 
@@ -120,6 +120,73 @@ struct PeerKeyOwnerActionsTests {
         #expect(p.writesPolicyStore(toolName: "run_command", details: "echo x >> '\(log)'", workspace: nil, inSandbox: false))
         #expect(p.writesPolicyStore(toolName: "run_command", details: ": > '\(log)'", workspace: nil, inSandbox: false), "truncation too")
     }
+
+    // MARK: #1754: Add New Key… on a legacy row
+
+    /// A real Ed25519 public key in romar's old wire form, on disk as a pre-#1672 build left it (`enroll` refuses it now).
+    private static let ed25519Wire = "ed25519:A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg="
+
+    private func pinLegacy(_ actions: PeerKeyOwnerActions, principal: String = "rune", keyId: String = "rune") throws {
+        let dir = actions.registry.directory
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try JSONEncoder().encode([RegisteredKey(profile: principal, keyId: keyId, publicKey: Self.ed25519Wire)])
+            .write(to: dir.appendingPathComponent("\(principal).json"))
+    }
+
+    private func replace(_ actions: PeerKeyOwnerActions, _ key: String, principal: String = "rune", keyId: String = "rune",
+                         opened: A2APeersSection.Replacing? = .init(principal: "rune", keyId: "rune")) -> Result<Void, PeerKeyOwnerActions.Failure> {
+        A2APeersSection.save(actions, replacing: opened, principal: principal, keyId: keyId, publicKey: key)
+    }
+
+    @Test("#1754: a legacy row's Add New Key… replaces the Ed25519 key with the ML-DSA-65 one in one step, logged as revoke and add")
+    func legacyRowReplacedInOneStep() throws {
+        let (actions, _, done) = rig(); defer { done() }
+        try pinLegacy(actions)
+        let key = Self.wire()
+        try replace(actions, key + "\n").get()
+        #expect(try actions.registry.list(profile: "rune") == [RegisteredKey(profile: "rune", keyId: "rune", publicKey: key)],
+                "the new key, alone, under the same id")
+        #expect(try actions.registry.resolve(principal: "rune", keyId: nil) != nil)
+        let changes = actions.recentChanges()
+        #expect(changes.map(\.action) == [.add, .revoke], "newest first: \(changes)")
+        #expect(changes.first?.fingerprint == PeerKeyRegistry.fingerprint(ofWire: key))
+        #expect(changes.last?.fingerprint == PeerKeyOwnerActions.legacyFingerprint(Self.ed25519Wire) && changes.last?.fingerprint?.count == 64)
+    }
+
+    @Test("#1754: a key that isn't a valid ML-DSA-65 one leaves the legacy row as it was, and logs nothing",
+          arguments: ["", "ssh-ed25519 AAAA", "ed25519:A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=", "mldsa65:AAAA"])
+    func invalidKeyChangesNothing(_ bad: String) throws {
+        let (actions, _, done) = rig(); defer { done() }
+        try pinLegacy(actions)
+        let before = try Data(contentsOf: actions.registry.directory.appendingPathComponent("rune.json"))
+        #expect(replace(actions, bad).failed == .badKey)
+        #expect(try Data(contentsOf: actions.registry.directory.appendingPathComponent("rune.json")) == before)
+        #expect(actions.recentChanges().isEmpty)
+    }
+
+    @Test("#1754: the action is only for a legacy row: none is offered on an ML-DSA-65 row, and a replace there is refused")
+    func notOnAnMLDSARow() throws {
+        let (actions, _, done) = rig(); defer { done() }
+        let first = Self.wire()
+        try actions.add(principal: "rune", keyId: nil, publicKey: first).get()
+        let row = try #require(try actions.registry.list(profile: "rune").first)
+        #expect(A2APeersSection.legacyKeyNote(row) == nil, "Add New Key… shows only where the note does")
+        #expect(actions.replaceLegacyKey(principal: "rune", keyId: "rune", publicKey: Self.wire()).failed == .notLegacy)
+        #expect(actions.replaceLegacyKey(principal: "rune", keyId: "other", publicKey: Self.wire()).failed == .notLegacy, "no key there either")
+        #expect(try actions.registry.list(profile: "rune").map(\.publicKey) == [first])
+    }
+
+    @Test("#1754: a second key under a key id is still refused by the ordinary add, and by a form whose principal or key id was edited")
+    func secondKeyStillRefused() throws {
+        let (actions, _, done) = rig(); defer { done() }
+        let first = Self.wire()
+        try actions.add(principal: "rune", keyId: nil, publicKey: first).get()
+        #expect(actions.add(principal: "rune", keyId: nil, publicKey: Self.wire()).failed == .keyIdTaken(principal: "rune", keyId: "rune"))
+        #expect(replace(actions, Self.wire(), opened: nil).failed == .keyIdTaken(principal: "rune", keyId: "rune"), "no row opened it")
+        // Opened from a legacy row elsewhere, then pointed at rune's ML-DSA-65 id: the ordinary add, refused.
+        #expect(replace(actions, Self.wire(), opened: .init(principal: "clomp", keyId: "clomp")).failed == .keyIdTaken(principal: "rune", keyId: "rune"))
+        #expect(try actions.registry.list(profile: "rune").map(\.publicKey) == [first])
+    }
 }
 
 /// R1: only Settings reaches the owner actions, and only the owner actions reach the registry's mutators. A tripwire,
@@ -161,7 +228,7 @@ struct PeerKeyOwnerOnlyTests {
     @Test("the registry's mutators are called only by PeerKeyOwnerActions")
     func registryMutatorsOnlyFromOwnerActions() throws {
         // The registry's own file is scanned too, for bare calls (dev-2's #1495 review: exempting it hid any helper there).
-        let found = try callers(ofFunctions: ["enroll(", "revoke(profile:", "removePrincipal("])
+        let found = try callers(ofFunctions: ["enroll(", "revoke(profile:", "removePrincipal(", "replaceLegacy("])
         #expect(found == ["PeerKeyOwnerActions.swift"])
     }
 
