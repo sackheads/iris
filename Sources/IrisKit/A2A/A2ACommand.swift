@@ -131,6 +131,13 @@ enum A2ARender {
         return header(peer: peer, ["card", "as the gateway serves it, unsigned"]) + "\n" + quoted(lines.joined(separator: "\n"))
     }
 
+    /// #1761 (the minder's review): the ask's one progress line after an unsigned failure, which no longer ends it. The
+    /// claim is shown as the gateway's word, unverified, with when the ask gives up; Stop ends it sooner.
+    static func hint(_ claim: A2AUnverifiedClaim?, peer: String, until: String) -> String {
+        let said = claim.map { "\($0.state)\($0.reason.map { ": \($0)" } ?? "")" } ?? "the task failed"
+        return header(peer: peer, ["waiting"]) + "\n" + quoted("The gateway says \(said) (unverified). Waiting until \(until) for a verified answer; Stop gives up now.")
+    }
+
     /// Quoted too: the reason can carry the gateway's unverified claim, which whoever relays frames can write (dev-1).
     static func failure(_ error: Error, peer: String, principal: String? = nil) -> String {
         var why = (error as? LocalizedError)?.errorDescription ?? A2AError.shown("\(error)")

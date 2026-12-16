@@ -90,7 +90,7 @@ presents there:
 Every frame the client sends and receives travels in romar#396's outer frame
 (`{"identity": …, "envelopeBytes": …}`). A flat, unsigned envelope is refused, never read as
 unsigned, and so is a duplicate key anywhere in the outer frame. On a stream of a peer's answer, the gateway's own
-unsigned status frames are kept only as its unverified claim, never as the answer (#931 A2). Nor does an unsigned final failure (a peer offline, a deadline) end the ask, since anyone who can get a frame relayed could write one: the ask keeps trying every 15 s until a verified answer or its own bound (its deadline, 300 s by default, plus 30 s), and then says no verified answer arrived, naming the claim (#1761). A failure the gateway signed ends the ask at once,
+unsigned status frames are kept only as its unverified claim, never as the answer (#931 A2). Nor does an unsigned final failure (a peer offline, a deadline) end the ask, since anyone who can get a frame relayed could write one: the ask keeps trying every 15 s until a verified answer or its own bound (its deadline, 300 s by default, plus 30 s), and then says no verified answer arrived, naming the claim (#1761). While it waits, `/a2a ask` shows that claim once, as the gateway's unverified word, with when the ask gives up, so you can Stop it sooner. A failure the gateway signed ends the ask at once,
 with "The gateway ended the task: <reason> (signed by the gateway)", when it verifies under the pinned gateway key, is
 from `a2a-gateway`, names this ask's task (its correlation id is the gateway's own, so it isn't bound), and is fresh: at
 most 24 h old and 60 s in the future. Anything else that names the gateway as its signer is only that hint, never a

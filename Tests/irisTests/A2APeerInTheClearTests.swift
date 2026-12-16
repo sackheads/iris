@@ -191,6 +191,9 @@ struct A2APeerInTheClearTests {
         let kept = try #require(state.a2aStats.snapshot.lastDeadline)
         #expect(kept.peer == "clomp" && kept.when == "at the gateway (TaskDeadlineExpired)", "\(kept)")
         #expect(kept.taskId == task.value)
+        // #1761 (the minder's review): while it waited, the conversation showed the gateway's word as a progress line.
+        let shown = state.conversations.first { $0.id == state.selectedConversationId }?.messages.map(\.content) ?? []
+        #expect(shown.contains { $0.hasPrefix("A2A · clomp · waiting") && $0.contains("TaskDeadlineExpired (unverified)") }, "\(shown)")
     }
 
     /// Every `\(…, privacy: …)` in `text`: its expression and its privacy, nested parentheses and string literals read
