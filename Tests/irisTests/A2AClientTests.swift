@@ -89,10 +89,22 @@ struct A2AClientTests {
         }
     }
 
+    /// The rig's uptime: it moves only when the client pauses, by what it paused for, so a test reaches an ask's bound
+    /// (a 300 s deadline, say) at once and can count the tries on the way (#1761).
+    final class FakeUptime: @unchecked Sendable {
+        private let lock = NSLock()
+        private var t: Double = 1000
+        private var _pauses: [Double] = []
+        var pauses: [Double] { lock.withLock { _pauses } }
+        var clock: UptimeClock { UptimeClock { [self] in lock.withLock { t } } }
+        func pause(_ seconds: Double) { lock.withLock { _pauses.append(seconds); t += seconds } }
+    }
+
     private struct Rig {
         let client: A2AClient
         let gateway: Gateway
         let peer: Peer
+        let uptime: FakeUptime
         let dir: URL
         let remove: () -> Void
         func done() { remove(); try? FileManager.default.removeItem(at: dir) }
@@ -111,8 +123,10 @@ struct A2AClientTests {
         var client = A2AClient(transport: A2ATransport(baseURL: base, bearerToken: "tok", session: session), principal: principal,
                                signingKey: signingKey ?? { iris }, registry: registry)
         client.limits = limits
-        client.pause = { _ in }
-        return Rig(client: client, gateway: gateway, peer: peer, dir: dir, remove: remove)
+        let uptime = FakeUptime()
+        client.clock = uptime.clock
+        client.pause = { uptime.pause($0) }
+        return Rig(client: client, gateway: gateway, peer: peer, uptime: uptime, dir: dir, remove: remove)
     }
 
     private static func collect(_ stream: AsyncThrowingStream<A2AEnvelope, Error>) async -> ([A2AEnvelope], Error?) {
@@ -355,15 +369,59 @@ struct A2AClientTests {
         #expect(r.gateway.resubscribes.count == 1)
     }
 
-    @Test("the gateway's own TaskDeadlineExpired status and then a close: ended without a verified result, its claim marked unverified")
-    func supervisorThenClose() async throws {
-        let r = try Self.rig([{ t, _ in Self.sse([(7, "status-update", Self.supervisorFailure(taskId: t))]) }]); defer { r.done() }
+    // MARK: An unsigned failure is a hint (#1761)
+
+    /// Anyone who can get a frame relayed can write the gateway's unsigned failure, so it no longer ends an ask: the ask
+    /// keeps following, at `hintBackoffSeconds`, until a verified answer or its own bound.
+    @Test("the gateway's unsigned TaskDeadlineExpired and nothing after: the ask runs to its own bound, naming the claim, at 15 s between tries")
+    func supervisorThenNothingRunsToBound() async throws {
+        let r = try Self.rig([{ t, _ in Self.sse([(7, "status-update", Self.supervisorFailure(taskId: t))]) }],
+                             limits: .init())
+        defer { r.done() }
         let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
         #expect(got.isEmpty)
         let claim = A2AUnverifiedClaim(state: "failed", reason: "TaskDeadlineExpired", isFinal: true)
-        #expect(error as? A2AStreamError == .endedWithoutVerifiedResult(dropped: 1, claim: claim))
-        #expect((error as? A2AStreamError)?.errorDescription?.contains("failed: TaskDeadlineExpired (the gateway's claim, unverified)") == true)
-        #expect(r.gateway.resubscribes.count == 1, "nothing more comes after the gateway's final")
+        #expect(error as? A2AStreamError == .timedOut(dropped: 1, claim: claim), "\(String(describing: error))")
+        let shown = (error as? A2AStreamError)?.errorDescription ?? ""
+        #expect(shown.contains("No verified answer arrived before the task's deadline")
+                && shown.contains("failed: TaskDeadlineExpired (the gateway's claim, unverified)"), "\(shown)")
+        // 300 s and 30 s of grace, at 15 s a try: about 22 resubscribes, where the 4 s backoff would make about 80.
+        #expect((20...23).contains(r.gateway.resubscribes.count), "\(r.gateway.resubscribes.count) resubscribes")
+        let pauses = r.uptime.pauses
+        #expect(pauses.dropLast().allSatisfy { $0 == 15 } && (pauses.last ?? 0) <= 15, "\(pauses)")
+        #expect(abs(pauses.reduce(0, +) - 330) < 1, "the ask ran to its bound: \(pauses.reduce(0, +)) s")
+    }
+
+    @Test("an unsigned failure, flat or relayed, and then the peer's verified answer: the ask completes", arguments: ["flat", "relayed"])
+    func hintThenRealAnswer(_ shape: String) async throws {
+        var peer: Peer?
+        let r = try Self.rig([
+            { t, _ in
+                // A peer that can publish on the task can write this as well as the gateway can: "PeerOffline", from a2a-gateway.
+                let flat = Self.supervisorFailure(taskId: t, reason: "PeerOffline")
+                let frame = shape == "flat" ? flat
+                    : #"{"identity":{"verifiedBy":"a2a-gateway","principal":"clomp"},"envelopeBytes":"\#(Data(flat.utf8).base64EncodedString())"}"#
+                return Self.sse([(7, "status-update", frame)])
+            },
+            { t, c in Self.sse([(8, "status-update", try peer!.status("working", final: false, taskId: t, correlationId: c)),
+                                (9, "status-update", try peer!.status("completed", final: true, taskId: t, correlationId: c))]) },
+        ], limits: .init())
+        defer { r.done() }
+        peer = r.peer
+        let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(error == nil, "\(String(describing: error))")
+        #expect(got.map { Self.state($0) } == ["working", "completed"], "the forged failure ended nothing")
+        #expect(r.gateway.resubscribes.map { $0.value(forHTTPHeaderField: "Last-Event-ID") } == [nil, "7"])
+        #expect(r.uptime.pauses == [15], "one try after the hint, at its backoff")
+    }
+
+    @Test("a close with no hint still gives up after its reconnects, at the usual backoff")
+    func closeWithoutHintGivesUp() async throws {
+        let r = try Self.rig([], limits: .init(idleSeconds: 30, reconnects: 2, undecidedRetries: 2, backoffSeconds: [1, 2, 4]))
+        defer { r.done() }
+        let (_, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(error as? A2AStreamError == .endedWithoutVerifiedResult(dropped: 0, claim: nil))
+        #expect(r.uptime.pauses == [1, 2], "\(r.uptime.pauses)")
     }
 
     @Test("an ask that ends on its deadline logs one line with its task, peer and deadline: the gateway's TaskDeadlineExpired, or Iris's own bound (#1744)")
@@ -772,6 +830,11 @@ struct A2AClientTests {
     }
 
     // MARK: Helpers
+
+    private static func state(_ envelope: A2AEnvelope) -> String? {
+        if case .statusUpdate(let update) = envelope.payload { return update.status.state }
+        return nil
+    }
 
     private static func isFinal(_ envelope: A2AEnvelope) -> Bool {
         if case .statusUpdate(let update) = envelope.payload { return update.isFinal }

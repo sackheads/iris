@@ -162,7 +162,11 @@ struct A2APeerInTheClearTests {
         return {
             var client = A2AClient(transport: A2ATransport(baseURL: URL(string: "https://gateway.test")!, bearerToken: "t", session: session),
                                    principal: "iris-dev", signingKey: { iris }, registry: registry)
-            client.pause = { _ in }
+            // The gateway's unsigned failure is only a hint (#1761), so the ask runs to its bound: on an uptime that moves
+            // only when it pauses, that's at once.
+            let uptime = A2AClientTests.FakeUptime()
+            client.clock = uptime.clock
+            client.pause = { uptime.pause($0) }
             return client
         }
     }

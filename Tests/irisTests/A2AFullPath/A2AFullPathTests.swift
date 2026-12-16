@@ -139,18 +139,20 @@ struct A2AFullPathTests {
             return other
         }
 
-        func asker(idleSeconds: Double = 5) -> A2AClient {
+        func asker(idleSeconds: Double = 5, graceSeconds: Double = 30) -> A2AClient {
             let transport = A2ATransport(baseURL: URL(string: "http://127.0.0.1:\(gateway.port)")!, bearerToken: Self.aToken,
                                          session: URLSession(configuration: .ephemeral))
             var client = A2AClient(transport: transport, principal: "iris-a", signingKey: { [aKey] in aKey }, registry: aRegistry)
             client.limits.idleSeconds = idleSeconds
+            client.limits.graceSeconds = graceSeconds
             client.pause = { _ in try await Task.sleep(nanoseconds: 100_000_000) }
             return client
         }
 
         /// Asks B and returns every verified envelope A read, or the error its stream ended with.
-        func ask(_ text: String, deadlineSeconds: Double = 60, within seconds: Double = 20) async throws -> Result<[A2AEnvelope], Error> {
-            let client = asker()
+        func ask(_ text: String, deadlineSeconds: Double = 60, graceSeconds: Double = 30,
+                 within seconds: Double = 20) async throws -> Result<[A2AEnvelope], Error> {
+            let client = asker(graceSeconds: graceSeconds)
             let call = Task<Result<[A2AEnvelope], Error>, Never> {
                 var seen: [A2AEnvelope] = []
                 do {
@@ -301,15 +303,16 @@ struct A2AFullPathTests {
     /// Fake only. Over h2 the proxy can't pick the ack out by its request line, which TLS hides. On the real gateway the
     /// ack window is its own 5 s, not `ackWindow`, and B sends the ack on a connection already open, so stalling new
     /// links never delays it (#1743's run: A read `completed`).
-    @Test("an ack that lands after the window: the task fails to A, the gateway closes B's inbox, B reconnects, and a later task is delivered",
+    @Test("an ack that lands after the window: the task fails to A (an unsigned hint, so its ask runs to its bound), the gateway closes B's inbox, B reconnects, and a later task is delivered",
           .enabled(if: !A2AH2Front.isEnabled && !RealA2AGateway.isEnabled))
     func ackAfterTimeout() async throws {
         let w = try World(ackWindow: 1)
         try await waitFor("B's inbox connected (statuses \(w.statuses.value.suffix(4)))") { w.isConnected }
         w.proxy.stallNewLinks { $0.hasPrefix("POST /v1/agents/iris/tasks/") && $0.contains("/ack ") }
-        let first = try await w.ask("ping")
-        guard case .failure(let error) = first, case A2AStreamError.endedWithoutVerifiedResult(_, let claim)? = error as? A2AStreamError else {
-            Issue.record("A should read the gateway's unverified failure: \(first)")
+        // The fake's failure is unsigned, so since #1761 it's a hint: A's ask runs to its own (short) bound and names it.
+        let first = try await w.ask("ping", deadlineSeconds: 3, graceSeconds: 0.5)
+        guard case .failure(let error) = first, case A2AStreamError.timedOut(_, let claim)? = error as? A2AStreamError else {
+            Issue.record("A should end at its bound, naming the gateway's unverified failure: \(first)")
             await w.close()
             return
         }

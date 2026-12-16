@@ -85,7 +85,7 @@ presents there:
 Every frame the client sends and receives travels in romar#396's outer frame
 (`{"identity": …, "envelopeBytes": …}`). A flat, unsigned envelope is refused, never read as
 unsigned, and so is a duplicate key anywhere in the outer frame. On a stream of a peer's answer, the gateway's own
-unsigned status frames are kept only as its unverified claim, never as the answer (#931 A2). One that carries the
+unsigned status frames are kept only as its unverified claim, never as the answer (#931 A2). Nor does an unsigned final failure (a peer offline, a deadline) end the ask, since anyone who can get a frame relayed could write one: the ask keeps trying every 15 s until a verified answer or its own bound (its deadline, 300 s by default, plus 30 s), and then says no verified answer arrived, naming the claim (#1761). One that carries the
 gateway's own attestation (`verifiedBy: a2a-gateway`) and no envelope bytes, such as its `submitted` echo or its re-wrap
 of an unsigned post, is dropped: it claims nothing, so a frame that copies that attestation can't end or colour the task.
 Any other identity without envelope bytes is refused (#1739). A frame with envelope bytes is verified only under
