@@ -399,6 +399,21 @@ struct A2AClientTests {
         #expect(abs(pauses.reduce(0, +) - 330) < 1, "the ask ran to its bound: \(pauses.reduce(0, +)) s")
     }
 
+    @Test("a fresh unsigned failure on every reconnect still shows one progress line per ask (dev-3's review)")
+    func hintOncePerAsk() async throws {
+        // Each resubscribe brings a new unsigned final, past the cursor: the hint is set again each time, the line once.
+        let scripts: [Gateway.Script] = (0..<4).map { i in { t, _ in Self.sse([(UInt64(7 + i), "status-update", Self.supervisorFailure(taskId: t))]) } }
+        let r = try Self.rig(scripts, limits: .init())
+        defer { r.done() }
+        let hints = A2AInboxTests.Box<Int>(0)
+        var client = r.client
+        client.onHint = { _, _ in hints.mutate { $0 += 1 } }
+        let (_, error) = await Self.collect(client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        guard case .timedOut(let dropped, _)? = error as? A2AStreamError else { Issue.record("\(String(describing: error))"); return }
+        #expect(dropped == 4, "four unsigned finals were read")
+        #expect(hints.value == 1, "one line per ask: \(hints.value)")
+    }
+
     @Test("an unsigned failure, flat or relayed, and then the peer's verified answer: the ask completes", arguments: ["flat", "relayed"])
     func hintThenRealAnswer(_ shape: String) async throws {
         var peer: Peer?
