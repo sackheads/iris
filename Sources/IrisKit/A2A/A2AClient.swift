@@ -204,11 +204,7 @@ struct A2AClient: Sendable {
 
     /// Whether the registry holds an `ed25519:` key for `peer` and no ML-DSA-65 one: a peer pinned before #1672 that
     /// hasn't been re-pinned (#1753). A lookup for the message only; an unreadable registry reads as no.
-    static func holdsOnlyLegacyKey(_ registry: PeerKeyRegistry, for peer: String) -> Bool {
-        guard let keys = try? registry.list(profile: peer) else { return false }
-        return keys.contains { $0.publicKey.hasPrefix("ed25519:") }
-            && !keys.contains { $0.publicKey.hasPrefix(PeerSignatureDomain.keyWirePrefix) }
-    }
+    static func holdsOnlyLegacyKey(_ registry: PeerKeyRegistry, for peer: String) -> Bool { registry.holdsOnlyLegacyKey(for: peer) }
 
     /// The log's deadline line for an ask that ended on its deadline: Iris's own bound, or the gateway's word (#1744).
     static func noteDeadline(_ error: A2AStreamError, _ sent: Sent, stats: A2AStats? = nil) {
@@ -242,7 +238,7 @@ struct A2AClient: Sendable {
         var finalHint = false
         var hinted = false
         while true {
-            guard clock.now() < bound else { throw A2AStreamError.timedOut(dropped: unverified.count, claim: unverified.claim) }
+            guard clock.now() < bound else { throw A2AStreamError.timedOut(dropped: unverified.dropped, claim: unverified.claim) }
             var lastWasUnverifiedFinal = false
             var retry = false
             do {
@@ -264,7 +260,7 @@ struct A2AClient: Sendable {
                         lastWasUnverifiedFinal = false
                     case .unverified(let claim):
                         cursor = event.seq ?? cursor
-                        unverified.add(claim)
+                        unverified.add(claim, frame: event.data)
                         lastWasUnverifiedFinal = claim?.isFinal == true
                     case .gatewayFailed(let reason):
                         throw A2AStreamError.gatewayFailed(reason: reason)
@@ -292,7 +288,7 @@ struct A2AClient: Sendable {
                     }
                 }
             } catch A2ATransport.StreamStop.bound {
-                throw A2AStreamError.timedOut(dropped: unverified.count, claim: unverified.claim)
+                throw A2AStreamError.timedOut(dropped: unverified.dropped, claim: unverified.claim)
             } catch A2ATransport.StreamStop.idle {
                 // A quiet connection is a dropped one: reconnect below.
             } catch let error as A2AStreamError {
@@ -319,7 +315,7 @@ struct A2AClient: Sendable {
                 if !finalHint {
                     reconnects += 1
                     guard reconnects <= limits.reconnects else {
-                        throw A2AStreamError.endedWithoutVerifiedResult(dropped: unverified.count, claim: unverified.claim)
+                        throw A2AStreamError.endedWithoutVerifiedResult(dropped: unverified.dropped, claim: unverified.claim)
                     }
                 }
             }
@@ -457,10 +453,19 @@ struct A2AClient: Sendable {
     private struct TaskParams: Encodable, Sendable { let id: String }
 
     private struct UnverifiedFrames {
-        var count = 0
+        var dropped = A2ADroppedFrames()
         var claim: A2AUnverifiedClaim?
-        mutating func add(_ claim: A2AUnverifiedClaim?) {
-            count += 1
+        /// `frame` as it came, for its kind (#1751): the gateway's own unsigned status, or its relay of one.
+        mutating func add(_ claim: A2AUnverifiedClaim?, frame: String) {
+            let bytes = Data(frame.utf8)
+            if A2AWireFrame.shape(bytes) == "flat, no identity" {
+                dropped.unsigned += 1
+            } else if (try? A2AWireFrame.parts(from: bytes))?.verifiedBy == PeerSignatureDomain.gatewayVerifiedBy {
+                dropped.relayed += 1
+            } else {
+                // #1761: signed in the gateway's name but not its verified failure for this ask (`decideGateway`).
+                dropped.named += 1
+            }
             if let claim { self.claim = claim }
         }
     }
@@ -560,6 +565,35 @@ struct A2AUnverifiedClaim: Sendable, Equatable {
     var shown: String { "\(state)\(reason.map { ": \($0)" } ?? "") (the gateway's claim, unverified)" }
 }
 
+/// The frames an ask ignored because none of them could be verified, by kind (#1751), so its error says what they were
+/// rather than "N unverifiable frames". Every kind is the gateway's, or claims to be: a frame signed under a scheme this Iris doesn't
+/// verify is refused by name (`unsupportedScheme`), never counted here.
+struct A2ADroppedFrames: Sendable, Equatable {
+    /// The gateway's own status, with no signature block.
+    var unsigned = 0
+    /// The gateway's relay of a status (`verifiedBy: a2a-gateway`, with envelope bytes).
+    var relayed = 0
+    /// A frame signed as `a2a-gateway` that isn't its verified failure for this ask (#1761).
+    var named = 0
+
+    init(unsigned: Int = 0, relayed: Int = 0, named: Int = 0) {
+        self.unsigned = unsigned
+        self.relayed = relayed
+        self.named = named
+    }
+
+    var count: Int { unsigned + relayed + named }
+
+    /// "2 unsigned gateway statuses, 1 gateway relay and 1 gateway-named status", nil when there were none.
+    var shown: String? {
+        let parts = [(unsigned, "unsigned gateway status", "unsigned gateway statuses"), (relayed, "gateway relay", "gateway relays"),
+                     (named, "gateway-named status", "gateway-named statuses")]
+            .filter { $0.0 > 0 }.map { "\($0.0) \($0.0 == 1 ? $0.1 : $0.2)" }
+        guard let last = parts.last else { return nil }
+        return parts.count == 1 ? last : parts.dropLast().joined(separator: ", ") + " and " + last
+    }
+}
+
 /// A peer's agent card as the gateway serves it: unsigned, so its fields are the gateway's word for the peer.
 struct A2AAgentCard: Codable, Sendable, Equatable {
     struct Capabilities: Codable, Sendable, Equatable {
@@ -597,9 +631,9 @@ enum A2AStreamError: Error, Equatable, LocalizedError {
     /// `claimsAddressee` false: the frame names another signer, so it isn't blamed on the peer.
     case unsupportedScheme(peer: String, scheme: String, claimsAddressee: Bool)
     /// The stream closed with no verified end. `claim` is the last unverified status the gateway relayed.
-    case endedWithoutVerifiedResult(dropped: Int, claim: A2AUnverifiedClaim?)
+    case endedWithoutVerifiedResult(dropped: A2ADroppedFrames, claim: A2AUnverifiedClaim?)
     /// The task's deadline (and its grace) passed with no verified end.
-    case timedOut(dropped: Int, claim: A2AUnverifiedClaim?)
+    case timedOut(dropped: A2ADroppedFrames, claim: A2AUnverifiedClaim?)
     /// A final failure the gateway signed, verified under the pinned gateway key (#1761).
     case gatewayFailed(reason: String)
     /// A frame's verification couldn't be decided after every retry (an unreadable key registry, a full seen set).
@@ -628,9 +662,9 @@ enum A2AStreamError: Error, Equatable, LocalizedError {
         }
     }
 
-    private static func note(_ dropped: Int, _ claim: A2AUnverifiedClaim?) -> String {
+    private static func note(_ dropped: A2ADroppedFrames, _ claim: A2AUnverifiedClaim?) -> String {
         var text = "."
-        if dropped > 0 { text = "; \(dropped) unverifiable frame\(dropped == 1 ? "" : "s") ignored." }
+        if let kinds = dropped.shown { text = "; \(kinds) ignored." }
         if let claim { text += " Last status: \(claim.shown)." }
         return text
     }

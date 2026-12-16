@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Testing
 @testable import IrisKit
 
@@ -981,5 +982,62 @@ struct A2AInboxTests {
         stats.removeValue(forKey: "lastRefused"); json["stats"] = stats
         let old = try A2AStatusFile.decoder().decode(A2AStatusFile.Contents.self, from: JSONSerialization.data(withJSONObject: json))
         #expect(old.stats.lastRefused == nil)
+    }
+
+    // MARK: #1751: refusals by reason, and a stale Ed25519 pin apart
+
+    /// Pins `principal` as a build before #1672 left it: its only key an `ed25519:` one, which resolves as no key.
+    private func pinLegacy(_ w: World, _ principal: String) throws {
+        let legacy = RegisteredKey(profile: principal, keyId: principal,
+                                   publicKey: "ed25519:" + Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString())
+        try FileManager.default.createDirectory(at: w.registry.directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode([legacy]).write(to: w.registry.directory.appendingPathComponent("\(principal).json"))
+    }
+
+    @Test("each refusal counts on its own reason's row, and a stale Ed25519 pin on its own, never as unknown_key (#1751)")
+    func refusalsByReason() async throws {
+        let w = try World(); defer { w.done() }
+        try pinLegacy(w, "rune")
+        let inbox = w.inbox()
+        inbox.limits.ackWindowSeconds = 0
+        // A forged clomp (pinned under ML-DSA-65), twice; a stranger nothing is pinned for; rune, pinned only under its old key.
+        for frame in [try Self.delivery(IrisSigningKey(), taskId: "clomp--a00000000001"),
+                      try Self.delivery(IrisSigningKey(), taskId: "clomp--a00000000002"),
+                      try Self.delivery(IrisSigningKey(), from: "zed", taskId: "clomp--a00000000003"),
+                      try Self.delivery(IrisSigningKey(), from: "rune", taskId: "clomp--a00000000004")] {
+            await inbox.handle(frame)?.value
+        }
+        let s = inbox.stats.snapshot
+        #expect(s.refusedByReason == ["invalid_signature": 2, "unknown_key": 1, A2AStats.staleKeyReason: 1], "\(s.refusedByReason ?? [:])")
+        #expect(s.tasksRefused == 4)
+        #expect(A2AStats.lines(s).contains("Refused by reason: invalid_signature 2; unknown_key 1; \(A2AStats.staleKeyReason) 1"))
+        let last = try #require(s.lastRefused)
+        #expect(last.staleKey == true && last.claimed == "rune" && last.pinned)
+        #expect(A2AStats.refusedLine(last, time: { _ in "T" }) == "task clomp--a00000000004, claims to be rune (pinned); not verified; unknown_key: the key you have "
+                + "for rune is its old Ed25519 one; if it has updated, add its new key in Settings → Integrations → A2A peers, at T")
+    }
+
+    @Test("an unknown_key from a name with no stale pin isn't the stale row, and the line adds no re-pin clause (#1751)")
+    func unknownKeyIsNotStale() async throws {
+        let w = try World(); defer { w.done() }
+        let r = try #require(await lastRefused(w, try Self.delivery(IrisSigningKey(), from: "zed")))
+        #expect(r.reason == "unknown_key" && r.staleKey == nil)
+        #expect(!A2AStats.refusedLine(r, time: { _ in "T" }).contains("Ed25519"))
+    }
+
+    @Test("the counts are in the status file, which a file from before them still reads; Settings and the CLI show the same row (#1751)")
+    func reasonsInTheStatusFile() throws {
+        var stats = A2AStats.Snapshot()
+        stats.refusedByReason = ["unknown_key": 3, A2AStats.staleKeyReason: 1]
+        let data = try A2AStatusFile.encoder().encode(A2AStatusFile.Contents(pid: 1, updatedAt: Date(), stats: stats))
+        #expect(try A2AStatusFile.decoder().decode(A2AStatusFile.Contents.self, from: data).stats.refusedByReason == stats.refusedByReason)
+        var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var raw = try #require(json["stats"] as? [String: Any])
+        raw.removeValue(forKey: "refusedByReason"); json["stats"] = raw
+        let old = try A2AStatusFile.decoder().decode(A2AStatusFile.Contents.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(old.stats.refusedByReason == nil)
+        #expect(A2AStats.lines(old.stats).contains("Refused by reason: none"))
+        let row = "Refused by reason: unknown_key 3; \(A2AStats.staleKeyReason) 1"
+        #expect(A2AStats.lines(stats).contains(row) && A2AStats.lines(stats, time: { A2AStats.localTime($0, now: Date()) }).contains(row))
     }
 }
