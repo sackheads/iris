@@ -378,9 +378,16 @@ struct A2AClientTests {
         let r = try Self.rig([{ t, _ in Self.sse([(7, "status-update", Self.supervisorFailure(taskId: t))]) }],
                              limits: .init())
         defer { r.done() }
-        let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        let hints = A2AInboxTests.Box<[(A2AUnverifiedClaim?, Date)]>([])
+        var client = r.client
+        client.onHint = { claim, until in hints.mutate { $0.append((claim, until)) } }
+        let asked = Date()
+        let (got, error) = await Self.collect(client.stream(to: "clomp", .init(parts: [.text("hi")])))
         #expect(got.isEmpty)
         let claim = A2AUnverifiedClaim(state: "failed", reason: "TaskDeadlineExpired", isFinal: true)
+        // The minder's review: the likely reason is shown while the ask waits, once, with when it gives up.
+        #expect(hints.value.count == 1 && hints.value.first?.0 == claim, "once, over about 22 tries: \(hints.value.count)")
+        if let until = hints.value.first?.1 { #expect(abs(until.timeIntervalSince(asked) - 330) < 5, "the deadline and its grace: \(until)") }
         #expect(error as? A2AStreamError == .timedOut(dropped: 1, claim: claim), "\(String(describing: error))")
         let shown = (error as? A2AStreamError)?.errorDescription ?? ""
         #expect(shown.contains("No verified answer arrived before the task's deadline")
@@ -408,9 +415,13 @@ struct A2AClientTests {
         ], limits: .init())
         defer { r.done() }
         peer = r.peer
-        let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        let hints = A2AInboxTests.Box<Int>(0)
+        var client = r.client
+        client.onHint = { _, _ in hints.mutate { $0 += 1 } }
+        let (got, error) = await Self.collect(client.stream(to: "clomp", .init(parts: [.text("hi")])))
         #expect(error == nil, "\(String(describing: error))")
         #expect(got.map { Self.state($0) } == ["working", "completed"], "the forged failure ended nothing")
+        #expect(hints.value == 1, "the hint was shown while it waited")
         #expect(r.gateway.resubscribes.map { $0.value(forHTTPHeaderField: "Last-Event-ID") } == [nil, "7"])
         #expect(r.uptime.pauses == [15], "one try after the hint, at its backoff")
     }
@@ -434,7 +445,11 @@ struct A2AClientTests {
     func closeWithoutHintGivesUp() async throws {
         let r = try Self.rig([], limits: .init(idleSeconds: 30, reconnects: 2, undecidedRetries: 2, backoffSeconds: [1, 2, 4]))
         defer { r.done() }
-        let (_, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        let hints = A2AInboxTests.Box<Int>(0)
+        var client = r.client
+        client.onHint = { _, _ in hints.mutate { $0 += 1 } }
+        let (_, error) = await Self.collect(client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(hints.value == 0, "no hint, no progress line")
         #expect(error as? A2AStreamError == .endedWithoutVerifiedResult(dropped: 0, claim: nil))
         #expect(r.uptime.pauses == [1, 2], "\(r.uptime.pauses)")
     }

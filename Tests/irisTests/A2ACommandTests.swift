@@ -46,6 +46,19 @@ struct A2ACommandTests {
         let failureLines = failure.components(separatedBy: .newlines)
         #expect(failureLines[0] == "A2A · clomp · stopped")
         #expect(failureLines.dropFirst().allSatisfy { $0.hasPrefix(A2ARender.quoteMark) }, "\(failureLines)")
+        // #1761: the waiting line quotes the claim the same way, so a forged one can't write a header of its own.
+        let hint = A2ARender.hint(claim, peer: "clomp", until: "12:05:30")
+        let hintLines = hint.components(separatedBy: .newlines)
+        #expect(hintLines[0] == "A2A · clomp · waiting")
+        #expect(hintLines.dropFirst().allSatisfy { $0.hasPrefix(A2ARender.quoteMark) }, "\(hintLines)")
+    }
+
+    @Test("#1761: the waiting line names the gateway's word as unverified, when the ask gives up, and that Stop ends it")
+    func hintWording() {
+        let claim = A2AUnverifiedClaim(state: "failed", reason: "PeerOffline", isFinal: true)
+        #expect(A2ARender.hint(claim, peer: "clomp", until: "12:05:30")
+                == "A2A · clomp · waiting\n\(A2ARender.quoteMark)The gateway says failed: PeerOffline (unverified). Waiting until 12:05:30 for a verified answer; Stop gives up now.")
+        #expect(A2ARender.hint(nil, peer: "clomp", until: "12:05:30").contains("The gateway says the task failed (unverified)."))
     }
 
     // MARK: Through the composer

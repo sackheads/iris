@@ -9027,10 +9027,22 @@ class AppState {
     @ObservationIgnored var a2aClient: () throws -> A2AClient = { try A2AClient.live() }
 
     /// `/a2a`'s client: an ask whose deadline passes shows in Settings and `iris --a2a-status` too (#1747).
-    nonisolated static func a2aAskClient(_ make: () throws -> A2AClient, stats: A2AStats) throws -> A2AClient {
+    nonisolated static func a2aAskClient(_ make: () throws -> A2AClient, stats: A2AStats,
+                                         peer: String = "", show: (@MainActor @Sendable (String) -> Void)? = nil) throws -> A2AClient {
         var client = try make()
         client.stats = stats
+        if let show { client.onHint = a2aHintSink(peer: peer, show) }
         return client
+    }
+
+    /// #1761: the ask's progress line, built here, off the main actor, since the stream calls it on its own thread; it
+    /// hops back to show the line.
+    nonisolated static func a2aHintSink(peer: String, _ show: @escaping @MainActor @Sendable (String) -> Void)
+        -> @Sendable (A2AUnverifiedClaim?, Date) -> Void {
+        { claim, until in
+            let line = A2ARender.hint(claim, peer: peer, until: until.formatted(date: .omitted, time: .standard))
+            Task { @MainActor in show(line) }
+        }
     }
     /// #931 A3: the home whose exchange keeps a peer's files, and whose root `/a2a ask --file` refuses to send from.
     @ObservationIgnored var a2aPaths: IrisPaths = .default
@@ -9293,7 +9305,7 @@ class AppState {
             case .ask(let peer, let text, let filePath):
                 var principal: String?
                 do {
-                    let client = try Self.a2aAskClient(makeClient, stats: stats)
+                    let client = try Self.a2aAskClient(makeClient, stats: stats, peer: peer) { show($0) }
                     principal = client.principal
                     let taskId = client.mintTaskId()
                     var parts: [A2APart] = [.text(text)]

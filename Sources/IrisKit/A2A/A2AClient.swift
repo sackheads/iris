@@ -59,6 +59,9 @@ struct A2AClient: Sendable {
     var stats: A2AStats?
     /// The gateway's pinned key (#1761), nil when none is: then a failure the gateway signed is only a hint.
     var gatewayKey: @Sendable () -> MLDSA65.PublicKey? = { nil }
+    /// Called once per ask, the first time an unsigned failure becomes a hint (#1761, the minder's review): its claim and
+    /// the wall-clock time the ask gives up, so the person sees the likely reason while it waits and can Stop.
+    var onHint: @Sendable (_ claim: A2AUnverifiedClaim?, _ until: Date) -> Void = { _, _ in }
 
     // MARK: Card
 
@@ -237,6 +240,7 @@ struct A2AClient: Sendable {
         var undecided = 0
         // An unsigned final failure was seen since the last verified frame: a hint, not the end (#1761).
         var finalHint = false
+        var hinted = false
         while true {
             guard clock.now() < bound else { throw A2AStreamError.timedOut(dropped: unverified.count, claim: unverified.claim) }
             var lastWasUnverifiedFinal = false
@@ -305,7 +309,13 @@ struct A2AClient: Sendable {
                 // The server closed with no verified end. An unsigned final failure isn't the end: anyone who can get a
                 // frame relayed can write one, so after it the ask keeps trying until its bound, and those closes don't
                 // spend its reconnects (#1761).
-                if lastWasUnverifiedFinal { finalHint = true }
+                if lastWasUnverifiedFinal {
+                    finalHint = true
+                    if !hinted {
+                        hinted = true
+                        onHint(unverified.claim, sent.deadline.addingTimeInterval(limits.graceSeconds))
+                    }
+                }
                 if !finalHint {
                     reconnects += 1
                     guard reconnects <= limits.reconnects else {
