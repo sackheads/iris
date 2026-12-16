@@ -14,8 +14,11 @@ import Foundation
 /// - **A frame signed under another scheme than ML-DSA-65** (a peer still on Ed25519) ends the stream with
 ///   `A2AStreamError.unsupportedScheme`, naming the scheme (#1672).
 /// - **An unsigned frame** (the gateway's own `.supervisor` status, a relay attestation) can't be verified, so it's
-///   dropped, counted and kept as an unverified claim. If the stream then closes with no verified end, it fails with
-///   `endedWithoutVerifiedResult`, carrying that claim, never as the task's result.
+///   dropped, counted and kept as an unverified claim, never the task's result. **An unsigned final failure is a hint,
+///   not the end of the ask** (#1761): anyone who can get a frame relayed can write one, so the ask keeps following, at
+///   `hintBackoffSeconds` between tries, until a verified answer or its own bound, where it fails with `timedOut` naming
+///   the claim. A stream that closes with no verified end and no such hint fails with `endedWithoutVerifiedResult`
+///   after its reconnects.
 /// - **The card and `tasks/get`/`tasks/cancel` results are the gateway's own JSON**, unsigned: what it says, not what
 ///   the peer signed.
 struct A2AClient: Sendable {
@@ -30,6 +33,10 @@ struct A2AClient: Sendable {
         var backoffSeconds: [Double] = [1, 2, 4]
         /// Past the message's deadline, how long the stream may still run for its last events.
         var graceSeconds: Double = 30
+        /// Between tries once an unsigned final failure was seen (#1761). The gateway closes each resubscribe at once on a
+        /// task it already ended, so at the 4 s backoff a 300 s ask would make about 80 requests waiting for its bound;
+        /// at 15 s, about 20.
+        var hintBackoffSeconds: Double = 15
     }
 
     let transport: A2ATransport
@@ -216,6 +223,8 @@ struct A2AClient: Sendable {
         var unverified = UnverifiedFrames()
         var reconnects = 0
         var undecided = 0
+        // An unsigned final failure was seen since the last verified frame: a hint, not the end (#1761).
+        var finalHint = false
         while true {
             guard clock.now() < bound else { throw A2AStreamError.timedOut(dropped: unverified.count, claim: unverified.claim) }
             var lastWasUnverifiedFinal = false
@@ -233,6 +242,7 @@ struct A2AClient: Sendable {
                         // Verified progress: the next drop starts a fresh count, so a long task survives periodic cuts (dev-2).
                         undecided = 0
                         reconnects = 0
+                        finalHint = false
                         yield(envelope)
                         if Self.isTerminal(envelope) { return }
                         lastWasUnverifiedFinal = false
@@ -278,15 +288,21 @@ struct A2AClient: Sendable {
                 // A network error mid-stream: reconnect below.
             }
             if !retry {
-                // The server closed with no verified end. After the gateway's own final status, nothing more is coming.
-                if lastWasUnverifiedFinal { throw A2AStreamError.endedWithoutVerifiedResult(dropped: unverified.count, claim: unverified.claim) }
-                reconnects += 1
-                guard reconnects <= limits.reconnects else {
-                    throw A2AStreamError.endedWithoutVerifiedResult(dropped: unverified.count, claim: unverified.claim)
+                // The server closed with no verified end. An unsigned final failure isn't the end: anyone who can get a
+                // frame relayed can write one, so after it the ask keeps trying until its bound, and those closes don't
+                // spend its reconnects (#1761).
+                if lastWasUnverifiedFinal { finalHint = true }
+                if !finalHint {
+                    reconnects += 1
+                    guard reconnects <= limits.reconnects else {
+                        throw A2AStreamError.endedWithoutVerifiedResult(dropped: unverified.count, claim: unverified.claim)
+                    }
                 }
             }
             let waits = limits.backoffSeconds, attempt = max(reconnects + undecided, 1)
-            try await pause(waits.isEmpty ? 0 : waits[min(attempt, waits.count) - 1])
+            let wait = finalHint && !retry ? limits.hintBackoffSeconds : (waits.isEmpty ? 0 : waits[min(attempt, waits.count) - 1])
+            // Never past the bound: the check at the top ends it there.
+            try await pause(min(wait, max(0, bound - clock.now())))
         }
     }
 
