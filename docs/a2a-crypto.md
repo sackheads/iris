@@ -81,11 +81,21 @@ presents there:
   setting, like the providers' base URLs, since every call carries the token.
 - **Gateway token:** pasted once and kept in its own Keychain item (service `iris.a2a.gateway`),
   never shown back. A dev home seeded from the release one doesn't copy it.
+- **Gateway key** (#1761): the gateway's own ML-DSA-65 public key (`mldsa65:`, as its operator gives it, from
+  `$KV.KEYS.a2a-gateway`). The gateway signs the failures it issues from its own knowledge (a peer offline, a deadline
+  passed) with it, and only a failure that verifies under it ends an ask at once. It's kept beside this Iris's own
+  signing seed, in the same Keychain item, and never with the peers: the peer form refuses the name `a2a-gateway`.
+  With none pinned, Settings says so, and such a failure is only a hint, so the ask waits for its own deadline.
 
 Every frame the client sends and receives travels in romar#396's outer frame
 (`{"identity": …, "envelopeBytes": …}`). A flat, unsigned envelope is refused, never read as
 unsigned, and so is a duplicate key anywhere in the outer frame. On a stream of a peer's answer, the gateway's own
-unsigned status frames are kept only as its unverified claim, never as the answer (#931 A2). Nor does an unsigned final failure (a peer offline, a deadline) end the ask, since anyone who can get a frame relayed could write one: the ask keeps trying every 15 s until a verified answer or its own bound (its deadline, 300 s by default, plus 30 s), and then says no verified answer arrived, naming the claim (#1761). One that carries the
+unsigned status frames are kept only as its unverified claim, never as the answer (#931 A2). Nor does an unsigned final failure (a peer offline, a deadline) end the ask, since anyone who can get a frame relayed could write one: the ask keeps trying every 15 s until a verified answer or its own bound (its deadline, 300 s by default, plus 30 s), and then says no verified answer arrived, naming the claim (#1761). A failure the gateway signed ends the ask at once,
+with "The gateway ended the task: <reason> (signed by the gateway)", when it verifies under the pinned gateway key, is
+from `a2a-gateway`, names this ask's task (its correlation id is the gateway's own, so it isn't bound), and is fresh: at
+most 24 h old and 60 s in the future. Anything else that names the gateway as its signer is only that hint, never a
+verification failure. A stale one isn't checked against `tasks/get`, as romar's spec allows: an ask lasts at most 24 h
+and 30 s, so it can only be a replay, and that answer is unsigned (#1761). One that carries the
 gateway's own attestation (`verifiedBy: a2a-gateway`) and no envelope bytes, such as its `submitted` echo or its re-wrap
 of an unsigned post, is dropped: it claims nothing, so a frame that copies that attestation can't end or colour the task.
 Any other identity without envelope bytes is refused (#1739). A frame with envelope bytes is verified only under

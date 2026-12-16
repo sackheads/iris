@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// Iris's outbound A2A client (#931 A2): it asks a peer behind the gateway for its card, sends it a signed message,
 /// and streams back the peer's answer, verifying every frame before a caller sees it. Its only caller is the typed
@@ -19,6 +20,9 @@ import Foundation
 ///   `hintBackoffSeconds` between tries, until a verified answer or its own bound, where it fails with `timedOut` naming
 ///   the claim. A stream that closes with no verified end and no such hint fails with `endedWithoutVerifiedResult`
 ///   after its reconnects.
+/// - **A failure the gateway signed** (a peer offline, a deadline; romar#597) ends the ask at once with `gatewayFailed`,
+///   once it verifies under the gateway key the owner pinned (`gatewayKey`), bound to this task and fresh. A frame that
+///   names the gateway as its signer and doesn't verify that way is only the hint above, never a verification failure.
 /// - **The card and `tasks/get`/`tasks/cancel` results are the gateway's own JSON**, unsigned: what it says, not what
 ///   the peer signed.
 struct A2AClient: Sendable {
@@ -53,6 +57,8 @@ struct A2AClient: Sendable {
     var verifyOverride: (@Sendable (SignedFrameParts, VerificationContext) throws -> A2AEnvelope)?
     /// Where an ask whose deadline passed is kept for Settings and `iris --a2a-status` (#1747); the app's `a2aStats`.
     var stats: A2AStats?
+    /// The gateway's pinned key (#1761), nil when none is: then a failure the gateway signed is only a hint.
+    var gatewayKey: @Sendable () -> MLDSA65.PublicKey? = { nil }
 
     // MARK: Card
 
@@ -208,6 +214,8 @@ struct A2AClient: Sendable {
         case .endedWithoutVerifiedResult(_, let claim) where claim?.reason == "TaskDeadlineExpired",
              .timedOut(_, let claim) where claim?.reason == "TaskDeadlineExpired":
             when = "at the gateway (TaskDeadlineExpired)"
+        case .gatewayFailed(let reason) where reason == "TaskDeadlineExpired":
+            when = "at the gateway (TaskDeadlineExpired, signed)"
         case .timedOut: when = "with no verified answer"
         default: return
         }
@@ -217,8 +225,12 @@ struct A2AClient: Sendable {
 
     private func followEvents(_ sent: Sent, yield: (A2AEnvelope) -> Void) async throws {
         let bound = clock.now() + max(0, sent.deadline.timeIntervalSince(now())) + limits.graceSeconds
-        let verifier = PeerSignatureVerifier(registry: registry, seenSet: CallSeenSet())
+        let seen = CallSeenSet()
+        let verifier = PeerSignatureVerifier(registry: registry, seenSet: seen)
         let verify = verifyOverride ?? { try verifier.verifyAndAdmit($0, context: $1, decode: A2AEnvelope.decode) }
+        // Read once per ask: a key pinned mid-ask counts from the next one.
+        let gateway = gatewayKey().map { PeerSignatureVerifier(gatewayKey: $0, seenSet: seen) }
+        let verifyGateway = gateway.map { g in { try g.verifyAndAdmit($0, context: $1, decode: A2AEnvelope.decode) } }
         var cursor: UInt64?
         var unverified = UnverifiedFrames()
         var reconnects = 0
@@ -234,7 +246,7 @@ struct A2AClient: Sendable {
                                               params: TaskParams(id: sent.outstanding.taskId), lastEventId: cursor,
                                               idleSeconds: limits.idleSeconds, boundUptime: bound, clock: clock)
                 frames: for try await event in events {
-                    let decision = decide(event, outstanding: sent.outstanding, verify: verify)
+                    let decision = decide(event, outstanding: sent.outstanding, verify: verify, verifyGateway: verifyGateway)
                     Self.noteUnverified(decision, event, sent)
                     switch decision {
                     case .verified(let envelope):
@@ -250,6 +262,8 @@ struct A2AClient: Sendable {
                         cursor = event.seq ?? cursor
                         unverified.add(claim)
                         lastWasUnverifiedFinal = claim?.isFinal == true
+                    case .gatewayFailed(let reason):
+                        throw A2AStreamError.gatewayFailed(reason: reason)
                     case .redelivered, .attestation:
                         cursor = event.seq ?? cursor
                     case .undecided(let reason):
@@ -320,10 +334,14 @@ struct A2AClient: Sendable {
         /// claims to be from the addressee. Nothing is verified yet, so it's only what the frame says (dev-1).
         case unsupportedScheme(scheme: String, claimsAddressee: Bool)
         case defect(String)
+        /// A final failure the gateway signed, verified under its pinned key (#1761): the end of the ask. The reason is
+        /// the gateway's text.
+        case gatewayFailed(String)
     }
 
     func decide(_ event: A2ATransport.StreamEvent, outstanding: OutstandingRequest,
-                verify: (SignedFrameParts, VerificationContext) throws -> A2AEnvelope) -> Decision {
+                verify: (SignedFrameParts, VerificationContext) throws -> A2AEnvelope,
+                verifyGateway: ((SignedFrameParts, VerificationContext) throws -> A2AEnvelope)? = nil) -> Decision {
         let parts: SignedFrameParts
         do {
             parts = try A2AWireFrame.parts(from: Data(event.data.utf8))
@@ -345,6 +363,9 @@ struct A2AClient: Sendable {
             // would end a good ask on a relayed status, and a claim can never become the result. romar's verifier
             // rejects it (`gateway_attested_rejected`); this stream deliberately doesn't (planner's #1672 ruling).
             return .unverified(A2AUnverifiedClaim(envelopeBytes: parts.envelopeBytes))
+        }
+        if parts.principal == A2AGatewayKeyStore.principal {
+            return decideGateway(parts, outstanding: outstanding, verify: verifyGateway)
         }
         if parts.verifiedBy != PeerSignatureDomain.directVerifiedBy {
             // A peer still on Ed25519, or any scheme Iris doesn't verify: refused by name, so the ask ends saying why
@@ -375,6 +396,32 @@ struct A2AClient: Sendable {
 
     /// A verified status update that ends the task: `final`, or a terminal state even without it (a peer that leaves
     /// `final` out can't hold the stream open past its task).
+    /// #1761: a frame that names the gateway as its signer. It ends the ask only as a final failure verified under the
+    /// pinned gateway key (romar peer-signature-spec §5.1): `from.profile` the gateway, this ask's task id, and no
+    /// correlation id, since the gateway mints its own for a failure nobody asked for. Everything else, a bad signature,
+    /// another profile or task, no key pinned, or a frame more than 24 h old or over 60 s in the future (the verifier's
+    /// freshness and skew), is only the hint an unsigned failure is. §5.1 offers `tasks/get` as a fallback for a stale
+    /// one; it isn't used: an ask's bound is at most 24 h and 30 s, so a stale signed failure on a live ask is a replay,
+    /// and `tasks/get`'s answer is unsigned, so the bound decides as it does for any hint.
+    func decideGateway(_ parts: SignedFrameParts, outstanding: OutstandingRequest,
+                       verify: ((SignedFrameParts, VerificationContext) throws -> A2AEnvelope)?) -> Decision {
+        let claim = A2AUnverifiedClaim(envelopeBytes: parts.envelopeBytes)
+        guard parts.verifiedBy == PeerSignatureDomain.directVerifiedBy, let verify else { return .unverified(claim) }
+        let bound = OutstandingRequest(addressee: A2AGatewayKeyStore.principal, taskId: outstanding.taskId, correlationId: nil)
+        let context = VerificationContext(selfProfile: principal, channel: .events, outstanding: bound, now: now())
+        do {
+            let envelope = try verify(parts, context)
+            guard case .statusUpdate(let update) = envelope.payload, update.isFinal, update.status.state == "failed" else {
+                return .unverified(claim)
+            }
+            return .gatewayFailed(claim?.reason ?? "no reason given")
+        } catch let error as PeerVerificationError where error.reason == .duplicateEnvelopeId {
+            return .redelivered
+        } catch {
+            return .unverified(claim)
+        }
+    }
+
     static func isTerminal(_ envelope: A2AEnvelope) -> Bool {
         guard case .statusUpdate(let update) = envelope.payload else { return false }
         return update.isFinal || terminalStates.contains(update.status.state)
@@ -543,6 +590,8 @@ enum A2AStreamError: Error, Equatable, LocalizedError {
     case endedWithoutVerifiedResult(dropped: Int, claim: A2AUnverifiedClaim?)
     /// The task's deadline (and its grace) passed with no verified end.
     case timedOut(dropped: Int, claim: A2AUnverifiedClaim?)
+    /// A final failure the gateway signed, verified under the pinned gateway key (#1761).
+    case gatewayFailed(reason: String)
     /// A frame's verification couldn't be decided after every retry (an unreadable key registry, a full seen set).
     case undecided(String)
     /// A bug in Iris's own call to the verifier: reported as that, never as something the peer did.
@@ -562,6 +611,8 @@ enum A2AStreamError: Error, Equatable, LocalizedError {
             "The answer ended without a verified result" + Self.note(dropped, claim)
         case .timedOut(let dropped, let claim):
             "No verified answer arrived before the task's deadline" + Self.note(dropped, claim)
+        case .gatewayFailed(let reason):
+            "The gateway ended the task: \(A2AError.shown(reason)) (signed by the gateway)."
         case .undecided(let why): "Iris couldn't check the answer's signature (\(why)), so it stopped reading."
         case .implementationDefect(let message): "An Iris bug stopped the A2A stream: \(message)"
         }

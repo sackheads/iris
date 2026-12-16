@@ -13,13 +13,14 @@ struct PeerKeyOwnerActions {
     }
 
     enum Failure: Error, Equatable {
-        case badPrincipal, badKeyId, badKey
+        case badPrincipal, badKeyId, badKey, reservedPrincipal
         case keyIdTaken(principal: String, keyId: String)
         case store(String)
 
         var message: String {
             switch self {
             case .badPrincipal: return "The principal must be lowercase letters, digits and dashes, at most 32 characters."
+            case .reservedPrincipal: return "a2a-gateway is the gateway's own name, never a peer's: pin its key under Settings → Integrations → A2A gateway → Gateway key."
             case .badKeyId: return "The key id must be lowercase letters, digits and dashes, at most 32 characters."
             case .badKey: return "That isn't an ML-DSA-65 public key: paste the peer's `mldsa65:` line exactly as it gave it. Ed25519 keys (`ed25519:`) are no longer accepted, so a peer that sent one must send its new key."
             case .keyIdTaken(let p, let k): return "\(p) already has a different key under the id \(k). Revoke that one first."
@@ -34,6 +35,8 @@ struct PeerKeyOwnerActions {
         // A 2.6 KB key often arrives wrapped across lines; base64 has no whitespace of its own.
         let wire = String(wire.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) })
         guard PeerKeyRegistry.isValidPrincipal(principal) else { return .failure(.badPrincipal) }
+        // #1761: the gateway's key lives apart (`A2AGatewayKeyStore`); a peer by its name, as romar reserves it, is refused.
+        guard principal != A2AGatewayKeyStore.principal else { return .failure(.reservedPrincipal) }
         guard PeerKeyRegistry.isValidPrincipal(keyId) else { return .failure(.badKeyId) }
         // nil for anything `enroll` would refuse: not `mldsa65:` (an `ed25519:` key included), or not 1,952 bytes.
         guard let fingerprint = PeerKeyRegistry.fingerprint(ofWire: wire) else {
