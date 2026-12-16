@@ -64,6 +64,8 @@ struct PeerKeyOwnerActions {
     func replaceLegacyKey(principal: String, keyId: String, publicKey wire: String) -> Result<Void, Failure> {
         let wire = String(wire.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) })
         guard PeerKeyRegistry.isValidPrincipal(principal) else { return .failure(.badPrincipal) }
+        // As `add`: a legacy row under the gateway's name, from before #1761, is never re-pinned as a peer's.
+        guard principal != A2AGatewayKeyStore.principal else { return .failure(.reservedPrincipal) }
         guard PeerKeyRegistry.isValidPrincipal(keyId) else { return .failure(.badKeyId) }
         guard let fingerprint = PeerKeyRegistry.fingerprint(ofWire: wire) else { return .failure(.badKey) }
         let replaced: String
