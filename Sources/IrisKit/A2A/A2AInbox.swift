@@ -88,6 +88,8 @@ final class A2AInbox: @unchecked Sendable {
     /// opens a new connection rather than reusing one that may be what went wrong. Made from the transport's own
     /// configuration, so it goes where the rest does; tests inject one.
     var makeStreamSession: @Sendable () -> URLSession
+    /// How a retired stream session is thrown away (`StreamSessionLease`); tests count it.
+    var invalidateStreamSession: @Sendable (URLSession) -> Void = { $0.invalidateAndCancel() }
 
     private let lock = NSLock()
     private var loop: Task<Void, Never>?
@@ -150,7 +152,7 @@ final class A2AInbox: @unchecked Sendable {
         var attempt = 0
         // Only this loop swaps it, one connect at a time; the lease invalidates a retired session only once no request
         // is being made on it.
-        var streamLease = StreamSessionLease(makeStreamSession())
+        var streamLease = StreamSessionLease(makeStreamSession(), invalidate: invalidateStreamSession)
         defer { streamLease.retire() }
         // #1749 (dev-2): the stats outlive an inbox (Settings hands each new one the same), so a note an earlier inbox
         // raised, a refused token the owner has since fixed say, doesn't carry into this one.
@@ -223,7 +225,7 @@ final class A2AInbox: @unchecked Sendable {
             currentOpenedAt = nil
             if renewSession {
                 streamLease.retire()
-                streamLease = StreamSessionLease(makeStreamSession())
+                streamLease = StreamSessionLease(makeStreamSession(), invalidate: invalidateStreamSession)
             }
             guard !Task.isCancelled else { break }
             let openFor = openedAt.map { Int(clock.now() - $0) }
