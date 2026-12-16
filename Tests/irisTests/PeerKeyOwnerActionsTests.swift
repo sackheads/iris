@@ -164,6 +164,18 @@ struct PeerKeyOwnerActionsTests {
         #expect(actions.recentChanges().isEmpty)
     }
 
+    @Test("#1754: a legacy row under a2a-gateway isn't replaced: the gateway's key is pinned apart, never as a peer's")
+    func gatewayRowNotReplaced() throws {
+        let (actions, _, done) = rig(); defer { done() }
+        let gateway = A2AGatewayKeyStore.principal
+        try pinLegacy(actions, principal: gateway, keyId: gateway)
+        let before = try Data(contentsOf: actions.registry.directory.appendingPathComponent("\(gateway).json"))
+        #expect(replace(actions, Self.wire(), principal: gateway, keyId: gateway,
+                        opened: .init(principal: gateway, keyId: gateway)).failed == .reservedPrincipal)
+        #expect(try Data(contentsOf: actions.registry.directory.appendingPathComponent("\(gateway).json")) == before)
+        #expect(actions.recentChanges().isEmpty)
+    }
+
     @Test("#1754: the action is only for a legacy row: none is offered on an ML-DSA-65 row, and a replace there is refused")
     func notOnAnMLDSARow() throws {
         let (actions, _, done) = rig(); defer { done() }
