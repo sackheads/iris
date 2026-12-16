@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// #1013 part 2 (R1, R3): the owner's add, revoke and remove of peers' public keys. The only caller of
 /// `PeerKeyRegistry`'s mutators, and only `A2APeersSection` (Settings) calls these: no tool, command or agent path
@@ -13,7 +14,7 @@ struct PeerKeyOwnerActions {
     }
 
     enum Failure: Error, Equatable {
-        case badPrincipal, badKeyId, badKey, reservedPrincipal
+        case badPrincipal, badKeyId, badKey, reservedPrincipal, notLegacy
         case keyIdTaken(principal: String, keyId: String)
         case store(String)
 
@@ -24,6 +25,7 @@ struct PeerKeyOwnerActions {
             case .badKeyId: return "The key id must be lowercase letters, digits and dashes, at most 32 characters."
             case .badKey: return "That isn't an ML-DSA-65 public key: paste the peer's `mldsa65:` line exactly as it gave it. Ed25519 keys (`ed25519:`) are no longer accepted, so a peer that sent one must send its new key."
             case .keyIdTaken(let p, let k): return "\(p) already has a different key under the id \(k). Revoke that one first."
+            case .notLegacy: return "That key id no longer holds an Ed25519 key, so there's nothing to replace: add the key with Add Peer Key… instead."
             case .store(let why): return "The peer registry couldn't be changed: \(why)"
             }
         }
@@ -54,6 +56,33 @@ struct PeerKeyOwnerActions {
             log(.init(date: now(), action: .add, principal: principal, keyId: keyId, fingerprint: fingerprint))
         }
         return .success(())
+    }
+
+    /// #1754: the legacy row's Add New Key…: the peer's ML-DSA-65 key replaces the Ed25519 one under the same key id, in
+    /// one write (`PeerKeyRegistry.replaceLegacy`), so it's never revoked and then left without a key. A key that isn't
+    /// valid, or a key id that holds no Ed25519 key, changes nothing. Logged as the revoke and the add it stands for.
+    func replaceLegacyKey(principal: String, keyId: String, publicKey wire: String) -> Result<Void, Failure> {
+        let wire = String(wire.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) })
+        guard PeerKeyRegistry.isValidPrincipal(principal) else { return .failure(.badPrincipal) }
+        guard PeerKeyRegistry.isValidPrincipal(keyId) else { return .failure(.badKeyId) }
+        guard let fingerprint = PeerKeyRegistry.fingerprint(ofWire: wire) else { return .failure(.badKey) }
+        let replaced: String
+        do {
+            replaced = try registry.replaceLegacy(RegisteredKey(profile: principal, keyId: keyId, publicKey: wire))
+        } catch is PeerKeyNotLegacyError {
+            return .failure(.notLegacy)
+        } catch {
+            return .failure(.store(String(describing: error)))
+        }
+        log(.init(date: now(), action: .revoke, principal: principal, keyId: keyId, fingerprint: Self.legacyFingerprint(replaced)))
+        log(.init(date: now(), action: .add, principal: principal, keyId: keyId, fingerprint: fingerprint))
+        return .success(())
+    }
+
+    /// An `ed25519:` key's fingerprint as a pre-#1672 build showed it: the SHA-256, hex, of the raw public key.
+    static func legacyFingerprint(_ wire: String) -> String {
+        guard let raw = Data(base64Encoded: String(wire.dropFirst(PeerKeyRegistry.legacyKeyPrefix.count))) else { return "unreadable" }
+        return SHA256.hash(data: raw).map { String(format: "%02x", $0) }.joined()
     }
 
     /// Revokes one key; the next signature under it is refused (`resolve` reads the file each time).
