@@ -1025,6 +1025,24 @@ struct A2AInboxTests {
         #expect(!A2AStats.refusedLine(r, time: { _ in "T" }).contains("Ed25519"))
     }
 
+    @Test("a legacy-pinned peer that hasn't updated, still signing Ed25519, counts under unsupported_scheme, not the stale row (dev-3's review)")
+    func notUpdatedIsNotStale() async throws {
+        let w = try World(); defer { w.done() }
+        try pinLegacy(w, "rune")
+        let signed = try Self.delivery(IrisSigningKey(), from: "rune")
+        let frame = signed.replacingOccurrences(of: #""verifiedBy":"\#(PeerSignatureDomain.directVerifiedBy)""#, with: #""verifiedBy":"ed25519""#)
+        try #require(frame != signed, "the frame now claims the old scheme")
+        let inbox = w.inbox()
+        inbox.limits.ackWindowSeconds = 0
+        await inbox.handle(frame)?.value
+        let s = inbox.stats.snapshot
+        #expect(s.refusedByReason == ["unsupported_scheme": 1], "\(s.refusedByReason ?? [:])")
+        let last = try #require(s.lastRefused)
+        // Pinned, and its only key here is Ed25519, but "if it has updated" would be wrong: it hasn't.
+        #expect(last.pinned && last.claimed == "rune" && last.staleKey == nil)
+        #expect(!A2AStats.refusedLine(last, time: { _ in "T" }).contains("Ed25519"))
+    }
+
     @Test("the counts are in the status file, which a file from before them still reads; Settings and the CLI show the same row (#1751)")
     func reasonsInTheStatusFile() throws {
         var stats = A2AStats.Snapshot()
