@@ -62,7 +62,7 @@ struct A2AGatewayKeyTests {
 
     /// The paths that write the signing item, each run with a gateway key pinned beside the seed.
     enum Writer: String, CaseIterable, Sendable {
-        case firstMint, laterLoad, ed25519Rekey, restoredLegacyThenMakeNewKey, signingKeyLostThenMakeNewKey
+        case firstMint, laterLoad, ed25519Rekey, rekeyNoteDismissed, restoredLegacyThenMakeNewKey, signingKeyLostThenMakeNewKey
     }
 
     @Test("every writer of the signing item keeps the pinned gateway key", arguments: Writer.allCases)
@@ -80,7 +80,7 @@ struct A2AGatewayKeyTests {
             _ = try signing(keychain, marker).loadOrCreate()
             pin()
             _ = try signing(keychain, marker).loadOrCreate()
-        case .ed25519Rekey:
+        case .ed25519Rekey, .rekeyNoteDismissed:
             // A pre-#1672 item, its marker naming the Ed25519 key: the one automatic re-key.
             let seed = Data((0..<32).map { UInt8($0) }).base64EncodedString()
             keychain.replaceSecrets(["seed": seed], service: service)
@@ -90,6 +90,11 @@ struct A2AGatewayKeyTests {
             pin()
             _ = try signing(keychain, marker).loadOrCreate()
             #expect(keychain.secrets(service: service)["seed"] == nil, "the re-key ran")
+            #expect(signing(keychain, marker).readMarker()?.rekeyedAt != nil, "with #1753's note")
+            if writer == .rekeyNoteDismissed {
+                signing(keychain, marker).dismissRekeyNote()
+                _ = try signing(keychain, marker).loadOrCreate()
+            }
         case .restoredLegacyThenMakeNewKey:
             // An Ed25519-only item over a migrated one reads as the key gone missing; Make a New Key recovers.
             _ = try signing(keychain, marker).loadOrCreate()
