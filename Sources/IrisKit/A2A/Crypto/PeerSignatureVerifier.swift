@@ -426,7 +426,9 @@ private struct DuplicateKeyScanner {
 /// self-claimed authority — it returns the verified envelope and the consumer derives tier from
 /// the local registry.
 struct PeerSignatureVerifier: Sendable {
-    private let registry: PeerKeyRegistry
+    /// The key a frame's claimed principal and key id resolve to: the peer registry's, or, for the gateway's own signed
+    /// failures (#1761), only the pinned gateway key, so neither can answer for the other.
+    private let resolveKey: @Sendable (_ principal: String, _ keyId: String?) throws -> MLDSA65.PublicKey?
     private let seenSet: any SeenSetStore
     private let maxSeenPerPeer: Int
 
@@ -471,9 +473,19 @@ struct PeerSignatureVerifier: Sendable {
     private static let logger = Logger(subsystem: "com.bnaylor.iris", category: "a2a-crypto")
 
     init(registry: PeerKeyRegistry, seenSet: any SeenSetStore, maxSeenPerPeer: Int = 10_000) {
-        self.registry = registry
+        self.resolveKey = { try registry.resolve(principal: $0, keyId: $1) }
         self.seenSet = seenSet
         self.maxSeenPerPeer = maxSeenPerPeer
+    }
+
+    /// #1761: a verifier for the gateway's own signed `.supervisor` failures, which knows only the pinned gateway key,
+    /// under `A2AGatewayKeyStore.principal` and its default key id, and never the peer registry.
+    init(gatewayKey: MLDSA65.PublicKey, seenSet: any SeenSetStore) {
+        self.resolveKey = { principal, keyId in
+            principal == A2AGatewayKeyStore.principal && (keyId ?? principal) == principal ? gatewayKey : nil
+        }
+        self.seenSet = seenSet
+        self.maxSeenPerPeer = 10_000
     }
 
     /// romar §5's fixed order, each failure throwing `PeerVerificationError(reason, envelopeId:)`
@@ -555,7 +567,7 @@ struct PeerSignatureVerifier: Sendable {
         // 2. Resolve within the claimed principal's own keyset. `RegistryError.unavailable`
         // propagates unmodified — a damaged trust file fails closed, it does not read as
         // "unknown key".
-        guard let publicKey = try registry.resolve(principal: frame.principal, keyId: frame.keyId) else {
+        guard let publicKey = try resolveKey(frame.principal, frame.keyId) else {
             throw PeerVerificationError(reason: .unknownKey, envelopeId: nil)
         }
 

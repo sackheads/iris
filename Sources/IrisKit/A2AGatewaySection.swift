@@ -17,6 +17,9 @@ struct A2AGatewaySection: View {
     @State private var tokenDraft = ""
     @State private var status = ""
     @State private var problem: String?
+    @State private var gatewayKeyDraft = ""
+    @State private var gatewayKeyLine = ""
+    @State private var gatewayKeyProblem: String?
 
     var body: some View {
         Section(header: Text("A2A gateway").font(.headline)) {
@@ -38,6 +41,15 @@ struct A2AGatewaySection: View {
                 Button("Remove Token", role: .destructive) { removeToken() }
             }
             Text(verbatim: problem ?? status).font(.caption).foregroundColor(problem == nil ? .secondary : .orange)
+            // #1761: the gateway's own key, which it signs a peer offline or a deadline with. Kept apart from the peers.
+            TextField("Gateway key (mldsa65:…)", text: $gatewayKeyDraft)
+                .onSubmit { pinGatewayKey() }
+            HStack {
+                Button("Pin Gateway Key") { pinGatewayKey() }.disabled(gatewayKeyDraft.isEmpty)
+                Button("Remove Gateway Key", role: .destructive) { unpinGatewayKey() }
+            }
+            Text(verbatim: gatewayKeyProblem ?? gatewayKeyLine).font(.caption)
+                .foregroundColor(gatewayKeyProblem == nil ? .secondary : .orange)
             Toggle("Accept tasks from peers", isOn: Binding(get: { config.a2aAcceptInbound },
                                                             set: { config.a2aAcceptInbound = $0; onInboundChange() }))
             Text("While Iris runs, it keeps its inbox open at this gateway. A peer's signed task runs on the access you gave that peer, one at a time: every call is checked first, and one that isn't approved waits in your Inbox, unless the judge's provider refused to read it as unsafe. Turning this off, sleep and quit stop a running task. Iris signs off when the Mac sleeps or Iris quits.")
@@ -74,7 +86,23 @@ struct A2AGatewaySection: View {
         }
     }
 
-    private func refresh() { status = A2AConfig.status(config: config, keychain: keychain) }
+    private func refresh() {
+        status = A2AConfig.status(config: config, keychain: keychain)
+        gatewayKeyLine = A2AGatewayKeyStore.describe(wire: A2AGatewayKeyStore(keychain: keychain).wire())
+    }
+
+    private func pinGatewayKey() {
+        switch A2AGatewayKeyStore(keychain: keychain).pin(gatewayKeyDraft) {
+        case .success: gatewayKeyDraft = ""; gatewayKeyProblem = nil
+        case .failure(let why): gatewayKeyProblem = why.message
+        }
+        refresh()
+    }
+
+    private func unpinGatewayKey() {
+        if case .failure(let why) = A2AGatewayKeyStore(keychain: keychain).unpin() { gatewayKeyProblem = why.message } else { gatewayKeyProblem = nil }
+        refresh()
+    }
 
     static func describe(unroutable: Int) -> String {
         unroutable == 0 ? "" : " \(unroutable) deliver\(unroutable == 1 ? "y" : "ies") Iris couldn't read since it opened (each fails that task and reconnects)."

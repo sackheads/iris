@@ -166,7 +166,10 @@ extension A2AClient {
     static func live(config: ConfigManager = .shared, keychain: KeychainManager = .shared, paths: IrisPaths = .default) throws -> A2AClient {
         let transport = try A2AConfig.transport(config: config, keychain: keychain)
         let store = IrisSigningKeyStore.app(config: config, paths: paths)
-        return A2AClient(transport: transport, principal: config.a2aPrincipal, signingKey: { try store.loadOrCreate() },
-                         registry: PeerKeyRegistry(paths: paths))
+        var client = A2AClient(transport: transport, principal: config.a2aPrincipal, signingKey: { try store.loadOrCreate() },
+                               registry: PeerKeyRegistry(paths: paths))
+        let gateway = A2AGatewayKeyStore(keychain: keychain)
+        client.gatewayKey = { gateway.publicKey() }
+        return client
     }
 }

@@ -424,6 +424,128 @@ struct A2AClientTests {
         #expect(r.uptime.pauses == [1, 2], "\(r.uptime.pauses)")
     }
 
+    // MARK: A failure the gateway signed (#1761, slice B)
+
+    /// A `.supervisor` failure as romar#597's `publishSupervisorFailure` writes it: a final `failed` status-update from
+    /// `a2a-gateway`, with a correlation id the gateway minted, in the detached ML-DSA-65 frame signed as `a2a-gateway`.
+    private static func gatewayFailure(_ key: IrisSigningKey, taskId: String, reason: String = "PeerOffline", from: String = "a2a-gateway",
+                                       state: String = "failed", final: Bool = true, ts: Date = Date()) throws -> String {
+        let message = A2AMessage(role: "agent", messageId: "sup-\(UUID().uuidString.lowercased())", contextId: nil, taskId: taskId,
+                                 parts: [.text(reason)], metadata: nil)
+        let envelope = A2AEnvelope(envelopeId: "sup-\(UUID().uuidString.lowercased())", correlationId: "corr-minted-by-the-gateway",
+                                   taskId: taskId, ts: A2AClient.rfc3339(ts), from: .init(session: from, profile: from), to: nil,
+                                   payload: .statusUpdate(A2AStatusUpdate(taskId: taskId, status: A2AStatus(state: state, message: message),
+                                                                          isFinal: final)))
+        let parts = PeerSigner(key: key).sign(envelopeBytes: try envelope.signedBytes(), principal: "a2a-gateway", keyId: nil)
+        return String(decoding: try A2AWireFrame.bytes(for: parts), as: UTF8.self)
+    }
+
+    private static func pinned(_ key: IrisSigningKey) -> @Sendable () -> MLDSA65.PublicKey? {
+        let wire = key.publicKeyWireString
+        return { PeerKeyRegistry.parsePublicKey(wire) }
+    }
+
+    @Test("a final failure the gateway signed, under its pinned key: the ask ends at once, naming it, with no reconnect")
+    func signedGatewayFailureEnds() async throws {
+        let gateway = IrisSigningKey()
+        let r = try Self.rig([{ t, _ in Self.sse([(7, "status-update", try Self.gatewayFailure(gateway, taskId: t))]) }], limits: .init())
+        defer { r.done() }
+        var client = r.client
+        client.gatewayKey = Self.pinned(gateway)
+        let (got, error) = await Self.collect(client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(got.isEmpty)
+        #expect(error as? A2AStreamError == .gatewayFailed(reason: "PeerOffline"), "\(String(describing: error))")
+        #expect((error as? A2AStreamError)?.errorDescription == "The gateway ended the task: PeerOffline (signed by the gateway).")
+        #expect(r.gateway.resubscribes.count == 1 && r.uptime.pauses.isEmpty, "at once")
+    }
+
+    /// Each is the gateway's name on a frame that doesn't verify as its own failure for this ask: a hint, so the peer's
+    /// verified answer after it still lands, and never a verification failure that ends the ask.
+    enum GatewayHint: String, CaseIterable, Sendable {
+        case noKeyPinned, otherKey, otherTask, otherProfile, notFinal, notFailed, stale, future61s, otherScheme
+    }
+
+    @Test("the gateway's name on a frame that isn't its verified failure for this ask is only a hint", arguments: GatewayHint.allCases)
+    func gatewayNameIsAHint(_ hint: GatewayHint) async throws {
+        let gateway = IrisSigningKey()
+        // The peer's own answer is stamped with the real clock, so the hint's frame is timed against it too.
+        let now = Date()
+        var peer: Peer?
+        let r = try Self.rig([
+            { t, _ in
+                let frame: String = try {
+                    switch hint {
+                    case .noKeyPinned: return try Self.gatewayFailure(gateway, taskId: t, ts: now)
+                    case .otherKey: return try Self.gatewayFailure(IrisSigningKey(), taskId: t, ts: now)
+                    case .otherTask: return try Self.gatewayFailure(gateway, taskId: "iris-dev--000000000000000000000000", ts: now)
+                    case .otherProfile: return try Self.gatewayFailure(gateway, taskId: t, from: "clomp", ts: now)
+                    case .notFinal: return try Self.gatewayFailure(gateway, taskId: t, final: false, ts: now)
+                    case .notFailed: return try Self.gatewayFailure(gateway, taskId: t, state: "completed", ts: now)
+                    case .stale: return try Self.gatewayFailure(gateway, taskId: t, ts: now.addingTimeInterval(-24 * 3600 - 1))
+                    case .future61s: return try Self.gatewayFailure(gateway, taskId: t, ts: now.addingTimeInterval(61))
+                    case .otherScheme:
+                        let flat = Data(Self.supervisorFailure(taskId: t, reason: "PeerOffline").utf8).base64EncodedString()
+                        return #"{"identity":{"verifiedBy":"ed25519","principal":"a2a-gateway","sig":"AAAA"},"envelopeBytes":"\#(flat)"}"#
+                    }
+                }()
+                return Self.sse([(7, "status-update", frame)])
+            },
+            { t, c in Self.sse([(8, "status-update", try peer!.status("completed", final: true, taskId: t, correlationId: c))]) },
+        ], limits: .init())
+        defer { r.done() }
+        peer = r.peer
+        var client = r.client
+        client.now = { now }
+        if hint != .noKeyPinned { client.gatewayKey = Self.pinned(gateway) }
+        let (got, error) = await Self.collect(client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(error == nil, "\(hint): \(String(describing: error))")
+        #expect(got.map { Self.state($0) } == ["completed"], "\(hint)")
+    }
+
+    @Test("the skew edge: a gateway failure 60 s in the future still ends the ask; 61 s is a hint (above)")
+    func gatewayFailureSkewEdge() async throws {
+        let gateway = IrisSigningKey()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let r = try Self.rig([{ t, _ in Self.sse([(7, "status-update", try Self.gatewayFailure(gateway, taskId: t, ts: now.addingTimeInterval(60)))]) }],
+                             limits: .init())
+        defer { r.done() }
+        var client = r.client
+        client.now = { now }
+        client.gatewayKey = Self.pinned(gateway)
+        let (_, error) = await Self.collect(client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(error as? A2AStreamError == .gatewayFailed(reason: "PeerOffline"), "\(String(describing: error))")
+    }
+
+    @Test("the staleness edge: 24 h old still ends the ask; a second more is a hint (above)")
+    func gatewayFailureStaleEdge() async throws {
+        let gateway = IrisSigningKey()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let r = try Self.rig([{ t, _ in Self.sse([(7, "status-update", try Self.gatewayFailure(gateway, taskId: t, ts: now.addingTimeInterval(-24 * 3600)))]) }],
+                             limits: .init())
+        defer { r.done() }
+        var client = r.client
+        client.now = { now }
+        client.gatewayKey = Self.pinned(gateway)
+        let (_, error) = await Self.collect(client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(error as? A2AStreamError == .gatewayFailed(reason: "PeerOffline"), "\(String(describing: error))")
+    }
+
+    @Test("the gateway's verifier knows only the gateway key, under its own name: never a peer's frame signed with it")
+    func gatewayVerifierKnowsOnlyTheGateway() throws {
+        let gateway = IrisSigningKey()
+        let verifier = PeerSignatureVerifier(gatewayKey: try #require(PeerKeyRegistry.parsePublicKey(gateway.publicKeyWireString)),
+                                             seenSet: CallSeenSet())
+        let envelope = A2AEnvelope(envelopeId: "env-\(UUID().uuidString.lowercased())", correlationId: nil, taskId: "iris-dev--1",
+                                   ts: A2AClient.rfc3339(Date()), from: .init(session: "clomp", profile: "clomp"), to: nil,
+                                   payload: .statusUpdate(A2AStatusUpdate(taskId: "iris-dev--1", status: A2AStatus(state: "failed"), isFinal: true)))
+        let parts = PeerSigner(key: gateway).sign(envelopeBytes: try envelope.signedBytes(), principal: "clomp", keyId: nil)
+        let context = VerificationContext(selfProfile: "iris-dev", channel: .events,
+                                          outstanding: OutstandingRequest(addressee: "clomp", taskId: "iris-dev--1", correlationId: nil), now: Date())
+        #expect(throws: PeerVerificationError(reason: .unknownKey, envelopeId: nil)) {
+            _ = try verifier.verifyAndAdmit(parts, context: context, decode: A2AEnvelope.decode)
+        }
+    }
+
     @Test("an ask that ends on its deadline logs one line with its task, peer and deadline: the gateway's TaskDeadlineExpired, or Iris's own bound (#1744)")
     func deadlineLogged() async throws {
         let seen = A2AInboxTests.Box<[A2ALog.DeadlinePassed]>([])

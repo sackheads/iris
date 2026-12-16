@@ -93,7 +93,7 @@ struct PeerKeyRegistry: Sendable {
     /// `nil` for anything that isn't an ML-DSA-65 key in romar's wire form: the `mldsa65:` prefix, standard base64,
     /// exactly 1,952 bytes. An `ed25519:` key is never one (romar §2, the clean break). Checked at both `enroll` and
     /// `resolve`, since both call through here.
-    private static func parsePublicKey(_ wire: String) -> MLDSA65.PublicKey? {
+    static func parsePublicKey(_ wire: String) -> MLDSA65.PublicKey? {
         guard wire.hasPrefix(PeerSignatureDomain.keyWirePrefix),
               let data = Data(base64Encoded: String(wire.dropFirst(PeerSignatureDomain.keyWirePrefix.count))),
               data.count == publicKeyBytes else { return nil }
