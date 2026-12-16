@@ -537,7 +537,7 @@ enum A2AStreamError: Error, Equatable, LocalizedError {
         case .verificationFailed(let peer, let reason, _):
             "\(peer)'s answer failed verification (\(reason)), so Iris stopped reading it; none of it is trusted."
         case .staleKey(let peer, _):
-            "\(peer)'s answer is signed with an ML-DSA-65 key this Iris doesn't have: the key you have for \(peer) is its old Ed25519 one. Revoke it and add \(peer)'s new key in Settings → Integrations → A2A peers. Iris stopped reading the answer; none of it is trusted."
+            "\(peer)'s answer is signed with a key this Iris doesn't have: the key you have for \(peer) is its old Ed25519 one. Revoke it and add \(peer)'s new key in Settings → Integrations → A2A peers. Iris stopped reading the answer; none of it is trusted."
         case .unsupportedScheme(let peer, let scheme, true):
             "\(peer) signs with \(scheme); this Iris verifies only ML-DSA-65 (the peer needs to upgrade). Iris stopped reading its answer; none of it is trusted."
         case .unsupportedScheme(let peer, let scheme, false):
