@@ -225,6 +225,14 @@ struct PeerKeyRegistry: Sendable {
 
     static func isValidPrincipal(_ name: String) -> Bool { isSafeName(name) }
 
+    /// Whether this registry holds an `ed25519:` key for `peer` and no ML-DSA-65 one: a peer pinned before #1672 that
+    /// hasn't been re-pinned (#1753; the inbox's refusals too, #1751). A lookup for a message only; unreadable reads as no.
+    func holdsOnlyLegacyKey(for peer: String) -> Bool {
+        guard let keys = try? list(profile: peer) else { return false }
+        return keys.contains { $0.publicKey.hasPrefix("ed25519:") }
+            && !keys.contains { $0.publicKey.hasPrefix(PeerSignatureDomain.keyWirePrefix) }
+    }
+
     /// Every key registered for `profile`, or `[]` if none have been enrolled yet.
     func list(profile: String) throws -> [RegisteredKey] {
         // See the comment on the same guard in `enroll`: caller input, not wire data.

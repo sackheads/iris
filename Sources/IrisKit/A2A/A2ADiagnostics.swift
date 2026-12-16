@@ -101,7 +101,14 @@ final class A2AStats: @unchecked Sendable {
         /// #1771: the last delivery refused (or left undecided) at the inbox, with the principal its frame claims to be
         /// from, in the clear. Optional, so a status file written before it still reads.
         var lastRefused: Refused?
+        /// #1751: each reason a delivery was refused or left undecided for, and how often, with a stale pin
+        /// (`staleKeyReason`) apart from other `unknown_key`s. Optional, so a status file written before it still reads.
+        var refusedByReason: [String: Int]?
     }
+
+    /// A pinned peer's `unknown_key` where the only key here for it is its old Ed25519 one: usually a peer that updated
+    /// and hasn't been re-pinned (#1751), counted on its own row.
+    static let staleKeyReason = "unknown_key, old Ed25519 key pinned"
 
     /// Nothing here is verified: a refused frame's sender is only what the frame says, so it's shown as a claim.
     struct Refused: Codable, Equatable, Sendable {
@@ -112,6 +119,8 @@ final class A2AStats: @unchecked Sendable {
         let pinned: Bool
         let reason: String
         let at: Date
+        /// The claim is pinned, the reason `unknown_key`, and the only key here for it is its old Ed25519 one (#1751).
+        var staleKey: Bool? = nil
     }
 
     struct Deadline: Codable, Equatable, Sendable {
@@ -192,7 +201,15 @@ final class A2AStats: @unchecked Sendable {
     static func refusedLine(_ r: Refused, time: (Date?) -> String) -> String {
         let who = r.claimed.map { r.pinned ? "claims to be \($0) (pinned); not verified" : "claimed sender \"\(quoted($0))\" (not a pinned peer); not verified" }
             ?? "no claimed sender"
-        return "task \(r.taskId), \(who); \(r.reason), at \(time(r.at))"
+        // The minder's #1788 review: what a pinned name with that reason usually means, in #1753's words. Only said, never trusted.
+        let stale = r.staleKey == true ? ": the key you have for \(r.claimed ?? "it") is its old Ed25519 one; if it has updated, add its new key in Settings → Integrations → A2A peers" : ""
+        return "task \(r.taskId), \(who); \(r.reason)\(stale), at \(time(r.at))"
+    }
+
+    /// #1751: the refusals by reason, most frequent first, then by name.
+    static func reasonsLine(_ s: Snapshot) -> String {
+        let counts = (s.refusedByReason ?? [:]).sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+        return counts.isEmpty ? "none" : counts.map { "\($0.key) \($0.value)" }.joined(separator: "; ")
     }
 
     /// A claim inside the line's quotes: its own `\\` and `"` escaped, so it can't close the quote and write a clause of its
@@ -213,6 +230,7 @@ final class A2AStats: @unchecked Sendable {
             "Tasks: \(s.tasksDelivered) delivered, \(s.tasksRefused) refused, \(s.duplicates) duplicate, \(s.unroutable) unroutable; last \(time(s.lastDeliveryAt))",
             "Acks: \(s.acksFailed) failed; last \(s.lastAckMs.map { "\($0) ms" } ?? "none"), slowest \(s.maxAckMs.map { "\($0) ms" } ?? "none")",
             "Answers: \(finals.isEmpty ? "none" : finals); \(s.postsFailed) posts failed",
+            "Refused by reason: \(reasonsLine(s))",
             "Last refused: \(s.lastRefused.map { refusedLine($0, time: time) } ?? "none")",
             "Last deadline passed: \(s.lastDeadline.map { deadlineLine($0, time: time, clock: clock) } ?? "none")",
             "Network changes: \(s.networkChanges)",

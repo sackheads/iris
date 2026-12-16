@@ -568,12 +568,20 @@ final class A2AInbox: @unchecked Sendable {
         case .refused(let route, let reason):
             let sender = claimed()
             let last = refusal(route, reason, sender, at)   // the registry's read, outside the stats lock (dev-3)
-            stats.update { $0.tasksRefused += 1; $0.lastDeliveryAt = at; $0.lastRefused = last }
+            let key = last.staleKey == true ? A2AStats.staleKeyReason : reason
+            stats.update {
+                $0.tasksRefused += 1; $0.lastDeliveryAt = at; $0.lastRefused = last
+                $0.refusedByReason = ($0.refusedByReason ?? [:]).merging([key: 1], uniquingKeysWith: +)
+            }
             A2ALog.logger.notice("task \(route.taskId, privacy: .public) refused: \(reason, privacy: .public); claimed sender \(sender ?? "none", privacy: .private(mask: .hash))")
         case .undecided(let route, let reason):
             let sender = claimed()
             let last = refusal(route, reason, sender, at)   // the registry's read, outside the stats lock (dev-3)
-            stats.update { $0.tasksRefused += 1; $0.lastDeliveryAt = at; $0.lastRefused = last }
+            let key = last.staleKey == true ? A2AStats.staleKeyReason : reason
+            stats.update {
+                $0.tasksRefused += 1; $0.lastDeliveryAt = at; $0.lastRefused = last
+                $0.refusedByReason = ($0.refusedByReason ?? [:]).merging([key: 1], uniquingKeysWith: +)
+            }
             A2ALog.logger.notice("task \(route.taskId, privacy: .public) undecided: \(reason, privacy: .public); claimed sender \(sender ?? "none", privacy: .private(mask: .hash))")
         case .defect(let message):
             stats.error("verifier defect")
@@ -590,8 +598,11 @@ final class A2AInbox: @unchecked Sendable {
     /// carry one, and one with an invisible character added shows as that name, so it's marked pinned too (dev-1's review).
     private func refusal(_ route: Route, _ reason: String, _ claim: String?, _ at: Date) -> A2AStats.Refused {
         let shown = claim.map(A2AError.shown)
-        return A2AStats.Refused(taskId: route.taskId, claimed: shown,
-                                pinned: shown.map { registry.principals().contains($0) } ?? false, reason: reason, at: at)
+        let pinned = shown.map { registry.principals().contains($0) } ?? false
+        // #1751: the inbound side of #1753's re-pin, by the same lookup the outbound ask uses.
+        let stale = pinned && reason == PeerRejectReason.unknownKey.rawValue && registry.holdsOnlyLegacyKey(for: shown ?? "")
+        return A2AStats.Refused(taskId: route.taskId, claimed: shown, pinned: pinned, reason: reason, at: at,
+                                staleKey: stale ? true : nil)
     }
 
     /// Bounded as a whole by what's left of the window since `arrived`, so a slow gateway can't stretch it past (dev-1);

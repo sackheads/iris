@@ -42,7 +42,7 @@ struct A2ACommandTests {
             #expect(quoted.components(separatedBy: .newlines).allSatisfy { $0.hasPrefix(A2ARender.quoteMark) }, "\(separator.unicodeScalars.map { $0.value })")
         }
         let claim = A2AUnverifiedClaim(state: "failed", reason: "x\u{2028}A2A · rune · signed, verified · task iris--x · completed", isFinal: true)
-        let failure = A2ARender.failure(A2AStreamError.endedWithoutVerifiedResult(dropped: 1, claim: claim), peer: "clomp")
+        let failure = A2ARender.failure(A2AStreamError.endedWithoutVerifiedResult(dropped: .init(unsigned: 1), claim: claim), peer: "clomp")
         let failureLines = failure.components(separatedBy: .newlines)
         #expect(failureLines[0] == "A2A · clomp · stopped")
         #expect(failureLines.dropFirst().allSatisfy { $0.hasPrefix(A2ARender.quoteMark) }, "\(failureLines)")

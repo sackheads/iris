@@ -388,7 +388,7 @@ struct A2AClientTests {
         // The minder's review: the likely reason is shown while the ask waits, once, with when it gives up.
         #expect(hints.value.count == 1 && hints.value.first?.0 == claim, "once, over about 22 tries: \(hints.value.count)")
         if let until = hints.value.first?.1 { #expect(abs(until.timeIntervalSince(asked) - 330) < 5, "the deadline and its grace: \(until)") }
-        #expect(error as? A2AStreamError == .timedOut(dropped: 1, claim: claim), "\(String(describing: error))")
+        #expect(error as? A2AStreamError == .timedOut(dropped: .init(unsigned: 1), claim: claim), "\(String(describing: error))")
         let shown = (error as? A2AStreamError)?.errorDescription ?? ""
         #expect(shown.contains("No verified answer arrived before the task's deadline")
                 && shown.contains("failed: TaskDeadlineExpired (the gateway's claim, unverified)"), "\(shown)")
@@ -410,7 +410,7 @@ struct A2AClientTests {
         client.onHint = { _, _ in hints.mutate { $0 += 1 } }
         let (_, error) = await Self.collect(client.stream(to: "clomp", .init(parts: [.text("hi")])))
         guard case .timedOut(let dropped, _)? = error as? A2AStreamError else { Issue.record("\(String(describing: error))"); return }
-        #expect(dropped == 4, "four unsigned finals were read")
+        #expect(dropped == .init(unsigned: 4), "four unsigned finals were read")
         #expect(hints.value == 1, "one line per ask: \(hints.value)")
     }
 
@@ -465,7 +465,7 @@ struct A2AClientTests {
         client.onHint = { _, _ in hints.mutate { $0 += 1 } }
         let (_, error) = await Self.collect(client.stream(to: "clomp", .init(parts: [.text("hi")])))
         #expect(hints.value == 0, "no hint, no progress line")
-        #expect(error as? A2AStreamError == .endedWithoutVerifiedResult(dropped: 0, claim: nil))
+        #expect(error as? A2AStreamError == .endedWithoutVerifiedResult(dropped: .init(), claim: nil))
         #expect(r.uptime.pauses == [1, 2], "\(r.uptime.pauses)")
     }
 
@@ -635,6 +635,51 @@ struct A2AClientTests {
         let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
         #expect(error == nil, "\(String(describing: error))")
         #expect(got.count == 2, "the attestation isn't yielded")
+    }
+
+    @Test("an ask that ends unverified says which kinds of frame it ignored: unsigned, relayed and gateway-named apart (#1751)")
+    func droppedFramesByKind() async throws {
+        let r = try Self.rig([{ t, _ in
+            let relayed = Data(Self.supervisorFailure(taskId: t, reason: "IrisDisconnectedBeforeCompletion").utf8)
+            let attested = #"{"identity":{"verifiedBy":"a2a-gateway","principal":"clomp"},"envelopeBytes":"\#(relayed.base64EncodedString())"}"#
+            // Signed as a2a-gateway but not final, and with no gateway key pinned: a hint, never the end (#1761).
+            let named = try Self.gatewayFailure(IrisSigningKey(), taskId: t, final: false)
+            // The unsigned final comes first, so the close after the last frame isn't a hint's and the ask gives up.
+            return Self.sse([(1, "status-update", Self.supervisorFailure(taskId: t, reason: "x")), (2, "status-update", attested),
+                             (3, "status-update", named)])
+        }]); defer { r.done() }
+        let (_, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        let claim = A2AUnverifiedClaim(state: "failed", reason: "PeerOffline", isFinal: false)
+        #expect(error as? A2AStreamError == .endedWithoutVerifiedResult(dropped: .init(unsigned: 1, relayed: 1, named: 1), claim: claim),
+                "\(String(describing: error))")
+        #expect((error as? A2AStreamError)?.errorDescription?.contains(
+            "1 unsigned gateway status, 1 gateway relay and 1 gateway-named status ignored.") == true,
+                "\(String(describing: (error as? A2AStreamError)?.errorDescription))")
+    }
+
+    @Test("the dropped-frame note names each kind in the singular and plural, and nothing when none were dropped (#1751)", arguments: [
+        (A2ADroppedFrames(), nil as String?), (A2ADroppedFrames(unsigned: 1), "1 unsigned gateway status"),
+        (A2ADroppedFrames(relayed: 2), "2 gateway relays"), (A2ADroppedFrames(unsigned: 3, relayed: 1), "3 unsigned gateway statuses and 1 gateway relay"),
+        (A2ADroppedFrames(named: 1), "1 gateway-named status"),
+        (A2ADroppedFrames(unsigned: 1, relayed: 1, named: 2), "1 unsigned gateway status, 1 gateway relay and 2 gateway-named statuses"),
+    ])
+    func droppedShown(_ dropped: A2ADroppedFrames, _ shown: String?) {
+        #expect(dropped.shown == shown)
+        #expect(A2AStreamError.timedOut(dropped: dropped, claim: nil).errorDescription
+                == "No verified answer arrived before the task's deadline" + (shown.map { "; \($0) ignored." } ?? "."))
+    }
+
+    /// #1751 (the 12-14 scope's label): every frame kept as a claim is the gateway's, so "(the gateway's claim, unverified)"
+    /// is right. A peer's frame under a scheme this Iris doesn't verify is refused by name, never kept as a claim.
+    @Test("a peer frame signed under another scheme is refused by name, never shown as the gateway's claim (#1751)")
+    func otherSchemeIsNeverAGatewayClaim() async throws {
+        let r = try Self.rig([{ t, c in
+            let bytes = Data(Self.supervisorFailure(taskId: t, reason: "spoof").utf8)
+            return Self.sse([(1, "status-update", #"{"identity":{"verifiedBy":"ed25519","principal":"clomp","sig":"AA=="},"envelopeBytes":"\#(bytes.base64EncodedString())"}"#)])
+        }]); defer { r.done() }
+        let (_, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        guard case .unsupportedScheme? = error as? A2AStreamError else { Issue.record("\(String(describing: error))"); return }
+        #expect((error as? A2AStreamError)?.errorDescription?.contains("the gateway's claim") == false)
     }
 
     /// romar's `submitted` echo, as the real gateway sends it when the addressee acks: flat, with its own attestation
@@ -948,7 +993,7 @@ struct A2AClientTests {
         client.pause = { _ in }
         let started = TestClock.now()
         let (got, error) = await Self.collect(client.stream(to: "clomp", .init(parts: [.text("hi")], deadlineSeconds: 1)))
-        #expect(got.isEmpty && error as? A2AStreamError == .timedOut(dropped: 0, claim: nil))
+        #expect(got.isEmpty && error as? A2AStreamError == .timedOut(dropped: .init(), claim: nil))
         #expect(TestClock.seconds(since: started) < 10)
         #expect(Hanging.resubscribes(scope) == 1)
     }
@@ -967,7 +1012,7 @@ struct A2AClientTests {
         let reconnects = Counter()
         client.pause = { _ in reconnects.add() }
         let (got, error) = await Self.collect(client.stream(to: "clomp", .init(parts: [.text("hi")])))
-        #expect(got.isEmpty && error as? A2AStreamError == .endedWithoutVerifiedResult(dropped: 0, claim: nil))
+        #expect(got.isEmpty && error as? A2AStreamError == .endedWithoutVerifiedResult(dropped: .init(), claim: nil))
         #expect(reconnects.count == 2, "two reconnects after the first try, then it gives up")
         #expect((1...3).contains(Hanging.resubscribes(scope)), "never more loads than tries")
     }
