@@ -415,6 +415,21 @@ struct A2AClientTests {
         #expect(r.uptime.pauses == [15], "one try after the hint, at its backoff")
     }
 
+    @Test("verified progress after a hint clears it: a stream cut after that gives up after its reconnects, not at the bound (dev-3's review)")
+    func verifiedProgressClearsTheHint() async throws {
+        var peer: Peer?
+        let r = try Self.rig([
+            { t, _ in Self.sse([(7, "status-update", Self.supervisorFailure(taskId: t))]) },
+            { t, c in Self.sse([(8, "status-update", try peer!.status("working", final: false, taskId: t, correlationId: c))]) },
+        ], limits: .init(idleSeconds: 30, reconnects: 2, undecidedRetries: 2, backoffSeconds: [1, 2, 4]))
+        defer { r.done() }
+        peer = r.peer
+        let (got, error) = await Self.collect(r.client.stream(to: "clomp", .init(parts: [.text("hi")])))
+        #expect(got.map { Self.state($0) } == ["working"])
+        guard case .endedWithoutVerifiedResult? = error as? A2AStreamError else { Issue.record("\(String(describing: error))"); return }
+        #expect(r.uptime.pauses == [15, 1, 2], "the hint's 15 s once, then the usual backoff: \(r.uptime.pauses)")
+    }
+
     @Test("a close with no hint still gives up after its reconnects, at the usual backoff")
     func closeWithoutHintGivesUp() async throws {
         let r = try Self.rig([], limits: .init(idleSeconds: 30, reconnects: 2, undecidedRetries: 2, backoffSeconds: [1, 2, 4]))
