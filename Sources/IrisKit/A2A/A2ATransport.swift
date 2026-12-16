@@ -558,8 +558,14 @@ final class StreamSessionLease: @unchecked Sendable {
     private var opening = 0
     private var retired = false
     private var invalidated = false
+    /// How the session is thrown away: `invalidateAndCancel`. A test counts it here, at Iris's own decision, rather than
+    /// by the delegate's `didBecomeInvalid`, which URLSession delivers on its own queue and, under load, not always (#1790).
+    private let invalidate: @Sendable (URLSession) -> Void
 
-    init(_ session: URLSession) { self.session = session }
+    init(_ session: URLSession, invalidate: @escaping @Sendable (URLSession) -> Void = { $0.invalidateAndCancel() }) {
+        self.session = session
+        self.invalidate = invalidate
+    }
 
     func begin() throws -> URLSession {
         try lock.withLock {
@@ -585,6 +591,6 @@ final class StreamSessionLease: @unchecked Sendable {
             invalidated = true
             return true
         }
-        if now { session.invalidateAndCancel() }
+        if now { invalidate(session) }
     }
 }

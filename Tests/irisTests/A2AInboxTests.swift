@@ -652,6 +652,7 @@ struct A2AInboxTests {
         inbox.limits.idleSeconds = 60
         let configuration = scoped.configuration
         inbox.makeStreamSession = { sessions.make(configuration) }
+        inbox.invalidateStreamSession = sessions.invalidate
         A2ATransport.$scopedStreamBytes.withValue(stuck.open) { inbox.start() }
         return inbox
     }
@@ -746,7 +747,10 @@ struct A2AInboxTests {
     }
 
     /// Records the sessions an inbox made for its stream, and which were thrown away.
-    final class SessionLog: NSObject, URLSessionDelegate, @unchecked Sendable {
+    /// The stream sessions an inbox made and threw away. `invalidated` counts Iris's own `invalidateAndCancel` (the lease's
+    /// `invalidate`), not the delegate's `didBecomeInvalid`: URLSession delivers that on its own queue, and under a
+    /// parallel run it once never came within 10 s of a session the lease had invalidated with no task left (#1790).
+    final class SessionLog: @unchecked Sendable {
         private let lock = NSLock()
         private var _made = 0
         private var _invalidated = 0
@@ -754,9 +758,12 @@ struct A2AInboxTests {
         var invalidated: Int { lock.withLock { _invalidated } }
         func make(_ configuration: URLSessionConfiguration) -> URLSession {
             lock.withLock { _made += 1 }
-            return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+            return URLSession(configuration: configuration)
         }
-        func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) { lock.withLock { _invalidated += 1 } }
+        @Sendable func invalidate(_ session: URLSession) {
+            lock.withLock { _invalidated += 1 }
+            session.invalidateAndCancel()
+        }
     }
 
     @Test("a watchdog drop throws the stream's session away and reconnects on a new one; a stream the gateway closed keeps its session")
@@ -770,6 +777,7 @@ struct A2AInboxTests {
         inbox.limits.idleSeconds = 0.3
         let configuration = scoped.session.configuration
         inbox.makeStreamSession = { sessions.make(configuration) }
+        inbox.invalidateStreamSession = sessions.invalidate
         A2ATransport.$scopedStreamBytes.withValue(stuck.open) { inbox.start() }
         try await waitFor { stuck.attempts >= 2 }
         #expect(sessions.made >= 2, "the reconnect after a watchdog drop runs on a new session")
@@ -785,6 +793,7 @@ struct A2AInboxTests {
         let again = w.inbox(session: scoped2.session)
         let configuration2 = scoped2.session.configuration
         again.makeStreamSession = { kept.make(configuration2) }
+        again.invalidateStreamSession = kept.invalidate
         again.start()
         try await waitFor { closing.inboxGets >= 3 }
         await again.stop(signOff: false)
@@ -795,7 +804,7 @@ struct A2AInboxTests {
     @Test("a retired stream session is invalidated only once no request is being made on it, and lends nothing after")
     func leaseWaitsForOpening() async throws {
         let sessions = SessionLog()
-        let lease = StreamSessionLease(sessions.make(.ephemeral))
+        let lease = StreamSessionLease(sessions.make(.ephemeral), invalidate: sessions.invalidate)
         _ = try lease.begin()
         lease.retire()
         try await Task.sleep(nanoseconds: 100_000_000)
