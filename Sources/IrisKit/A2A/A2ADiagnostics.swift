@@ -190,9 +190,15 @@ final class A2AStats: @unchecked Sendable {
     /// The last refusal's line: its claimed sender always marked unverified, and a pinned peer's name said to be only a
     /// claim, so it never reads as that peer being refused (#1771).
     static func refusedLine(_ r: Refused, time: (Date?) -> String) -> String {
-        let who = r.claimed.map { r.pinned ? "claims to be \($0) (pinned); not verified" : "claimed sender \"\($0)\" (not a pinned peer); not verified" }
+        let who = r.claimed.map { r.pinned ? "claims to be \($0) (pinned); not verified" : "claimed sender \"\(quoted($0))\" (not a pinned peer); not verified" }
             ?? "no claimed sender"
         return "task \(r.taskId), \(who); \(r.reason), at \(time(r.at))"
+    }
+
+    /// A claim inside the line's quotes: its own `\\` and `"` escaped, so it can't close the quote and write a clause of its
+    /// own after it (dev-1's #1788 review).
+    static func quoted(_ text: String) -> String {
+        text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
     }
 
     /// The snapshot as lines, the same in Settings and `iris --a2a-status`, with `time` for each moment and, in Settings,

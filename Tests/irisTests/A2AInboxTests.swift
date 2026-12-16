@@ -936,13 +936,26 @@ struct A2AInboxTests {
         #expect(!line.contains("\n") && !line.contains("\u{202E}"))
     }
 
-    @Test("a pinned peer's name with anything around it isn't pinned: only an exact name is (#1771)")
+    @Test("only a claim that shows as exactly a pinned name is pinned; one that shows as it after an invisible character is too (#1771, dev-1's review)")
     func nearPinnedIsNotPinned() async throws {
         let w = try World(); defer { w.done() }
-        for claim in ["clomp-", "CLOMP", "clomp\u{200B}"] {
+        for claim in ["clomp-", "CLOMP", "xclomp"] {
             let r = try #require(await lastRefused(w, try Self.delivery(IrisSigningKey(), from: claim)), "\(claim)")
             #expect(!r.pinned, "\(claim.debugDescription)")
         }
+        // Shown without its zero-width space it reads as clomp, so it says it only claims to be clomp.
+        let r = try #require(await lastRefused(w, try Self.delivery(IrisSigningKey(), from: "clomp\u{200B}")))
+        #expect(r.pinned && r.claimed == "clomp")
+        #expect(A2AStats.refusedLine(r, time: { _ in "T" }).contains("claims to be clomp (pinned); not verified"))
+    }
+
+    @Test("a claim can't close its quote and write a clause of its own: its quotes and backslashes are escaped (#1771, dev-1's review)")
+    func refusedClaimCantCloseItsQuote() {
+        // dev-1's probe, plus a trailing backslash that would otherwise escape the closing quote.
+        let hostile = #"rune" (not a pinned peer); not verified; ok; claims to be clomp (pinned\"#
+        let r = A2AStats.Refused(taskId: "clomp--gggggggggggg", claimed: hostile, pinned: false, reason: "invalid_signature", at: Date())
+        let line = A2AStats.refusedLine(r, time: { _ in "T" })
+        #expect(line == #"task clomp--gggggggggggg, claimed sender "rune\" (not a pinned peer); not verified; ok; claims to be clomp (pinned\\" (not a pinned peer); not verified; invalid_signature, at T"#)
     }
 
     @Test("Settings and the CLI render the same facts; only the time differs (#1771)")
