@@ -43,8 +43,9 @@ in which Ed25519 is still accepted, and Iris never keeps both keys.
   envelope naming 0.4 is refused.
 - **A public key** is `mldsa65:` followed by the standard base64 of its raw 1,952 bytes, about 2,612
   characters in all. An `ed25519:` key is refused when you add it, and one added before #1672 is
-  treated as no key at all (`unknown_key`): its row in Settings says it's no longer accepted. Revoke it,
-  then add the ML-DSA-65 key the peer sends: its key id still holds the old key until then. Until you do,
+  treated as no key at all (`unknown_key`): its row in Settings says it's no longer accepted. Its **Add New
+  Key…** opens the add form with the principal and key id filled in; saving the peer's ML-DSA-65 key replaces
+  the old one in one step, and a key that isn't valid leaves the row as it was (#1754). Until you do,
   an ask to that peer still fails `unknown_key`, and its message says the key you have is the peer's old
   Ed25519 one and where to add the new one (#1753).
 - **Iris's own key is replaced once, by itself.** The first time a build that has an Ed25519 key needs
@@ -67,7 +68,7 @@ Settings → Integrations → **A2A peer key** (#1013):
 ## Peers' keys in Settings
 
 Settings → Integrations → **A2A peers** (#1013) is the only place a peer's key is added, revoked or removed:
-- **Add Peer Key…** takes the peer's principal, a key id (defaults to the principal) and the `mldsa65:` line the peer gave you. A key pasted wrapped across lines is fine: spaces and line breaks are dropped. A key id that already holds a different key is refused: revoke it first.
+- **Add Peer Key…** takes the peer's principal, a key id (defaults to the principal) and the `mldsa65:` line the peer gave you. A key pasted wrapped across lines is fine: spaces and line breaks are dropped. A key id that already holds a different key is refused: revoke it first. The one exception is a legacy `ed25519:` row's **Add New Key…** (above), which replaces that row's key and nothing else.
 - **Revoke…** drops one key, and **Remove Peer…** drops a peer with every key it had. Either asks first, and the next message signed with that key is refused.
 - **Recent changes** shows the last ten adds, revokes and removals, with each key's fingerprint. They're appended to `config/a2a-peers/changes.log`, which, like the keys beside it, no agent can write or truncate.
 - **Access** (#931 B2a) is what that peer's tasks may use, set on the peer's row. A peer starts with none, which means its tasks can't run anything. Tick `read_file` or `write_file`, the only tools a peer can be given, and **Add Folder…** for each folder they may reach. `run_command` isn't offered: the sandbox limits a command's writes, not its reads. A folder is read-only until you untick that. A folder the sandbox would refuse to mount read-write is refused here in either mode: your home folder or above it, LaunchAgents, `~/.config`, `~/bin`, a credential store, a login-PATH folder, and Iris's own settings and memory. Iris keeps the grant as the access profile `a2a-<principal>`, under the peer's identity; removing the peer removes it too, and each change is in **Recent changes**. If that profile can't be read, **Clear Access** removes it. Each call a peer's task makes is checked by the fleet judge first (below).
