@@ -55,6 +55,9 @@ final class MCPProviderRuntime {
     private(set) var guestDriver: GuestSessionDriver?
     /// The driver the running server was handed; a test checks it is the one `start()` built.
     var serverGuestDriver: GuestSessionDriver? { server?.guestDriver }
+    /// Test-only: the port each bind got, before the switch is read again. A test asks for port 0 and learns
+    /// the real one here, so no other process can take it first (#1794). Nil in the app.
+    var onBound: ((UInt16) -> Void)?
 
     /// Production defaults read the real settings, Keychain and home; a test injects its own.
     init(isEnabled: @escaping @MainActor () -> Bool = { ConfigManager.shared.mcpProviderEnabled },
@@ -133,6 +136,7 @@ final class MCPProviderRuntime {
                                            guestDriver: driver)
         do {
             try await server.start()
+            onBound?(server.boundPort ?? port)
             // Switched off while it bound: it never serves (#1088 S0).
             guard isEnabled() else {
                 await server.stop()
