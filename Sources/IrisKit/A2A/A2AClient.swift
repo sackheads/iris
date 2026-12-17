@@ -584,10 +584,12 @@ struct A2ADroppedFrames: Sendable, Equatable {
 
     var count: Int { unsigned + relayed + named }
 
-    /// "2 unsigned gateway statuses, 1 gateway relay and 1 gateway-named status", nil when there were none.
+    /// "1 status signed as the gateway, 1 gateway relay and 2 unsigned gateway statuses", nil when there were none. The
+    /// unusual kinds lead: a frame signed as the gateway, then a relay, then the gateway's own unsigned status, whose
+    /// claim the error already shows as its last status (#1797).
     var shown: String? {
-        let parts = [(unsigned, "unsigned gateway status", "unsigned gateway statuses"), (relayed, "gateway relay", "gateway relays"),
-                     (named, "gateway-named status", "gateway-named statuses")]
+        let parts = [(named, "status signed as the gateway", "statuses signed as the gateway"), (relayed, "gateway relay", "gateway relays"),
+                     (unsigned, "unsigned gateway status", "unsigned gateway statuses")]
             .filter { $0.0 > 0 }.map { "\($0.0) \($0.0 == 1 ? $0.1 : $0.2)" }
         guard let last = parts.last else { return nil }
         return parts.count == 1 ? last : parts.dropLast().joined(separator: ", ") + " and " + last

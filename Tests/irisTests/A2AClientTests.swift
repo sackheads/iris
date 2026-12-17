@@ -637,7 +637,7 @@ struct A2AClientTests {
         #expect(got.count == 2, "the attestation isn't yielded")
     }
 
-    @Test("an ask that ends unverified says which kinds of frame it ignored: unsigned, relayed and gateway-named apart (#1751)")
+    @Test("an ask that ends unverified says which kinds of frame it ignored: signed as the gateway, relayed and unsigned apart (#1751, #1797)")
     func droppedFramesByKind() async throws {
         let r = try Self.rig([{ t, _ in
             let relayed = Data(Self.supervisorFailure(taskId: t, reason: "IrisDisconnectedBeforeCompletion").utf8)
@@ -653,15 +653,15 @@ struct A2AClientTests {
         #expect(error as? A2AStreamError == .endedWithoutVerifiedResult(dropped: .init(unsigned: 1, relayed: 1, named: 1), claim: claim),
                 "\(String(describing: error))")
         #expect((error as? A2AStreamError)?.errorDescription?.contains(
-            "1 unsigned gateway status, 1 gateway relay and 1 gateway-named status ignored.") == true,
+            "1 status signed as the gateway, 1 gateway relay and 1 unsigned gateway status ignored.") == true,
                 "\(String(describing: (error as? A2AStreamError)?.errorDescription))")
     }
 
     @Test("the dropped-frame note names each kind in the singular and plural, and nothing when none were dropped (#1751)", arguments: [
         (A2ADroppedFrames(), nil as String?), (A2ADroppedFrames(unsigned: 1), "1 unsigned gateway status"),
-        (A2ADroppedFrames(relayed: 2), "2 gateway relays"), (A2ADroppedFrames(unsigned: 3, relayed: 1), "3 unsigned gateway statuses and 1 gateway relay"),
-        (A2ADroppedFrames(named: 1), "1 gateway-named status"),
-        (A2ADroppedFrames(unsigned: 1, relayed: 1, named: 2), "1 unsigned gateway status, 1 gateway relay and 2 gateway-named statuses"),
+        (A2ADroppedFrames(relayed: 2), "2 gateway relays"), (A2ADroppedFrames(unsigned: 3, relayed: 1), "1 gateway relay and 3 unsigned gateway statuses"),
+        (A2ADroppedFrames(named: 1), "1 status signed as the gateway"),
+        (A2ADroppedFrames(unsigned: 1, relayed: 1, named: 2), "2 statuses signed as the gateway, 1 gateway relay and 1 unsigned gateway status"),
     ])
     func droppedShown(_ dropped: A2ADroppedFrames, _ shown: String?) {
         #expect(dropped.shown == shown)

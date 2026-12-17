@@ -98,7 +98,7 @@ from `a2a-gateway`, names this ask's task (its correlation id is the gateway's o
 most 24 h old and 60 s in the future. Anything else that names the gateway as its signer is only that hint, never a
 verification failure. A stale one isn't checked against `tasks/get`, as romar's spec allows: an ask lasts at most 24 h
 and 30 s, so it can only be a replay, and that answer is unsigned (#1761). When an ask ends without a verified answer, its error says what it ignored by
-kind, for example "2 unsigned gateway statuses, 1 gateway relay and 1 gateway-named status ignored", rather than one
+kind, the unusual kinds first, for example "1 status signed as the gateway, 1 gateway relay and 2 unsigned gateway statuses ignored", rather than one
 count of unverifiable frames (#1751). One that carries the
 gateway's own attestation (`verifiedBy: a2a-gateway`) and no envelope bytes, such as its `submitted` echo or its re-wrap
 of an unsigned post, is dropped: it claims nothing, so a frame that copies that attestation can't end or colour the task.
