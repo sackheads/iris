@@ -46,10 +46,9 @@ in which Ed25519 is still accepted, and Iris never keeps both keys.
   treated as no key at all (`unknown_key`): its row in Settings says it's no longer accepted. Its **Add New
   Key…** opens the add form with that row's principal and key id, which it doesn't let you change; saving the
   peer's ML-DSA-65 key replaces the old one in one step, and a key that isn't valid leaves the row as it was
-  (#1754). The key id has to be the one the peer signs with, which for an Iris peer is its principal: Iris signs
-  with no key id, and that reads as the principal. Until you do,
-  an ask to that peer still fails `unknown_key`, and its message says the key you have is the peer's old
-  Ed25519 one and where to add the new one (#1753).
+  (#1754). Until you do, an ask to that peer still fails `unknown_key`, and its message says the key you have
+  is the peer's old Ed25519 one and where to add the new one (#1753). The key id has to be the one the peer
+  signs with, which for an Iris peer is its principal: Iris signs with no key id, and that reads as the principal.
 - **Iris's own key is replaced once, by itself.** The first time a build that has an Ed25519 key needs
   its key, it makes an ML-DSA-65 one, records the new fingerprint and only then removes the old key. The old
   key is gone, so every peer that pinned it must pin the new one: copy it from Settings again. Settings says
