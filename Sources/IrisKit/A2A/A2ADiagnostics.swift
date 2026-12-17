@@ -202,7 +202,7 @@ final class A2AStats: @unchecked Sendable {
         let who = r.claimed.map { r.pinned ? "claims to be \($0) (pinned); not verified" : "claimed sender \"\(quoted($0))\" (not a pinned peer); not verified" }
             ?? "no claimed sender"
         // The minder's #1788 review: what a pinned name with that reason usually means, in #1753's words. Only said, never trusted.
-        let stale = r.staleKey == true ? ": the key you have for \(r.claimed ?? "it") is its old Ed25519 one; if it has updated, add its new key in Settings → Integrations → A2A peers" : ""
+        let stale = r.staleKey == true ? ": the key you have for \(r.claimed ?? "it") is its old Ed25519 one; if it has updated, use Add New Key… on its row in Settings → Integrations → A2A peers" : ""
         return "task \(r.taskId), \(who); \(r.reason)\(stale), at \(time(r.at))"
     }
 

@@ -1014,7 +1014,7 @@ struct A2AInboxTests {
         let last = try #require(s.lastRefused)
         #expect(last.staleKey == true && last.claimed == "rune" && last.pinned)
         #expect(A2AStats.refusedLine(last, time: { _ in "T" }) == "task clomp--a00000000004, claims to be rune (pinned); not verified; unknown_key: the key you have "
-                + "for rune is its old Ed25519 one; if it has updated, add its new key in Settings → Integrations → A2A peers, at T")
+                + "for rune is its old Ed25519 one; if it has updated, use Add New Key… on its row in Settings → Integrations → A2A peers, at T")
     }
 
     @Test("an unknown_key from a name with no stale pin isn't the stale row, and the line adds no re-pin clause (#1751)")
