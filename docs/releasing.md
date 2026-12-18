@@ -112,7 +112,8 @@ IRIS_A2A_LIVE=1 IRIS_A2A_LIVE_URL=https://<test-gateway-host> \
   names only the path. It never prints a token.
 - **Tokens and principals.** The inbox token is `iris`'s. The peer token's principal (`iris-livetest`, or set
   `IRIS_A2A_LIVE_PEER_PRINCIPAL`) needs submit scope for `iris`. Both are principals the gateway relays for: an ask to
-  one with no consumer behind it is never answered (romar#602). The no-submit token (`iris-nosubmit`, or
+  a principal with no consumer behind it waits out its deadline on gateway v0.1.3 (romar#602), and is refused at once
+  with JSON-RPC -32006 from romar#603. The no-submit token (`iris-nosubmit`, or
   `IRIS_A2A_LIVE_NOSUBMIT_PRINCIPAL`) has read scope only. The expired token is past its expiry.
 - **The gateway key.** Pass it in `IRIS_A2A_LIVE_GATEWAY_KEY` or in a file named by `IRIS_A2A_LIVE_GATEWAY_KEY_FILE`,
   not both. Without a usable key the offline scenario fails rather than skipping.
