@@ -56,8 +56,10 @@ required check. Change the rules in that script and its test, `scripts/ci-change
 *alone* in parallel mode there, but the full suite run in parallel misses deadlines in about 30
 suites (subagent stops, per-turn deadlines, kill ladders, timeouts): about 400 suites saturate the
 3 threads at once, and the result of a deadline that fired on time waits for a free one (Invariant
-4). No single suite is the hog; skipping the likeliest ones does not make it green. Serial is green
-in about 7 minutes. If CI time ever hurts, the known next step is a parallel pass over everything
+4). No single suite is the hog; skipping the likeliest ones does not make it green. The serial test step
+takes about 15 minutes at about 8,200 tests (it was about 7 at #486's size). The build in front of it,
+`check-warnings.sh` building the package and tests, takes about another 15, since it rebuilds our own
+modules on purpose, so the whole `test` job is 30-40 minutes (#1801). If CI time ever hurts, the known next step is a parallel pass over everything
 else plus a short serial pass over the deadline suites. It does not build the Xcode app target (needs the
 Metal toolchain and signing) or run any GUI check, and the opt-in tests (`IRIS_REAL_VM`,
 `IRIS_ONNX_TEST_BUNDLE`) skip there. The pre-commit checklist below still applies locally.
