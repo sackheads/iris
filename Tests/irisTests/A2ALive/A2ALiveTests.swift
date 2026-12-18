@@ -151,7 +151,9 @@ struct A2ALiveTests {
 
     /// Whether anything holds `iris`'s inbox, from the gateway's own answer to a heartbeat: 409 `InboxStreamNotConnected`
     /// when no stream is attached, 200 when one is. A holder that just signed off can take a moment to go, so a 200 is
-    /// asked again for up to `seconds` before it counts.
+    /// asked again for up to `seconds` before it counts. The probe is a real heartbeat, so it also refreshes a holder's
+    /// liveness at the gateway while it asks: a dead holder stays "held" for as long as the probe retries, and the
+    /// scenario fails rather than runs. That's the safe way round (dev-1).
     static func inboxHolder(_ world: World, within seconds: Double = 10) async -> InboxHolder {
         let transport = world.transport(world.config.inbox)
         let deadline = TestClock.deadline(seconds)
@@ -306,13 +308,16 @@ struct A2ALiveTests {
         let w = try World(Self.config())
         try await Self.requireInboxFree(w)
         try w.startInbox()
+        // Held out here so a failure ends it too: left reading, it would keep iris's inbox into the next scenario, whose
+        // precondition would then blame "something else" (dev-1).
+        var holder: Task<Void, Never>?
         do {
             try await waitFor("B's inbox connected (statuses \(w.statuses.value.suffix(4)))", within: 30) { w.isConnected }
             let mark = w.statuses.value.count, before = w.connects
             // The second holder: one read of iris's inbox on the same token, ended once it's open.
             let second = w.transport(w.config.inbox)
             let opened = Box(false)
-            let holder = Task<Void, Never> {
+            let oneShot = Task<Void, Never> {
                 do {
                     for try await event in second.inboxEvents(idleSeconds: A2ALiveTests.idle) where event.event == A2ATransport.openEvent {
                         opened.mutate { $0 = true }
@@ -320,17 +325,22 @@ struct A2ALiveTests {
                     }
                 } catch {}
             }
+            holder = oneShot
             try await waitFor("the second holder's stream to open", within: 30) { opened.value }
-            _ = try await value(of: holder, within: 10)
+            _ = try await value(of: oneShot, within: 10)
             try await waitFor("B to see its stream closed", within: 30) { w.retried(since: mark) }
             try await waitFor("B to reconnect", within: 30) { w.connects > before && w.isConnected }
-            // Steady: no second holder is left to take it back, so B stays up through a keepalive or two. Longer than the
-            // idle bound, so a drop for silence lands inside the window rather than at its edge (dev-3).
+            // Steady: no second holder is left to take it back, so B stays up through a keepalive or two. Well past the
+            // idle bound, so a drop for silence lands inside the window rather than at its edge (dev-3, dev-1).
             let settled = w.statuses.value.count
-            try await Task.sleep(nanoseconds: UInt64((A2ALiveTests.idle + 10) * 1_000_000_000))
+            try await Task.sleep(nanoseconds: UInt64((A2ALiveTests.idle + 15) * 1_000_000_000))
             #expect(!w.retried(since: settled), "B flapped after reconnecting: \(w.statuses.value.suffix(6))")
             #expect(w.isConnected)
-        } catch { await w.close(); throw error }
+        } catch {
+            holder?.cancel()
+            await w.close()
+            throw error
+        }
         let result = try await w.ask("ping")
         await w.close()
         guard case .success(let envelopes) = result else { Issue.record("the ask failed: \(result)"); return }
