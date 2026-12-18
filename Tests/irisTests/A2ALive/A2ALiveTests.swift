@@ -258,6 +258,7 @@ struct A2ALiveTests {
         defer { sleep.recordIfSlept() }
         let config = try Self.config()
         let w = try World(config)
+        try await Self.requireInboxFree(w)
         let client = w.asker(config.noSubmit, as: config.noSubmitPrincipal)
         let addressee = config.inboxPrincipal
         let call = Task<Error?, Never> {
@@ -279,6 +280,7 @@ struct A2ALiveTests {
         defer { sleep.recordIfSlept() }
         let config = try Self.config()
         let w = try World(config)
+        try await Self.requireInboxFree(w)
         let client = w.asker(config.expired, as: config.peerPrincipal)
         let addressee = config.inboxPrincipal
         let call = Task<Error?, Never> {
@@ -322,9 +324,10 @@ struct A2ALiveTests {
             _ = try await value(of: holder, within: 10)
             try await waitFor("B to see its stream closed", within: 30) { w.retried(since: mark) }
             try await waitFor("B to reconnect", within: 30) { w.connects > before && w.isConnected }
-            // Steady: no second holder is left to take it back, so B stays up through a keepalive or two.
+            // Steady: no second holder is left to take it back, so B stays up through a keepalive or two. Longer than the
+            // idle bound, so a drop for silence lands inside the window rather than at its edge (dev-3).
             let settled = w.statuses.value.count
-            try await Task.sleep(nanoseconds: 20_000_000_000)
+            try await Task.sleep(nanoseconds: UInt64((A2ALiveTests.idle + 10) * 1_000_000_000))
             #expect(!w.retried(since: settled), "B flapped after reconnecting: \(w.statuses.value.suffix(6))")
             #expect(w.isConnected)
         } catch { await w.close(); throw error }
