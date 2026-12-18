@@ -208,10 +208,11 @@ struct AgentProfileVibecopTests {
 
     // MARK: a real guest-origin turn never reaches the guidance
 
-    @Test("a real guest-steered turn on a profiled conversation: Vibecop is consulted without the guidance, and its APPROVE still queues the person")
-    func guestSteeredTurnGetsNoGuidanceAndStillAsks() async throws {
+    /// A guest-steered turn on a profiled conversation that runs `ls` through `run_command`, with a Vibecop that answers
+    /// APPROVE to everything. Whether the call reaches Vibecop depends on the machine: a non-owner's `run_command` runs
+    /// only in the sandbox, so with no container runtime it's refused first (#974 C1).
+    private func guestSteeredTurn() throws -> (w: World, cid: UUID, vibecop: Approver, turn: Task<Void, Never>) {
         let w = try world(file: Self.file("vibecop: ALLOW-ALPHA"))
-        defer { try? FileManager.default.removeItem(at: w.root) }
         w.state.vibecopEnabledOverride = true
         let cid = conversation(w)
         w.state.selectedConversationId = cid
@@ -223,13 +224,22 @@ struct AgentProfileVibecopTests {
         let engine = IrisEngine(state: w.state, tier: .medium, principal: .main, client: ScriptedStreamClient(script),
                                 retryDelays: [], streamResponses: true, protectionEnabled: false, sessionPeerCount: 0)
         w.state.installEngine(engine)
-        let vibecop = Approver()   // answers APPROVE to everything
-        let state = w.state
+        let vibecop = Approver()
         let turn = Task { @MainActor in
             await AuxiliaryModelManager.$scopedEngines.withValue(["vibecop": vibecop]) {
                 await engine.processInput("go", source: "UI", conversationId: cid)
             }
         }
+        return (w, cid, vibecop, turn)
+    }
+
+    /// Needs a runtime: without one the call never reaches Vibecop (the next test), so nothing here could be seen.
+    @Test("a real guest-steered turn on a profiled conversation: Vibecop is consulted without the guidance, and its APPROVE still queues the person",
+          .enabled(if: SandboxingManager.shared.isContainerInstalled, "needs a container runtime: without one the call is refused before Vibecop"))
+    func guestSteeredTurnGetsNoGuidanceAndStillAsks() async throws {
+        let (w, cid, vibecop, turn) = try guestSteeredTurn()
+        defer { try? FileManager.default.removeItem(at: w.root) }
+        let state = w.state
         var asked = false
         for _ in 0..<600 {
             if let request = state.pendingApprovals.first(where: { $0.conversationId == cid }) {
@@ -240,16 +250,21 @@ struct AgentProfileVibecopTests {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
         _ = try await value(of: turn, within: 30)
+        #expect(vibecop.callCount >= 1, "Vibecop was consulted on the real turn")
         #expect(!vibecop.lastPrompt.contains("ALLOW-ALPHA"), "the guest-steered turn was not shown the profile's guidance")
-        // A non-owner turn's run_command runs only in the sandbox, so with no container runtime (the CI runner)
-        // it is refused before Vibecop is asked and there is nothing more to see; where one is installed the
-        // call reaches Vibecop and must still queue the person.
-        if SandboxingManager.shared.isContainerInstalled {
-            #expect(vibecop.callCount >= 1, "Vibecop was consulted on the real turn")
-            #expect(asked, "Vibecop's APPROVE did not stand in for the person on a guest-steered turn (#1151)")
-        } else {
-            #expect(vibecop.callCount == 0 && !asked, "without a runtime the call is refused before any consult")
-        }
+        #expect(asked, "Vibecop's APPROVE did not stand in for the person on a guest-steered turn (#1151)")
+    }
+
+    /// The CI runner's case. The turn ends on its own (the refusal goes back to the model, which answers "done"), so
+    /// it's awaited, not polled for an approval that can't come (#1801: the poll ran to its bound, 30 s on the runner).
+    @Test("with no container runtime, a guest-steered turn's run_command is refused before Vibecop is consulted, and nobody is asked",
+          .enabled(if: !SandboxingManager.shared.isContainerInstalled, "a container runtime is installed: the test above covers this machine"))
+    func guestSteeredTurnWithoutRuntimeIsRefusedBeforeVibecop() async throws {
+        let (w, cid, vibecop, turn) = try guestSteeredTurn()
+        defer { try? FileManager.default.removeItem(at: w.root) }
+        _ = try await value(of: turn, within: 30)
+        #expect(vibecop.callCount == 0, "Vibecop was not consulted")
+        #expect(!w.state.pendingApprovals.contains { $0.conversationId == cid }, "nobody was asked")
     }
 
     @Test("/vibecop show lists the profile's layer")

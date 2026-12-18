@@ -240,13 +240,17 @@ struct OutsideInputFlagTests {
         let workspace = dir.path
         var asked = false
         func source(_ command: String) async -> AppState.ApprovalSource? {
+            let done = A2AInboxTests.Box(false)
             let task = Task { @MainActor in
-                await AuxiliaryModelManager.$scopedEngines.withValue(["vibecop": Approver()]) {
+                defer { done.value = true }
+                return await AuxiliaryModelManager.$scopedEngines.withValue(["vibecop": Approver()]) {
                     await state.requestApprovalSource(toolName: "run_command", details: command, workspace: workspace,
                                                       conversationId: cid, inSandbox: true, vibecopEnabled: true, isOwner: true)
                 }
             }
-            for _ in 0..<400 {
+            // Until the person is asked or the call has answered without asking: three of the four calls never ask, and
+            // polling them to the bound took 21 s on the CI runner (#1801).
+            for _ in 0..<400 where !done.value {
                 if let request = state.pendingApprovals.first(where: { $0.conversationId == cid }) {
                     asked = true
                     state.resolveApproval(id: request.id, .approve)
