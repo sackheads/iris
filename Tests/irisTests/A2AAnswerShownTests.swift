@@ -43,6 +43,10 @@ struct A2AAnswerShownTests {
         #expect(A2ARender.isPeerSaid(Self.said("pong")))
         #expect(A2ARender.isPeerSaid(Self.said("still thinking", "working")))
         #expect(A2ARender.isPeerSaid(A2ARender.header(peer: Self.peer, ["signed, verified", Self.task, "result"]) + "\n" + A2ARender.quoted("42")))
+        // A peer's file, whole and stored: Iris's line with its link and size, and the peer's name for it quoted (dev-1).
+        let file = ArtifactSidecar(sha256: String(repeating: "a", count: 64), name: "report.pdf", mimeType: "application/pdf",
+                                   size: 1024, senderSession: nil, createdAt: Date(), origin: "a2a")
+        #expect(A2ARender.isPeerSaid(A2ARender.fileStored(file, peer: Self.peer, taskId: "iris--0123456789abcdef01234567")))
         #expect(!A2ARender.isPeerSaid(A2ARender.header(peer: Self.peer, ["signed, verified", Self.task, "completed"])), "nothing said")
         #expect(!A2ARender.isPeerSaid(A2ARender.header(peer: Self.peer, ["asking, signed"])))
         #expect(!A2ARender.isPeerSaid(A2ARender.hint(nil, peer: Self.peer, until: "12:00")), "the gateway's unverified word")

@@ -50,7 +50,7 @@ struct MessageGroupingTests {
 
     /// #1804: collapsed, `/a2a ask`'s run showed only the answer's header, so the answer looked empty.
     @Test("a peer's verified answer splits out into its own group; Iris's own progress lines stay in the run")
-    func peerAnswerIsItsOwnGroup() {
+    func peerAnswerIsItsOwnGroup() throws {
         let task = "task iris--0123456789abcdef01234567"
         let answer = A2ARender.header(peer: "iris", ["signed, verified", task, "completed"]) + "\n" + A2ARender.quoted("pong")
         let msgs = [
@@ -61,7 +61,8 @@ struct MessageGroupingTests {
             ChatMessage(role: .system, content: toolCall),
         ]
         let items = MessageItem.group(msgs)
-        #expect(shape(items) == [0, 2, 1, 1])
+        // Checked before indexing, so a regrouping fails here rather than trapping and taking the run with it (dev-1).
+        try #require(shape(items) == [0, 2, 1, 1])
         guard case .systemGroup(_, let only) = items[2] else { Issue.record("expected the answer to be a system group"); return }
         #expect(only[0].content == answer)
     }
