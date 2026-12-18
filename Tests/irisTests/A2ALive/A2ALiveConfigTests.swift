@@ -94,7 +94,7 @@ struct A2ALiveConfigTests {
         expectNoSecret(refusal)
     }
 
-    @Test("a symlink to a 0600 token file, a directory, a missing file and an empty one are all refused")
+    @Test("a symlink to a 0600 token file, a directory, a FIFO, a missing file and an empty one are all refused")
     func refusesOtherShapes() throws {
         let files = try Files()
         defer { files.close() }
@@ -103,7 +103,11 @@ struct A2ALiveConfigTests {
         try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: real)
         let empty = try files.token("empty", "  ")
         let missing = files.dir.appendingPathComponent("missing").path
+        // A FIFO with no writer: a blocking open would never return (dev-3).
+        let fifo = files.dir.appendingPathComponent("fifo").path
+        try #require(mkfifo(fifo, 0o600) == 0)
         for (path, expected) in [(link, nil), (files.dir.path, A2ALiveConfig.Refusal.notAFile(path: files.dir.path)),
+                                 (fifo, .notAFile(path: fifo)),
                                  (missing, nil), (empty, .empty(path: empty))] as [(String, A2ALiveConfig.Refusal?)] {
             var env = try files.environment()
             env[A2ALiveConfig.tokenVariable("NOSUBMIT")] = path

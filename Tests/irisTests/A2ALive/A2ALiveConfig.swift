@@ -103,9 +103,10 @@ struct A2ALiveConfig: Sendable {
     }
 
     /// A token file's contents, trimmed, once it's a regular file of mode 0600 owned by `uid`. The checks run on the
-    /// opened descriptor, so a file swapped after the check isn't the one read, and a symlink is refused.
+    /// opened descriptor, so a file swapped after the check isn't the one read, and a symlink is refused. Non-blocking,
+    /// so a FIFO with no writer is refused as not a file rather than hanging the run before any bound applies.
     static func readSecret(path: String, uid: uid_t) throws(Refusal) -> String {
-        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard fd >= 0 else { throw Refusal.unreadable(path: path, errno: errno) }
         defer { close(fd) }
         var info = stat()
