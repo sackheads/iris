@@ -92,6 +92,38 @@ bug in the fake as well as whatever it found.
 proxy: 5 run, 3 skip). Any failure blocks the release. An ask that times out with B handed nothing means the relay
 dropped the task, as it did before #1739's fix when Iris signed `to` without `session`.
 
+**The automated live suite (#1799).** `A2ALiveTests` runs against the separate test gateway (#1729 S3), never
+production. It's opt-in and skipped by default and in CI. It takes everything from the environment, never from Iris's
+settings, and only you can run it, since the tokens and the gateway are yours:
+
+```sh
+IRIS_A2A_LIVE=1 IRIS_A2A_LIVE_URL=https://<test-gateway-host> \
+  IRIS_A2A_LIVE_INBOX_TOKEN_FILE=<file> IRIS_A2A_LIVE_PEER_TOKEN_FILE=<file> \
+  IRIS_A2A_LIVE_NOSUBMIT_TOKEN_FILE=<file> IRIS_A2A_LIVE_EXPIRED_TOKEN_FILE=<file> \
+  IRIS_A2A_LIVE_GATEWAY_KEY_FILE=<file holding the gateway's mldsa65: key> \
+  caffeinate -dims scripts/test-filter.sh A2ALiveTests
+```
+
+- **Keep the Mac awake.** A maintenance sleep mid-run outlasts the gateway's heartbeat window, so it signs `iris` off
+  and a later ask ends `IrisOffline`: `caffeinate -dims` prevents that.
+- **Token files.** Each must be a regular file of mode 0600 that you own. Otherwise the suite refuses to start and
+  names only the path. It never prints a token.
+- **Tokens and principals.** The inbox token is `iris`'s. The peer token's principal (`iris-livetest`, or set
+  `IRIS_A2A_LIVE_PEER_PRINCIPAL`) needs submit scope for `iris`. Both are principals the gateway relays for: an ask to
+  one with no consumer behind it is never answered (romar#602). The no-submit token (`iris-nosubmit`, or
+  `IRIS_A2A_LIVE_NOSUBMIT_PRINCIPAL`) has read scope only. The expired token is past its expiry.
+- **The gateway key.** Pass it in `IRIS_A2A_LIVE_GATEWAY_KEY` or in a file named by `IRIS_A2A_LIVE_GATEWAY_KEY_FILE`,
+  not both. Without a usable key the offline scenario fails rather than skipping.
+- **Nothing else may hold `iris`'s inbox on the test gateway.** Quit any Iris pointed at it first. Each scenario that
+  asks `iris` checks this with a heartbeat before it runs: a 409 `InboxStreamNotConnected` means the inbox is free. If
+  something holds it, or the check gets no answer, the scenario fails with that reason instead of running.
+
+It runs five scenarios: an ask and answer round trip; an ask to `iris` with no inbox open, which ends with the
+gateway's signed `IrisOffline`; a 403 for a token without submit scope; a 401 for an expired token; and `iris`'s inbox
+replaced by a second holder, after which B reconnects once and a later task is handed over once. A dropped flow (no
+FIN) is `A2AFullPathTests`' alone, since it needs the fault proxy on the path. The test gateway's NATS has no ACL file
+(a NetworkPolicy fences it instead), so the suite doesn't exercise NATS ACLs.
+
 Then run the live check against the production gateway (#1729 S3).
 
 From a clean, pushed `main` — in practice the main checkout itself, since `main` cannot be
