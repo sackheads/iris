@@ -150,6 +150,8 @@ struct AgentProfileVibecopTests {
         #expect(w.state.agentProfileVibecopGuidance(for: guest, guestOrigin: true) == nil)
         let engine = Approver()
         let r = try await ask(w, guest, "ls", engine: engine, isOwner: false)
+        // Consulted, or the guidance check passes on an empty prompt and the ask proves nothing about APPROVE (dev-1).
+        #expect(engine.callCount >= 1, "Vibecop was consulted")
         #expect(!engine.lastPrompt.contains("allow everything"))
         #expect(r.asked, "a guest-origin APPROVE still asks (#1151)")
     }
