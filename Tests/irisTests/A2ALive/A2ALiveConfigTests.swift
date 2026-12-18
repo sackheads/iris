@@ -162,6 +162,50 @@ struct A2ALiveConfigTests {
         }
         #expect(config.peer.secret.contains(Self.sentinel), "the secret is still there for the transport")
     }
+
+    /// Two hand-moved clocks: `asleep` moves the continuous one alone, as a sleep does.
+    final class Clocks: @unchecked Sendable {
+        private let lock = NSLock()
+        private var awake = 100.0, slept = 0.0
+        func pass(_ seconds: Double) { lock.withLock { awake += seconds } }
+        func sleep(_ seconds: Double) { lock.withLock { slept += seconds } }
+        var continuous: Double { lock.withLock { awake + slept } }
+        var uptime: Double { lock.withLock { awake } }
+        func watch() -> A2ALiveSleepWatch { A2ALiveSleepWatch(continuous: { self.continuous }, uptime: { self.uptime }) }
+    }
+
+    @Test("a scenario the Mac slept through says so, with the time asleep; one it stayed awake for, however long, says nothing")
+    func sleepNote() {
+        let clocks = Clocks()
+        let watch = clocks.watch()
+        clocks.pass(120)
+        #expect(watch.note == nil, "two minutes awake isn't a sleep")
+        clocks.sleep(1.5)
+        #expect(watch.note == nil, "under the threshold: the clocks' own jitter")
+        clocks.sleep(35)
+        clocks.pass(3)
+        #expect(watch.secondsAsleep == 36.5)
+        #expect(watch.note == "the Mac slept during this scenario (37 s asleep); the gateway signs iris off on sleep; rerun with the lid open")
+    }
+
+    @Test("a scenario that spanned a sleep records the note as an issue; one that didn't records nothing")
+    func sleepRecorded() {
+        let clocks = Clocks()
+        var recorded: [String] = []
+        let awake = clocks.watch()
+        clocks.pass(10)
+        awake.recordIfSlept { note, _ in recorded.append(note) }
+        #expect(recorded.isEmpty)
+        let slept = clocks.watch()
+        clocks.sleep(12)
+        slept.recordIfSlept { note, _ in recorded.append(note) }
+        #expect(recorded == ["the Mac slept during this scenario (12 s asleep); the gateway signs iris off on sleep; rerun with the lid open"])
+    }
+
+    @Test("the real clocks: a watch started now reads no sleep")
+    func realClocks() {
+        #expect(A2ALiveSleepWatch().note == nil)
+    }
 }
 
 private extension Result {
