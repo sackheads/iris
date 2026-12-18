@@ -108,11 +108,17 @@ jobs:
         # the new prefix saves one from this toolchain, and the next run's streamed log shows whether
         # the dependencies still compile. (Not the Swift flag: measured locally, a flag switch rebuilds
         # our own targets only.)
+        # v3 (#1801): Package.swift is in the key too. A hit never saves, so the cache refreshes only when the key
+        # changes; v2 hashed Package.resolved alone and kept restoring its 12-01 `.build` after #1737 changed
+        # Package.swift's platforms, which recompiled every dependency (~250 files, 3-4 min) on every run since.
         uses: actions/cache@v4
         with:
           path: .build
-          key: spm-v2-${{ runner.os }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('Package.resolved') }}
+          key: spm-v3-${{ runner.os }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('Package.resolved', 'Package.swift') }}
+          # The v2 prefix last: a miss restores today's `.build` and recompiles the dependencies (as every run does
+          # now), not all 2,456 steps cold, and the run then saves a fresh v3 entry.
           restore-keys: |
+            spm-v3-${{ runner.os }}-${{ steps.toolchain.outputs.key }}-
             spm-v2-${{ runner.os }}-${{ steps.toolchain.outputs.key }}-
 
       - name: The build slot's script
