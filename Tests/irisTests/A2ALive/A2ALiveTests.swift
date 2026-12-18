@@ -6,7 +6,7 @@ import Testing
 /// #1799: the a2a path against the separate test gateway (#1729 S3), never production. Opt-in on `IRIS_A2A_LIVE=1`, so
 /// CI and a plain `swift test` skip it; settings come from the environment only (`A2ALiveConfig`). Both sides are
 /// principals the gateway relays for (`iris` answers, the peer principal asks): an ask to a principal with no consumer
-/// behind it is accepted and waits out its deadline (romar#602). Each side signs with a fresh key, pinned by the other.
+/// behind it waits out its deadline on gateway v0.1.3 (romar#602), and is refused at once with -32006 from romar#603. Each side signs with a fresh key, pinned by the other.
 /// The client and inbox pieces are `A2AFullPathTests.World`'s, pointed at the live gateway.
 @MainActor
 @Suite("a2a against the live test gateway (#1799, opt-in)", .serialized, .timeLimit(.minutes(5)),
