@@ -137,3 +137,37 @@ struct A2ALiveConfig: Sendable {
         }
     }
 }
+
+/// #1799: whether the Mac slept during a live scenario. The gateway's heartbeat window runs on its wall clock, so a
+/// sleep longer than it signs `iris` off, and the scenario's next ask ends `IrisOffline`: a failure that looks real
+/// and isn't. The continuous clock counts sleep and the uptime clock doesn't, so their difference is time asleep.
+struct A2ALiveSleepWatch: Sendable {
+    /// Below this, the difference is the two clocks' own jitter.
+    static let threshold: Double = 2
+    let continuous: @Sendable () -> Double
+    let uptime: @Sendable () -> Double
+    private let start: (continuous: Double, uptime: Double)
+
+    init(continuous: @escaping @Sendable () -> Double = { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 },
+         uptime: @escaping @Sendable () -> Double = { Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9 }) {
+        self.continuous = continuous
+        self.uptime = uptime
+        start = (continuous(), uptime())
+    }
+
+    var secondsAsleep: Double { (continuous() - start.continuous) - (uptime() - start.uptime) }
+
+    /// Why the scenario can't be trusted, or nil when the Mac stayed awake.
+    var note: String? {
+        let asleep = secondsAsleep
+        guard asleep > Self.threshold else { return nil }
+        return "the Mac slept during this scenario (\(Int(asleep.rounded())) s asleep); the gateway signs iris off on sleep; rerun with the lid open"
+    }
+
+    /// Records the note as an issue: a scenario that spanned a sleep proves nothing either way, so it fails and says
+    /// why, whatever else it recorded.
+    func recordIfSlept(sourceLocation: SourceLocation = #_sourceLocation,
+                       record: (String, SourceLocation) -> Void = { Issue.record(Comment(rawValue: $0), sourceLocation: $1) }) {
+        if let note { record(note, sourceLocation) }
+    }
+}

@@ -104,8 +104,10 @@ IRIS_A2A_LIVE=1 IRIS_A2A_LIVE_URL=https://<test-gateway-host> \
   caffeinate -dims scripts/test-filter.sh A2ALiveTests
 ```
 
-- **Keep the Mac awake.** A maintenance sleep mid-run outlasts the gateway's heartbeat window, so it signs `iris` off
-  and a later ask ends `IrisOffline`: `caffeinate -dims` prevents that.
+- **Keep the Mac awake, with the lid open.** A sleep mid-run outlasts the gateway's heartbeat window, so it signs `iris`
+  off and a later ask ends `IrisOffline`. `caffeinate -dims` stops idle sleep but not clamshell or maintenance sleep, so
+  also keep the lid open (or run on AC with an external display). A scenario that spans a sleep fails and says so: "the
+  Mac slept during this scenario".
 - **Token files.** Each must be a regular file of mode 0600 that you own. Otherwise the suite refuses to start and
   names only the path. It never prints a token.
 - **Tokens and principals.** The inbox token is `iris`'s. The peer token's principal (`iris-livetest`, or set

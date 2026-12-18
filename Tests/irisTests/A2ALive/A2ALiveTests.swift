@@ -210,6 +210,8 @@ struct A2ALiveTests {
 
     @Test("ask and answer between two relay principals: the peer reads iris's signed completed with the model's reply, handed to B once")
     func roundTrip() async throws {
+        let sleep = A2ALiveSleepWatch()
+        defer { sleep.recordIfSlept() }
         let w = try World(Self.config())
         try await Self.requireInboxFree(w)
         try w.startInbox()
@@ -232,6 +234,8 @@ struct A2ALiveTests {
     /// otherwise stand in for the signature check, and the ask would only run to its bound.
     @Test("an offline relay principal: the ask ends with the gateway's signed IrisOffline, verified under the pinned gateway key")
     func offlinePeer() async throws {
+        let sleep = A2ALiveSleepWatch()
+        defer { sleep.recordIfSlept() }
         let config = try Self.config()
         if case .failure(let refusal) = config.gatewayKey {
             Issue.record("the offline scenario needs the gateway key: \(refusal)")
@@ -250,6 +254,8 @@ struct A2ALiveTests {
 
     @Test("an ask whose token lacks submit scope for iris is refused 403, naming the scope")
     func noSubmitScope() async throws {
+        let sleep = A2ALiveSleepWatch()
+        defer { sleep.recordIfSlept() }
         let config = try Self.config()
         let w = try World(config)
         let client = w.asker(config.noSubmit, as: config.noSubmitPrincipal)
@@ -269,6 +275,8 @@ struct A2ALiveTests {
 
     @Test("an expired token is refused 401")
     func expiredToken() async throws {
+        let sleep = A2ALiveSleepWatch()
+        defer { sleep.recordIfSlept() }
         let config = try Self.config()
         let w = try World(config)
         let client = w.asker(config.expired, as: config.peerPrincipal)
@@ -291,6 +299,8 @@ struct A2ALiveTests {
     /// a blackhole with no FIN, is `A2AFullPathTests`' alone: it needs the fault proxy on the path.)
     @Test("inbox replaced by a second holder: B's stream is closed, B reconnects once and stays up, and a task after is handed over once")
     func inboxReplacedBySecondHolder() async throws {
+        let sleep = A2ALiveSleepWatch()
+        defer { sleep.recordIfSlept() }
         let w = try World(Self.config())
         try await Self.requireInboxFree(w)
         try w.startInbox()
