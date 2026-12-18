@@ -83,6 +83,15 @@ enum A2ARender {
         return lines.joined(separator: "\n") + (cut ? "\n" + quoteMark + "… (cut at \(shownLimit / 1024) KiB)" : "")
     }
 
+    /// #1804: a verified event with something the peer said: Iris's header, then the peer's words quoted under it. The
+    /// transcript gives one a group of its own, so the answer shows whole instead of as one cut line of a collapsed run.
+    static func isPeerSaid(_ text: String) -> Bool {
+        let lines = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        guard lines.count == 2, lines[0].hasPrefix("A2A · "),
+              lines[0].contains(" · signed, verified · ") else { return false }
+        return lines[1].hasPrefix(quoteMark)
+    }
+
     /// A status word from the peer, as the header may show it: the A2A states' own spelling, else "an unknown state".
     static func state(_ raw: String) -> String {
         raw.wholeMatch(of: /[a-z][a-z-]{0,31}/) != nil ? raw : "an unknown state"
