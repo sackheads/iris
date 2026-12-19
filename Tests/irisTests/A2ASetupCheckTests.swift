@@ -271,7 +271,9 @@ struct A2ASetupCheckTests {
     func forbidden() async throws {
         let message = "forbidden: token is not authorized for /v1/agents/iris/*"
         #expect(A2ASetupCheck.forbidden(A2AError.http(status: 403, message: message), principal: "iris-dev")
-                == "The gateway refused this token for this inbox (HTTP 403: \(message)). This Iris signs as iris-dev: use the gateway token issued for iris-dev, or a Principal that matches the token, which every peer then has to add again.")
+                == "The gateway refused this token for this inbox (HTTP 403: \(message)). This Iris signs as iris-dev, and the token is for another principal or has no inbox rights for iris-dev: use a gateway token issued for iris-dev with inbox rights, or a Principal that matches the token, which every peer then has to add again.")
+        // Not romar's body: a near spelling gets no note rather than the wrong one (#1809).
+        #expect(A2ASetupCheck.forbidden(A2AError.http(status: 403, message: "token is not authorized for /v1/agents/iris"), principal: "iris-dev") == nil)
         // The gateway's other 403s that mention a principal, for which the token advice is wrong (the minder).
         #expect(A2ASetupCheck.forbidden(A2AError.http(status: 403, message: "executor principals are not gateway-managed"), principal: "iris-dev") == nil)
         #expect(A2ASetupCheck.forbidden(A2AError.http(status: 403, message: "taskId does not belong to principal iris"), principal: "iris-dev") == nil)
@@ -286,6 +288,35 @@ struct A2ASetupCheckTests {
         let s = inbox.stats.snapshot
         #expect(s.principalMismatch?.hasPrefix("The gateway refused this token for this inbox (HTTP 403") == true, "\(s)")
         #expect(s.lastError == s.principalMismatch, "the stopped inbox says the same")
+        await inbox.stop(signOff: false)
+    }
+
+    /// #1809: the two bodies, quoted from romar's `gateway/server/iris_relay.go` (b0b7d158), so a romar rewording fails
+    /// here instead of falling through to no note:
+    ///   writeHTTPError(w, http.StatusForbidden, "principal not provisioned for an inbox")
+    ///   writeHTTPError(w, http.StatusForbidden, "forbidden: token is not authorized for /v1/agents/"+principal+"/*")
+    @Test("the matched 403 bodies are romar's, word for word")
+    func romarBodies() {
+        #expect(A2ASetupCheck.notProvisionedBody == "principal not provisioned for an inbox")
+        #expect(A2ASetupCheck.notAuthorizedPrefix + "iris-dev" + "/*" == "forbidden: token is not authorized for /v1/agents/iris-dev/*")
+    }
+
+    @Test("a principal with no inbox at the gateway is told to turn Accept tasks from peers off, not to change its token")
+    func notProvisioned() async throws {
+        let message = "principal not provisioned for an inbox"
+        let note = A2ASetupCheck.forbidden(A2AError.http(status: 403, message: message), principal: "iris-dev")
+        #expect(note == "The gateway has no inbox for iris-dev (HTTP 403: principal not provisioned for an inbox), so this Iris can't accept tasks from peers there. Turn off Accept tasks from peers; asks still go out.")
+        #expect(note?.contains("token") == false)
+        #expect(A2ASetupCheck.forbidden(A2AError.http(status: 401, message: message), principal: "iris-dev") == nil)
+
+        let w = try World(); defer { w.done() }
+        let gateway = Self.gateway { (403, #"{"error":"\#(message)"}"#) }; defer { gateway.remove() }
+        let inbox = w.inbox(session: gateway.session)
+        inbox.start()
+        try await waitFor { inbox.stats.snapshot.state == "failed" }
+        let s = inbox.stats.snapshot
+        #expect(s.principalMismatch == note, "\(s)")
+        #expect(s.lastError == note, "the stopped inbox says the same")
         await inbox.stop(signOff: false)
     }
 
