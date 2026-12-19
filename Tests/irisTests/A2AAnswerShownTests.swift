@@ -38,19 +38,21 @@ struct A2AAnswerShownTests {
         return (a, id, lastId)
     }
 
-    @Test("what a peer said is recognised: a verified status or result with a quote under Iris's header, and nothing else")
-    func recognisesPeerSaid() {
-        #expect(A2ARender.isPeerSaid(Self.said("pong")))
-        #expect(A2ARender.isPeerSaid(Self.said("still thinking", "working")))
-        #expect(A2ARender.isPeerSaid(A2ARender.header(peer: Self.peer, ["signed, verified", Self.task, "result"]) + "\n" + A2ARender.quoted("42")))
+    @Test("how an ask ended is recognised: a verified terminal status, a result or a file with a quote, or the ask stopped with its reason, and nothing interim")
+    func recognisesOutcome() {
+        for state in ["completed", "failed", "canceled", "rejected"] { #expect(A2ARender.isOutcome(Self.said("pong", state)), "\(state)") }
+        #expect(A2ARender.isOutcome(A2ARender.header(peer: Self.peer, ["signed, verified", Self.task, "result"]) + "\n" + A2ARender.quoted("42")))
         // A peer's file, whole and stored: Iris's line with its link and size, and the peer's name for it quoted (dev-1).
         let file = ArtifactSidecar(sha256: String(repeating: "a", count: 64), name: "report.pdf", mimeType: "application/pdf",
                                    size: 1024, senderSession: nil, createdAt: Date(), origin: "a2a")
-        #expect(A2ARender.isPeerSaid(A2ARender.fileStored(file, peer: Self.peer, taskId: "iris--0123456789abcdef01234567")))
-        #expect(!A2ARender.isPeerSaid(A2ARender.header(peer: Self.peer, ["signed, verified", Self.task, "completed"])), "nothing said")
-        #expect(!A2ARender.isPeerSaid(A2ARender.header(peer: Self.peer, ["asking, signed"])))
-        #expect(!A2ARender.isPeerSaid(A2ARender.hint(nil, peer: Self.peer, until: "12:00")), "the gateway's unverified word")
-        #expect(!A2ARender.isPeerSaid("Running tool: x\n" + A2ARender.quoteMark + "A2A · iris · signed, verified · y"), "not Iris's A2A header")
+        #expect(A2ARender.isOutcome(A2ARender.fileStored(file, peer: Self.peer, taskId: "iris--0123456789abcdef01234567")))
+        #expect(A2ARender.isOutcome(A2ARender.failure(A2AStreamError.gatewayFailed(reason: "IrisOffline"), peer: Self.peer)),
+                "the ask stopped, with the gateway's signed reason")
+        #expect(!A2ARender.isOutcome(Self.said("still thinking", "working")), "an interim update stays in the run, whatever it says")
+        #expect(!A2ARender.isOutcome(A2ARender.header(peer: Self.peer, ["signed, verified", Self.task, "completed"])), "nothing said")
+        #expect(!A2ARender.isOutcome(A2ARender.header(peer: Self.peer, ["asking, signed"])))
+        #expect(!A2ARender.isOutcome(A2ARender.hint(nil, peer: Self.peer, until: "12:00")), "the gateway's unverified word")
+        #expect(!A2ARender.isOutcome("Running tool: x\n" + A2ARender.quoteMark + "A2A · iris · signed, verified · y"), "not Iris's A2A header")
     }
 
     /// Changing only the answer's last line must change the pixels: it's drawn. The run's other lines stay as they were.
@@ -60,6 +62,17 @@ struct A2AAnswerShownTests {
         let host = ViewHost(size: CGSize(width: 420, height: 420)) { Transcript(state: a, conversationId: id) }
         #expect(host.inkPixels() > 0, "the transcript rendered")
         #expect(host.repaints { a.updateMessageContent(id: answer, content: Self.said(Self.changedLast), in: id, persist: true) })
+    }
+
+    /// #1804 ask 3: a stopped ask's reason is what the person needs to see (the gateway's signed `IrisOffline` on a live
+    /// check), so it's drawn whole too, not cut to its header at the end of the run.
+    @Test("a stopped ask's reason is drawn as the transcript lands, with nothing expanded")
+    func stoppedReasonShownWhole() {
+        let stopped = { (reason: String) in A2ARender.failure(A2AStreamError.gatewayFailed(reason: reason), peer: Self.peer) }
+        let (a, id, last) = transcript(last: stopped("IrisOffline"))
+        let host = ViewHost(size: CGSize(width: 420, height: 420)) { Transcript(state: a, conversationId: id) }
+        #expect(host.inkPixels() > 0, "the transcript rendered")
+        #expect(host.repaints { a.updateMessageContent(id: last, content: stopped("TaskDeadlineExpired"), in: id, persist: true) })
     }
 
     /// The control: the harness can see a line that isn't drawn. Iris's unverified `waiting` line still closes a collapsed

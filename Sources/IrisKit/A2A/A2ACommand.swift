@@ -83,13 +83,19 @@ enum A2ARender {
         return lines.joined(separator: "\n") + (cut ? "\n" + quoteMark + "… (cut at \(shownLimit / 1024) KiB)" : "")
     }
 
-    /// #1804: a verified event with something the peer said: Iris's header, then the peer's words quoted under it. The
-    /// transcript gives one a group of its own, so the answer shows whole instead of as one cut line of a collapsed run.
-    static func isPeerSaid(_ text: String) -> Bool {
+    /// #1804: how an ask ended, with what was said quoted under Iris's header: the peer's verified terminal status
+    /// (`completed`, `failed`, `canceled`, `rejected`) or result, a file it sent, or the ask stopped with its reason (the
+    /// gateway's signed `IrisOffline`, a token mismatch). The transcript gives one a group of its own, so it shows whole
+    /// instead of as one cut line of a collapsed run. A `working` update, whatever it says, stays in the run.
+    static func isOutcome(_ text: String) -> Bool {
         let lines = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-        guard lines.count == 2, lines[0].hasPrefix("A2A · "),
-              lines[0].contains(" · signed, verified · ") else { return false }
-        return lines[1].hasPrefix(quoteMark)
+        guard lines.count == 2, lines[1].hasPrefix(quoteMark) else { return false }
+        // Iris's header: "A2A", the peer, then its parts.
+        let parts = lines[0].components(separatedBy: " · ")
+        guard parts.count >= 3, parts[0] == "A2A" else { return false }
+        if parts.dropFirst(2).elementsEqual(["stopped"]) { return true }
+        guard parts.count >= 5, parts[2] == "signed, verified" else { return false }
+        return A2AClient.terminalStates.contains(parts[4]) || ["result", "file stored"].contains(parts[4])
     }
 
     /// A status word from the peer, as the header may show it: the A2A states' own spelling, else "an unknown state".
