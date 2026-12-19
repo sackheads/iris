@@ -26,12 +26,15 @@ enum PromptStash {
     }
 
     /// The whole of what one send does to the composer text and a pending stash, as one ordered
-    /// step (#933 review finding 2): `send` is the field's own text, read before anything about
+    /// step (#933 review finding 2): what's sent is the field's own text, read before anything about
     /// the stash is touched, and the refill then runs as if the field had already been cleared —
     /// so the interim message goes out as the user typed it, never containing its own just-made
-    /// stash, and the stash reliably comes back right after, not before, the interim send.
-    static func submitting(input: String, stash: String?) -> (send: String, newInput: String, newStash: String?) {
+    /// stash, and the stash reliably comes back right after, not before, the interim send. A send
+    /// that `send` refuses (an unknown command, #1808) changes nothing: the text stays to be fixed
+    /// and the stash stays pending.
+    static func submitting(input: String, stash: String?, send: (String) -> Bool) -> (sent: Bool, newInput: String, newStash: String?) {
+        guard send(input) else { return (false, input, stash) }
         let refilled = refilling(stash: stash)
-        return (input, refilled.newInput ?? "", refilled.newStash)
+        return (true, refilled.newInput ?? "", refilled.newStash)
     }
 }
