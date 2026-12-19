@@ -67,6 +67,19 @@ struct MessageGroupingTests {
         #expect(only[0].content == answer)
     }
 
+    /// #1804: only how the ask ended stands alone. A peer that streams many `working` updates with text keeps them in
+    /// the run, so they don't each take a row.
+    @Test("a run of working updates with text stays one group; the stopped line after it stands alone")
+    func workingUpdatesStayInTheRun() throws {
+        let task = "task iris--0123456789abcdef01234567"
+        let working = { (n: Int) in A2ARender.header(peer: "iris", ["signed, verified", task, "working"]) + "\n" + A2ARender.quoted("step \(n)") }
+        let msgs = [ChatMessage(role: .user, content: "/a2a ask iris ping"),
+                    ChatMessage(role: .system, content: A2ARender.header(peer: "iris", ["asking, signed"]))]
+            + (1...5).map { ChatMessage(role: .system, content: working($0)) }
+            + [ChatMessage(role: .system, content: A2ARender.failure(A2AStreamError.gatewayFailed(reason: "IrisOffline"), peer: "iris"))]
+        try #require(shape(MessageItem.group(msgs)) == [0, 6, 1])
+    }
+
     @Test("group ids are stable across regrouping")
     func stableIds() {
         let msgs = [ChatMessage(role: .system, content: toolCall), ChatMessage(role: .system, content: llmError)]

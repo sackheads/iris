@@ -13,7 +13,7 @@ enum MessageItem: Identifiable {
 
     /// Consecutive system messages collapse into one group. An LLM error is always a group of
     /// its own so it renders expanded instead of vanishing behind a collapsed run of tool pills,
-    /// and so is a peer's verified answer to `/a2a ask`: collapsed, the run showed only its header (#1804).
+    /// and so is how an `/a2a ask` ended, its answer or why it stopped: collapsed, the run showed only its header (#1804).
     static func group(_ messages: [ChatMessage]) -> [MessageItem] {
         var result: [MessageItem] = []
         var run: [ChatMessage] = []
@@ -27,7 +27,7 @@ enum MessageItem: Identifiable {
                 result.append(.single(msg))
                 continue
             }
-            if LLMErrorMessage.parse(msg.content) != nil || A2ARender.isPeerSaid(msg.content) {
+            if LLMErrorMessage.parse(msg.content) != nil || A2ARender.isOutcome(msg.content) {
                 flush()
                 result.append(.systemGroup(id: msg.id, messages: [msg]))
             } else {
