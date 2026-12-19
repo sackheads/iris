@@ -200,7 +200,7 @@ final class A2AInbox: @unchecked Sendable {
             } catch let error as A2AError {
                 if case .http(let status, _) = error, status == 401 || status == 403 {
                     stopHeartbeat()
-                    // #1749: a 403 that names a principal is a token for another principal's inbox, said as such.
+                    // #1749, #1809: a 403 on Iris's own endpoints is a setup error (the token, or no inbox at this gateway), said as such.
                     let mismatch = A2ASetupCheck.forbidden(error, principal: principal)
                     if let mismatch { notePrincipalMismatch(mismatch, addressedTo: nil) }
                     let why = mismatch ?? (error as LocalizedError).errorDescription ?? "the gateway refused Iris's token"

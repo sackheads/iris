@@ -277,12 +277,23 @@ enum A2ASetupCheck {
         return "Deliveries to this inbox are \(them), but this Iris signs as \(principal), so each is refused (recipient_mismatch). The gateway token \(to.map { "is probably \($0)'s" } ?? "isn't \(principal)'s"): use the gateway token issued for \(principal), or a Principal that matches the token, which every peer then has to add again."
     }
 
-    /// A 403 for Iris's own endpoints (romar's `token is not authorized for /v1/agents/<p>/*`): the token isn't one for
-    /// this inbox. Any other refusal is nil, the gateway's other mentions of a principal included (`executor principals
-    /// are not gateway-managed`, which no token fixes; the minder).
+    /// romar's 403 bodies for Iris's own endpoints, word for word (`gateway/server/iris_relay.go`): `handleAgentRoute`
+    /// refuses a principal with no relay consumer before it reads the token (romar#561), and `authenticateAgentSelf` a
+    /// token whose principal or `allowRegisterSelf` isn't the path's. Matched exactly, so a reworded body gets no note
+    /// rather than the wrong one (#1809).
+    static let notProvisionedBody = "principal not provisioned for an inbox"
+    static let notAuthorizedPrefix = "forbidden: token is not authorized for /v1/agents/"
+
+    /// The setup note for a 403 on Iris's own endpoints, or nil for any other refusal, the gateway's other mentions of a
+    /// principal included (`executor principals are not gateway-managed`, which no token fixes; the minder). The
+    /// gateway doesn't say whose a token is, so "not authorized" names both causes rather than guessing (#1809).
     static func forbidden(_ error: Error, principal: String) -> String? {
-        guard case .http(403, let message) = error as? A2AError, message.contains("/v1/agents/") else { return nil }
-        return "The gateway refused this token for this inbox (HTTP 403: \(A2AError.shown(message))). This Iris signs as \(principal): use the gateway token issued for \(principal), or a Principal that matches the token, which every peer then has to add again."
+        guard case .http(403, let message) = error as? A2AError else { return nil }
+        if message == notProvisionedBody {
+            return "The gateway has no inbox for \(principal) (HTTP 403: \(message)), so this Iris can't accept tasks from peers there. Turn off Accept tasks from peers; asks still go out."
+        }
+        guard message.hasPrefix(notAuthorizedPrefix), message.hasSuffix("/*") else { return nil }
+        return "The gateway refused this token for this inbox (HTTP 403: \(A2AError.shown(message))). This Iris signs as \(principal), and the token is for another principal or has no inbox rights for \(principal): use a gateway token issued for \(principal) with inbox rights, or a Principal that matches the token, which every peer then has to add again."
     }
 }
 
