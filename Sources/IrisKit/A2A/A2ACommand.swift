@@ -83,6 +83,23 @@ enum A2ARender {
         return lines.joined(separator: "\n") + (cut ? "\n" + quoteMark + "… (cut at \(shownLimit / 1024) KiB)" : "")
     }
 
+    /// #1804: how an ask ended, with what was said quoted under Iris's header: the peer's verified terminal status
+    /// (`completed`, `failed`, `canceled`, `rejected`) or result, a file it sent, or the ask stopped with its reason (the
+    /// gateway's signed `IrisOffline`, a token mismatch). So is an `input-required` with a message, final or not: a peer's
+    /// question, or Iris's notice that the task waits on its owner's approval (#1807). The transcript gives one a group
+    /// of its own, so it shows whole instead of as one cut line of a collapsed run. A `working` update, whatever it says,
+    /// stays in the run.
+    static func isOutcome(_ text: String) -> Bool {
+        let lines = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        guard lines.count == 2, lines[1].hasPrefix(quoteMark) else { return false }
+        // Iris's header: "A2A", the peer, then its parts.
+        let parts = lines[0].components(separatedBy: " · ")
+        guard parts.count >= 3, parts[0] == "A2A" else { return false }
+        if parts.dropFirst(2).elementsEqual(["stopped"]) { return true }
+        guard parts.count >= 5, parts[2] == "signed, verified" else { return false }
+        return A2AClient.terminalStates.contains(parts[4]) || ["input-required", "result", "file stored"].contains(parts[4])
+    }
+
     /// A status word from the peer, as the header may show it: the A2A states' own spelling, else "an unknown state".
     static func state(_ raw: String) -> String {
         raw.wholeMatch(of: /[a-z][a-z-]{0,31}/) != nil ? raw : "an unknown state"
