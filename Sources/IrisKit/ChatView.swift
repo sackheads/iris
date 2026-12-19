@@ -1299,8 +1299,6 @@ struct ChatView: View {
     private func submit(queue: Bool = false) {
         guard draft.hasText || !draftAttachments.isEmpty else { return }
         selectedMessageIDs.removeAll()
-        let attachments = draftAttachments
-        draftAttachments = []
         emojiModel.clear()
         slashModel.clear()
 
@@ -1308,10 +1306,11 @@ struct ChatView: View {
         // refilling it right away rather than after the send resolves — is one pure step, so it
         // can be pinned by a test instead of only read off this call site.
         let result = PromptStash.submitting(input: draft.text, stash: stashedPrompt)
+        // #1808: an unknown command isn't sent; its text and attachments stay to be fixed.
+        guard state.sendMessage(result.send, attachments: draftAttachments, queue: queue) else { return }
+        draftAttachments = []
         draft.text = result.newInput
         stashedPrompt = result.newStash
-
-        state.sendMessage(result.send, attachments: attachments, queue: queue)
     }
 
     /// Escape behavior shared by the message list (`.onExitCommand`) and the composer:

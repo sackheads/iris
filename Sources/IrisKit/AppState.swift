@@ -4434,24 +4434,27 @@ class AppState {
         if launchResumesLoops { resumeLoopsAfterLaunch() }
     }
     
-    func sendMessage(_ text: String, attachments: [FileAttachment] = [], queue: Bool = false) {
+    /// Returns false only when the message was not sent and should stay in the composer: an
+    /// unknown command (#1808).
+    @discardableResult
+    func sendMessage(_ text: String, attachments: [FileAttachment] = [], queue: Bool = false) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (!trimmed.isEmpty || !attachments.isEmpty), let convId = selectedConversationId else { return }
+        guard (!trimmed.isEmpty || !attachments.isEmpty), let convId = selectedConversationId else { return true }
         touch(convId)   // #231
         
         let messageContent = trimmed
         if trimmed == "/loop" || trimmed.hasPrefix("/loop ") {
             handleLoopCommand(String(trimmed.dropFirst(5)), convId: convId)
-            return
+            return true
         } else if trimmed.hasPrefix("/goal") {
             if let refusal = goalRefusalForLoop(convId) {
                 appendMessage(role: .system, content: refusal, to: convId)
-                return
+                return true
             }
             let goalText = trimmed.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
             if goalText.isEmpty {
                 appendMessage(role: .system, content: "Please specify a goal, e.g., `/goal Build a snake game in Python`", to: convId)
-                return
+                return true
             }
             appendMessage(role: .system, content: "Drafting goal contract for: \(goalText)", to: convId)
             let draftPrompt = """
@@ -4462,7 +4465,7 @@ class AppState {
             runThinkingTask(conversationId: convId) { [self] in
                 await engine.processInput(draftPrompt, source: "System", conversationId: convId)
             }
-            return
+            return true
         } else if trimmed.hasPrefix("/stop") {
             // #190: `/stop` ends a loop as it ends a goal.
             let hadLoop = clearLoop(for: convId)
@@ -4472,37 +4475,37 @@ class AppState {
             cancelTasks(for: convId)
             let said = hadLoop && !hadGoal ? "Loop stopped." : (hadLoop ? "Loop stopped. " : "") + "Goal mode cancelled."
             appendMessage(role: .system, content: said + Self.stoppedSubagentsSuffix(stopped), to: convId)
-            return
+            return true
         } else if trimmed == "/skills" || trimmed.hasPrefix("/skills ") {
             handleSkillsCommand(trimmed, convId: convId)
-            return
+            return true
         } else if trimmed == "/bundle" || trimmed.hasPrefix("/bundle ") {
             handleBundleCommand(trimmed, convId: convId)
-            return
+            return true
         } else if trimmed == "/jobs" || trimmed.hasPrefix("/jobs ") {
             handleJobsCommand(trimmed, convId: convId)
-            return
+            return true
         } else if trimmed == "/journey" {
             handleJourneyCommand(convId: convId)
-            return
+            return true
         } else if trimmed == "/rules" || trimmed.hasPrefix("/rules ") {
             handleRulesCommand(trimmed, convId: convId)
-            return
+            return true
         } else if trimmed == "/model" || trimmed.hasPrefix("/model ") {
             handleModelCommand(trimmed, convId: convId)
-            return
+            return true
         } else if trimmed == "/mcp" || trimmed.hasPrefix("/mcp ") {
             handleMcpCommand(trimmed, convId: convId)
-            return
+            return true
         } else if trimmed == "/facts" || trimmed.hasPrefix("/facts ") {
             handleFactsCommand(trimmed, convId: convId)
-            return
+            return true
         } else if trimmed == "/search" || trimmed.hasPrefix("/search ") {
             handleSearchCommand(trimmed, convId: convId)
-            return
+            return true
         } else if trimmed == "/tokens" || trimmed == "/stats" {
             handleTokensCommand(convId: convId)
-            return
+            return true
         } else if trimmed == "/new" {
             // 5b §0.4: in Iris, `/new` rotates it rather than opening a tab beside it.
             // Read without `activityConversationId()`, which would create an Iris if none existed.
@@ -4510,12 +4513,12 @@ class AppState {
             guard conversations.first(where: { $0.id == convId })?.isPinned == true,
                   pinnedRaw.flatMap(UUID.init(uuidString:)) == convId else {
                 createNewConversation()
-                return
+                return true
             }
             // Synchronous, before any task starts: a refused rotation moves nothing.
             if let refusal = rotationRefusal() {
                 appendMessage(role: .system, content: refusal, to: convId)
-                return
+                return true
             }
             // Not the old conversation's own task: `archiveRefusal` would see it as a turn in
             // flight and refuse the rotation's final archive.
@@ -4529,16 +4532,16 @@ class AppState {
                 rotationConversationIds = []
                 rotationTask = nil
             }
-            return
+            return true
         } else if trimmed == "/clear" {
             handleClearCommand(convId: convId)
-            return
+            return true
         } else if trimmed == "/update" {
             handleUpdateCommand(convId: convId)
-            return
+            return true
         } else if trimmed == "/sandbox" || trimmed.hasPrefix("/sandbox ") {
             handleSandboxCommand(trimmed, convId: convId)
-            return
+            return true
         } else if trimmed.hasPrefix("/reflect") {
             // Asked for here, so the reply stays here; outside Iris a card goes to Iris too (5b §0.6).
             // #974 Task 11 (C7): a session not bound to the owner is told why nothing ran, not "Triggering".
@@ -4560,29 +4563,29 @@ class AppState {
                 appendMessage(role: .system, content: "Triggering manual memory reflection...", to: convId)
                 await runReflection(Self.manualReflectionPrompt, in: convId, moveReplyToIris: false)
             }
-            return
+            return true
         } else if trimmed == "/yolo" || trimmed.hasPrefix("/yolo ") {
             handleYoloCommand(trimmed, convId: convId)
-            return
+            return true
         } else if trimmed == "/a2a" || trimmed.hasPrefix("/a2a ") {
             handleA2ACommand(trimmed, convId: convId)
-            return
+            return true
         } else if trimmed == "/vibecop" || trimmed.hasPrefix("/vibecop ") {
             handleVibecopCommand(trimmed, convId: convId)
-            return
+            return true
         } else if trimmed.hasPrefix("/rename") {
             // 5b: the pinned conversation is exempt from all four rename paths (spec §0.2); this
             // is the `/rename` one. No model call — there is nothing to decide.
             if conversations.first(where: { $0.id == convId })?.isPinned == true {
                 appendMessage(role: .command, content: "Iris keeps its name.", to: convId)
-                return
+                return true
             }
             appendMessage(role: .system, content: "Triggering automatic conversation rename...", to: convId)
             let renamePrompt = "System Event [Rename Trigger]: Evaluate the conversation history and use the `rename_conversation` tool to assign a short, descriptive title (1-4 words) that captures the true gist of this conversation."
             runThinkingTask(conversationId: convId) { [self] in
                 await engine.processInput(renamePrompt, source: "System", conversationId: convId)
             }
-            return
+            return true
         } else if trimmed == "/archive" {
             // Read before the call: a successful archive and an already-archived no-op both
             // return nil, and a command that does nothing silently reads as a command that was
@@ -4596,12 +4599,12 @@ class AppState {
             } else if alreadyArchived {
                 appendMessage(role: .system, content: "Already archived.", to: convId)
             }
-            return
+            return true
         } else if trimmed == "/unarchive" {
             if !unarchiveConversation(convId) {
                 appendMessage(role: .system, content: "Not archived.", to: convId)
             }
-            return
+            return true
         } else if trimmed == "/role" || trimmed.hasPrefix("/role ") {
             // #469 §4.3: roles are the user's to assign; no tool sets one.
             let arg = trimmed.dropFirst("/role".count).trimmingCharacters(in: .whitespaces)
@@ -4623,7 +4626,14 @@ class AppState {
                     appendMessage(role: .system, content: reason, to: convId)
                 }
             }
-            return
+            return true
+        }
+
+        // Every command above has run: a first word still shaped like one is a mistyped command,
+        // answered here and never sent (#1808).
+        if let reply = SlashCommandItem.unknownCommandReply(for: trimmed) {
+            emitCommandOutput(reply, format: .system, to: convId)
+            return false
         }
 
         // #182 §6.2's un-archive is not here: `runThinkingTask` carries it for every turn-starting
@@ -4637,9 +4647,10 @@ class AppState {
         if hasTurnInFlight(for: convId) {
             enqueuePendingUserMessage(text: messageContent, attachments: attachments, for: convId,
                                       queued: queue, messageId: messageId)
-            return
+            return true
         }
         startTurn(text: messageContent, attachments: attachments, in: convId)
+        return true
     }
 
     /// Runs one user message as a turn: attachment processing, the engine call, and the
