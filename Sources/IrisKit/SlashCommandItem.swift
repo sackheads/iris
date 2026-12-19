@@ -34,6 +34,54 @@ struct SlashCommandItem: Identifiable, Sendable, Equatable {
         SlashCommandItem(id: "sandbox", command: "/sandbox", usage: "/sandbox", description: "Check or configure subagent VM container runtime")
     ]
     
+    /// The command words `AppState.sendMessage` runs: each item's first word, plus `/tokens`'s alias.
+    static var knownWords: [String] {
+        allCommands.map { String($0.command.split(separator: " ")[0]) } + ["/stats"]
+    }
+
+    /// The local reply to a message whose first word looks like a command and isn't one (#1808),
+    /// or nil to send it as typed. Only a single lowercase word counts as a command attempt, so a
+    /// path (`/usr/bin`) or a capitalised word goes to the model as before.
+    static func unknownCommandReply(for text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = String(trimmed.prefix { !$0.isWhitespace })
+        guard token.count > 1, token.first == "/",
+              token.dropFirst().first.map({ $0.isASCII && $0.isLowercase }) == true,
+              token.dropFirst().allSatisfy({ $0.isASCII && ($0.isLowercase || $0.isNumber || $0 == "-") }),
+              !knownWords.contains(token) else { return nil }
+        if let near = nearestCommand(to: token) {
+            return "Unknown command \(token). Did you mean \(near)?"
+        }
+        return "Unknown command \(token). Type / to see the commands, or put a word before it to send it as a message."
+    }
+
+    /// The known word within a small edit distance of `token`: 1 for a word of up to 3 letters, else 2.
+    static func nearestCommand(to token: String) -> String? {
+        let word = Array(token.dropFirst())
+        let limit = word.count <= 3 ? 1 : 2
+        var best: (word: String, distance: Int)?
+        for known in knownWords {
+            let distance = editDistance(word, Array(known.dropFirst()))
+            if distance <= limit, distance < (best?.distance ?? .max) { best = (known, distance) }
+        }
+        return best?.word
+    }
+
+    private static func editDistance(_ a: [Character], _ b: [Character]) -> Int {
+        guard !a.isEmpty, !b.isEmpty else { return max(a.count, b.count) }
+        var row = Array(0...b.count)
+        for i in 1...a.count {
+            var diagonal = row[0]
+            row[0] = i
+            for j in 1...b.count {
+                let above = row[j]
+                row[j] = min(above + 1, row[j - 1] + 1, diagonal + (a[i - 1] == b[j - 1] ? 0 : 1))
+                diagonal = above
+            }
+        }
+        return row[b.count]
+    }
+
     /// Returns matching slash commands for `input`.
     static func matches(for input: String) -> [SlashCommandItem] {
         guard let slashIndex = input.firstIndex(of: "/"), input[..<slashIndex].allSatisfy(\.isWhitespace) else {

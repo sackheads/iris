@@ -260,7 +260,7 @@ import Foundation
                                                              envelope: envelope)
                 #expect(queued == .queued, "the target is busy, so the peer message must queue as a steer")
             case .user:
-                await MainActor.run { state.sendMessage("what is 2+2?") }
+                await MainActor.run { _ = state.sendMessage("what is 2+2?") }
             }
         }
         let engine = IrisEngine(state: state, tier: .medium, principal: .main, client: client,

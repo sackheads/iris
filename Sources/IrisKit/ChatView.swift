@@ -1299,19 +1299,19 @@ struct ChatView: View {
     private func submit(queue: Bool = false) {
         guard draft.hasText || !draftAttachments.isEmpty else { return }
         selectedMessageIDs.removeAll()
-        let attachments = draftAttachments
-        draftAttachments = []
         emojiModel.clear()
         slashModel.clear()
 
         // #933: the ordering — what's sent, then the field clearing, then a pending stash
         // refilling it right away rather than after the send resolves — is one pure step, so it
         // can be pinned by a test instead of only read off this call site.
-        let result = PromptStash.submitting(input: draft.text, stash: stashedPrompt)
+        let result = PromptStash.submitting(input: draft.text, stash: stashedPrompt) {
+            state.sendMessage($0, attachments: draftAttachments, queue: queue)
+        }
         draft.text = result.newInput
         stashedPrompt = result.newStash
-
-        state.sendMessage(result.send, attachments: attachments, queue: queue)
+        // #1808: an unknown command isn't sent; its attachments stay with its text.
+        if result.sent { draftAttachments = [] }
     }
 
     /// Escape behavior shared by the message list (`.onExitCommand`) and the composer:
