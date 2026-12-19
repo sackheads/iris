@@ -80,6 +80,16 @@ struct MessageGroupingTests {
         try #require(shape(MessageItem.group(msgs)) == [0, 6, 1])
     }
 
+    /// #1807: a peer's question, or Iris's notice that the task is held for its owner, is what the asker has to act on.
+    @Test("an input-required with a message stands alone; one with nothing said stays in the run")
+    func inputRequiredStandsAlone() throws {
+        let head = A2ARender.header(peer: "iris", ["signed, verified", "task iris--0123456789abcdef01234567", "input-required"])
+        let msgs = [ChatMessage(role: .system, content: A2ARender.header(peer: "iris", ["asking, signed"])),
+                    ChatMessage(role: .system, content: head),
+                    ChatMessage(role: .system, content: head + "\n" + A2ARender.quoted("Held for its owner's approval."))]
+        try #require(shape(MessageItem.group(msgs)) == [2, 1])
+    }
+
     @Test("group ids are stable across regrouping")
     func stableIds() {
         let msgs = [ChatMessage(role: .system, content: toolCall), ChatMessage(role: .system, content: llmError)]
