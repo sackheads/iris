@@ -48,6 +48,8 @@ struct A2AAnswerShownTests {
         #expect(A2ARender.isOutcome(A2ARender.fileStored(file, peer: Self.peer, taskId: "iris--0123456789abcdef01234567")))
         #expect(A2ARender.isOutcome(A2ARender.failure(A2AStreamError.gatewayFailed(reason: "IrisOffline"), peer: Self.peer)),
                 "the ask stopped, with the gateway's signed reason")
+        #expect(A2ARender.isOutcome(Self.said("Held for its owner's approval.", "input-required")), "a question or a held notice, final or not (#1807)")
+        #expect(!A2ARender.isOutcome(A2ARender.header(peer: Self.peer, ["signed, verified", Self.task, "input-required"])), "input-required with nothing said")
         #expect(!A2ARender.isOutcome(Self.said("still thinking", "working")), "an interim update stays in the run, whatever it says")
         #expect(!A2ARender.isOutcome(A2ARender.header(peer: Self.peer, ["signed, verified", Self.task, "completed"])), "nothing said")
         #expect(!A2ARender.isOutcome(A2ARender.header(peer: Self.peer, ["asking, signed"])))
