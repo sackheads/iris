@@ -122,8 +122,11 @@ REPO_VISIBILITY=$(gh repo view "$GH_REPO" --json visibility --jq .visibility) \
   || die "cannot read the visibility of $GH_REPO"
 [[ "$REPO_VISIBILITY" == "PUBLIC" ]] \
   || die "$GH_REPO is $REPO_VISIBILITY; Sparkle cannot download release assets from a non-public repo"
-xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1 \
-  || die "notary profile '$NOTARY_PROFILE' missing (see docs/releasing.md)"
+# notarytool's own error, not a guess: a present profile fails too, on an expired agreement (#1815).
+if ! NOTARY_CHECK=$(xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" 2>&1); then
+  print -r -- "$NOTARY_CHECK" >&2
+  die "notarytool history failed with profile '$NOTARY_PROFILE' (its output is above; see docs/releasing.md)"
+fi
 command -v xmllint >/dev/null || die "xmllint not found"
 
 IDENTITY="${CODESIGN_IDENTITY:-}"

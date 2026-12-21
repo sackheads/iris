@@ -198,6 +198,12 @@ installed app, spends the one-time settings import. Install releases from the pu
 
 ## If something goes wrong
 
+- **The notary check fails.** The script prints `notarytool history`'s own output above its
+  error. An error about the Keychain profile means the profile is missing or misnamed: store it
+  again (one-time setup, step 2) or set `NOTARY_PROFILE`. `HTTP status code: 403. A required
+  agreement is missing or has expired` means the profile works but Apple is refusing the team:
+  the Account Holder must accept the current Apple Developer Program agreement at
+  developer.apple.com/account, then re-run.
 - **Notarization rejected.** The script prints the notary log. Usual causes: a nested binary not
   signed with the Developer ID (check `scripts/ExportOptions.plist`), or hardened runtime off on
   a configuration.
