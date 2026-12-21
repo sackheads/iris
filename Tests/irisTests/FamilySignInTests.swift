@@ -81,13 +81,19 @@ struct FamilySignInTests {
         #expect(refusal.message.contains("its row under Providers"))
     }
 
+    /// Below the authentication picker, whose own label redraws on any change of method: the region must show that the
+    /// fields under it changed, not just the picker (a frozen list of controls redrew only the picker).
+    private static let belowPicker = CGRect(x: 0, y: 0.3, width: 1, height: 0.7)
+
     /// The row's sign-in reads the config in `body`, so switching Anthropic from Vertex to a key redraws its fields.
-    @Test("the sign-in redraws when its authentication method changes")
+    @Test("the sign-in redraws its fields when its authentication method changes")
     func redrawsOnMethodChange() {
         let (config, _, suite) = harness(); defer { teardown(suite) }
         // A typed project, so the Vertex hint's prefill task returns before it reads any ADC file.
         config.anthropicVertexProject = "claude-on-vertex"
-        let host = ViewHost(size: CGSize(width: 520, height: 320)) { Form { FamilySignInView(config: config, family: .anthropic) } }
+        let host = ViewHost(size: CGSize(width: 520, height: 320), region: Self.belowPicker) {
+            Form { FamilySignInView(config: config, family: .anthropic) }
+        }
         #expect(host.inkPixels() > 0, "the sign-in rendered")
         #expect(host.repaints { config.anthropicAuthMode = AnthropicAuthMode.apiKey.rawValue })
     }
@@ -96,7 +102,9 @@ struct FamilySignInTests {
     func otherFamilyDoesNotRedraw() {
         let (config, _, suite) = harness(); defer { teardown(suite) }
         config.anthropicVertexProject = "claude-on-vertex"
-        let host = ViewHost(size: CGSize(width: 520, height: 320)) { Form { FamilySignInView(config: config, family: .anthropic) } }
+        let host = ViewHost(size: CGSize(width: 520, height: 320), region: Self.belowPicker) {
+            Form { FamilySignInView(config: config, family: .anthropic) }
+        }
         #expect(host.inkPixels() > 0, "the sign-in rendered")
         #expect(!host.repaints(within: 1) { config.geminiAuthMode = GeminiAuthMode.apiKey.rawValue })
     }
