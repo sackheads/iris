@@ -43,8 +43,7 @@ NOTARY_PROFILE="${NOTARY_PROFILE:-iris-notary}"
 GH_REPO="sackheads/iris"
 FEED_URL="https://sackheads.github.io/iris/appcast.xml"
 # The exact Contents/Frameworks listing, as `ls | LC_ALL=C sort | tr '\n' ' '` prints it.
-# libswiftCompatibilitySpan.dylib is a weak-linked Swift back-deploy dylib Xcode embeds unprompted.
-EXPECTED_FRAMEWORKS="Sparkle.framework libswiftCompatibilitySpan.dylib llama.framework onnxruntime.framework "
+EXPECTED_FRAMEWORKS="Sparkle.framework llama.framework onnxruntime.framework "
 TAG="v$VERSION"
 DMG_NAME="Iris-$VERSION.dmg"
 RELEASE_URL="https://github.com/$GH_REPO/releases/tag/$TAG"
@@ -234,8 +233,7 @@ frameworks=$({ ls "$APP/Contents/Frameworks" 2>/dev/null || true; } | LC_ALL=C s
 [[ "$frameworks" == "$EXPECTED_FRAMEWORKS" ]] \
   || die "unexpected Contents/Frameworks: ${frameworks:-<none>}(expected exactly $EXPECTED_FRAMEWORKS)"
 stray=$(find "$APP/Contents" \( -name '*.xctest' -o \( -name '*.dylib' \
-  -not -path '*/Contents/Frameworks/*.framework/*' \
-  -not -path '*/Contents/Frameworks/libswiftCompatibilitySpan.dylib' \) \) -print)
+  -not -path '*/Contents/Frameworks/*.framework/*' \) \) -print)
 [[ -z "$stray" ]] || die "test or stray dylib artefacts in the app: $stray"
 # Team and get-task-allow for every signed piece: the app, everything in Frameworks, and Sparkle's
 # nested helpers. A plain `xcodebuild build` injects get-task-allow; export is expected to strip
