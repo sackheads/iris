@@ -2,7 +2,7 @@
 
 Iris supports in-app slash commands (`/-commands`) typed into the chat composer bar. Commands execute either deterministically (in-app, zero token cost) or trigger system prompts for autonomous agent workflows.
 
-A message whose first word is a slash and a single lowercase word that isn't a command, such as `/awa`, isn't sent. Iris answers "Unknown command /awa. Did you mean /a2a?" (or says where to find the commands when nothing is close) and leaves your text in the composer to fix. A path (`/usr/bin`), a capitalised word, or a slash later in the message is sent as typed; to send a message that starts with an unknown command word, put a word before it (#1808).
+A message whose first word is a slash and a single lowercase word that isn't a command, such as `/awa`, isn't sent. Iris answers "Unknown command /awa. Did you mean /a2a? Or put a word before it to send it as a message." (or says where to find the commands when nothing is close) and leaves your text in the composer to fix. A path (`/usr/bin`), a capitalised word, or a slash later in the message is sent as typed; to send a message that starts with an unknown command word, put a word before it (#1808).
 
 ---
 
