@@ -301,11 +301,11 @@ struct A2ASetupCheckTests {
         #expect(A2ASetupCheck.notAuthorizedPrefix + "iris-dev" + "/*" == "forbidden: token is not authorized for /v1/agents/iris-dev/*")
     }
 
-    @Test("a principal with no inbox at the gateway is told to turn Accept tasks from peers off, not to change its token")
+    @Test("a principal with no inbox at the gateway is told how to get one or to turn Accept tasks from peers off, not to change its token")
     func notProvisioned() async throws {
         let message = "principal not provisioned for an inbox"
         let note = A2ASetupCheck.forbidden(A2AError.http(status: 403, message: message), principal: "iris-dev")
-        #expect(note == "The gateway has no inbox for iris-dev (HTTP 403: principal not provisioned for an inbox), so this Iris can't accept tasks from peers there. Turn off Accept tasks from peers; asks still go out.")
+        #expect(note == "The gateway has no inbox for iris-dev (HTTP 403: principal not provisioned for an inbox), so this Iris can't accept tasks from peers there. To accept them, ask the gateway's operator to provision an inbox for iris-dev, then turn Accept tasks from peers off and on to retry. If you don't want an inbox, turn Accept tasks from peers off; asks still go out.")
         #expect(note?.contains("token") == false)
         #expect(A2ASetupCheck.forbidden(A2AError.http(status: 401, message: message), principal: "iris-dev") == nil)
 
