@@ -75,7 +75,7 @@ If it ever needs recreating: an orphan branch with an `appcast.xml` containing a
 
 **Before the release, check a2a against the real gateway (#1729).** The required CI check runs `A2AFullPathTests`
 against a fake gateway only. The optional `A2A real gateway` workflow (#1731) runs them against romar's real one on
-each push to main, when the `ROMAR_READ_TOKEN` secret is set. Its last green run on the release commit covers this
+each push to main, when the `ROMAR_DEPLOY_KEY` secret (a read-only deploy key on romar) is set. Its last green run on the release commit covers this
 step. Otherwise, or to see a failure's detail (the workflow's public log shows only pass or fail), build the gateway
 from its pinned romar commit and run the same scenarios against it:
 
