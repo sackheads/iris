@@ -126,6 +126,8 @@ jobs:
           # Quiet: ssh-add names the key's comment, which is Brian's to choose and not for a public log.
           printf '%s\n' "$ROMAR_DEPLOY_KEY" | ssh-add -q - > /dev/null 2>&1 \
             || { echo "::error::the ROMAR_DEPLOY_KEY secret isn't a usable private key"; exit 1; }
+          # The agent holds it now: the build script and the Go toolchain it downloads don't inherit it (dev-1's review).
+          unset ROMAR_DEPLOY_KEY
           if scripts/a2a-gateway-build.sh "$RUNNER_TEMP/iris-a2a-gateway" > "$RUNNER_TEMP/build.log" 2>&1; then
             echo "built romar ${{ steps.pins.outputs.romar }}, nats-server ${{ steps.pins.outputs.nats }}, the h2 front"
           else
