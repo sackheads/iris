@@ -290,7 +290,7 @@ enum A2ASetupCheck {
     static func forbidden(_ error: Error, principal: String) -> String? {
         guard case .http(403, let message) = error as? A2AError else { return nil }
         if message == notProvisionedBody {
-            return "The gateway has no inbox for \(principal) (HTTP 403: \(message)), so this Iris can't accept tasks from peers there. Turn off Accept tasks from peers; asks still go out."
+            return "The gateway has no inbox for \(principal) (HTTP 403: \(message)), so this Iris can't accept tasks from peers there. To accept them, ask the gateway's operator to provision an inbox for \(principal), then turn Accept tasks from peers off and on to retry. If you don't want an inbox, turn Accept tasks from peers off; asks still go out."
         }
         guard message.hasPrefix(notAuthorizedPrefix), message.hasSuffix("/*") else { return nil }
         return "The gateway refused this token for this inbox (HTTP 403: \(A2AError.shown(message))). This Iris signs as \(principal), and the token is for another principal or has no inbox rights for \(principal): use a gateway token issued for \(principal) with inbox rights, or a Principal that matches the token, which every peer then has to add again."
