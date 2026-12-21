@@ -22,9 +22,32 @@ struct AgentProfileEditorSheet: View {
     @State private var vibecop = ""
     @State private var error: String?
 
+    init(profile: AgentProfile, store: AgentProfileStore = AgentProfileStore(), appState: AppState, onChange: @escaping () -> Void) {
+        self.profile = profile
+        self.store = store
+        self.appState = appState
+        self.onChange = onChange
+        // Seeded here rather than on appear, so the first layout, and a test's measurement, already has the file's content.
+        _prompt = State(initialValue: profile.prompt)
+        _role = State(initialValue: profile.role ?? "")
+        _tier = State(initialValue: profile.tier)
+        _toolsNarrowed = State(initialValue: profile.tools != nil)
+        _tools = State(initialValue: profile.tools ?? [])
+        _skillsNarrowed = State(initialValue: profile.skills != nil)
+        _skills = State(initialValue: profile.skills ?? [])
+        _vibecop = State(initialValue: profile.vibecop ?? "")
+    }
+
+    /// #1825: the least height the sheet asks for. It asked for 560, more than a sheet gets in a small Settings window, and
+    /// the presenter clipped the title and the buttons rather than shrink anything. Settings' window is at least 600 pt, and
+    /// a window's own chrome takes about 90 of that from a sheet (#631 measured 310 of 400).
+    static let minHeight: CGFloat = 420
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: "Agent profile: \(profile.name)").font(.headline)
+            // A grouped form scrolls, so what doesn't fit scrolls inside it. Its priority gives it room before the prompt,
+            // up to its cap: the prompt takes the slack and is the first to shrink.
             Form {
                 TextField("Role", text: $role, prompt: Text("none"))
                 Picker("Tier", selection: $tier) {
@@ -46,12 +69,16 @@ struct AgentProfileEditorSheet: View {
                         Text("Over 4 KB: Vibecop reads only the first 4 KB.").font(.caption).foregroundColor(.orange)
                     }
                 }
-                Section("Prompt") {
-                    TextEditor(text: $prompt).font(.body.monospaced()).frame(minHeight: 160)
-                    if prompt.utf8.count > AgentProfileStore.promptSoftCap {
-                        Text("Over 32 KB: every turn of this profile's conversations carries all of it.").font(.caption).foregroundColor(.orange)
-                    }
-                }
+            }
+            .formStyle(.grouped)
+            .frame(minHeight: 150, idealHeight: 340, maxHeight: 340)
+            .layoutPriority(1)
+            Text("Prompt").font(.subheadline.weight(.semibold))
+            TextEditor(text: $prompt).font(.body.monospaced())
+                .frame(minHeight: 90, maxHeight: .infinity)
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
+            if prompt.utf8.count > AgentProfileStore.promptSoftCap {
+                Text("Over 32 KB: every turn of this profile's conversations carries all of it.").font(.caption).foregroundColor(.orange)
             }
             if let note = ProfileUsage.of(profile.name, in: appState.conversations).note {
                 Text(verbatim: note).font(.caption).foregroundColor(.secondary)
@@ -69,8 +96,7 @@ struct AgentProfileEditorSheet: View {
             }
         }
         .padding()
-        .frame(minWidth: 520, minHeight: 560)
-        .onAppear(perform: load)
+        .frame(minWidth: 520, idealWidth: 560, minHeight: Self.minHeight, idealHeight: 680)
     }
 
     private var knownTools: [String] { (appState.knownCapabilities?.tools ?? []).sorted() }
@@ -101,17 +127,6 @@ struct AgentProfileEditorSheet: View {
                 }
             }
         }
-    }
-
-    private func load() {
-        prompt = profile.prompt
-        role = profile.role ?? ""
-        tier = profile.tier
-        toolsNarrowed = profile.tools != nil
-        tools = profile.tools ?? []
-        skillsNarrowed = profile.skills != nil
-        skills = profile.skills ?? []
-        vibecop = profile.vibecop ?? ""
     }
 
     /// Only what differs from the file.
