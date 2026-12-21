@@ -170,9 +170,8 @@ adjacent.
 
 Right after export, the script also asserts that the exported bundle carries the correct
 `SUFeedURL` and `SUPublicEDKey`, does **not** carry the `app-sandbox` entitlement, has exactly the
-expected `Contents/Frameworks` (`Sparkle.framework`, `llama.framework`, `onnxruntime.framework`,
-plus the `libswiftCompatibilitySpan.dylib` back-deploy dylib Xcode embeds unprompted) with no
-stray test or dylib artefacts, that every signed piece (the app, its frameworks, Sparkle's
+expected `Contents/Frameworks` (`Sparkle.framework`, `llama.framework`, `onnxruntime.framework`)
+with no stray test or dylib artefacts, that every signed piece (the app, its frameworks, Sparkle's
 `Autoupdate`/`Updater.app`/XPC services) is signed by team `RMKGLPG4K4` without the
 `get-task-allow` entitlement, that the built binary's architecture is exactly `arm64`, that
 `CFBundleShortVersionString` and `CFBundleVersion` are the version given and the commit count,
