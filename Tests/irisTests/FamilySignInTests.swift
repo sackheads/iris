@@ -128,9 +128,11 @@ struct FamilySignInTests {
 
     private static let rowSize = CGSize(width: 520, height: 320)
 
-    /// Ink of an open row with a project typed in: what a row that stayed open looks like.
+    /// Ink of the bare sign-in in the same Form, which is always open: what a row that stayed open looks like. Not drawn
+    /// through the disclosure, so a disclosure that folds can't fold the reference too.
     private func openInk(_ config: ConfigManager) -> Int {
-        ViewHost(size: Self.rowSize) { AnthropicRow(config: config, open: true) }.inkPixels()
+        ViewHost(size: Self.rowSize) { Form { FamilySignInView(config: config, family: .anthropic, quotaProject: { nil }) } }
+            .inkPixels()
     }
 
     @Test("a row opened unsigned-in stays open as the person types the project that signs it in")
