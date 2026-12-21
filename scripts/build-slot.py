@@ -11,7 +11,8 @@ drops a flock when its process dies, so that lock never goes stale; the holder r
 - its pid was reused (the process's start time differs from the one recorded);
 - a claim's expiry has passed, or a `run`'s ceiling (`--max-minutes`, or a day, plus slack) has.
 
-Exit codes: 0 ok; 75 held by someone else (its record on stdout); 1 renew or release of a slot you don't hold; 2 usage;
+Exit codes: 0 ok (for `status`, free); 75 held, by someone else for `acquire` and `run`, by anyone for `status` (its
+record on stdout either way, so `status && <build>` is a gate, #1830); 1 renew or release of a slot you don't hold; 2 usage;
 3 the slot can't be reached (its directory
 can't be made or written, as in a sandbox that denies it): never "held" or "free". `run` exits with its command's
 status, or 124 when `--max-minutes` stopped it.
@@ -318,7 +319,7 @@ def cmd_status(args, directory):
     if why:
         payload["reclaimable_because"] = why
     show(payload)
-    return 0
+    return 0 if why else HELD
 
 
 def cmd_acquire(args, directory):
@@ -462,7 +463,7 @@ def name_group(directory, holder, pgid):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("status", help="who holds the slot, for what, and for how long")
+    sub.add_parser("status", help="who holds the slot, for what, and for how long; exits 75 while it's held")
     for name, text in (("acquire", "claim the slot until release or expiry"), ("renew", "extend your claim"),
                        ("release", "drop your claim")):
         command = sub.add_parser(name, help=text)
