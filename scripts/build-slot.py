@@ -308,6 +308,9 @@ def held(current):
 
 
 def cmd_status(args, directory):
+    # As acquire does: a directory that can't be made, or isn't this user's, is unreachable, never free, so
+    # `status && <build>` fails closed where a sandbox can't reach the slot (#1830).
+    ensure_dir(directory)
     current = read(directory)
     if not current:
         show({"free": True})
