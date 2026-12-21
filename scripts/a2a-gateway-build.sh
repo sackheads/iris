@@ -10,7 +10,7 @@
 #   (set all three for the real gateway over TLS + h2)
 #
 # romar is private: the clone uses your own gh/git credentials. It needs the network the first time (Go's toolchain
-# for the gateway's go.mod, and its modules). Nothing here is used by CI (#1731 is that question).
+# for the gateway's go.mod, and its modules). The optional `A2A real gateway` workflow runs it on main (#1731).
 set -euo pipefail
 
 ROMAR_SHA=b0b7d158e4573ce5850967cad5ec75c658135d1d   # romar main, 2026-12-15: ML-DSA-65 (#596) and signed .supervisor failures (#597)
