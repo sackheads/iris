@@ -22,9 +22,11 @@ scripts/full-gate.sh                 # the PR gate: serial suite + check-warning
 two never share the machine: their deadlines and timings would both be wrong. `scripts/full-gate.sh`
 takes it for you (75 and the holder's name if someone has it: try later or ask them). To hold it
 across separate commands, `scripts/build-slot.py acquire --purpose "<you>: <what>" --minutes N`, then
-`release`; `status` shows who holds it, for what and for how long. Its exit code 3 means the slot
-can't be reached, never that it's free. It lives in `$(getconf DARWIN_USER_TEMP_DIR)build-slot/`, the
-same path from a plain shell and from a dev Iris hosts, whose sandbox may write there.
+`release`; `status` shows who holds it, for what and for how long. It exits 0 when the slot is free,
+75 when it's held and 3 when it can't be reached (never free), so `scripts/build-slot.py status && <build>`
+is a gate (#1830): a build or filtered run doesn't take the slot, but never starts while it's held. It lives
+in `$(getconf DARWIN_USER_TEMP_DIR)build-slot/`, the same path from a plain shell and from a dev Iris hosts,
+whose sandbox may write there.
 
 **Zero warnings in our own code.** `scripts/check-warnings.sh` builds the package and the test
 target and fails on any compiler warning from `Sources/` or `Tests/`; dependency warnings are
