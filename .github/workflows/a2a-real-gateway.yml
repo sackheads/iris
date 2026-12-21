@@ -18,23 +18,24 @@ permissions:
 
 jobs:
   credential:
-    # romar is private. Without its read-only deploy key this skips the real run, says why in the summary, and
-    # passes: a missing secret is a setup state, not a failure.
+    # romar is private. Without the GitHub App that reads it (its client id and private key) this skips the real run,
+    # says why in the summary, and passes: a missing credential is a setup state, not a failure.
     runs-on: ubuntu-latest
     timeout-minutes: 2
     outputs:
       present: ${{ steps.check.outputs.present }}
     steps:
-      - name: Is the romar deploy key set?
+      - name: Is the romar GitHub App set?
         id: check
         env:
-          ROMAR_DEPLOY_KEY: ${{ secrets.ROMAR_DEPLOY_KEY }}
+          ROMAR_APP_CLIENT_ID: ${{ vars.ROMAR_APP_CLIENT_ID }}
+          ROMAR_APP_PRIVATE_KEY: ${{ secrets.ROMAR_APP_PRIVATE_KEY }}
         run: |
-          if [ -n "$ROMAR_DEPLOY_KEY" ]; then
+          if [ -n "$ROMAR_APP_CLIENT_ID" ] && [ -n "$ROMAR_APP_PRIVATE_KEY" ]; then
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "Skipped: the \`ROMAR_DEPLOY_KEY\` secret is not set, so romar's gateway can't be built (#1731)." >> "$GITHUB_STEP_SUMMARY"
+            echo "Skipped: the \`ROMAR_APP_CLIENT_ID\` variable or the \`ROMAR_APP_PRIVATE_KEY\` secret is not set, so romar's gateway can't be built (#1731)." >> "$GITHUB_STEP_SUMMARY"
           fi
 
   real-gateway:
@@ -93,41 +94,31 @@ jobs:
           path: ${{ steps.pins.outputs.gomodcache }}
           key: a2a-gomod-v1-${{ runner.os }}-${{ steps.pins.outputs.romar }}-${{ steps.pins.outputs.nats }}
 
+      - name: A read token for romar
+        id: romar-token
+        # GitHub's App token action, pinned to v3.4.0's commit. The token is for romar only, with contents: read, masked
+        # in the log, and revoked by the action's post step when the job ends.
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc   # v3.4.0
+        with:
+          client-id: ${{ vars.ROMAR_APP_CLIENT_ID }}
+          private-key: ${{ secrets.ROMAR_APP_PRIVATE_KEY }}
+          owner: sackheads
+          repositories: romar
+          permission-contents: read
+
       - name: Build the gateway, NATS and the h2 front
         # iris is public and so are its logs: romar's build output stays in a file on the runner, never printed
         # or uploaded, and the log says only whether it built. Reproduce a failure locally (docs/releasing.md).
         env:
-          # romar's read-only deploy key (I-301). It goes into an ssh-agent for this step only, straight from the
-          # environment to `ssh-add -`, so it's never written to a file, and the agent is killed when the step ends.
-          ROMAR_DEPLOY_KEY: ${{ secrets.ROMAR_DEPLOY_KEY }}
-          # Only romar's https URL, the one the script clones, is rewritten to ssh: nothing else is fetched with the key.
+          # The App's token, lent to git for romar's https URL in this step's processes only (the script clones with
+          # whatever credentials git has); nothing else is fetched with it.
           GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: url.git@github.com:sackheads/romar.insteadOf
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ steps.romar-token.outputs.token }}@github.com/sackheads/romar.insteadOf
           GIT_CONFIG_VALUE_0: https://github.com/sackheads/romar
-          # Host trust is pinned: github.com's published host keys below, and no other known_hosts file. `-F /dev/null`:
-          # no ssh config can add an identity or change an option. A hosted runner has no default key files either, so
-          # the agent's deploy key is the only key offered.
-          GIT_SSH_COMMAND: ssh -F /dev/null -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${{ runner.temp }}/github_known_hosts -o GlobalKnownHostsFile=/dev/null
-          # The public proxy only, with no `direct` fallback: a module only the key could fetch fails the build
+          # The public proxy only, with no `direct` fallback: a module only the token could fetch fails the build
           # instead of landing in the cached module cache.
           GOPROXY: https://proxy.golang.org
         run: |
-          # github.com's SSH host keys, from api.github.com/meta, matching the fingerprints GitHub publishes
-          # (SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU and the ECDSA and RSA ones). Pinned here, never
-          # fetched at run time.
-          cat > "$RUNNER_TEMP/github_known_hosts" <<'HOSTS'
-          github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
-          github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
-          github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
-          HOSTS
-          eval "$(ssh-agent -s)" > /dev/null
-          [ -n "${SSH_AGENT_PID:-}" ] || { echo "::error::ssh-agent didn't start"; exit 1; }
-          trap 'ssh-agent -k > /dev/null 2>&1' EXIT
-          # Quiet: ssh-add names the key's comment, which is Brian's to choose and not for a public log.
-          printf '%s\n' "$ROMAR_DEPLOY_KEY" | ssh-add -q - > /dev/null 2>&1 \
-            || { echo "::error::the ROMAR_DEPLOY_KEY secret isn't a usable private key"; exit 1; }
-          # The agent holds it now: the build script and the Go toolchain it downloads don't inherit it (dev-1's review).
-          unset ROMAR_DEPLOY_KEY
           if scripts/a2a-gateway-build.sh "$RUNNER_TEMP/iris-a2a-gateway" > "$RUNNER_TEMP/build.log" 2>&1; then
             echo "built romar ${{ steps.pins.outputs.romar }}, nats-server ${{ steps.pins.outputs.nats }}, the h2 front"
           else
