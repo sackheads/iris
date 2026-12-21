@@ -64,6 +64,24 @@ the whole thing from a maintainer's machine.
    behind), `-exportArchive` may pick a different certificate than the `CODESIGN_IDENTITY` the
    archive step used. Remove expired certificates from the keychain, or edit the plist's
    `signingCertificate` to the exact certificate name, to avoid the mismatch.
+8. **The a2a live check's config (#1822).** Every cut, dry runs included, runs `A2ALiveTests` against the deployed
+   test gateway, and a cut can't go ahead without it. Its settings come from one file you own,
+   `~/.config/iris/a2a-live.env` (or the file `IRIS_A2A_LIVE_CONFIG` names): `NAME=value` lines, with `#` comments
+   allowed. It's read, never sourced. It holds the suite's settings and never a token itself:
+
+   ```sh
+   IRIS_A2A_LIVE_URL=https://<test-gateway-host>
+   IRIS_A2A_LIVE_INBOX_TOKEN_FILE=~/<dir>/inbox.token
+   IRIS_A2A_LIVE_PEER_TOKEN_FILE=~/<dir>/peer.token
+   IRIS_A2A_LIVE_NOSUBMIT_TOKEN_FILE=~/<dir>/nosubmit.token
+   IRIS_A2A_LIVE_EXPIRED_TOKEN_FILE=~/<dir>/expired.token
+   IRIS_A2A_LIVE_GATEWAY_KEY_FILE=~/<dir>/gateway.key    # or IRIS_A2A_LIVE_GATEWAY_KEY=mldsa65:…, not both
+   # optional: IRIS_A2A_LIVE_PEER_PRINCIPAL=…, IRIS_A2A_LIVE_NOSUBMIT_PRINCIPAL=…
+   ```
+
+   The token files follow the suite's own rules (a regular file, mode 0600, yours; see "The automated live suite"
+   below). `scripts/a2a-live-check.sh --config-only` checks the file without running anything. Any other name in it,
+   or a line that isn't `NAME=value`, is refused by line number. No value is ever printed.
 
 The `gh-pages` branch and GitHub Pages were bootstrapped on 2026-10-08 and already exist. The
 recipe below is kept for disaster recovery only — do not re-run it against a working `gh-pages`.
@@ -96,7 +114,8 @@ dropped the task, as it did before #1739's fix when Iris signed `to` without `se
 
 **The automated live suite (#1799).** `A2ALiveTests` runs against the separate test gateway (#1729 S3), never
 production. It's opt-in and skipped by default and in CI. It takes everything from the environment, never from Iris's
-settings, and only you can run it, since the tokens and the gateway are yours:
+settings, and only you can run it, since the tokens and the gateway are yours. `scripts/release.sh` runs it on every
+cut from its config file (one-time setup, step 8; #1822). To run it by hand:
 
 ```sh
 IRIS_A2A_LIVE=1 IRIS_A2A_LIVE_URL=https://<test-gateway-host> \
@@ -149,13 +168,15 @@ ignored ones are fine); `THIRD_PARTY_NOTICES.md` covers `Package.resolved`; `ori
 can be fetched; on `main` with `HEAD` pushed to `origin/main` (unless `RELEASE_ALLOW_BRANCH=1`,
 below); the tag exists neither locally nor on `origin`; `origin` is `sackheads/iris` and a
 `git push --dry-run` of the tag and `gh-pages` to it succeeds; `gh` is authenticated and
-`sackheads/iris` is public; the notary profile works; `xmllint` exists; a team `RMKGLPG4K4`
+`sackheads/iris` is public; the notary profile works; `xmllint` exists; the a2a live check's config is complete
+(one-time setup, step 8); a team `RMKGLPG4K4`
 Developer ID identity is available; `App/Info.plist` has a
 `SUPublicEDKey`; and the build number is newer than every `<sparkle:version>` already in
 `appcast.xml` on `gh-pages`. Sparkle only offers a build higher than the installed one, so
 re-releasing the same commit under a new version would reach nobody: land a commit on `main`
 first. After resolving packages it also checks that the Keychain's `iris` EdDSA key matches
-`SUPublicEDKey`.
+`SUPublicEDKey`. It then runs the a2a live check (`A2ALiveTests` against the deployed test gateway, #1822), before
+the archive, so a bad gateway or token costs no archive and no notarization.
 
 Any second argument other than exactly `--dry-run` is rejected. `RELEASE_ALLOW_BRANCH=1` skips
 the `main`/pushed-to-origin checks so a release can be dry-run tested from a feature branch; the
@@ -206,6 +227,16 @@ installed app, spends the one-time settings import. Install releases from the pu
   agreement is missing or has expired` means the profile works but Apple is refusing the team:
   the Account Holder must accept the current Apple Developer Program agreement at
   developer.apple.com/account, then re-run.
+- **The a2a live check.** Before anything is built, a missing or incomplete config stops the run and names what's wrong:
+  `a2a live check: no config at …`, `IRIS_A2A_LIVE_PEER_TOKEN_FILE isn't set in …`, or `… names <path>, which isn't
+  a readable file`. Just before the archive, the suite runs, and its output prints as it goes and lands in
+  `a2a-live.log` in the run's directory under `~/Library/Developer/Iris/Release/`. Any of these stops the cut with "the a2a live check failed: do NOT ship":
+  - a failing scenario;
+  - a skipped one (the suite didn't see `IRIS_A2A_LIVE=1`);
+  - fewer passes than `A2ALiveTests.swift` declares, which includes a filter that matched nothing.
+
+  A sleep mid-run fails a scenario and says so: keep the lid open and re-run. Something else holding `iris`'s inbox on
+  the test gateway fails the scenarios that ask it: quit that Iris and re-run.
 - **Notarization rejected.** The script prints the notary log. Usual causes: a nested binary not
   signed with the Developer ID (check `scripts/ExportOptions.plist`), or hardened runtime off on
   a configuration.
