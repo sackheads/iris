@@ -262,24 +262,7 @@ struct SettingsView: View {
                     .padding(.bottom)
                     
                     if config.primaryProvider == LLMProvider.gemini.rawValue {
-                        Picker("Authentication Method", selection: $config.geminiAuthMode) {
-                            ForEach(GeminiAuthMode.allCases) { mode in
-                                Text(mode.rawValue).tag(mode.rawValue)
-                            }
-                        }
-                        
-                        if config.geminiAuthMode == GeminiAuthMode.adc.rawValue {
-                            Text("Using Application Default Credentials (ADC). Authenticate locally via:\n`gcloud auth application-default login --scopes=\"https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/generative-language\"`")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        } else {
-                            SecureField("Gemini API Key", text: $config.geminiAPIKey)
-                                .help("Required for Gemini models to function.")
-                            KeyHintLine(key: config.geminiAPIKey)
-                        }
-                        
-                        TextField("Gemini Base URL (Optional)", text: $config.geminiBaseURL)
-                            .help("Leave blank for default endpoint")
+                        FamilySignInView(config: config, family: .gemini)
                         TextField("Easy Subagent Model", text: $config.geminiModelEasy)
                             .help("Used for simple and repetitive tasks.")
                         ModelGradeLine(family: "gemini", model: config.geminiModelEasy)
@@ -293,36 +276,7 @@ struct SettingsView: View {
                         ModelGradeLine(family: "gemini", model: config.geminiModelHard)
                         GeminiThinkingLevelPicker(title: "Hard thinking level", selection: $config.geminiThinkingLevelHard)
                     } else if config.primaryProvider == LLMProvider.anthropic.rawValue {
-                        Picker("Authentication Method", selection: $config.anthropicAuthMode) {
-                            ForEach(AnthropicAuthMode.allCases) { mode in
-                                Text(mode.rawValue).tag(mode.rawValue)
-                            }
-                        }
-
-                        if config.anthropicAuthMode == AnthropicAuthMode.vertex.rawValue {
-                            TextField("Vertex AI Project (required)", text: $config.anthropicVertexProject)
-                                .help("The Google Cloud project whose Vertex AI serves Claude. Prefilled from your ADC quota project when empty; the two are often different projects.")
-                            TextField("Vertex AI Location", text: $config.anthropicVertexLocation)
-                                .help("global (recommended; the only location that serves current-generation models), us or eu for a multi-region, or a region such as us-east5 for Sonnet 4.6 and earlier.")
-                            Text("Claude is called through Vertex AI with Application Default Credentials (ADC). Authenticate locally via:\n`gcloud auth application-default login --scopes=\"https://www.googleapis.com/auth/cloud-platform\"`\nThe model fields take Anthropic's ids; a dated id such as claude-haiku-4-5-20251001 is sent to Vertex as claude-haiku-4-5@20251001. Listing models sends one billed one-token request per known Claude id at this location, Opus and Fable included; a model the list lacks can still be typed in.")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                                .task(id: config.anthropicAuthMode) {
-                                    // Prefill, never substitute (#181): an empty field takes the ADC quota
-                                    // project as a starting point; a typed project is left alone.
-                                    guard config.anthropicVertexProject.trimmingCharacters(in: .whitespaces).isEmpty,
-                                          let quota = await ADCCredentialManager.shared.getQuotaProject() else { return }
-                                    if config.anthropicVertexProject.trimmingCharacters(in: .whitespaces).isEmpty {
-                                        config.anthropicVertexProject = quota
-                                    }
-                                }
-                        } else {
-                            SecureField("Anthropic API Key", text: $config.anthropicAPIKey)
-                                .help("Required for Anthropic Claude models to function.")
-                            KeyHintLine(key: config.anthropicAPIKey)
-                            TextField("Anthropic Base URL (Optional)", text: $config.anthropicBaseURL)
-                                .help("Leave blank for default endpoint")
-                        }
+                        FamilySignInView(config: config, family: .anthropic)
                         TextField("Easy Subagent Model", text: $config.anthropicModelEasy)
                             .help("Used for simple and repetitive tasks.")
                         ModelGradeLine(family: "anthropic", model: config.anthropicModelEasy)
@@ -338,11 +292,7 @@ struct SettingsView: View {
                         Toggle("Replay Claude's thinking within a turn", isOn: $config.replayThinkingWithinTurn)
                             .help("Keeps reasoning across tool calls within a turn by resending each earlier signed thinking block on later requests. Costs about 15-25% more per task on Opus; whether it improves reasoning quality is unmeasured. Off by default.")
                     } else if config.primaryProvider == LLMProvider.openai.rawValue {
-                        SecureField("OpenAI API Key", text: $config.openAIAPIKey)
-                            .help("Required for OpenAI GPT/o1 models to function.")
-                        KeyHintLine(key: config.openAIAPIKey)
-                        TextField("OpenAI Base URL (Optional)", text: $config.openAIBaseURL)
-                            .help("Overrides the default openai endpoint. Useful for deepseek or local compatible servers.")
+                        FamilySignInView(config: config, family: .openai)
                         TextField("Easy Subagent Model", text: $config.openaiModelEasy)
                             .help("Used for simple and repetitive tasks.")
                         ModelGradeLine(family: PriceFamily.of(.openai, openAIBaseURL: config.openAIBaseURL), model: config.openaiModelEasy)

@@ -1,0 +1,95 @@
+import SwiftUI
+
+/// One built-in family's sign-in (#1824): its authentication method, key or Vertex AI project and location, and base URL.
+/// The same view serves the primary block in Settings → Models and the family's Providers row, so a family that isn't
+/// the primary can be signed in without switching to it. It edits the same `ConfigManager` fields either way, and never
+/// shows a key's value: a `SecureField`, then `KeyHintLine`'s suffix (#702).
+struct FamilySignInView: View {
+    @Bindable var config: ConfigManager
+    let family: LLMProvider
+
+    enum Control: Hashable {
+        case authMethod, adcHint, apiKey, baseURL, vertexProject, vertexLocation, vertexHint
+    }
+
+    /// What the family's sign-in shows for its current authentication method, in order.
+    static func controls(_ family: LLMProvider, config: ConfigManager) -> [Control] {
+        switch family {
+        case .gemini:
+            config.geminiAuthMode == GeminiAuthMode.adc.rawValue
+                ? [.authMethod, .adcHint, .baseURL] : [.authMethod, .apiKey, .baseURL]
+        case .anthropic:
+            config.anthropicAuthMode == AnthropicAuthMode.vertex.rawValue
+                ? [.authMethod, .vertexProject, .vertexLocation, .vertexHint] : [.authMethod, .apiKey, .baseURL]
+        case .openai:
+            [.apiKey, .baseURL]
+        }
+    }
+
+    /// A Providers row shows the sign-in while its switch is on, or while the family can't authenticate yet, which is
+    /// when the switch can't be turned on.
+    static func showsInRow(enabled: Bool, configured: Bool) -> Bool { enabled || !configured }
+
+    var body: some View {
+        ForEach(Self.controls(family, config: config), id: \.self) { control($0) }
+    }
+
+    @ViewBuilder private func control(_ control: Control) -> some View {
+        switch (family, control) {
+        case (.gemini, .authMethod):
+            Picker("Authentication Method", selection: $config.geminiAuthMode) {
+                ForEach(GeminiAuthMode.allCases) { mode in Text(mode.rawValue).tag(mode.rawValue) }
+            }
+        case (.gemini, .adcHint):
+            Text("Using Application Default Credentials (ADC). Authenticate locally via:\n`gcloud auth application-default login --scopes=\"https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/generative-language\"`")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        case (.gemini, .apiKey):
+            SecureField("Gemini API Key", text: $config.geminiAPIKey)
+                .help("Required for Gemini models to function.")
+            KeyHintLine(key: config.geminiAPIKey)
+        case (.gemini, .baseURL):
+            TextField("Gemini Base URL (Optional)", text: $config.geminiBaseURL)
+                .help("Leave blank for default endpoint")
+        case (.anthropic, .authMethod):
+            Picker("Authentication Method", selection: $config.anthropicAuthMode) {
+                ForEach(AnthropicAuthMode.allCases) { mode in Text(mode.rawValue).tag(mode.rawValue) }
+            }
+        case (.anthropic, .vertexProject):
+            TextField("Vertex AI Project (required)", text: $config.anthropicVertexProject)
+                .help("The Google Cloud project whose Vertex AI serves Claude. Prefilled from your ADC quota project when empty; the two are often different projects.")
+        case (.anthropic, .vertexLocation):
+            TextField("Vertex AI Location", text: $config.anthropicVertexLocation)
+                .help("global (recommended; the only location that serves current-generation models), us or eu for a multi-region, or a region such as us-east5 for Sonnet 4.6 and earlier.")
+        case (.anthropic, .vertexHint):
+            Text("Claude is called through Vertex AI with Application Default Credentials (ADC). Authenticate locally via:\n`gcloud auth application-default login --scopes=\"https://www.googleapis.com/auth/cloud-platform\"`\nThe model fields take Anthropic's ids; a dated id such as claude-haiku-4-5-20251001 is sent to Vertex as claude-haiku-4-5@20251001. Listing models sends one billed one-token request per known Claude id at this location, Opus and Fable included; a model the list lacks can still be typed in.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .task(id: config.anthropicAuthMode) {
+                    // Prefill, never substitute (#181): an empty field takes the ADC quota
+                    // project as a starting point; a typed project is left alone.
+                    guard config.anthropicVertexProject.trimmingCharacters(in: .whitespaces).isEmpty,
+                          let quota = await ADCCredentialManager.shared.getQuotaProject() else { return }
+                    if config.anthropicVertexProject.trimmingCharacters(in: .whitespaces).isEmpty {
+                        config.anthropicVertexProject = quota
+                    }
+                }
+        case (.anthropic, .apiKey):
+            SecureField("Anthropic API Key", text: $config.anthropicAPIKey)
+                .help("Required for Anthropic Claude models to function.")
+            KeyHintLine(key: config.anthropicAPIKey)
+        case (.anthropic, .baseURL):
+            TextField("Anthropic Base URL (Optional)", text: $config.anthropicBaseURL)
+                .help("Leave blank for default endpoint")
+        case (.openai, .apiKey):
+            SecureField("OpenAI API Key", text: $config.openAIAPIKey)
+                .help("Required for OpenAI GPT/o1 models to function.")
+            KeyHintLine(key: config.openAIAPIKey)
+        case (.openai, .baseURL):
+            TextField("OpenAI Base URL (Optional)", text: $config.openAIBaseURL)
+                .help("Overrides the default openai endpoint. Useful for deepseek or local compatible servers.")
+        default:
+            EmptyView()
+        }
+    }
+}

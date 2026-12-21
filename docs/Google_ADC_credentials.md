@@ -74,8 +74,8 @@ gcloud config set project your-gcp-project-id
 
 ### 4. Enable ADC in Iris Settings
 
-1. Open **Iris Settings**.
-2. Set **Primary Provider** to `Gemini`.
+1. Open **Iris Settings** → **Models**.
+2. Set **Primary Provider** to `Gemini`. To keep another primary, use Gemini's row under **Providers** instead, which has the same fields.
 3. Under **Authentication Method**, select `Application Default Credentials (ADC)`.
 4. For AI Studio, leave **Gemini Base URL** blank. For Vertex AI, set your custom Vertex endpoint.
 
@@ -84,7 +84,8 @@ gcloud config set project your-gcp-project-id
 ## Claude on Vertex AI (Anthropic provider)
 
 The same ADC login also serves **Anthropic → Authentication Method → Vertex AI (ADC)**, which
-calls Claude models hosted in a Google Cloud project through Vertex AI (#181). Differences from
+calls Claude models hosted in a Google Cloud project through Vertex AI (#181). It's in the primary
+block when Anthropic is the primary, and in Anthropic's row under **Providers** when it isn't (#1824). Differences from
 the Gemini ADC path:
 
 * **The project is a setting, not the quota project.** Enter the project whose Vertex AI serves
