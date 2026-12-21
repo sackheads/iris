@@ -235,7 +235,8 @@ reset
 mkdir -p "$work/shut"; chmod 500 "$work/shut"
 BUILD_SLOT_DIR="$work/shut/slot" "$slot" acquire --holder-pid "$a" --purpose x --minutes 5 >/dev/null 2>"$work/err"
 check "a directory that can't be made answers 3" 3 $?
-# status only reads, so a directory nobody could make holds no record and is free; one it can't read is unreachable.
+BUILD_SLOT_DIR="$work/shut/slot" "$slot" status >/dev/null 2>&1
+check "status answers 3 there too, never free (#1830)" 3 $?
 mkdir -p "$work/unreadable"; chmod 000 "$work/unreadable"
 BUILD_SLOT_DIR="$work/unreadable" "$slot" status >/dev/null 2>&1
 check "status of a slot it can't read answers 3, never 0 or 75" 3 $?
@@ -247,6 +248,8 @@ check "without running the command" no "$([ -e "$work/ran2" ] && echo yes || ech
 ln -s "$work" "$work/link"
 BUILD_SLOT_DIR="$work/link" "$slot" acquire --holder-pid "$a" --purpose x --minutes 5 >/dev/null 2>&1
 check "a slot directory that is a link answers 3" 3 $?
+BUILD_SLOT_DIR="$work/link" "$slot" status >/dev/null 2>&1
+check "and status answers 3 for it too" 3 $?
 
 # A sandbox that confines writes the way a judged run's does (JudgedSandbox.profile) reaches the default slot and
 # resolves it to the same path as this shell. macOS only; Iris's own test runs it under the real profile.
