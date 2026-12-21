@@ -65,7 +65,7 @@ Metal toolchain and signing) or run any GUI check, and the opt-in tests (`IRIS_R
 `IRIS_ONNX_TEST_BUNDLE`) skip there. The pre-commit checklist below still applies locally.
 A second, optional workflow, `.github/workflows/a2a-real-gateway.yml` (#1731), runs `A2AFullPathTests` against romar's
 real gateway on each push to main and by hand. It's not on pull requests and not a required check, so it never blocks
-a merge. It needs the `ROMAR_READ_TOKEN` secret and skips, saying so in its summary, without it. Its logs show only
+a merge. It needs the `ROMAR_DEPLOY_KEY` secret (a read-only deploy key on romar) and skips, saying so in its summary, without it. Its logs show only
 pass or fail, since iris is public and romar isn't.
 
 **Releasing.** Cutting a signed, notarized release (`scripts/release.sh`) is a separate flow from
