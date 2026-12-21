@@ -221,4 +221,72 @@ struct JobGrantNarrowingTests {
         let lines = (app.conversations.first { $0.id == home }?.messages ?? []).filter { $0.role == .system }.map(\.content)
         #expect(lines.contains { $0.contains("narrowed this conversation's job **nightly**: unmounted /srv/cache") }, "\(lines)")
     }
+
+    // MARK: A script job's approval (dev-2's review): re-recorded only for the reviewed script
+
+    private func scriptApp() throws -> (AppState, UUID, KeychainManager, () -> Void) {
+        let keychain = KeychainManager(serviceSuffix: ".narrow-\(UUID().uuidString)", inMemory: true)
+        let suite = "iris-1683-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let app = AppState(store: try .inMemory(), tier2Provisioning: .provisioned, tier3Provisioning: .provisioned,
+                           guardedConfig: ConfigManager(store: defaults, guardedSecrets: keychain))
+        let id = UUID()
+        app.createNewConversation(id: id)
+        app.selectedConversationId = id
+        return (app, id, keychain, {
+            defaults.removePersistentDomain(forName: suite)
+            IrisDefaults.removeSuiteFile(named: suite, in: IrisDefaults.preferencesDirectory)
+        })
+    }
+
+    private static let spec = ScriptSpec(command: "make check", mounts: [], timeoutSeconds: 60, network: false)
+
+    private func scriptJob() -> Job {
+        Job(name: "checker", prompt: "", trigger: .schedule(.interval(seconds: 3600)), profile: .mutating,
+            policy: JobPolicy(grants: Self.grant), action: .script(Self.spec))
+    }
+
+    @Test("a script job still matching its review is re-recorded for the narrowed grant, so its next run doesn't pause")
+    func reviewedScriptIsReRecorded() throws {
+        let (app, id, keychain, teardown) = try scriptApp(); defer { teardown() }
+        let job = scriptJob()
+        _ = try app.store.ledger.upsert(job)
+        #expect(ScriptFingerprints.record(jobId: job.id, spec: Self.spec, profile: .mutating, grant: Self.grant, keychain: keychain))
+
+        app.sendMessage("/jobs narrow checker network off")
+
+        let narrowed = try #require(try app.store.ledger.job(id: job.id)?.policy.grants)
+        #expect(narrowed.network == false)
+        #expect(ScriptFingerprints.check(jobId: job.id, spec: Self.spec, profile: .mutating, grant: narrowed, keychain: keychain) == .matches)
+        #expect(!reply(app, id).contains("doesn't re-approve it"))
+    }
+
+    @Test("a script job whose script no longer matches its review is narrowed but never re-blessed")
+    func changedScriptIsNotReBlessed() throws {
+        let (app, id, keychain, teardown) = try scriptApp(); defer { teardown() }
+        let job = scriptJob()
+        _ = try app.store.ledger.upsert(job)
+        // What was reviewed was another script: the stored one has changed since.
+        let reviewed = ScriptSpec(command: "make check --safe", mounts: [], timeoutSeconds: 60, network: false)
+        #expect(ScriptFingerprints.record(jobId: job.id, spec: reviewed, profile: .mutating, grant: Self.grant, keychain: keychain))
+
+        app.sendMessage("/jobs narrow checker network off")
+
+        let narrowed = try #require(try app.store.ledger.job(id: job.id)?.policy.grants)
+        #expect(narrowed.network == false, "the narrowing itself still applies")
+        #expect(ScriptFingerprints.check(jobId: job.id, spec: Self.spec, profile: .mutating, grant: narrowed, keychain: keychain) == .changed,
+                "still mismatched: its next run pauses as changed")
+        #expect(reply(app, id).contains("doesn't re-approve it"))
+    }
+
+    @Test("a narrowing turns the job's link off and says so, like any policy change")
+    func linkTurnsOff() throws {
+        let job = granted()
+        let (app, _) = try app([job])
+        try app.store.ledger.setURLTrigger(jobId: job.id, tokenHash: String(repeating: "a", count: 64))
+        app.sendMessage("/jobs narrow nightly network off")
+        #expect(try app.store.ledger.job(id: job.id)?.urlTrigger == false)
+        let activity = app.conversations.first { $0.id == app.activityConversationId() }?.messages.map(\.content) ?? []
+        #expect(activity.contains(AppState.urlTriggerClearedLine("nightly")), "\(activity)")
+    }
 }
