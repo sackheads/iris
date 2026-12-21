@@ -1,0 +1,131 @@
+name: A2A real gateway
+
+# #1731: A2AFullPathTests against romar's real a2a gateway and NATS, over the TLS + HTTP/2 front, as the
+# release checklist runs them by hand (docs/releasing.md). Optional: no branch protection names this
+# workflow, so it reports and never blocks a merge, and it stays out of test.yml's `changes` and `test`.
+# Not on pull requests: a fork's run can't read the secret, and the cold build is too slow for every PR.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: a2a-real-gateway-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  credential:
+    # romar is private. Without a read credential this skips the real run, says why in the summary, and
+    # passes: a missing secret is a setup state, not a failure.
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      present: ${{ steps.check.outputs.present }}
+    steps:
+      - name: Is the romar read credential set?
+        id: check
+        env:
+          ROMAR_READ_TOKEN: ${{ secrets.ROMAR_READ_TOKEN }}
+        run: |
+          if [ -n "$ROMAR_READ_TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "Skipped: the \`ROMAR_READ_TOKEN\` secret is not set, so romar's gateway can't be built (#1731)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  real-gateway:
+    needs: credential
+    if: needs.credential.outputs.present == 'true'
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Toolchain
+        id: toolchain
+        # The same key as test.yml's, so this restores the `.build` its runs on main saved.
+        run: |
+          xcodebuild -version
+          swift --version
+          echo "key=$( { xcodebuild -version; swift --version 2>&1; xcode-select -p; } | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore .build
+        # Restore only: test.yml owns this cache, and a second writer would race it for the key.
+        uses: actions/cache/restore@v4
+        with:
+          path: .build
+          key: spm-v3-${{ runner.os }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('Package.resolved', 'Package.swift') }}
+          restore-keys: |
+            spm-v3-${{ runner.os }}-${{ steps.toolchain.outputs.key }}-
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+          # The cache below is keyed on the pins; setup-go's own keys on go.sum files this repo doesn't have.
+          cache: false
+
+      - name: Pins
+        id: pins
+        # From the build script, so the cache key moves with the pin and nothing repeats it.
+        run: |
+          {
+            echo "romar=$(sed -n 's/^ROMAR_SHA=\([0-9a-f]*\).*/\1/p' scripts/a2a-gateway-build.sh)"
+            echo "nats=$(sed -n 's/^NATS_VERSION=\([^ ]*\).*/\1/p' scripts/a2a-gateway-build.sh)"
+            echo "gomodcache=$(go env GOMODCACHE)"
+            echo "gocache=$(go env GOCACHE)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Cache the gateway build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.pins.outputs.gomodcache }}
+            ${{ steps.pins.outputs.gocache }}
+            ${{ runner.temp }}/iris-a2a-gateway
+          key: a2a-gateway-v1-${{ runner.os }}-${{ steps.pins.outputs.romar }}-${{ steps.pins.outputs.nats }}-${{ hashFiles('scripts/a2a-h2-proxy/**') }}
+
+      - name: Build the gateway, NATS and the h2 front
+        # iris is public and so are its logs: romar's build output stays in a file on the runner, never printed
+        # or uploaded, and the log says only whether it built. Reproduce a failure locally (docs/releasing.md).
+        env:
+          # The token, lent to git for romar's https URL in this step's processes only (the script clones with
+          # whatever credentials git has). A deploy key would replace these three lines with an ssh-agent step.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.ROMAR_READ_TOKEN }}@github.com/sackheads/romar.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/sackheads/romar
+        run: |
+          if scripts/a2a-gateway-build.sh "$RUNNER_TEMP/iris-a2a-gateway" > "$RUNNER_TEMP/build.log" 2>&1; then
+            echo "built romar ${{ steps.pins.outputs.romar }}, nats-server ${{ steps.pins.outputs.nats }}, the h2 front"
+          else
+            echo "::error::the gateway build failed (exit $?); its output is not printed here, since romar is private"
+            exit 1
+          fi
+
+      - name: A2AFullPathTests against the real gateway
+        timeout-minutes: 45
+        env:
+          NSUnbufferedIO: "YES"
+          IRIS_A2A_GATEWAY_BIN: ${{ runner.temp }}/iris-a2a-gateway/a2a-gateway
+          IRIS_A2A_NATS_BIN: ${{ runner.temp }}/iris-a2a-gateway/nats-server
+          IRIS_A2A_H2_PROXY_BIN: ${{ runner.temp }}/iris-a2a-gateway/a2a-h2-proxy
+        # Only each test's pass or fail is printed: an issue's message and the gateway log tail a failure dumps
+        # can carry the gateway's own text. test-filter.sh fails a run that selected nothing, and the grep for
+        # the real-gateway banner fails one that fell back to the fake.
+        run: |
+          set +e
+          scripts/test-filter.sh A2AFullPathTests > "$RUNNER_TEMP/a2a.log" 2>&1
+          status=$?
+          set -e
+          grep -E '^[✔✘] Test ' "$RUNNER_TEMP/a2a.log" | grep -v 'recorded an issue' || true
+          grep -qE "A2AFullPathTests: real gateway, romar ${{ steps.pins.outputs.romar }}" "$RUNNER_TEMP/a2a.log" \
+            || { echo "::error::the run did not use the real gateway"; exit 1; }
+          grep -E '^[✔✘] Test run with' "$RUNNER_TEMP/a2a.log" >> "$GITHUB_STEP_SUMMARY" || true
+          exit $status

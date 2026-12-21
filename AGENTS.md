@@ -63,6 +63,10 @@ modules on purpose, so the whole `test` job is 30-40 minutes (#1801). If CI time
 else plus a short serial pass over the deadline suites. It does not build the Xcode app target (needs the
 Metal toolchain and signing) or run any GUI check, and the opt-in tests (`IRIS_REAL_VM`,
 `IRIS_ONNX_TEST_BUNDLE`) skip there. The pre-commit checklist below still applies locally.
+A second, optional workflow, `.github/workflows/a2a-real-gateway.yml` (#1731), runs `A2AFullPathTests` against romar's
+real gateway on each push to main and by hand. It's not on pull requests and not a required check, so it never blocks
+a merge. It needs the `ROMAR_READ_TOKEN` secret and skips, saying so in its summary, without it. Its logs show only
+pass or fail, since iris is public and romar isn't.
 
 **Releasing.** Cutting a signed, notarized release (`scripts/release.sh`) is a separate flow from
 building or testing — see [docs/releasing.md](docs/releasing.md).
@@ -219,7 +223,8 @@ because they need something the default suite must not depend on:
 - `IRIS_A2A_GATEWAY_BIN` + `IRIS_A2A_NATS_BIN` run `A2AFullPathTests` against romar's real a2a gateway and NATS,
   and `IRIS_A2A_H2_PROXY_BIN` puts a TLS + HTTP/2 front before the gateway (fake or real). `scripts/a2a-gateway-build.sh`
   builds all three from pinned sources (romar is private: your own gh access). Without them the suite runs on its fake
-  gateway, over real loopback sockets, in CI too (#1729).
+  gateway, over real loopback sockets, in CI's `test` job too (#1729). The optional `A2A real gateway` workflow runs
+  the real mode on main (#1731).
 
 ```sh
 IRIS_REAL_VM=1 scripts/test-filter.sh SandboxRealVMTests
