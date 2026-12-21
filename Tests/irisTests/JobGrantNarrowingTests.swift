@@ -1,0 +1,224 @@
+import Testing
+import Foundation
+@testable import IrisKit
+
+/// #1683 (I-313 (c)): `/jobs narrow` takes access away from a job's grant in place, and nothing it does can widen one.
+/// The pure rule (`JobGrant.narrowed`, `isSubGrant(of:)`), the parse, and the command against a job in an in-memory
+/// store. No test touches the Keychain, the VM or a real mount.
+@MainActor
+@Suite("Narrowing a job's grant in place (#1683)", .timeLimit(.minutes(1)))
+struct JobGrantNarrowingTests {
+    private static let rw = ContainerMount(source: "/srv/work")
+    private static let ro = ContainerMount(source: "/srv/ref", readOnly: true)
+    private static let rw2 = ContainerMount(source: "/srv/cache", target: "/cache")
+    private static let grant = JobGrant(mounts: [rw, ro, rw2], network: true)
+
+    // MARK: The rule
+
+    @Test("each of the three moves narrows")
+    func eachMoveNarrows() throws {
+        let off = try Self.grant.narrowed(.networkOff).get()
+        #expect(off == JobGrant(mounts: [Self.rw, Self.ro, Self.rw2], network: false))
+
+        let dropped = try Self.grant.narrowed(.unmount("/srv/cache")).get()
+        #expect(dropped == JobGrant(mounts: [Self.rw, Self.ro], network: true))
+
+        let readOnly = try Self.grant.narrowed(.readOnly("/srv/cache")).get()
+        #expect(readOnly.mounts.last == ContainerMount(source: "/srv/cache", target: "/cache", readOnly: true),
+                "the target is kept")
+        for result in [off, dropped, readOnly] { #expect(result.isSubGrant(of: Self.grant)) }
+    }
+
+    @Test("a move with nothing to do, or a path the grant doesn't have, is refused and changes nothing")
+    func noOpsAreRefused() {
+        let quiet = JobGrant(mounts: [Self.rw, Self.ro], network: false)
+        for (move, says) in [(JobGrant.Narrowing.networkOff, "already off"), (.readOnly("/srv/ref"), "already read-only"),
+                             (.unmount("/srv/elsewhere"), "no mount of /srv/elsewhere"), (.readOnly("/nope"), "no mount of /nope")] {
+            guard case .failure(let why) = quiet.narrowed(move) else { Issue.record("\(move) applied"); continue }
+            #expect(why.text.contains(says), "\(why.text)")
+        }
+    }
+
+    @Test("a narrowing that would put a read-only mount first while a later one is read-write is refused with the order")
+    func workingDirectoryOrder() throws {
+        // Dropping the working directory leaves /srv/ref (read-only) first while /srv/cache is read-write.
+        guard case .failure(let why) = Self.grant.narrowed(.unmount("/srv/work")) else {
+            Issue.record("the working directory's drop applied"); return
+        }
+        #expect(why.text.contains("Make /srv/cache read-only or unmount it first"))
+        // The order it names works: /srv/cache first, then the working directory.
+        let step = try Self.grant.narrowed(.readOnly("/srv/cache")).get()
+        let done = try step.narrowed(.unmount("/srv/work")).get()
+        let allReadOnly = done.mounts.allSatisfy { $0.readOnly }
+        #expect(allReadOnly)
+        #expect(done.isSubGrant(of: Self.grant))
+    }
+
+    @Test("dropping every mount leaves a grant of no mounts, never no grant")
+    func lastMountLeavesAnEmptyGrant() throws {
+        let one = JobGrant(mounts: [Self.rw], network: false)
+        let empty = try one.narrowed(.unmount("/srv/work")).get()
+        #expect(empty.mounts.isEmpty)
+        #expect(empty.sentence == "Grant: no mounts · network off.")
+    }
+
+    @Test("the comparator says no to every widening")
+    func comparatorRefusesWidenings() {
+        let base = JobGrant(mounts: [Self.rw, Self.ro], network: false)
+        let widenings = [
+            JobGrant(mounts: [Self.rw, Self.ro], network: true),                                         // network on
+            JobGrant(mounts: [Self.rw, ContainerMount(source: "/srv/ref")], network: false),             // ro to rw
+            JobGrant(mounts: [Self.rw, Self.ro, Self.rw2], network: false),                              // a new mount
+            JobGrant(mounts: [ContainerMount(source: "/srv/work", target: "/elsewhere"), Self.ro], network: false), // a moved target
+            JobGrant(mounts: [ContainerMount(source: "/srv/work/../x"), Self.ro], network: false),       // a changed path
+        ]
+        for wider in widenings { #expect(!wider.isSubGrant(of: base), "\(wider.describe())") }
+        #expect(base.isSubGrant(of: base))
+        #expect(JobGrant(mounts: [Self.ro, Self.rw], network: false).isSubGrant(of: base), "order isn't access")
+    }
+
+    /// The core property: over every grant built from a small pool, every in-place operation that applies yields a
+    /// sub-grant of what it started from.
+    @Test("every in-place operation on every grant in the range is a sub-grant of the original")
+    func everyNarrowingIsASubGrant() {
+        let pool = [Self.rw, Self.ro, Self.rw2, ContainerMount(source: "/srv/logs", readOnly: true),
+                    ContainerMount(source: "/srv/out", target: "/out")]
+        var grants: [JobGrant] = []
+        for mask in 0..<(1 << pool.count) {
+            let mounts = pool.enumerated().filter { mask & (1 << $0.offset) != 0 }.map(\.element)
+            for network in [false, true] { grants.append(JobGrant(mounts: mounts, network: network)) }
+        }
+        var applied = 0
+        for grant in grants {
+            let paths = grant.mounts.map(\.source) + ["/srv/absent"]
+            let moves = [JobGrant.Narrowing.networkOff] + paths.map { .unmount($0) } + paths.map { .readOnly($0) }
+            for move in moves {
+                guard case .success(let result) = grant.narrowed(move) else { continue }
+                applied += 1
+                #expect(result.isSubGrant(of: grant), "\(move) on \(grant.describe()) gave \(result.describe())")
+                #expect(result != grant, "\(move) applied but changed nothing")
+            }
+        }
+        #expect(applied > 150, "the range exercised the moves (\(applied) applied)")
+    }
+
+    // MARK: The parse
+
+    @Test("narrow reads the name from the left and the move from the right, quoted or not")
+    func parse() {
+        #expect(JobsCommand.parse("/jobs narrow nightly sync network off") == .narrow(name: "nightly sync", move: .networkOff))
+        #expect(JobsCommand.parse("/jobs narrow nightly unmount /srv/cache") == .narrow(name: "nightly", move: .unmount("/srv/cache")))
+        #expect(JobsCommand.parse("/jobs narrow \"Daily digest\" readonly \"/srv/my work\"")
+                == .narrow(name: "Daily digest", move: .readOnly("/srv/my work")))
+        #expect(JobsCommand.parse("/jobs narrow nightly read-only /srv/cache") == .narrow(name: "nightly", move: .readOnly("/srv/cache")))
+    }
+
+    @Test("every widening form, and anything else, is refused, never guessed at")
+    func parseRefusesWidenings() {
+        for line in ["/jobs narrow nightly network on", "/jobs narrow nightly mount /srv/new",
+                     "/jobs narrow nightly readwrite /srv/ref", "/jobs narrow nightly rw /srv/ref",
+                     "/jobs narrow nightly path /srv/other"] {
+            #expect(JobsCommand.parse(line) == .narrowRefused(name: "nightly"), "\(line)")
+        }
+        #expect(JobsCommand.parse("/jobs narrow") == .narrowRefused(name: nil))
+        #expect(JobsCommand.parse("/jobs narrow nightly") == .narrowRefused(name: nil))
+    }
+
+    // MARK: The command
+
+    private func app(_ jobs: [Job]) throws -> (AppState, UUID) {
+        let app = AppState(store: try .inMemory(), tier2Provisioning: .provisioned, tier3Provisioning: .provisioned)
+        let id = UUID()
+        app.createNewConversation(id: id)
+        app.selectedConversationId = id
+        for job in jobs { _ = try app.store.ledger.upsert(job) }
+        return (app, id)
+    }
+
+    private func granted(_ name: String = "nightly", home: UUID? = nil, grant: JobGrant = Self.grant) -> Job {
+        Job(name: name, prompt: "p", trigger: .schedule(.interval(seconds: 3600)), profile: .mutating,
+            createdInConversationId: home, policy: JobPolicy(grants: grant))
+    }
+
+    private func reply(_ app: AppState, _ id: UUID) -> String {
+        (app.conversations.first { $0.id == id }?.messages ?? []).filter { $0.role == .command }.map(\.content).joined(separator: "\n")
+    }
+
+    /// The stored grant's bytes, keys sorted, so a refusal can be shown to leave it exactly as it was.
+    private func storedBytes(_ app: AppState, _ job: Job) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(try #require(try app.store.ledger.job(id: job.id)?.policy.grants))
+    }
+
+    @Test("each move is applied in place, persisted, and answered with the new grant")
+    func commandPersists() throws {
+        for (line, expected) in [("network off", JobGrant(mounts: [Self.rw, Self.ro, Self.rw2], network: false)),
+                                 ("unmount /srv/cache", JobGrant(mounts: [Self.rw, Self.ro], network: true)),
+                                 ("readonly /srv/cache", JobGrant(mounts: [Self.rw, Self.ro,
+                                                                           ContainerMount(source: "/srv/cache", target: "/cache", readOnly: true)],
+                                                                  network: true))] {
+            let job = granted()
+            let (app, id) = try app([job])
+            app.sendMessage("/jobs narrow nightly \(line)")
+            #expect(try app.store.ledger.job(id: job.id)?.policy.grants == expected, "\(line)")
+            #expect(reply(app, id).contains("Narrowed **nightly**"), "\(line): \(reply(app, id))")
+            #expect(reply(app, id).contains(expected.sentence))
+        }
+    }
+
+    @Test("every widening form, and every refused narrowing, leaves the stored grant byte-identical")
+    func refusalsChangeNothing() throws {
+        let job = granted()
+        let (app, id) = try app([job])
+        let before = try storedBytes(app, job)
+        for line in ["network on", "mount /srv/new", "readwrite /srv/ref", "rw /srv/ref", "path /srv/other",
+                     "unmount /srv/absent", "readonly /srv/ref", "unmount /srv/work"] {
+            app.sendMessage("/jobs narrow nightly \(line)")
+            #expect(try storedBytes(app, job) == before, "\(line)")
+        }
+        #expect(reply(app, id).contains("re-create it with `schedule_job` in its conversation"))
+        #expect(reply(app, id).contains("Not changed: **nightly**"))
+    }
+
+    @Test("a job with no grant, a read-only one, or none by that name says so")
+    func noGrant() throws {
+        let plain = Job(name: "reader", prompt: "p", trigger: .schedule(.interval(seconds: 3600)))
+        let (app, id) = try app([plain])
+        app.sendMessage("/jobs narrow reader network off")
+        app.sendMessage("/jobs narrow ghost network off")
+        #expect(reply(app, id).contains("**reader** has no grant to narrow: it's a read-only job"))
+        #expect(reply(app, id).contains("No job named 'ghost'."))
+    }
+
+    @Test("a run in flight keeps the grant it started with; the job's next run gets the narrowed one")
+    func midRun() throws {
+        let job = granted()
+        let (app, id) = try app([job])
+        // The live run: its row in flight, and its conversation stamped with the grant it opened with.
+        let runConversation = UUID()
+        app.createNewConversation(id: runConversation)
+        app.selectedConversationId = id
+        let index = try #require(app.conversations.firstIndex { $0.id == runConversation })
+        app.conversations[index].sandboxGrant = Self.grant
+        try app.store.ledger.begin(run: JobRun(jobId: job.id, jobName: job.name, triggerKind: "schedule", startedAt: Date()))
+
+        app.sendMessage("/jobs narrow nightly network off")
+
+        #expect(app.conversations.first { $0.id == runConversation }?.sandboxGrant == Self.grant, "the live run's grant")
+        #expect(try app.store.ledger.job(id: job.id)?.effectiveGrant?.network == false, "what the next run opens with")
+        #expect(reply(app, id).contains("The run in progress keeps the grant it started with"))
+    }
+
+    @Test("the job's own conversation is told what changed")
+    func stampedInTheJobsConversation() throws {
+        let home = UUID()
+        let job = granted(home: home)
+        let (app, id) = try app([job])
+        app.createNewConversation(id: home)
+        app.selectedConversationId = id
+        app.sendMessage("/jobs narrow nightly unmount /srv/cache")
+        let lines = (app.conversations.first { $0.id == home }?.messages ?? []).filter { $0.role == .system }.map(\.content)
+        #expect(lines.contains { $0.contains("narrowed this conversation's job **nightly**: unmounted /srv/cache") }, "\(lines)")
+    }
+}

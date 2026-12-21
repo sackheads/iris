@@ -377,6 +377,25 @@ the gate decided, so a rewrite into a nested read-only entry beneath it is refus
 written from the outer root. Attended runs keep the ordinary path; nothing about a chat's
 `write_file` changed.
 
+**Narrowing one (#1683).** You can take access away from a job's grant in place, with no dialog, from any
+conversation: `/jobs narrow <name> unmount <path>` drops a mount, `/jobs narrow <name> readonly <path>` makes a
+read-write mount read-only, and `/jobs narrow <name> network off` turns its network off (its no-network mode, the
+isolated network). The path is the mount's host source, as `/jobs` prints it, or any spelling of it that resolves to
+the same directory. Nothing else is applied in place. Adding a mount, making one read-write, turning the network on or
+changing a path widens what the job may do, so `/jobs narrow` refuses it and says to re-create the job with
+`schedule_job` in its conversation, where the new grant is shown for your approval.
+- **Only narrower.** Every change it makes leaves a grant no wider than the one before. A grant with every mount
+  dropped is still a grant (`no mounts`), never no grant, which would let the allowlist back in.
+- **The working directory.** The first mount stays read-write whenever a later one is, because it's the job's working
+  directory. A narrowing that would leave a read-only mount first is refused with the order to do it in: make the
+  later read-write mount read-only, or unmount it, first.
+- **A run in flight** keeps the grant it started with, and the reply says so; the next run uses the narrowed one.
+- **Where it shows.** The reply gives the new grant's sentence, and a system line in the job's own conversation
+  says what changed. Like any policy change, it turns the job's link off.
+- **A script job's** approval covers its grant (#688), so narrowing one re-records that approval for the narrowed
+  grant, but only while its stored script still matches the one reviewed. One that doesn't is left to pause on its
+  next run, as it would have.
+
 **`set_workspace`.** A granted run's container mounts are a pure function of its grant, and nothing
 a run does can move them. `set_workspace` is not offered to any unattended conversation — a run, or
 the subagents it delegates into — and is refused if called anyway: `Not run: a background run
@@ -454,7 +473,8 @@ the nearest granted directory on the card, the row and the transcript notice ali
 
 Not in this deliverable: secrets from the Keychain as environment variables, unattended memory and
 skill writes, grants on read-only jobs, per-command allowlists inside the container, `write_file`
-and `read_file` inside the container, and a UI for editing a grant — a re-schedule is the edit.
+and `read_file` inside the container, and a UI for editing a grant: `/jobs narrow` takes access away in place (below),
+and a re-schedule is the only way to widen one.
 
 ## Gates
 
@@ -1339,6 +1359,7 @@ pause reason the table prints, on the `interrupted` row and on the card.
 | `/jobs reschedule <name> <cron> [timezone]` | Gives a scheduled or polled job a new five-field cron (the same subset `schedule_job` takes), recomputes its next fire and says when that is. Quote a name or cron with spaces in it — `/jobs reschedule "Daily digest" "0 9 * * *"` — or leave them bare and the last five words are the cron. Without a timezone a cron job keeps its own zone and an interval job (which becomes a cron job) takes the Mac's. Works on built-ins such as the daily digest; a polled job keeps its gate; a pending retry is dropped with the old schedule; a job you or the retry ladder paused stays paused, but a job paused because its old cron could never match is resumed by a cron that can, and a new cron that can never match pauses the job with that reason. The zone is any IANA name or abbreviation the Mac knows (`Europe/Paris`, `CET`, `GMT+2`). An invalid cron, a cron of six fields, or an unknown zone (a misspelled `Europe/Pairs` included) is refused with a sentence and changes nothing, and a directory watch, which has no schedule, is refused |
 | `/jobs delete <name>` | Deletes a job and its ledger rows. Refused while a run is in flight. The transcripts are left for retention to clear, so a card you are still reading keeps working |
 | `/jobs exempt <name> <tool>` · `/jobs unexempt <name> <tool>` | Adds or removes one tool from a job's outbound exemptions (see "Outbound sends after untrusted content"). Adding one states what it lets the job do, in the creation card's sentence; a read-only job (except for `search_web`), or a tool that isn't outbound, is refused. Like any policy change, it turns the job's link off |
+| `/jobs narrow <name> unmount <path>` · `… readonly <path>` · `… network off` | Takes access away from a job's grant in place: drops a mount, makes a read-write mount read-only, or turns the network off. Anything that would widen the grant is refused with a pointer to re-creating the job. A run in flight keeps the grant it started with. See "Grants" |
 | `/jobs url <name> [on\|off]` | `on` makes a link that fires the job, `iris://run-job/<token>` (`iris-dev://` for a dev build), shown once in a sheet with Copy and never saved; `on` again replaces it; `off` retires it; the bare form says whether it is on. Changing the job's prompt, profile or policy, or a model lifting your pause, turns it off. Opening the link fires the job; see "Firing a job from a link" below for what a cold launch does |
 
 ## Running one job from a terminal (`iris --run-job`)

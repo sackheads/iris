@@ -3300,8 +3300,9 @@ class AppState {
             let which = c.id == conversationId ? "this role's conversation" : "the conversation it was delegated from"
             return "\(which) (\u{201C}\(title)\u{201D} in the sidebar)"
         }
-        let job = "it comes from the job that ran this conversation, and a job's grant has no edit screen: ask Iris to "
-            + "create the job again without it, or remove the job with /jobs delete."
+        let job = "it comes from the job that ran this conversation. /jobs narrow takes it away in place (unmount <path>, "
+            + "readonly <path> or network off); anything wider means asking Iris to create the job again, and /jobs delete "
+            + "removes it."
         var fixes: [String] = []
         switch miss {
         case .extraMounts:
@@ -7945,6 +7946,70 @@ class AppState {
         }
     }
 
+    /// #1683: `/jobs narrow <name> unmount|readonly <path>` or `… network off`, the owner's in-place narrowing of a job's
+    /// grant (I-313 (c)), applied with no confirm because it can only take access away (`JobGrant.narrowed`). A run in
+    /// flight keeps the grant it was opened with (stamped on its conversation, `sandboxGrant`); the next run gets this.
+    /// A script job's fingerprint covers its grant (#688), so the owner's narrowing re-records it, but only when the
+    /// stored script still matches what was reviewed: a changed one is never re-blessed by a narrowing.
+    func handleNarrowCommand(name: String, move: JobGrant.Narrowing, ledger: JobLedger, convId: UUID) {
+        do {
+            guard var job = try ledger.job(named: name) else {
+                emitCommandOutput("No job named '\(name)'.", format: .markdown, to: convId)
+                return
+            }
+            guard let grant = job.effectiveGrant else {
+                emitCommandOutput("**\(job.name)** has no grant to narrow: "
+                    + (job.profile == .mutating ? "it was made without one." : "it's a read-only job, which never has one."),
+                                  format: .markdown, to: convId)
+                return
+            }
+            let narrowed: JobGrant
+            switch grant.narrowed(move) {
+            case .failure(let why):
+                emitCommandOutput("Not changed: **\(job.name)**: \(why.text)", format: .markdown, to: convId)
+                return
+            case .success(let result): narrowed = result
+            }
+            // Read before the write: whether the stored script is still the reviewed one, under the old grant.
+            var reviewed: Bool?
+            if case .script(let spec) = job.action, let keychain = scriptKeychain {
+                reviewed = ScriptFingerprints.check(jobId: job.id, spec: spec, profile: job.profile, grant: grant,
+                                                    keychain: keychain) == .matches
+            }
+            job.policy.grants = narrowed
+            let outcome = try ledger.upsert(job)
+            if outcome.urlTriggerCleared { announceURLTriggerCleared(jobId: job.id, jobName: job.name) }
+            var scriptNote: String?
+            if case .script(let spec) = job.action, let keychain = scriptKeychain, let reviewed {
+                if !reviewed {
+                    scriptNote = "Its script no longer matches the one reviewed, so the narrowing doesn't re-approve it: its next run pauses, as it would have, until it's re-created."
+                } else if !ScriptFingerprints.record(jobId: job.id, spec: spec, profile: job.profile, grant: narrowed,
+                                                     keychain: keychain) {
+                    scriptNote = "Its approval record couldn't be updated, so its next run will pause as changed; re-create it to approve the narrowed grant."
+                }
+            }
+            let change: String
+            switch move {
+            case .networkOff: change = "turned its network off"
+            case .unmount(let path): change = "unmounted \(grant.mounts.first { $0.source == path }?.source ?? IrisPaths.canonicalPath(path))"
+            case .readOnly(let path): change = "made \(grant.mounts.first { $0.source == path }?.source ?? IrisPaths.canonicalPath(path)) read-only"
+            }
+            let running = (try? ledger.runCount(jobId: job.id, status: .running)) ?? 0
+            var lines = ["Narrowed **\(job.name)**: \(change). \(narrowed.sentence)"]
+            if running > 0 { lines.append("The run in progress keeps the grant it started with; the next run uses this one.") }
+            if let scriptNote { lines.append(scriptNote) }
+            lines.append("To widen it again, re-create the job with `schedule_job` in its conversation.")
+            emitCommandOutput(lines.joined(separator: " "), format: .markdown, to: convId)
+            // Stamped where the job lives too, so its own conversation, and a model reading it, sees the grant it has now.
+            if let home = job.createdInConversationId, home != convId, conversations.contains(where: { $0.id == home }) {
+                appendMessage(role: .system, content: "The owner narrowed this conversation's job **\(job.name)**: \(change). \(narrowed.sentence)",
+                              to: home)
+            }
+        } catch {
+            emitCommandOutput("Could not narrow that job's grant: \(error). Nothing changed.", format: .markdown, to: convId)
+        }
+    }
+
     private func handleJobsCommand(_ trimmed: String, convId: UUID) {
         let ledger = store.ledger
         switch JobsCommand.parse(trimmed) {
@@ -8093,6 +8158,11 @@ class AppState {
             Task { await handleExemptCommand(name: name, tool: tool, adding: true, ledger: ledger, convId: convId) }
         case .unexempt(let name, let tool):
             Task { await handleExemptCommand(name: name, tool: tool, adding: false, ledger: ledger, convId: convId) }
+
+        case .narrow(let name, let move):
+            handleNarrowCommand(name: name, move: move, ledger: ledger, convId: convId)
+        case .narrowRefused(let name):
+            emitCommandOutput(JobGrant.widenRefusal(name), format: .markdown, to: convId)
 
         case .delete(let name):
             do {

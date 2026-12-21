@@ -85,7 +85,8 @@ struct JobsCommandTests {
         #expect(JobsCommand.usageText == "Usage: /jobs · /jobs ack <run id> · /jobs pause <name> · "
                 + "/jobs resume <name> · /jobs enable <name> · /jobs disable <name> · /jobs run <name> · "
                 + "/jobs delete <name> · /jobs reschedule <name> <cron> [timezone] · /jobs url <name> [on|off] · "
-                + "/jobs exempt <name> <tool> · /jobs unexempt <name> <tool>")
+                + "/jobs exempt <name> <tool> · /jobs unexempt <name> <tool> · "
+                + "/jobs narrow <name> unmount|readonly <path> · /jobs narrow <name> network off")
     }
 
     // MARK: reschedule

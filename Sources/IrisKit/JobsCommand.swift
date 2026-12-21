@@ -29,12 +29,18 @@ enum JobsCommand: Equatable {
     /// a slash command is read only from the composer (`ChatView` → `AppState.sendMessage`).
     case exempt(name: String, tool: String)
     case unexempt(name: String, tool: String)
+    /// #1683: one in-place narrowing of a job's grant (I-313 (c)). Typed by the person, like `exempt`: no tool and no
+    /// model path reaches a slash command.
+    case narrow(name: String, move: JobGrant.Narrowing)
+    /// A `/jobs narrow` line that isn't one of the three narrowings: refused, never guessed at. `name` when one reads.
+    case narrowRefused(name: String?)
     case usage
 
     static let usageText = "Usage: /jobs · /jobs ack <run id> · /jobs pause <name> · "
         + "/jobs resume <name> · /jobs enable <name> · /jobs disable <name> · /jobs run <name> · /jobs delete <name> · "
         + "/jobs reschedule <name> <cron> [timezone] · /jobs url <name> [on|off] · "
-        + "/jobs exempt <name> <tool> · /jobs unexempt <name> <tool>"
+        + "/jobs exempt <name> <tool> · /jobs unexempt <name> <tool> · "
+        + "/jobs narrow <name> unmount|readonly <path> · /jobs narrow <name> network off"
 
     /// What `/jobs enable` answers (#590). Enabling does not lift a pause: that is `/jobs resume`'s.
     static func enabledText(_ job: Job, now: Date) -> String {
@@ -84,6 +90,9 @@ enum JobsCommand: Equatable {
         if args == "url" || args.hasPrefix("url ") {
             return parseURL(String(args.dropFirst("url".count)))
         }
+        if args == "narrow" || args.hasPrefix("narrow ") {
+            return parseNarrow(String(args.dropFirst("narrow".count)))
+        }
         for (verb, adding) in [("exempt", true), ("unexempt", false)] where args == verb || args.hasPrefix(verb + " ") {
             // The tool is the last word (tool names have no spaces); the name is the rest.
             var tokens = quotedTokens(String(args.dropFirst(verb.count)))
@@ -98,6 +107,23 @@ enum JobsCommand: Equatable {
             return rest.isEmpty ? .usage : form(rest)
         }
         return .usage
+    }
+
+    /// `<name> unmount|readonly <path>` or `<name> network off`, read from the right: the name is the rest of the line,
+    /// quoted or not, and a path with a space is quoted. Any other move, a widening above all, is `.narrowRefused`, with
+    /// the name when the line still reads as `<name> <verb> <word>`.
+    static func parseNarrow(_ rest: String) -> JobsCommand {
+        let tokens = quotedTokens(rest)
+        guard tokens.count >= 3 else { return .narrowRefused(name: nil) }
+        let name = tokens.dropLast(2).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        let verb = tokens[tokens.count - 2].lowercased(), last = tokens[tokens.count - 1]
+        guard !name.isEmpty else { return .narrowRefused(name: nil) }
+        switch verb {
+        case "network" where last.lowercased() == "off": return .narrow(name: name, move: .networkOff)
+        case "unmount": return .narrow(name: name, move: .unmount(last))
+        case "readonly", "read-only": return .narrow(name: name, move: .readOnly(last))
+        default: return .narrowRefused(name: name)
+        }
     }
 
     /// `<name> <cron> [timezone]`. Unlike the other verbs the name cannot simply be the rest of the
