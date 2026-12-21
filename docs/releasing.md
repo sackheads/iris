@@ -65,7 +65,8 @@ the whole thing from a maintainer's machine.
    archive step used. Remove expired certificates from the keychain, or edit the plist's
    `signingCertificate` to the exact certificate name, to avoid the mismatch.
 8. **The a2a live check's config (#1822).** Every cut, dry runs included, runs `A2ALiveTests` against the deployed
-   test gateway, and a cut can't go ahead without it. Its settings come from one file you own,
+   test gateway, and a cut can't go ahead without it. So a dry run now needs the test gateway up, its tokens valid and
+   nothing else holding `iris`'s inbox there. Its settings come from one file you own,
    `~/.config/iris/a2a-live.env` (or the file `IRIS_A2A_LIVE_CONFIG` names): `NAME=value` lines, with `#` comments
    allowed. It's read, never sourced. It holds the suite's settings and never a token itself:
 
@@ -81,7 +82,7 @@ the whole thing from a maintainer's machine.
 
    The token files follow the suite's own rules (a regular file, mode 0600, yours; see "The automated live suite"
    below). `scripts/a2a-live-check.sh --config-only` checks the file without running anything. Any other name in it,
-   or a line that isn't `NAME=value`, is refused by line number. No value is ever printed.
+   or a line that isn't `NAME=value`, is refused by line number. No value is ever printed, a path included.
 
 The `gh-pages` branch and GitHub Pages were bootstrapped on 2026-10-08 and already exist. The
 recipe below is kept for disaster recovery only — do not re-run it against a working `gh-pages`.
@@ -228,8 +229,8 @@ installed app, spends the one-time settings import. Install releases from the pu
   the Account Holder must accept the current Apple Developer Program agreement at
   developer.apple.com/account, then re-run.
 - **The a2a live check.** Before anything is built, a missing or incomplete config stops the run and names what's wrong:
-  `a2a live check: no config at …`, `IRIS_A2A_LIVE_PEER_TOKEN_FILE isn't set in …`, or `… names <path>, which isn't
-  a readable file`. Just before the archive, the suite runs, and its output prints as it goes and lands in
+  `a2a live check: no config at …`, `IRIS_A2A_LIVE_PEER_TOKEN_FILE isn't set in …`, or `the file IRIS_A2A_LIVE_PEER_TOKEN_FILE
+  names in … isn't a readable file` (the path isn't printed, in case a token was pasted there). Just before the archive, the suite runs, and its output prints as it goes and lands in
   `a2a-live.log` in the run's directory under `~/Library/Developer/Iris/Release/`. Any of these stops the cut with "the a2a live check failed: do NOT ship":
   - a failing scenario;
   - a skipped one (the suite didn't see `IRIS_A2A_LIVE=1`);
