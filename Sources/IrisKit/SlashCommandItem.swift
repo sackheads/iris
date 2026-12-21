@@ -50,7 +50,8 @@ struct SlashCommandItem: Identifiable, Sendable, Equatable {
               token.dropFirst().allSatisfy({ $0.isASCII && ($0.isLowercase || $0.isNumber || $0 == "-") }),
               !knownWords.contains(token) else { return nil }
         if let near = nearestCommand(to: token) {
-            return "Unknown command \(token). Did you mean \(near)?"
+            // The same escape as the reply below: a message can really start with a word one edit from a command (#1820).
+            return "Unknown command \(token). Did you mean \(near)? Or put a word before it to send it as a message."
         }
         return "Unknown command \(token). Type / to see the commands, or put a word before it to send it as a message."
     }

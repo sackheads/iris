@@ -9,9 +9,9 @@ struct UnknownSlashCommandTests {
     @Test("a near miss suggests the command it was close to")
     func nearMiss() {
         #expect(SlashCommandItem.unknownCommandReply(for: "/awa iris what time is it?")
-                == "Unknown command /awa. Did you mean /a2a?")
-        #expect(SlashCommandItem.unknownCommandReply(for: "/job")?.hasSuffix("Did you mean /jobs?") == true)
-        #expect(SlashCommandItem.unknownCommandReply(for: "  /vibecp show")?.hasSuffix("Did you mean /vibecop?") == true)
+                == "Unknown command /awa. Did you mean /a2a? Or put a word before it to send it as a message.")
+        #expect(SlashCommandItem.unknownCommandReply(for: "/job")?.contains("Did you mean /jobs?") == true)
+        #expect(SlashCommandItem.unknownCommandReply(for: "  /vibecp show")?.contains("Did you mean /vibecop?") == true)
     }
 
     @Test("an unknown word with no close command says so and where to look")
@@ -56,7 +56,7 @@ struct UnknownSlashCommandTests {
         #expect(sent == false)
         #expect(!messages.contains { $0.role == .user })
         #expect(messages.last?.role == .system)
-        #expect(messages.last?.content == "Unknown command /awa. Did you mean /a2a?")
+        #expect(messages.last?.content == "Unknown command /awa. Did you mean /a2a? Or put a word before it to send it as a message.")
         #expect(!app.hasTurnInFlight(for: id))
     }
 
