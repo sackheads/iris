@@ -80,17 +80,17 @@ jobs:
             echo "romar=$(sed -n 's/^ROMAR_SHA=\([0-9a-f]*\).*/\1/p' scripts/a2a-gateway-build.sh)"
             echo "nats=$(sed -n 's/^NATS_VERSION=\([^ ]*\).*/\1/p' scripts/a2a-gateway-build.sh)"
             echo "gomodcache=$(go env GOMODCACHE)"
-            echo "gocache=$(go env GOCACHE)"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Cache the gateway build
+      - name: Cache public Go modules
+        # Only the module cache, never GOCACHE or the build's output directory: anyone who can open a pull request
+        # here can restore a cache saved on main, fork PRs included (GitHub's dependency-caching docs), and those
+        # hold romar's checkout and compiled code. The build step's GOPROXY has no `direct`, so nothing but
+        # public modules from proxy.golang.org can enter this cache; romar itself is built fresh every run.
         uses: actions/cache@v4
         with:
-          path: |
-            ${{ steps.pins.outputs.gomodcache }}
-            ${{ steps.pins.outputs.gocache }}
-            ${{ runner.temp }}/iris-a2a-gateway
-          key: a2a-gateway-v1-${{ runner.os }}-${{ steps.pins.outputs.romar }}-${{ steps.pins.outputs.nats }}-${{ hashFiles('scripts/a2a-h2-proxy/**') }}
+          path: ${{ steps.pins.outputs.gomodcache }}
+          key: a2a-gomod-v1-${{ runner.os }}-${{ steps.pins.outputs.romar }}-${{ steps.pins.outputs.nats }}
 
       - name: Build the gateway, NATS and the h2 front
         # iris is public and so are its logs: romar's build output stays in a file on the runner, never printed
@@ -101,6 +101,9 @@ jobs:
           GIT_CONFIG_COUNT: "1"
           GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.ROMAR_READ_TOKEN }}@github.com/sackheads/romar.insteadOf
           GIT_CONFIG_VALUE_0: https://github.com/sackheads/romar
+          # The public proxy only, with no `direct` fallback: a module only git (the token) could fetch fails the
+          # build instead of landing in the cached module cache.
+          GOPROXY: https://proxy.golang.org
         run: |
           if scripts/a2a-gateway-build.sh "$RUNNER_TEMP/iris-a2a-gateway" > "$RUNNER_TEMP/build.log" 2>&1; then
             echo "built romar ${{ steps.pins.outputs.romar }}, nats-server ${{ steps.pins.outputs.nats }}, the h2 front"
