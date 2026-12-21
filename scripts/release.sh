@@ -13,6 +13,7 @@
 # Application"), else the first "Developer ID Application: ... (RMKGLPG4K4)" identity in the
 # keychain. Notary profile: $NOTARY_PROFILE, default
 # iris-notary. Needs the Metal Toolchain (see scripts/build-app.sh).
+# Before the archive, both modes run A2ALiveTests against the deployed test gateway (scripts/a2a-live-check.sh, #1822).
 # One-time setup: docs/releasing.md.
 set -euo pipefail
 # Before any cd: ${0:A} resolves a relative $0 against the current directory.
@@ -128,6 +129,10 @@ if ! NOTARY_CHECK=$(xcrun notarytool history --keychain-profile "$NOTARY_PROFILE
   die "notarytool history failed with profile '$NOTARY_PROFILE' (its output is above; see docs/releasing.md)"
 fi
 command -v xmllint >/dev/null || die "xmllint not found"
+# #1822: the a2a live check is required for a cut. Its config is checked here, so missing setup dies before anything
+# is built; the suite itself runs just before the archive. env -u: a stub test-filter is for its own test alone.
+env -u A2A_LIVE_CHECK_TEST_FILTER "$REPO_ROOT/scripts/a2a-live-check.sh" --config-only \
+  || die "the a2a live check isn't set up (see docs/releasing.md, \"The a2a live check\")"
 
 IDENTITY="${CODESIGN_IDENTITY:-}"
 if [[ -n "$IDENTITY" ]]; then
@@ -181,6 +186,13 @@ SPARKLE_BIN="$DERIVED/SourcePackages/artifacts/sparkle/Sparkle/bin"
 KEYCHAIN_PUBLIC_KEY=$("$SPARKLE_BIN/generate_keys" --account iris -p 2>/dev/null || true)
 [[ "$KEYCHAIN_PUBLIC_KEY" == "$PUBLIC_KEY" ]] \
   || die "EdDSA key in keychain does not match SUPublicEDKey in Info.plist — do NOT ship (see docs/releasing.md)"
+
+# --- a2a against the deployed test gateway (#1822) -----------------------------------------
+# After every quick check (the notary profile's included: seconds, against this run's minutes), before the archive, so
+# a bad gateway or token costs no archive and no notarization. A dry run runs it too.
+step "Checking a2a against the deployed test gateway (A2ALiveTests)"
+env -u A2A_LIVE_CHECK_TEST_FILTER "$REPO_ROOT/scripts/a2a-live-check.sh" "$WORK/a2a-live.log" \
+  || die "the a2a live check failed: do NOT ship (its output is above and in $WORK/a2a-live.log)"
 
 # --- archive + export ----------------------------------------------------------------------
 step "Archiving $VERSION ($BUILD)"

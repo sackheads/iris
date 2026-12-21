@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Tests scripts/a2a-live-check.sh (#1822) with stub configs and a stub test-filter: no gateway, no tokens, no build.
+# Exits non-zero on the first wrong answer.
+set -uo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+check="$here/a2a-live-check.sh"
+tmp=$(mktemp -d -t a2a-live-check-test)
+trap 'rm -rf "$tmp"' EXIT
+fail=0
+expected=$(grep -cE '^[[:space:]]*@Test\(' "$here/../Tests/irisTests/A2ALive/A2ALiveTests.swift")
+
+# Placeholder files, never real tokens. The URL carries a marker that must never be printed.
+for f in inbox peer nosubmit expired key; do echo "placeholder-$f" > "$tmp/$f"; chmod 600 "$tmp/$f"; done
+good() {
+    cat <<EOF
+# a comment, and a blank line
+
+IRIS_A2A_LIVE_URL=https://never-printed.invalid
+IRIS_A2A_LIVE_INBOX_TOKEN_FILE=$tmp/inbox
+IRIS_A2A_LIVE_PEER_TOKEN_FILE=$tmp/peer
+IRIS_A2A_LIVE_NOSUBMIT_TOKEN_FILE=$tmp/nosubmit
+IRIS_A2A_LIVE_EXPIRED_TOKEN_FILE=$tmp/expired
+IRIS_A2A_LIVE_GATEWAY_KEY_FILE=$tmp/key
+EOF
+}
+
+# expect <want exit> <name> <text the output must contain> <config file> [args...]
+expect() {
+    local want="$1" name="$2" needle="$3" config="$4"; shift 4
+    local out got
+    out=$(IRIS_A2A_LIVE_CONFIG="$config" A2A_LIVE_CHECK_TEST_FILTER="$tmp/stub" "$check" "$@" 2>&1); got=$?
+    if [[ "$got" -ne "$want" ]]; then echo "FAIL $name: exit $got, want $want: $out"; fail=1; return; fi
+    if [[ "$out" != *"$needle"* ]]; then echo "FAIL $name: output lacks '$needle': $out"; fail=1; return; fi
+    if [[ "$out" == *never-printed* || "$out" == *placeholder-* ]]; then echo "FAIL $name: printed a value: $out"; fail=1; return; fi
+    echo "ok   $name"
+}
+config() { local f="$tmp/config-$1"; shift; "$@" > "$f"; echo "$f"; }
+gone_peer() { good | sed "s|PEER_TOKEN_FILE=.*|PEER_TOKEN_FILE=$tmp/gone|"; }
+plus() { good; echo "$1"; }
+without() { good | grep -v "^$1="; }
+stub() { printf '#!/bin/sh\n%s\n' "$1" > "$tmp/stub"; chmod +x "$tmp/stub"; }
+
+# --- config: each missing or bad piece dies before anything runs, naming it ---------------------
+stub 'echo "stub ran"; exit 0'
+expect 1 "no config file"          "no config at $tmp/absent"            "$tmp/absent" --config-only
+expect 1 "no URL"                  "IRIS_A2A_LIVE_URL isn't set"         "$(config nourl without IRIS_A2A_LIVE_URL)" --config-only
+for role in INBOX PEER NOSUBMIT EXPIRED; do
+    expect 1 "no $role token file" "IRIS_A2A_LIVE_${role}_TOKEN_FILE isn't set" \
+        "$(config "no$role" without "IRIS_A2A_LIVE_${role}_TOKEN_FILE")" --config-only
+done
+expect 1 "unreadable token file"   "IRIS_A2A_LIVE_PEER_TOKEN_FILE names $tmp/gone, which isn't a readable file" \
+    "$(config gone gone_peer)" --config-only
+expect 1 "no gateway key"          "neither IRIS_A2A_LIVE_GATEWAY_KEY nor" "$(config nokey without IRIS_A2A_LIVE_GATEWAY_KEY_FILE)" --config-only
+expect 1 "both gateway keys"       "set one" \
+    "$(config bothkeys plus IRIS_A2A_LIVE_GATEWAY_KEY=mldsa65:placeholder-key)" --config-only
+expect 1 "unknown variable"        "line 9 sets IRIS_A2A_LIVE_TYPO"      \
+    "$(config typo plus IRIS_A2A_LIVE_TYPO=x)" --config-only
+expect 1 "a line that isn't NAME=value, never echoed" "line 9 isn't NAME=value" \
+    "$(config bare plus placeholder-pasted-token)" --config-only
+expect 0 "complete config"         "is complete ($expected tests to run)" "$(config good good)" --config-only
+
+# --- the run: only a full, unskipped pass passes ---------------------------------------------
+cfg="$(config good good)"
+pass_lines() { local i; for ((i = 1; i <= $1; i++)); do echo "echo '✔ Test \"scenario $i\" passed after 0.1 seconds.'"; done; }
+stub 'echo "✔ Test run with 0 tests in 0 suites passed after 0.001 seconds."; exit 0'
+expect 1 "a run of 0 tests fails"   "passed 0 tests"                 "$cfg"
+# Enough passes, so only the skip itself can fail it.
+stub "$(pass_lines "$expected"); echo '➜ Test \"scenario extra\" skipped.'; exit 0"
+expect 1 "a skipped run fails"      "skipped"                        "$cfg"
+stub "$(pass_lines $((expected - 1))); exit 0"
+expect 1 "one test short fails"     "passed $((expected - 1)) tests" "$cfg"
+stub "$(pass_lines "$expected"); echo '✘ Test run with $expected tests failed.'; exit 1"
+expect 1 "a failing run fails"      "failed (exit 1)"                "$cfg"
+# The stub fails unless the config reached it and the calling shell's stray setting didn't.
+stub "[ \"\$IRIS_A2A_LIVE\" = 1 ] && [ -n \"\$IRIS_A2A_LIVE_URL\" ] && [ -z \"\${IRIS_A2A_LIVE_GATEWAY_KEY:-}\" ] || exit 3
+$(pass_lines "$expected"); exit 0"
+IRIS_A2A_LIVE_GATEWAY_KEY=stray-from-the-shell expect 0 "a full pass passes, on the config's settings only" \
+    "all $expected of A2ALiveTests' tests passed" "$cfg"
+
+exit $fail
