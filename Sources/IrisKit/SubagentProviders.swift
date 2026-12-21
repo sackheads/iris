@@ -171,7 +171,7 @@ enum SubagentRouteRefusal: Error, Equatable {
             return "\(name) is configured but not enabled for subagents or profiles: Settings → Models → Providers."
         case .noKey(let id, let isBuiltIn):
             return isBuiltIn
-                ? "Provider `\(id)` has no key set. Add one in Settings → Models."
+                ? "Provider `\(id)` isn't signed in (no key, or no Vertex AI project). Sign it in under Settings → Models: in the primary block if it's the primary, otherwise in its row under Providers."
                 : "Provider `\(id)` has no key set. Add one in Settings → Models → Providers."
         case .originChanged(let id):
             return "Provider `\(id)`'s address changed since its key was entered; re-enter the key in Settings → Models → Providers."

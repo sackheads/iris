@@ -38,6 +38,7 @@ Settings → Models shows [Prime Radiant's model guide](https://primeradiant.com
 
 Settings → Models → **Providers** lists providers a subagent, or an [agent profile](agent_profiles.md)'s conversations, could run on besides the primary.
 - **Built-in families:** each family other than the primary (Gemini, Anthropic, OpenAI) has a **usable by subagents and profiles** switch, which is off by default even when the family has a key. It can also list extra model ids for subagents. Turning one on doesn't change the primary or its easy, medium and hard tiers; only a subagent or a profile that names it runs there.
+  - The row has the family's own sign-in: its authentication method, its API key, or Vertex AI with its project and location for Anthropic. It's shown while the switch is on or the family isn't signed in yet, so a second family can be set up without making it the primary (#1824). These are the same settings the primary block edits when that family is the primary. Its easy, medium and hard models are still set in the primary block.
 - **Custom endpoints:** OpenAI-compatible servers such as DeepSeek, OpenRouter, or Ollama on this Mac.
   - Each endpoint has an id, a base URL, exact model ids, and a key.
   - The base URL must be https, except for a server on this Mac (`localhost`, `127.0.0.1` or `::1`), which is also the only kind that can go without a key.
