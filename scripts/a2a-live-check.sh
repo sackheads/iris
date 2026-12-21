@@ -31,6 +31,7 @@ config_only=0 log=""
 case "${1:-}" in
   --config-only) config_only=1 ;;
   "") ;;
+  -*) die "unknown option $1 (usage: a2a-live-check.sh [--config-only | LOG])" ;;
   *) log=$1 ;;
 esac
 
@@ -45,6 +46,8 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   [[ -z "$line" || "$line" == \#* ]] && continue
   [[ "$line" == *=* ]] || die "$CONFIG line $n isn't NAME=value"
   name=${line%%=*} value=${line#*=}
+  # Only a name-shaped name is ever echoed: a base64 token pasted on its own line has = in it too (dev-3).
+  [[ "$name" =~ '^IRIS_A2A_LIVE_[A-Z_]+$' ]] || die "$CONFIG line $n isn't NAME=value"
   (( ${ALLOWED[(Ie)$name]} )) || die "$CONFIG line $n sets $name, which the check doesn't read"
   [[ -n "$value" ]] || die "$CONFIG line $n sets $name to nothing"
   # A path may start with ~/; the suite opens it as given, so expand it here.
@@ -57,13 +60,14 @@ for role in INBOX PEER NOSUBMIT EXPIRED; do
   var=IRIS_A2A_LIVE_${role}_TOKEN_FILE
   file=${conf[$var]:-}
   [[ -n "$file" ]] || die "$var isn't set in $CONFIG"
-  [[ -f "$file" && -r "$file" ]] || die "$var names $file, which isn't a readable file"
+  # Never the value: a token pasted where its file's path belongs would be printed (dev-3).
+  [[ -f "$file" && -r "$file" ]] || die "the file $var names in $CONFIG isn't a readable file"
 done
 if [[ -n "${conf[IRIS_A2A_LIVE_GATEWAY_KEY]:-}" && -n "${conf[IRIS_A2A_LIVE_GATEWAY_KEY_FILE]:-}" ]]; then
   die "both IRIS_A2A_LIVE_GATEWAY_KEY and IRIS_A2A_LIVE_GATEWAY_KEY_FILE are set in $CONFIG; set one"
 elif [[ -n "${conf[IRIS_A2A_LIVE_GATEWAY_KEY_FILE]:-}" ]]; then
   file=${conf[IRIS_A2A_LIVE_GATEWAY_KEY_FILE]}
-  [[ -f "$file" && -r "$file" ]] || die "IRIS_A2A_LIVE_GATEWAY_KEY_FILE names $file, which isn't a readable file"
+  [[ -f "$file" && -r "$file" ]] || die "the file IRIS_A2A_LIVE_GATEWAY_KEY_FILE names in $CONFIG isn't a readable file"
 elif [[ -z "${conf[IRIS_A2A_LIVE_GATEWAY_KEY]:-}" ]]; then
   die "neither IRIS_A2A_LIVE_GATEWAY_KEY nor IRIS_A2A_LIVE_GATEWAY_KEY_FILE is set in $CONFIG"
 fi

@@ -31,7 +31,7 @@ expect() {
     out=$(IRIS_A2A_LIVE_CONFIG="$config" A2A_LIVE_CHECK_TEST_FILTER="$tmp/stub" "$check" "$@" 2>&1); got=$?
     if [[ "$got" -ne "$want" ]]; then echo "FAIL $name: exit $got, want $want: $out"; fail=1; return; fi
     if [[ "$out" != *"$needle"* ]]; then echo "FAIL $name: output lacks '$needle': $out"; fail=1; return; fi
-    if [[ "$out" == *never-printed* || "$out" == *placeholder-* ]]; then echo "FAIL $name: printed a value: $out"; fail=1; return; fi
+    if [[ "$out" == *never-printed* || "$out" == *placeholder-* || "$out" == *cGxhY2Vob2xkZXI* ]]; then echo "FAIL $name: printed a value: $out"; fail=1; return; fi
     echo "ok   $name"
 }
 config() { local f="$tmp/config-$1"; shift; "$@" > "$f"; echo "$f"; }
@@ -48,8 +48,13 @@ for role in INBOX PEER NOSUBMIT EXPIRED; do
     expect 1 "no $role token file" "IRIS_A2A_LIVE_${role}_TOKEN_FILE isn't set" \
         "$(config "no$role" without "IRIS_A2A_LIVE_${role}_TOKEN_FILE")" --config-only
 done
-expect 1 "unreadable token file"   "IRIS_A2A_LIVE_PEER_TOKEN_FILE names $tmp/gone, which isn't a readable file" \
-    "$(config gone gone_peer)" --config-only
+expect 1 "unreadable token file"   "the file IRIS_A2A_LIVE_PEER_TOKEN_FILE names in" "$(config gone gone_peer)" --config-only
+# dev-3: a token where its file's path belongs, and a base64 token alone on a line, are never echoed.
+pasted_peer() { good | sed "s|PEER_TOKEN_FILE=.*|PEER_TOKEN_FILE=placeholder-token-as-path|"; }
+expect 1 "a token pasted as a path, never echoed" "the file IRIS_A2A_LIVE_PEER_TOKEN_FILE names in" \
+    "$(config pastedpath pasted_peer)" --config-only
+expect 1 "a padded base64 token alone on a line, never echoed" "line 9 isn't NAME=value" \
+    "$(config b64 plus cGxhY2Vob2xkZXItYjY0LXRva2Vu==)" --config-only
 expect 1 "no gateway key"          "neither IRIS_A2A_LIVE_GATEWAY_KEY nor" "$(config nokey without IRIS_A2A_LIVE_GATEWAY_KEY_FILE)" --config-only
 expect 1 "both gateway keys"       "set one" \
     "$(config bothkeys plus IRIS_A2A_LIVE_GATEWAY_KEY=mldsa65:placeholder-key)" --config-only
@@ -57,6 +62,7 @@ expect 1 "unknown variable"        "line 9 sets IRIS_A2A_LIVE_TYPO"      \
     "$(config typo plus IRIS_A2A_LIVE_TYPO=x)" --config-only
 expect 1 "a line that isn't NAME=value, never echoed" "line 9 isn't NAME=value" \
     "$(config bare plus placeholder-pasted-token)" --config-only
+expect 1 "a mistyped option isn't a log path" "unknown option --config-onyl" "$(config good good)" --config-onyl
 expect 0 "complete config"         "is complete ($expected tests to run)" "$(config good good)" --config-only
 
 # --- the run: only a full, unskipped pass passes ---------------------------------------------
