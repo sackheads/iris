@@ -42,12 +42,12 @@ struct FamilySignInTests {
         #expect(FamilySignInView.controls(.openai, config: config) == [.apiKey, .baseURL])
     }
 
-    @Test("a Providers row shows the sign-in while its switch is on or the family can't authenticate, and folds otherwise")
+    @Test("a Providers row shows the sign-in while its switch is on, the family can't authenticate, or it's open")
     func rowDisclosure() {
-        #expect(FamilySignInView.showsInRow(enabled: false, configured: false), "not signed in: the only way to sign in")
-        #expect(FamilySignInView.showsInRow(enabled: true, configured: true))
-        #expect(FamilySignInView.showsInRow(enabled: true, configured: false))
-        #expect(!FamilySignInView.showsInRow(enabled: false, configured: true), "signed in and off: just the key hint")
+        #expect(FamilySignInView.showsInRow(enabled: false, configured: false, open: false), "not signed in: the only way to sign in")
+        #expect(FamilySignInView.showsInRow(enabled: true, configured: true, open: false))
+        #expect(FamilySignInView.showsInRow(enabled: false, configured: true, open: true), "signed in while open: stays open")
+        #expect(!FamilySignInView.showsInRow(enabled: false, configured: true, open: false), "signed in, off and folded: the key hint")
     }
 
     @Test("a non-primary Anthropic on Vertex with a project is configured, and usable once its switch is on")
@@ -107,5 +107,59 @@ struct FamilySignInTests {
         }
         #expect(host.inkPixels() > 0, "the sign-in rendered")
         #expect(!host.repaints(within: 1) { config.geminiAuthMode = GeminiAuthMode.apiKey.rawValue })
+    }
+
+    // MARK: The row's disclosure (dev-1's review): signing in must not fold the field being edited
+
+    /// Anthropic's row as `SubagentProvidersSection` builds it: `configured` re-read from the config on every render.
+    private struct AnthropicRow: View {
+        let config: ConfigManager
+        var open: Bool? = nil
+        var quota: String? = nil
+        var body: some View {
+            let quota = self.quota
+            Form {
+                FamilySignInDisclosure(config: config, family: .anthropic, enabled: false,
+                                       configured: config.isConfigured(family: .anthropic), open: open,
+                                       quotaProject: { quota })
+            }
+        }
+    }
+
+    private static let rowSize = CGSize(width: 520, height: 320)
+
+    /// Ink of an open row with a project typed in: what a row that stayed open looks like.
+    private func openInk(_ config: ConfigManager) -> Int {
+        ViewHost(size: Self.rowSize) { AnthropicRow(config: config, open: true) }.inkPixels()
+    }
+
+    @Test("a row opened unsigned-in stays open as the person types the project that signs it in")
+    func typingDoesNotFold() {
+        let (config, _, suite) = harness(); defer { teardown(suite) }
+        let host = ViewHost(size: Self.rowSize) { AnthropicRow(config: config) }
+        #expect(host.inkPixels() > 0, "the row rendered")
+        host.repaints(within: 1) { config.anthropicVertexProject = "p" }
+        #expect(config.isConfigured(family: .anthropic), "precondition: the first character signs it in")
+        #expect(host.inkPixels() * 2 > openInk(config), "still open, not folded to the button")
+    }
+
+    @Test("a row opened unsigned-in stays open when the quota project prefills it")
+    func prefillDoesNotFold() {
+        let (config, _, suite) = harness(); defer { teardown(suite) }
+        let host = ViewHost(size: Self.rowSize) { AnthropicRow(config: config, quota: "quota-project") }
+        let deadline = TestClock.deadline(8)
+        while config.anthropicVertexProject.isEmpty && TestClock.now() < deadline { host.repaints(within: 0.1) {} }
+        #expect(config.anthropicVertexProject == "quota-project", "precondition: the prefill ran")
+        host.repaints(within: 1) {}
+        #expect(host.inkPixels() * 2 > openInk(config), "still open, not folded to the button")
+    }
+
+    @Test("control: a row that's signed in and switched off from the start is folded, which the ink tells apart")
+    func signedInRowIsFolded() {
+        let (config, _, suite) = harness(); defer { teardown(suite) }
+        config.anthropicVertexProject = "p"
+        let folded = ViewHost(size: Self.rowSize) { AnthropicRow(config: config) }.inkPixels()
+        #expect(folded > 0, "the folded row rendered its button")
+        #expect(folded * 2 < openInk(config))
     }
 }

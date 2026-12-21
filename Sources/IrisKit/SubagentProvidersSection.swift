@@ -110,13 +110,8 @@ struct SubagentProvidersSection: View {
                 Text("\(family.rawValue): usable by subagents and profiles")
             }
             .disabled(entry?.hasKey != true)
-            // Its sign-in, editable here whether or not it's the primary (#1824); folded to the key hint once it's
-            // signed in and switched off.
-            if FamilySignInView.showsInRow(enabled: use.enabled, configured: entry?.hasKey == true) {
-                FamilySignInView(config: config, family: family)
-            } else if let key = Self.builtInKey(family, config: config) {
-                Text("Key: " + KeyHint.text(key)).font(.caption).foregroundColor(.secondary)
-            }
+            // Its sign-in, editable here whether or not it's the primary (#1824).
+            FamilySignInDisclosure(config: config, family: family, enabled: use.enabled, configured: entry?.hasKey == true)
             Text(entry?.hasKey == true
                  ? "Its tier models, plus any extra models below. Subagents sent here send their whole context to \(family.rawValue)."
                  : "\(family.rawValue) isn't signed in yet. Sign it in above to use it for subagents and profiles.")

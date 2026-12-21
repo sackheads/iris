@@ -7,6 +7,8 @@ import SwiftUI
 struct FamilySignInView: View {
     @Bindable var config: ConfigManager
     let family: LLMProvider
+    /// Where Anthropic's empty Vertex project is prefilled from; tests pass their own, so none reads the real ADC file.
+    var quotaProject: @Sendable () async -> String? = { await ADCCredentialManager.shared.getQuotaProject() }
 
     enum Control: Hashable {
         case authMethod, adcHint, apiKey, baseURL, vertexProject, vertexLocation, vertexHint
@@ -26,9 +28,9 @@ struct FamilySignInView: View {
         }
     }
 
-    /// A Providers row shows the sign-in while its switch is on, or while the family can't authenticate yet, which is
-    /// when the switch can't be turned on.
-    static func showsInRow(enabled: Bool, configured: Bool) -> Bool { enabled || !configured }
+    /// A Providers row shows the sign-in while its switch is on, while the family can't authenticate yet (when the
+    /// switch can't be turned on), or while the person has it open.
+    static func showsInRow(enabled: Bool, configured: Bool, open: Bool) -> Bool { enabled || open || !configured }
 
     var body: some View {
         ForEach(Self.controls(family, config: config), id: \.self) { control($0) }
@@ -69,7 +71,7 @@ struct FamilySignInView: View {
                     // Prefill, never substitute (#181): an empty field takes the ADC quota
                     // project as a starting point; a typed project is left alone.
                     guard config.anthropicVertexProject.trimmingCharacters(in: .whitespaces).isEmpty,
-                          let quota = await ADCCredentialManager.shared.getQuotaProject() else { return }
+                          let quota = await quotaProject() else { return }
                     if config.anthropicVertexProject.trimmingCharacters(in: .whitespaces).isEmpty {
                         config.anthropicVertexProject = quota
                     }
@@ -90,6 +92,46 @@ struct FamilySignInView: View {
                 .help("Overrides the default openai endpoint. Useful for deepseek or local compatible servers.")
         default:
             EmptyView()
+        }
+    }
+}
+
+/// A Providers row's sign-in (#1824). It opens on its own when the row first shows a family that isn't signed in, and
+/// stays open until the person folds it. Signing in folded it before: the first character of a key, a prefilled Vertex
+/// project or a switch to ADC each makes the family signed in, and the field went away mid-edit (dev-1's review).
+/// Folded, it shows the key's hint and a button that opens it again.
+struct FamilySignInDisclosure: View {
+    @Bindable var config: ConfigManager
+    let family: LLMProvider
+    let enabled: Bool
+    let configured: Bool
+    let quotaProject: @Sendable () async -> String?
+    /// Set from `configured` when the row first appears; a later change to `configured` leaves it, which is the point.
+    @State private var open: Bool
+
+    init(config: ConfigManager, family: LLMProvider, enabled: Bool, configured: Bool, open: Bool? = nil,
+         quotaProject: @escaping @Sendable () async -> String? = { await ADCCredentialManager.shared.getQuotaProject() }) {
+        _config = Bindable(config)
+        self.family = family
+        self.enabled = enabled
+        self.configured = configured
+        self.quotaProject = quotaProject
+        _open = State(initialValue: open ?? !configured)
+    }
+
+    var body: some View {
+        if FamilySignInView.showsInRow(enabled: enabled, configured: configured, open: open) {
+            FamilySignInView(config: config, family: family, quotaProject: quotaProject)
+            if !enabled && configured {
+                Button("Done") { open = false }.controlSize(.small)
+            }
+        } else {
+            HStack {
+                if let key = SubagentProvidersSection.builtInKey(family, config: config) {
+                    Text("Key: " + KeyHint.text(key)).font(.caption).foregroundColor(.secondary)
+                }
+                Button("Change sign-in…") { open = true }.controlSize(.small)
+            }
         }
     }
 }
