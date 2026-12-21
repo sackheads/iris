@@ -26,9 +26,11 @@ struct AgentProfileEditorLayoutTests {
         #expect(size.height <= room, "wants \(size.height) pt of \(room)")
     }
 
-    @Test("with room to spare it uses it")
+    /// The ideal size, which a sheet opens at when there's room. A large proposal can't show this: any flexible sheet
+    /// takes all of it (dev-3).
+    @Test("with room to spare it opens tall enough for a useful prompt editor")
     func usesRoomWhenThereIsSome() throws {
-        let size = NSHostingController(rootView: try sheet()).sizeThatFits(in: CGSize(width: 600, height: 2_000))
-        #expect(size.height >= 640, "\(size.height)")
+        let height = NSHostingController(rootView: try sheet()).view.fittingSize.height
+        #expect(height >= 640, "\(height)")
     }
 }
