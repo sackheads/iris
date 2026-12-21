@@ -6,6 +6,15 @@
     <description>Iris updates</description>
     <language>en</language>
     <item>
+      <title>Version 0.2.0</title>
+      <pubDate>Mon, 21 Dec 2026 17:04:53 +0000</pubDate>
+      <sparkle:version>2856</sparkle:version>
+      <sparkle:shortVersionString>0.2.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://github.com/sackheads/iris/releases/tag/v0.2.0</sparkle:releaseNotesLink>
+      <enclosure url="https://github.com/sackheads/iris/releases/download/v0.2.0/Iris-0.2.0.dmg" type="application/octet-stream" sparkle:edSignature="A1FjaVKC73fYM2GuWOmyTfytY0azP3ZnSdHtIbyou9zDVZJv8A0cm3ahXvlwg+b/huMTulGOQ0fhjN5DC+nADg==" length="37890981"/>
+    </item>
+    <item>
       <title>Version 0.1.0</title>
       <pubDate>Fri, 09 Oct 2026 00:57:31 +0000</pubDate>
       <sparkle:version>624</sparkle:version>
