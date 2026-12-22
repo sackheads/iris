@@ -146,13 +146,23 @@ struct JobGrantNarrowingTests {
 
     // MARK: The parse
 
-    @Test("narrow reads the name from the left and the move from the right, quoted or not")
+    @Test("narrow reads the move from the left: the name before it, the path after it, quoted or not")
     func parse() {
         #expect(JobsCommand.parse("/jobs narrow nightly sync network off") == .narrow(name: "nightly sync", move: .networkOff))
         #expect(JobsCommand.parse("/jobs narrow nightly unmount /srv/cache") == .narrow(name: "nightly", move: .unmount("/srv/cache")))
         #expect(JobsCommand.parse("/jobs narrow \"Daily digest\" readonly \"/srv/my work\"")
                 == .narrow(name: "Daily digest", move: .readOnly("/srv/my work")))
         #expect(JobsCommand.parse("/jobs narrow nightly read-only /srv/cache") == .narrow(name: "nightly", move: .readOnly("/srv/cache")))
+        // A path with a space, pasted unquoted as `/jobs` prints it (the minder's review): the move is read from the left.
+        #expect(JobsCommand.parse("/jobs narrow nightly unmount /Users/b/Library/Application Support/Iris")
+                == .narrow(name: "nightly", move: .unmount("/Users/b/Library/Application Support/Iris")))
+        #expect(JobsCommand.parse("/jobs narrow Daily digest readonly /srv/my work/out")
+                == .narrow(name: "Daily digest", move: .readOnly("/srv/my work/out")))
+        // A path holding a move word: the first move word after the name is the move.
+        #expect(JobsCommand.parse("/jobs narrow nightly unmount /srv/my network files")
+                == .narrow(name: "nightly", move: .unmount("/srv/my network files")))
+        // A name that starts with a move word: only a word after the first counts.
+        #expect(JobsCommand.parse("/jobs narrow network watcher network off") == .narrow(name: "network watcher", move: .networkOff))
     }
 
     @Test("every widening form, and anything else, is refused, never guessed at")
@@ -162,8 +172,12 @@ struct JobGrantNarrowingTests {
                      "/jobs narrow nightly path /srv/other"] {
             #expect(JobsCommand.parse(line) == .narrowRefused(name: "nightly"), "\(line)")
         }
-        #expect(JobsCommand.parse("/jobs narrow") == .narrowRefused(name: nil))
-        #expect(JobsCommand.parse("/jobs narrow nightly") == .narrowRefused(name: nil))
+        #expect(JobsCommand.parse("/jobs narrow nightly network on /srv") == .narrowRefused(name: "nightly"))
+        // Nothing that reads as a move: said so, not taken for a widening.
+        for line in ["/jobs narrow", "/jobs narrow nightly", "/jobs narrow nightly unmount", "/jobs narrow nightly network",
+                     "/jobs narrow unmount /srv/cache", "/jobs narrow nightly please"] {
+            #expect(JobsCommand.parse(line) == .narrowUnread, "\(line)")
+        }
     }
 
     // MARK: The command
@@ -205,7 +219,7 @@ struct JobGrantNarrowingTests {
             app.sendMessage("/jobs narrow nightly \(line)")
             #expect(try app.store.ledger.job(id: job.id)?.policy.grants == expected, "\(line)")
             #expect(reply(app, id).contains("Narrowed **nightly**"), "\(line): \(reply(app, id))")
-            #expect(reply(app, id).contains(expected.sentence))
+            #expect(reply(app, id).contains("Grant: \(expected.describe(hostNote: true))."), "\(line): \(reply(app, id))")
         }
     }
 
@@ -231,6 +245,17 @@ struct JobGrantNarrowingTests {
         app.sendMessage("/jobs narrow ghost network off")
         #expect(reply(app, id).contains("**reader** has no grant to narrow: it's a read-only job"))
         #expect(reply(app, id).contains("No job named 'ghost'."))
+    }
+
+    @Test("a line it can't read gets its own reply; a network-off reply says the host stays reachable, as /jobs does")
+    func unreadAndHostReachable() throws {
+        let job = Job(name: "nightly", prompt: "p", trigger: .schedule(.interval(seconds: 3600)), profile: .mutating,
+                      policy: JobPolicy(grants: JobGrant(mounts: [Self.rw], network: true)))
+        let (app, id) = try app([job])
+        app.sendMessage("/jobs narrow nightly")
+        #expect(reply(app, id) == JobsCommand.narrowUnreadText)
+        app.sendMessage("/jobs narrow nightly network off")
+        #expect(reply(app, id).contains("network off (host reachable)"), "\(reply(app, id))")
     }
 
     @Test("a mutating job made without a grant says so")

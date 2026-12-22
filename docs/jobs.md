@@ -380,8 +380,10 @@ written from the outer root. Attended runs keep the ordinary path; nothing about
 **Narrowing one (#1683).** You can take access away from a job's grant in place, with no dialog, from any
 conversation: `/jobs narrow <name> unmount <path>` drops a mount, `/jobs narrow <name> readonly <path>` makes a
 read-write mount read-only, and `/jobs narrow <name> network off` turns its network off (its no-network mode, the
-isolated network). The path is the mount's host source, as `/jobs` prints it; a `~` spelling or a link that resolves to
-it works too, in the same letter case. A mount that sits inside another mount (on the Mac or in the container), or shares another's
+isolated network, which still reaches this Mac's own listeners: "host reachable", as `/jobs` says). The path is the
+mount's host source, as `/jobs` prints it, spaces and all, with no quotes needed; a `~` spelling or a link that
+resolves to it works too, in the same letter case. Quote a job name that has `unmount`, `readonly` or `network` in it.
+A line that reads as none of the three gets a reply saying so, with the forms. A mount that sits inside another mount (on the Mac or in the container), or shares another's
 container path, can't be unmounted in place, whatever either mount's mode: the outer mount, and what the sandbox lays
 over it, would take its path. Re-create the job to change it. Making the inner mount read-only, or unmounting the outer
 one first, works. Nothing else is applied in place. Adding a mount, making one read-write, turning the network on or

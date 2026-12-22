@@ -34,6 +34,8 @@ enum JobsCommand: Equatable {
     case narrow(name: String, move: JobGrant.Narrowing)
     /// A `/jobs narrow` line that isn't one of the three narrowings: refused, never guessed at. `name` when one reads.
     case narrowRefused(name: String?)
+    /// A `/jobs narrow` line with no move in it that reads: said so, with the forms, never taken for a widening.
+    case narrowUnread
     case usage
 
     static let usageText = "Usage: /jobs · /jobs ack <run id> · /jobs pause <name> · "
@@ -109,22 +111,31 @@ enum JobsCommand: Equatable {
         return .usage
     }
 
-    /// `<name> unmount|readonly <path>` or `<name> network off`, read from the right: the name is the rest of the line,
-    /// quoted or not, and a path with a space is quoted. Any other move, a widening above all, is `.narrowRefused`, with
-    /// the name when the line still reads as `<name> <verb> <word>`.
+    /// `<name> unmount|readonly <path>` or `<name> network off`. The move is read from the left: the first `unmount`,
+    /// `readonly` (`read-only`) or `network` after the name splits the line, so the name is whatever comes before it and
+    /// the path is everything after it, spaces included, as `/jobs` prints it unquoted (the minder's review). Quoting
+    /// still works, and a name holding one of those words is quoted. A line with none of them is refused as a widening
+    /// when it reads as `<name> <verb> <word>`, and otherwise `.narrowUnread`, never guessed at.
     static func parseNarrow(_ rest: String) -> JobsCommand {
         let tokens = quotedTokens(rest)
-        guard tokens.count >= 3 else { return .narrowRefused(name: nil) }
-        let name = tokens.dropLast(2).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-        let verb = tokens[tokens.count - 2].lowercased(), last = tokens[tokens.count - 1]
-        guard !name.isEmpty else { return .narrowRefused(name: nil) }
-        switch verb {
-        case "network" where last.lowercased() == "off": return .narrow(name: name, move: .networkOff)
-        case "unmount": return .narrow(name: name, move: .unmount(last))
-        case "readonly", "read-only": return .narrow(name: name, move: .readOnly(last))
-        default: return .narrowRefused(name: name)
+        if let at = tokens.indices.dropFirst().first(where: { ["unmount", "readonly", "read-only", "network"].contains(tokens[$0].lowercased()) }) {
+            let name = tokens[..<at].joined(separator: " ").trimmingCharacters(in: .whitespaces)
+            let argument = tokens[(at + 1)...].joined(separator: " ")
+            guard !name.isEmpty, !argument.isEmpty else { return .narrowUnread }
+            switch tokens[at].lowercased() {
+            case "network": return argument.lowercased() == "off" ? .narrow(name: name, move: .networkOff) : .narrowRefused(name: name)
+            case "unmount": return .narrow(name: name, move: .unmount(argument))
+            default: return .narrow(name: name, move: .readOnly(argument))
+            }
         }
+        guard tokens.count >= 3 else { return .narrowUnread }
+        let name = tokens.dropLast(2).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        return name.isEmpty ? .narrowUnread : .narrowRefused(name: name)
     }
+
+    static let narrowUnreadText = "Couldn't read that as a narrowing. Write `/jobs narrow <name> unmount <path>`, "
+        + "`/jobs narrow <name> readonly <path>` or `/jobs narrow <name> network off`, with the path as `/jobs` prints it; "
+        + "quote a name that has a space or one of those words in it."
 
     /// `<name> <cron> [timezone]`. Unlike the other verbs the name cannot simply be the rest of the
     /// line, so the line is read from the right: an optional IANA zone, then the cron — one quoted

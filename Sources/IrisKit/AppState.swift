@@ -7995,7 +7995,8 @@ class AppState {
             case .readOnly(let path): change = "made \(grant.mounts.first { $0.source == path }?.source ?? IrisPaths.canonicalPath(path)) read-only"
             }
             let running = (try? ledger.runCount(jobId: job.id, status: .running)) ?? 0
-            var lines = ["Narrowed **\(job.name)**: \(change). \(narrowed.sentence)"]
+            // In `/jobs`'s words (`hostNote`): a job with its network off still reaches the Mac's own listeners.
+            var lines = ["Narrowed **\(job.name)**: \(change). Grant: \(narrowed.describe(hostNote: true))."]
             if running > 0 { lines.append("The run in progress keeps the grant it started with; the next run uses this one.") }
             if let scriptNote { lines.append(scriptNote) }
             lines.append("To widen it again, re-create the job with `schedule_job` in its conversation.")
@@ -8163,6 +8164,8 @@ class AppState {
             handleNarrowCommand(name: name, move: move, ledger: ledger, convId: convId)
         case .narrowRefused(let name):
             emitCommandOutput(JobGrant.widenRefusal(name), format: .markdown, to: convId)
+        case .narrowUnread:
+            emitCommandOutput(JobsCommand.narrowUnreadText, format: .markdown, to: convId)
 
         case .delete(let name):
             do {
