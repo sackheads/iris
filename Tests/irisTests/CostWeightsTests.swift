@@ -58,8 +58,13 @@ import Foundation
     /// claude-opus-5-5 ($0.20 against $4 per MTok, 0.05×) and claude-fable-5-1 / claude-mythos-5-1
     /// ($0.25 against $10, 0.025×). claude-opus-5 ($0.50 against $5) and claude-fable-5 ($1 against
     /// $10) are 0.1×. Revisit when a model ships or a price changes.
+    /// 2026-12-22, the pricing page: "Cache hits and refreshes on Claude Opus 5.6, Claude Opus 5.5, Claude Sonnet 5.6,
+    /// and Claude Sonnet 5.5 are priced at 0.05x the base input price." Sonnet 5.5 had read at the 0.1 family default.
     @Test func modelReadRatiosArePinned() {
         #expect(CostWeights.modelReadRatios == [
+            "claude-opus-5-6": 0.05,
+            "claude-sonnet-5-6": 0.05,
+            "claude-sonnet-5-5": 0.05,
             "claude-opus-5-5": 0.05,
             "claude-opus-5": 0.1,
             "claude-fable-5-1": 0.025,

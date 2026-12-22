@@ -73,7 +73,11 @@ enum CloudModels {
         // video), "$1.50" output, Standard paid tier, no dated change announced.
         Row(provider: .gemini, id: "gemini-3.1-flash-lite"),
         Row(provider: .anthropic, id: "claude-fable-5-2"),
-        Row(provider: .anthropic, id: "claude-opus-5-5", bench: .primary),
+        // Opus and Sonnet 5.6 (2026-12-21): "$4 / MTok" and "$2 / MTok" input, "$20" and "$10" output, the same as 5.5,
+        // no dated change announced. 5.5 stays a bench arm, the baseline 5.6 is measured against.
+        Row(provider: .anthropic, id: "claude-opus-5-6", bench: .primary),
+        Row(provider: .anthropic, id: "claude-sonnet-5-6"),
+        Row(provider: .anthropic, id: "claude-opus-5-5", bench: .allowed),
         Row(provider: .anthropic, id: "claude-sonnet-5-5"),
         Row(provider: .anthropic, id: "claude-haiku-5-5"),
         // #1592: the easy tier's default, as above. "$1 / MTok" input, "$5 / MTok" output, no dated change announced;

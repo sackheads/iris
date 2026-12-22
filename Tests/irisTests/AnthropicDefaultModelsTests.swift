@@ -2,7 +2,7 @@ import Testing
 import Foundation
 @testable import IrisKit
 
-/// I-50: the Anthropic tiers default to Haiku 5.5, Sonnet 5.5 and Opus 5.5. A stored id is the
+/// I-50: the Anthropic tiers default to Haiku 5.5, Sonnet 5.6 and Opus 5.6 (5.6 since 2026-12-22). A stored id is the
 /// user's and stays.
 @Suite("Anthropic default tier models (I-50)")
 struct AnthropicDefaultModelsTests {
@@ -16,13 +16,13 @@ struct AnthropicDefaultModelsTests {
         body(store)
     }
 
-    @Test("a fresh settings store gets the 5.5 models")
+    @Test("a fresh settings store gets Haiku 5.5 and the 5.6 Sonnet and Opus")
     func freshDefaults() {
         withStore { store in
             let config = ConfigManager(store: store)
             #expect(config.anthropicModelEasy == "claude-haiku-5-5")
-            #expect(config.anthropicModelMedium == "claude-sonnet-5-5")
-            #expect(config.anthropicModelHard == "claude-opus-5-5")
+            #expect(config.anthropicModelMedium == "claude-sonnet-5-6")
+            #expect(config.anthropicModelHard == "claude-opus-5-6")
             #expect(store.string(forKey: "ANTHROPIC_MODEL_EASY") == nil, "a default is not written back")
         }
     }
@@ -32,11 +32,11 @@ struct AnthropicDefaultModelsTests {
         withStore { store in
             store.set("claude-haiku-4-5-20251001", forKey: "ANTHROPIC_MODEL_EASY")
             store.set("claude-sonnet-5", forKey: "ANTHROPIC_MODEL_MEDIUM")
-            store.set("claude-fable-5", forKey: "ANTHROPIC_MODEL_HARD")
+            store.set("claude-opus-5-5", forKey: "ANTHROPIC_MODEL_HARD")
             let config = ConfigManager(store: store)
             #expect(config.anthropicModelEasy == "claude-haiku-4-5-20251001")
             #expect(config.anthropicModelMedium == "claude-sonnet-5")
-            #expect(config.anthropicModelHard == "claude-fable-5")
+            #expect(config.anthropicModelHard == "claude-opus-5-5", "the previous default, saved, stays")
         }
     }
 

@@ -49,7 +49,10 @@ enum CostWeights {
     /// `claude-opus-5-5` is not read as `claude-opus-5`. Write ratios stay per provider: no model
     /// listed here changes them.
     static let modelReadRatios: [String: Double] = [
+        "claude-opus-5-6": 0.05,
         "claude-opus-5-5": 0.05,
+        "claude-sonnet-5-6": 0.05,
+        "claude-sonnet-5-5": 0.05,
         "claude-opus-5": 0.1,
         "claude-fable-5-1": 0.025,
         "claude-mythos-5-1": 0.025,

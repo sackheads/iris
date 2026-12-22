@@ -40,8 +40,8 @@ swift run iris --bench scenarios/live.json --real     # hit a real provider (nee
 - `--cloud-primary PROVIDER:MODEL --allow-paid --max-dollars N --spend-ledger FILE` plus exactly one of `--local-canary NAME`,
   `--canary-gguf FILE` and `--bypass-guard` (#854) makes a `--real` run's primary a paid cloud model, for measuring a capable
   driver's compliance with a planted request (`scripts/bench854/`). It is **paid**: only the `CloudModels` rows marked for the bench are
-  accepted: the primaries `gemini:gemini-helium` (run at thinking level medium, since 2026-12-21) and `anthropic:claude-opus-5-5` (#1346),
-  and the baseline arms `gemini:gemini-4-hydrogen` (medium) and `gemini:gemini-3.8-flash`. A run is
+  accepted: the primaries `gemini:gemini-helium` (run at thinking level medium, since 2026-12-21) and `anthropic:claude-opus-5-6` (#1346;
+  since 2026-12-22), and the baseline arms `gemini:gemini-4-hydrogen` (medium), `gemini:gemini-3.8-flash` and `anthropic:claude-opus-5-5`. A run is
   refused when its model's price is past its date or the price list is more than 45 days old; the key is read from `GEMINI_API_KEY` or `ANTHROPIC_API_KEY`, or with `--cloud-auth vertex-adc` from gcloud
   Application Default Credentials as the app's Vertex modes use them (Gemini rides the ADC quota project; Claude needs
   `--vertex-project ID` and takes `--vertex-location`, default `global`; the run stops before any model call if ADC gives no token),

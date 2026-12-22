@@ -1187,8 +1187,9 @@ then an overlap (skipped or queued by `policy.overlap`), then the breaker, then 
   to a quarter of the Gemini 4 uncached input already spent that day.
 
   The read ratio r is the run's model's where Iris has a published figure for it (since #370):
-  `claude-opus-5-5` reads at 0.05, `claude-fable-5-1` and `claude-mythos-5-1` at 0.025, and
-  `claude-opus-5`, `claude-fable-5`, every Sonnet and every Haiku at 0.1. Any other model reads
+  `claude-opus-5-6`, `claude-opus-5-5`, `claude-sonnet-5-6` and `claude-sonnet-5-5` read at 0.05,
+  `claude-fable-5-1` and `claude-mythos-5-1` at 0.025, and `claude-opus-5`, `claude-fable-5`, every
+  other Sonnet and every Haiku at 0.1. Any other model reads
   at its provider's r above. The model never changes w.
 
   Which Anthropic writes are 1-hour ones (since 5c): a job run's shared prefix (the system prompt
