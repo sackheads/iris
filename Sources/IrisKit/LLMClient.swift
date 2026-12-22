@@ -162,7 +162,7 @@ struct LLMClient {
             }
         }
 
-        urlRequest.httpBody = try LLMClient.encodeGeminiBody(cleanRequest)
+        urlRequest.httpBody = try LLMClient.geminiWireBody(cleanRequest, isADC: isADC, customBaseURL: config.geminiBaseURL)
 
         LLMRequestPolicy.apply(to: &urlRequest)
         return urlRequest
@@ -175,7 +175,25 @@ struct LLMClient {
     /// handshake, so it's testable for byte-stability without touching process-global config
     /// (AGENTS.md invariant 7). `RequestDump` uses it too, so the dumped and the sent body stay
     /// in sync.
-    static func encodeGeminiBody(_ request: GeminiRequest) throws -> Data {
+    /// #1705: whether a Gemini route takes the per-request cache-write opt-out. Only the Gemini API on its own host does:
+    /// Google documents top-level `cacheControl` for `generateContent` there (aistudio.google.com/docs/caching
+    /// ?generate-content=true, read 2026-12-22), and Vertex AI, Iris's ADC route, documents no such field, only a
+    /// project-wide `cacheConfig`. A custom base URL may be anything, so it gets nothing it might reject.
+    static func cacheWritesOffRoute(isADC: Bool, customBaseURL: String) -> Bool {
+        !isADC && customBaseURL.isEmpty
+    }
+
+    /// The body `makeGeminiURLRequest` sends on a route: a one-shot call (#1705) asks for no cache writes where the route
+    /// takes it. Pure, so a test reaches it without the process-global settings.
+    static func geminiWireBody(_ request: GeminiRequest, isADC: Bool, customBaseURL: String) throws -> Data {
+        try encodeGeminiBody(request, cacheWritesOff: request.oneShot && cacheWritesOffRoute(isADC: isADC, customBaseURL: customBaseURL))
+    }
+
+    /// #1705: Google's opt-out of implicit cache writes for one `generateContent` request, top level. From 2027-01-12
+    /// it bills that request's input at 1.0x instead of a write's 1.25x; reads of what's already cached still apply.
+    static let cacheWritesOffField: [String: String] = ["mode": "OFF"]
+
+    static func encodeGeminiBody(_ request: GeminiRequest, cacheWritesOff: Bool = false) throws -> Data {
         // #314: Anthropic's own blocks are not Gemini's; an unknown field is a 400.
         var wire = request
         for i in wire.contents.indices { wire.contents[i].anthropicBlocks = nil; wire.contents[i].producedBy = nil }
@@ -184,7 +202,11 @@ struct LLMClient {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .useDefaultKeys
         encoder.outputFormatting = [.sortedKeys]
-        let body = try encoder.encode(wire)
+        var body = try encoder.encode(wire)
+        if cacheWritesOff, var json = try JSONSerialization.jsonObject(with: body) as? [String: Any] {
+            json["cacheControl"] = cacheWritesOffField
+            body = try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
+        }
         guard wire.thinkingLevel != nil || wire.includeThoughts else { return body }
         return try withThinkingConfig(body, level: wire.thinkingLevel, includeThoughts: wire.includeThoughts)
     }

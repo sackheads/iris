@@ -321,8 +321,9 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
     static func healthProbe(_ send: @escaping Send,
                             report: @escaping @Sendable (UsageMetadata?) async -> Void = { _ in }) -> @Sendable (String?) async -> ProbeOutcome {
         { model in
-            let request = GeminiRequest(contents: [Content(role: "user", parts: [Part(text: healthProbeText)])],
+            var request = GeminiRequest(contents: [Content(role: "user", parts: [Part(text: healthProbeText)])],
                                         systemInstruction: nil, tools: nil)
+            request.oneShot = true
             do {
                 let response = try await send(request, model)
                 await report(response.usageMetadata)
@@ -408,6 +409,7 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         request.thinkingLevel = thinkingLevel()
         request.ignoresTierThinkingLevel = true
         request.thinkingSummaryUnread = true
+        request.oneShot = true
         
         let chosen = model()?.trimmingCharacters(in: .whitespacesAndNewlines)
         let response: GeminiResponse

@@ -483,9 +483,9 @@ struct ModelCatalog: Sendable {
                 }
                 urlRequest.url = finalURL
             }
-            let encoder = JSONEncoder()
-            encoder.keyEncodingStrategy = .useDefaultKeys
-            urlRequest.httpBody = try encoder.encode(request)
+            // #1705: a probe is one-shot, so on the API-key route it writes nothing to the implicit cache.
+            urlRequest.httpBody = try LLMClient.encodeGeminiBody(
+                request, cacheWritesOff: LLMClient.cacheWritesOffRoute(isADC: geminiADC, customBaseURL: baseURL))
             _ = try await performRequest(urlRequest, provider: "Gemini")
         }
     }
