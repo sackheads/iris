@@ -94,10 +94,16 @@ enum CostWeights {
 
     /// A Gemini 4 family id, however a route spells it: `gemini-4-hydrogen`, `models/gemini-4-neon`,
     /// `publishers/google/models/gemini-4-carbon@001`, a later `gemini-4.1-…`. Not `gemini-40` or any 3.x.
+    /// Named outright: Gemini 4 models whose id doesn't say so. Google's context caching page lists "Gemini Helium
+    /// (gemini-helium)" under Gemini 4, and the 2027-01-12 change applies to "all Gemini 4 models" (via the planner,
+    /// 2026-12-21).
+    static let gemini4Named: Set<String> = ["gemini-helium"]
+
     static func isGemini4(_ model: String?) -> Bool {
         guard var id = model?.lowercased(), !id.isEmpty else { return false }
         if let at = id.firstIndex(of: "@") { id = String(id[..<at]) }
         if let slash = id.lastIndex(of: "/") { id = String(id[id.index(after: slash)...]) }
+        if gemini4Named.contains(id) { return true }
         guard id.hasPrefix("gemini-4") else { return false }
         let rest = id.dropFirst("gemini-4".count)
         return rest.isEmpty || rest.first == "-" || rest.first == "."

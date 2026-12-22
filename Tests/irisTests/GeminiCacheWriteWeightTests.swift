@@ -36,10 +36,14 @@ struct GeminiCacheWriteWeightTests {
     @Test("every spelling of a Gemini 4 id counts, none of a 3.x one does")
     func gemini4Ids() {
         for id in ["gemini-4-hydrogen", "GEMINI-4-NEON", "models/gemini-4-carbon", "publishers/google/models/gemini-4-neon@001",
-                   "gemini-4.1-flash", "gemini-4"] {
+                   "gemini-4.1-flash", "gemini-4",
+                   // Google lists Helium under Gemini 4, though its id doesn't say so.
+                   "gemini-helium", "models/gemini-helium", "GEMINI-HELIUM"] {
             #expect(CostWeights.isGemini4(id), "\(id)")
         }
-        for id in ["gemini-3.8-flash", "gemini-40", "gemini-4x", "models/gemini-3.1-pro-preview", "gemma-4-it", ""] {
+        for id in ["gemini-3.8-flash", "gemini-40", "gemini-4x", "models/gemini-3.1-pro-preview", "gemma-4-it", "",
+                   // Named exactly, never by a prefix: no neighbour of Helium's, and no other unnumbered Gemini.
+                   "gemini-helium-preview", "gemini-heliumx", "gemini-flash-latest"] {
             #expect(!CostWeights.isGemini4(id), "\(id)")
         }
     }
