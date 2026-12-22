@@ -69,6 +69,67 @@ struct RoleSandboxTests {
         #expect(out.contains("S=1") && out.contains("/dev/null") && out.contains("false"), "\(out)")
     }
 
+    // MARK: #1837: the profile's "GitHub and network" switch
+
+    private static let fakeToken = "ghp_TEST_not_a_real_token_1837"
+
+    /// A role executor with the switch as given, and the turn's owner and guest facts.
+    private func gitHubExecutor(workspace: String, switchOn: Bool, owner: Bool = true, guest: Bool = false) -> ToolExecutor {
+        var executor = executor(role: true, workspace: workspace)
+        executor.roleGitHubSwitch = { _ in switchOn }
+        executor.isOwnerTurn = { _ in owner }
+        executor.isGuestOriginTurn = { _ in guest }
+        executor.gitHubToken = { Self.fakeToken }
+        return executor
+    }
+
+    /// What the box gave the command: its token, git's github.com credential, an outside connect's curl status.
+    private static let probe = """
+        print -r -- "TOKEN=${GH_TOKEN:-none}"
+        print -r -- "GHDIR=${GH_CONFIG_DIR:-none}"
+        printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill 2>/dev/null | grep '^password=' | sed 's/^/GITHUB_/'
+        printf 'protocol=https\\nhost=example.com\\n\\n' | git credential fill 2>/dev/null | grep '^password=' | sed 's/^/OTHER_/'
+        /usr/bin/curl -sS --connect-timeout 1 -o /dev/null http://192.0.2.1:9 2>/dev/null; print -r -- "CURL=$?"
+        """
+
+    @Test("switch on, on an owner turn: the token, git's credential for github.com alone, gh's own config folder, and the network")
+    func switchOnOwnerTurn() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        let out = await gitHubExecutor(workspace: ws.root.path, switchOn: true)
+            .runCommand(Self.probe, cwd: ws.root.path, conversationId: UUID())
+        // What hold() scrubbing does with a printed token (planner): nothing at the tool, and the engine scrubs held
+        // secrets only from a turn that isn't the owner's (`IrisEngine.scrubbedForBinding`), which this switch never
+        // serves. So a printed token reaches the conversation as it is; the docs say so.
+        #expect(out.contains("TOKEN=\(Self.fakeToken)"), "\(out)")
+        #expect(out.contains("GITHUB_password=\(Self.fakeToken)"), "git's https credential for github.com: \(out)")
+        #expect(!out.contains("OTHER_password="), "no credential for another host: \(out)")
+        #expect(out.contains("GHDIR=") && !out.contains("GHDIR=none") && !out.contains(".config/gh"), "\(out)")
+        #expect(out.contains("CURL=28"), "an outside address is let through, then times out: \(out)")
+    }
+
+    @Test("switch off, a guest- or peer-steered turn, or a turn that isn't the owner's: no token, no credential, no network")
+    func otherwiseNothing() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        for (label, executor) in [("off", gitHubExecutor(workspace: ws.root.path, switchOn: false)),
+                                  ("guest", gitHubExecutor(workspace: ws.root.path, switchOn: true, guest: true)),
+                                  ("not the owner's", gitHubExecutor(workspace: ws.root.path, switchOn: true, owner: false))] {
+            let out = await executor.runCommand(Self.probe, cwd: ws.root.path, conversationId: UUID())
+            #expect(out.contains("TOKEN=none") && out.contains("GHDIR=none"), "\(label): \(out)")
+            #expect(!out.contains(Self.fakeToken), "\(label): \(out)")
+            #expect(out.contains("CURL=7"), "\(label): refused by the sandbox at once: \(out)")
+        }
+    }
+
+    @Test("the switch's seams unwired fail closed: no token and no network")
+    func unwiredFailsClosed() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        var unwired = executor(role: true, workspace: ws.root.path)
+        unwired.roleGitHubSwitch = { _ in true }
+        unwired.gitHubToken = { Self.fakeToken }   // isOwnerTurn and isGuestOriginTurn left nil
+        let out = await unwired.runCommand(Self.probe, cwd: ws.root.path, conversationId: UUID())
+        #expect(out.contains("TOKEN=none") && out.contains("CURL=7"), "\(out)")
+    }
+
     @Test("a role conversation with no workspace runs nothing")
     func noWorkspaceRunsNothing() async throws {
         let ws = try Workspace(); defer { ws.remove() }

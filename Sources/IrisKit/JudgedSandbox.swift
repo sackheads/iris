@@ -1,7 +1,8 @@
 import Foundation
 
 /// The guard rail a judge-approved host command runs inside (#1534 S4): `sandbox-exec` with no network but loopback (an outbound
-/// connection only to a loopback address: every socket has a local address, so allowing by it allowed every remote; dev-1),
+/// connection only to a loopback address: every socket has a local address, so allowing by it allowed every remote; dev-1;
+/// an agent profile's "GitHub and network" switch adds outbound network on its owner turns, #1837, `profile(network:)`),
 /// writes only to the workspace and the user-wide temporary directory (`/var/folders/…/T/`, which Foundation uses whatever
 /// `TMPDIR` says, so a Swift build or test needs it; planner's ruling (a)), never the shared `/private/tmp`, where other
 /// agents keep scripts they run unsandboxed (dev-1, planner). The residual: other apps' state in the user-wide one, which
@@ -51,7 +52,14 @@ enum JudgedSandbox {
     /// later rule wins, so a store under a writable root (a home inside `TMP`) stays shut. Only the named files come
     /// after it, for reading alone: #966's identity fragment and per-call routing file, which hold a name, an email and
     /// URL rewrites, never a secret (planner's ruling (a), #1534 S4).
-    static func profile(readableCount: Int = 0) -> String {
+    /// #1837: the one Unix socket a run with outbound network may reach, so it can resolve names (macOS looks them up
+    /// through it). Every other Unix socket stays denied: an ssh or gpg agent's, Docker's.
+    static let nameLookupSocket = "/private/var/run/mDNSResponder"
+
+    /// `network` (#1837, an agent profile's "GitHub and network" switch, owner turns only) adds outbound connections to
+    /// any address, and the name-lookup socket, after the loopback rules. Inbound stays loopback-only. SBPL can't name an
+    /// address range (a remote host is `*` or `localhost`, measured), so the local network is reachable with it too.
+    static func profile(readableCount: Int = 0, network: Bool = false) -> String {
         let home = { (path: String) in "(string-append (param \"HOME\") \"/\(path)\")" }
         let workspaceGit = { (path: String) in "(string-append (param \"WS\") \"/.git/\(path)\")" }
         let denied = deniedHomeDirectories.map { "  (subpath \(home($0)))" }
@@ -63,7 +71,7 @@ enum JudgedSandbox {
         (deny network*)
         (allow network-bind network-inbound (local ip "localhost:*"))
         (allow network-outbound (remote ip "localhost:*"))
-        (deny appleevent-send)
+        \(network ? "(allow network-outbound (remote ip \"*:*\"))\n(allow network-outbound (remote unix-socket (path-literal \"\(nameLookupSocket)\")))\n" : "")(deny appleevent-send)
         (deny file-write*)
         (allow file-write*
           (subpath (param "WS"))
@@ -125,17 +133,19 @@ enum JudgedSandbox {
     /// `sharedTemporaryDirectory`.
     static func spawn(_ command: String, workspace: String, environment: [String: String], shims: URL,
                       home: String = NSHomeDirectory(), irisHome: URL = IrisPaths.standard.root,
-                      readable: [String] = [], userTemporaryDirectory: String = NSTemporaryDirectory()) throws -> Spawn {
+                      readable: [String] = [], userTemporaryDirectory: String = NSTemporaryDirectory(),
+                      network: Bool = false) throws -> Spawn {
         try wrap(executable: "/bin/zsh", arguments: ["-f", "-c", command], workspace: workspace, environment: environment,
                  shims: shims, home: home, irisHome: irisHome, readable: readable,
-                 userTemporaryDirectory: userTemporaryDirectory)
+                 userTemporaryDirectory: userTemporaryDirectory, network: network)
     }
 
     /// `executable` with `arguments` inside the profile, as `spawn` runs a command: what `ToolExecutor.hostSpawn` chose
     /// for a role conversation's host command (a shell, or git's own argv for a read), boxed whatever approved it.
     static func wrap(executable: String, arguments: [String], workspace: String, environment: [String: String], shims: URL,
                      home: String = NSHomeDirectory(), irisHome: URL = IrisPaths.standard.root,
-                     readable: [String] = [], userTemporaryDirectory: String = NSTemporaryDirectory()) throws -> Spawn {
+                     readable: [String] = [], userTemporaryDirectory: String = NSTemporaryDirectory(),
+                     network: Bool = false) throws -> Spawn {
         // The user-wide one or inside it, never a parent of it (the home, `/`; dev-1).
         let userTemporary = try realPath(userTemporaryDirectory)
         guard let tmp = environment["TMPDIR"] else { throw SpawnError.sharedTemporaryDirectory }
@@ -150,7 +160,7 @@ enum JudgedSandbox {
         environment["PATH"] = [shims.path, environment["PATH"]].compactMap { $0 }.joined(separator: ":")
         environment[environmentKey] = "1"
         return Spawn(executable: "/usr/bin/sandbox-exec",
-                     arguments: ["-p", profile(readableCount: readable.count)] + parameters + [executable] + arguments,
+                     arguments: ["-p", profile(readableCount: readable.count, network: network)] + parameters + [executable] + arguments,
                      environment: environment)
     }
 

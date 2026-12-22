@@ -1,0 +1,118 @@
+import Foundation
+import Testing
+@testable import IrisKit
+
+/// #1837: an agent profile's "GitHub and network" switch (`github: on`): how it reads and writes, who it applies to, and
+/// what it adds to a role command's sandbox and environment. Nothing here runs `sandbox-exec` (`RoleSandboxTests` and
+/// `JudgedSandboxTests` measure the box itself) or reads the Keychain: the token is a fake.
+@Suite("An agent profile's GitHub and network switch (#1837)", .timeLimit(.minutes(1)))
+struct RoleGitHubSwitchTests {
+    private func profileText(_ github: String?) -> Data {
+        Data(("---\nname: reviewer\nrole: reviewer\n" + (github.map { "github: \($0)\n" } ?? "") + "---\nReview PRs.\n").utf8)
+    }
+
+    @Test("github: on, true or yes turns it on; off, false or no, or no key, leaves it off; anything else doesn't read")
+    func parse() throws {
+        for raw in ["on", "true", "yes", "On"] {
+            #expect(try AgentProfileStore.parse(name: "reviewer", data: profileText(raw)).get().github, "\(raw)")
+        }
+        for raw in ["off", "false", "no"] {
+            #expect(try !AgentProfileStore.parse(name: "reviewer", data: profileText(raw)).get().github, "\(raw)")
+        }
+        #expect(try !AgentProfileStore.parse(name: "reviewer", data: profileText(nil)).get().github)
+        guard case .failure(let why) = AgentProfileStore.parse(name: "reviewer", data: profileText("always")) else {
+            Issue.record("github: always read"); return
+        }
+        #expect(why.message == "github must be on or off, not always")
+    }
+
+    @Test("the snapshot keeps it, and one saved before the switch existed reads as off (Invariant 1)")
+    func snapshot() throws {
+        let on = try AgentProfileStore.parse(name: "reviewer", data: profileText("on")).get().snapshot
+        let round = try JSONDecoder().decode(AgentProfileSnapshot.self, from: try JSONEncoder().encode(on))
+        #expect(round.github && round.profile.github)
+        let old = Data(#"{"name":"reviewer","prompt":"Review PRs.","contentHash":"h"}"#.utf8)
+        #expect(try !JSONDecoder().decode(AgentProfileSnapshot.self, from: old).github)
+    }
+
+    @Test("the editor's edit writes github: on, and turning it off removes the key")
+    func rewrite() throws {
+        let text = String(decoding: profileText(nil), as: UTF8.self)
+        let on = try AgentProfileStore.rewriting(text, with: ProfileEdit(github: true)).get()
+        #expect(on.contains("github: on\n"))
+        #expect(try AgentProfileStore.parse(name: "reviewer", data: Data(on.utf8)).get().github)
+        let off = try AgentProfileStore.rewriting(on, with: ProfileEdit(github: false)).get()
+        #expect(!off.contains("github"))
+        #expect(off == text, "off leaves the file as it was")
+    }
+
+    @Test("only an owner turn no guest or peer steered gets it, and only with the switch on")
+    func whoGetsIt() {
+        #expect(ToolExecutor.roleGitHubOpens(switchOn: true, ownerTurn: true, guestOrigin: false))
+        for (on, owner, guest) in [(false, true, false), (true, false, false), (true, true, true), (true, false, true)] {
+            #expect(!ToolExecutor.roleGitHubOpens(switchOn: on, ownerTurn: owner, guestOrigin: guest), "\(on) \(owner) \(guest)")
+        }
+    }
+
+    @Test("the sandbox profile opens outbound network and the name-lookup socket only with the switch, and keeps the rest")
+    func profileText() {
+        let off = JudgedSandbox.profile(), on = JudgedSandbox.profile(network: true)
+        let outbound = #"(allow network-outbound (remote ip "*:*"))"#
+        let lookup = #"(remote unix-socket (path-literal "/private/var/run/mDNSResponder"))"#
+        #expect(!off.contains(outbound) && !off.contains(lookup))
+        #expect(on.contains(outbound) && on.contains(lookup))
+        // Everything else is the same text: loopback-only inbound, the writes, the FINAL credential deny-list.
+        #expect(on.replacingOccurrences(of: outbound + "\n", with: "")
+                    .replacingOccurrences(of: "(allow network-outbound \(lookup))\n", with: "") == off)
+    }
+
+    private func workspace() throws -> URL {
+        let made = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1837-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
+        return URL(fileURLWithPath: IrisPaths.realPath(made.path))
+    }
+
+    private func boxed(_ github: ToolExecutor.RoleGitHub?) throws -> (JudgedSandbox.Spawn, URL) {
+        let ws = try workspace()
+        defer { try? FileManager.default.removeItem(at: ws) }
+        let shims = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1837-shims-\(UUID().uuidString)")
+        // As an app started from a terminal would have it: someone's own token, and gh's own config folder.
+        let spawned = (executable: "/bin/zsh", arguments: ["-f", "-c", "true"],
+                       environment: HostVCSCommands.withoutCredentials(["PATH": "/usr/bin:/bin", "GH_TOKEN": "inherited",
+                                                                        "GITHUB_TOKEN": "inherited", "GH_CONFIG_DIR": "/Users/x/.config/gh"]))
+        guard case .boxed(let spawn, let run) = ToolExecutor.roleBox(spawned, workspace: ws.path, routingPath: nil, shims: shims,
+                                                                      github: github) else {
+            throw CancellationError()
+        }
+        return (spawn, run)
+    }
+
+    @Test("roleBox gives the token, gh's config folder in the run's own, and the github.com helper after the emptied list")
+    func environmentWithToken() throws {
+        let (spawn, run) = try boxed(.init(token: "ghp_fake"))
+        defer { try? FileManager.default.removeItem(at: run) }
+        #expect(spawn.environment["GH_TOKEN"] == "ghp_fake" && spawn.environment["GITHUB_TOKEN"] == nil)
+        #expect(spawn.environment["GH_CONFIG_DIR"] == run.appendingPathComponent("gh").path)
+        let count = Int(spawn.environment["GIT_CONFIG_COUNT"] ?? "") ?? 0
+        #expect(spawn.environment["GIT_CONFIG_KEY_\(count - 1)"] == "credential.https://github.com.helper", "the helper is last")
+        let emptied = (0..<count).first { spawn.environment["GIT_CONFIG_KEY_\($0)"] == "credential.helper" }
+        #expect(emptied.map { $0 < count - 1 } == true, "after the emptied helper list")
+        #expect(spawn.arguments.contains { $0.contains(#"(remote ip "*:*")"#) }, "the box has the network")
+    }
+
+    @Test("with no token set the switch gives the network alone; with it off, roleBox adds nothing")
+    func environmentWithoutToken() throws {
+        let (noToken, run) = try boxed(.init(token: nil))
+        defer { try? FileManager.default.removeItem(at: run) }
+        #expect(noToken.environment["GH_TOKEN"] == nil && noToken.environment["GITHUB_TOKEN"] == nil, "not the inherited one")
+        #expect(!(0..<(Int(noToken.environment["GIT_CONFIG_COUNT"] ?? "") ?? 0))
+                    .contains { noToken.environment["GIT_CONFIG_KEY_\($0)"] == "credential.https://github.com.helper" })
+        #expect(noToken.arguments.contains { $0.contains(#"(remote ip "*:*")"#) })
+
+        let (off, offRun) = try boxed(nil)
+        defer { try? FileManager.default.removeItem(at: offRun) }
+        #expect(off.environment["GH_TOKEN"] == nil && off.environment["GH_CONFIG_DIR"] == nil
+                && off.environment["GITHUB_TOKEN"] == nil, "nothing inherited reaches a role command")
+        #expect(!off.arguments.contains { $0.contains(#"(remote ip "*:*")"#) })
+    }
+}

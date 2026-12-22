@@ -20,6 +20,7 @@ struct AgentProfileEditorSheet: View {
     @State private var skillsNarrowed = false
     @State private var skills: [String] = []
     @State private var vibecop = ""
+    @State private var github = false
     @State private var error: String?
 
     init(profile: AgentProfile, store: AgentProfileStore = AgentProfileStore(), appState: AppState, onChange: @escaping () -> Void) {
@@ -36,6 +37,7 @@ struct AgentProfileEditorSheet: View {
         _skillsNarrowed = State(initialValue: profile.skills != nil)
         _skills = State(initialValue: profile.skills ?? [])
         _vibecop = State(initialValue: profile.vibecop ?? "")
+        _github = State(initialValue: profile.github)
     }
 
     /// #1825: the least height the sheet asks for. It asked for 560, more than a sheet gets in a small Settings window, and
@@ -62,6 +64,12 @@ struct AgentProfileEditorSheet: View {
                     Text("Focus: what this profile's conversations are offered.")
                 } footer: {
                     Text(FocusList.caption).font(.caption).foregroundColor(.secondary)
+                }
+                Section("GitHub and network") {
+                    Toggle("GitHub and network", isOn: $github)
+                    Text(Self.githubSwitchText).font(.caption).foregroundColor(.secondary)
+                    Text(Self.githubSwitchRisk).font(.caption).foregroundColor(.orange)
+                    Link("What this gives a session, and the risk", destination: Self.githubDocsURL).font(.caption)
                 }
                 Section("Vibecop guidance") {
                     TextEditor(text: $vibecop).font(.body.monospaced()).frame(minHeight: 60, maxHeight: 120)
@@ -116,9 +124,15 @@ struct AgentProfileEditorSheet: View {
         if newSkills != profile.skills { e.skills = .some(newSkills) }
         let newVibecop = vibecop.trimmingCharacters(in: .whitespacesAndNewlines)
         if (newVibecop.isEmpty ? nil : newVibecop) != profile.vibecop { e.vibecop = .some(newVibecop.isEmpty ? nil : newVibecop) }
+        if github != profile.github { e.github = github }
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines) != profile.prompt { e.prompt = prompt }
         return e
     }
+
+    /// #1837: one line on what the switch gives, one on the risk, and the docs for the rest (planner).
+    static let githubSwitchText = "On your own turns, this profile's sessions' commands get the internet and Iris's GitHub account (gh, git clone and push)."
+    static let githubSwitchRisk = "Anything they run can use or send that token, a cloned repository's build scripts included. Give Iris a fine-grained token limited to the repositories they need."
+    static let githubDocsURL = URL(string: "https://github.com/sackheads/iris/blob/main/docs/agent_profiles.md#github-and-network")!
 
     private func save() {
         switch store.writeProfile(edit, forProfile: profile.name, expectingHash: profile.contentHash) {

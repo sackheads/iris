@@ -9,6 +9,8 @@ struct ProfileEdit: Equatable, Sendable {
     var skills: [String]?? = nil
     var tools: [String]?? = nil
     var vibecop: String?? = nil
+    /// #1837: the "GitHub and network" switch; nil keeps it. On writes `github: on`; off removes the key.
+    var github: Bool? = nil
     /// The new body; nil keeps it.
     var prompt: String? = nil
 
@@ -106,6 +108,7 @@ extension AgentProfileStore {
             let trimmed = vibecop?.trimmingCharacters(in: .whitespacesAndNewlines)
             expected.vibecop = (trimmed?.isEmpty ?? true) ? nil : trimmed
         }
+        if let github = edit.github { expected.github = github }
         if let prompt = edit.prompt { expected.prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
         expected.contentHash = after.contentHash
         return after == expected
@@ -140,6 +143,7 @@ extension AgentProfileStore {
             let text = vibecop?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             keys.append(("vibecop", text.isEmpty ? [] : ["vibecop: |"] + text.components(separatedBy: "\n").map { $0.isEmpty ? "" : "  " + $0 }, true))
         }
+        if let github = edit.github { keys.append(("github", github ? ["github: on"] : [], false)) }
         for entry in keys {
             let at = (1..<close()).filter { key(lines[$0]) == entry.name }
             guard at.count <= 1 else { return .failure(.notWritable("it has more than one `\(entry.name):` line")) }
