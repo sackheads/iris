@@ -2711,6 +2711,13 @@ class AppState {
             // with the profile's switches), not a session with none.
             if let free = SessionRoles.firstFree(role, for: id, in: conversations) {
                 conversations[idx].role = free
+                // With #1829: a session the profile gives a role is named after it, wherever it has no name yet. The
+                // sidebar shows the title, and peers address the card's name (`name:`). A name already given stays.
+                if conversations[idx].hasDefaultTitle { conversations[idx].title = free }
+                if conversations[idx].sessionCard == nil,
+                   SessionRoles.sessions(named: free, in: conversations, excluding: id).isEmpty {
+                    conversations[idx].sessionCard = SessionCard(name: free, description: "")
+                }
                 if free != role {
                     appendMessage(role: .system, content: "[agent profile] The role `\(role)` is taken, so this conversation is `\(free)`.", to: id)
                 }

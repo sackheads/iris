@@ -140,6 +140,37 @@ struct AgentProfileApplyTests {
         #expect(try conv(app, fifth).role == "writer-4" && conv(app, manual).role == "writer-9")
     }
 
+    /// #1856 with #1829 (owner: "tell the review-minder…" needs named sessions): the role the profile gives is the
+    /// session's name in the sidebar and to peers, unless it already has one.
+    @Test("a session the profile gives a role is named after it, in the sidebar and to peers; a name already set stays")
+    func namedAfterRole() throws {
+        let (app, _, root) = try setUp(); defer { try? FileManager.default.removeItem(at: root) }
+        let first = app.createNewConversation(select: false)
+        let second = app.createNewConversation(select: false)
+        for id in [first, second] { app.applyAgentProfile("writer", toExisting: id) }
+        for (id, name) in [(first, "writer"), (second, "writer-2")] {
+            let c = try conv(app, id)
+            #expect(c.title == name, "the sidebar's row shows the title")
+            #expect(c.sessionCard?.name == name)
+            #expect(SessionRoles.sessions(named: name, in: app.conversations, excluding: nil) == [id], "addressable as name:\(name)")
+        }
+
+        let titled = app.createNewConversation(title: "Docs pass", select: false)
+        let carded = app.createNewConversation(select: false)
+        app.setSessionCard(for: carded, SessionCard(name: "scribe", description: "writes the release notes"))
+        for id in [titled, carded] { app.applyAgentProfile("writer", toExisting: id) }
+        #expect(try conv(app, titled).title == "Docs pass" && conv(app, titled).role == "writer-3")
+        #expect(try conv(app, titled).sessionCard?.name == "writer-3", "no card yet, so it gets one")
+        #expect(try conv(app, carded).sessionCard?.name == "scribe" && conv(app, carded).title == "writer-4")
+
+        // A card name another session already uses isn't taken: names are identifiers too.
+        let squatter = app.createNewConversation(select: false)
+        app.setSessionCard(for: squatter, SessionCard(name: "writer-5", description: "by hand"))
+        let next = app.createNewConversation(select: false)
+        app.applyAgentProfile("writer", toExisting: next)
+        #expect(try conv(app, next).role == "writer-5" && conv(app, next).sessionCard == nil)
+    }
+
     @Test("Iris, a subagent's thread and a job run are refused: nothing changes, nothing is said")
     func refused() throws {
         let (app, _, root) = try setUp(); defer { try? FileManager.default.removeItem(at: root) }
