@@ -60,5 +60,12 @@ struct SessionRenameTests {
         #expect(try conv(app, a).title == "Release notes")
         #expect(notes(app, a).last?.contains("another session is already named") == true)
         #expect(app.renameSession(b, to: "planner"), "its own name again is fine")
+
+        // dev-1's review: another session's role is refused too, so a bare word never names two sessions.
+        let holder = app.createNewConversation(select: false)
+        app.conversations[try #require(app.conversations.firstIndex { $0.id == holder })].role = "review-minder"
+        #expect(!app.renameSession(a, to: "Review-Minder"))
+        #expect(notes(app, a).last == "[session] Not renamed: `Review-Minder` is another session's role, and peers address sessions by role too.")
+        #expect(app.renameSession(holder, to: "review-minder"), "its own role is fine")
     }
 }
