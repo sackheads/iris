@@ -76,13 +76,17 @@ the whole thing from a maintainer's machine.
    IRIS_A2A_LIVE_PEER_TOKEN_FILE=~/<dir>/peer.token
    IRIS_A2A_LIVE_NOSUBMIT_TOKEN_FILE=~/<dir>/nosubmit.token
    IRIS_A2A_LIVE_EXPIRED_TOKEN_FILE=~/<dir>/expired.token
-   IRIS_A2A_LIVE_GATEWAY_KEY_FILE=~/<dir>/gateway.key    # or IRIS_A2A_LIVE_GATEWAY_KEY=mldsa65:…, not both
+   IRIS_A2A_LIVE_GATEWAY_KEY_FILE=~/<dir>/gateway.key
+   # or, instead of the line above (not both): IRIS_A2A_LIVE_GATEWAY_KEY=mldsa65:…
    # optional: IRIS_A2A_LIVE_PEER_PRINCIPAL=…, IRIS_A2A_LIVE_NOSUBMIT_PRINCIPAL=…
    ```
 
    The token files follow the suite's own rules (a regular file, mode 0600, yours; see "The automated live suite"
    below). `scripts/a2a-live-check.sh --config-only` checks the file without running anything. Any other name in it,
-   or a line that isn't `NAME=value`, is refused by line number. No value is ever printed, a path included.
+   or a line that isn't `NAME=value`, is refused by line number. A trailing ` # comment`, surrounding spaces and CRLF line
+   endings are ignored. The check's own messages never print a value, a path included. The suite's output is another
+   matter: on a failure it can show a token file's path or the gateway's URL (a connection error names it), in the
+   terminal and in `a2a-live.log`. It never prints a token.
 
 The `gh-pages` branch and GitHub Pages were bootstrapped on 2026-10-08 and already exist. The
 recipe below is kept for disaster recovery only — do not re-run it against a working `gh-pages`.
