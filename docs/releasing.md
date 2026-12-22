@@ -243,8 +243,10 @@ installed app, spends the one-time settings import. Install releases from the pu
   - a count other than what `A2ALiveTests.swift` declares, in the pass lines or in the run's `Test run with N tests`
     summary. That covers a filter that matched nothing, or more than the suite; the filter names the type exactly,
     `^irisTests\.A2ALiveTests(/|$)` (#1841);
-  - a run still going after 60 minutes, its build included: the check stops it, and everything it started, and says
-    "didn't finish within 60 minutes" (#1841).
+  - a run still going after 60 minutes, its build included: the check stops every process group it has seen among
+    the run's descendants (SwiftPM's test helper leads one of its own) with SIGINT, then TERM, then KILL, and says
+    "didn't finish within 60 minutes" (#1841). A Ctrl-C does the same. The output reaches the terminal and the log
+    through the check itself, so nothing left running can hold the check open.
 
   A sleep mid-run fails a scenario and says so: keep the lid open and re-run. Something else holding `iris`'s inbox on
   the test gateway fails the scenarios that ask it: quit that Iris and re-run.

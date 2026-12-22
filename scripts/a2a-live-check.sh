@@ -14,8 +14,8 @@
 # A run passes only when the suite exits 0, nothing skipped, and exactly as many tests passed as A2ALiveTests.swift
 # declares, in its own pass lines and in the run's summary: a filter that matched nothing or more than the suite, or a
 # suite that skipped itself, is a failure. The filter is anchored to the type (#1841). The run is bounded: past
-# $TIMEOUT_MINUTES minutes its whole process group is stopped and the check fails, so a hung build or suite fails the
-# cut instead of hanging it (#1841).
+# $TIMEOUT_MINUTES minutes every process group among the run's descendants is stopped, SwiftPM's test helper's
+# included, and the check fails, so a hung build or suite fails the cut instead of hanging it (#1841).
 # A2A_LIVE_CHECK_TEST_FILTER replaces scripts/test-filter.sh and A2A_LIVE_CHECK_TIMEOUT_SECONDS the bound, for
 # scripts/a2a-live-check-test.sh only; release.sh unsets both.
 set -euo pipefail
@@ -97,49 +97,24 @@ for name in $ALLOWED; do unset_args+=(-u "$name"); done
 env_args=(IRIS_A2A_LIVE=1 NO_COLOR=1)
 for name value in ${(kv)conf}; do env_args+=("$name=$value"); done
 
-# The bound: the run gets its own process group, stopped whole at the deadline (SIGTERM, then SIGKILL after 30 s),
-# answering 124. A stop sent to the check (Ctrl-C, a TERM) reaches that group too, since it isn't the terminal's, and
-# is followed by a KILL after 10 s: a shell's background jobs ignore SIGINT (dev-3's review).
-bounded() {
-  python3 -c '
-import os, signal, subprocess, sys
-limit, command = float(sys.argv[1]), sys.argv[2:]
-child = subprocess.Popen(command, start_new_session=True)
-def stop(sig):
-    try: os.killpg(child.pid, sig)
-    except ProcessLookupError: pass
-def forwarded(sig, _):
-    stop(sig)
-    try: child.wait(timeout=10)
-    except subprocess.TimeoutExpired: pass
-    stop(signal.SIGKILL)
-    sys.exit(128 + sig)
-for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP): signal.signal(sig, forwarded)
-try:
-    status = child.wait(timeout=limit)
-except subprocess.TimeoutExpired:
-    stop(signal.SIGTERM)
-    try: child.wait(timeout=30)
-    except subprocess.TimeoutExpired: pass
-    stop(signal.SIGKILL)
-    child.wait()
-    sys.exit(124)
-sys.exit(status if status >= 0 else 128 - status)
-' "$@"
-}
-
+# The bound: scripts/a2a-live-bounded.py runs the suite in its own session, writes its output here and to the log
+# itself (no pipe an orphan could hold open), and at the deadline stops every process group it has seen among the
+# run's descendants, SwiftPM's test helper included: SIGINT, then TERM, then KILL, answering 124. A Ctrl-C or TERM
+# to the check does the same (the planner's and dev-3's reviews).
 cd "$REPO_ROOT"
 set +e
-bounded "$TIMEOUT_SECONDS" env "${unset_args[@]}" "${env_args[@]}" caffeinate -dims "$TEST_FILTER" "$SUITE_FILTER" 2>&1 \
-  | tee "$log"
-rc=${pipestatus[1]}
+"$REPO_ROOT/scripts/a2a-live-bounded.py" "$TIMEOUT_SECONDS" "$log" \
+  env "${unset_args[@]}" "${env_args[@]}" caffeinate -dims "$TEST_FILTER" "$SUITE_FILTER"
+rc=$?
 set -e
 
 plain=$(sed $'s/\x1b\\[[0-9;]*m//g' "$log")
 passed=$(grep -cE '^✔ Test ".*" passed' <<< "$plain" || true)
 skipped=$(grep -cE '(Test|Suite) ".*" skipped' <<< "$plain" || true)
 summary=$(grep -oE '^✔ Test run with [0-9]+ tests? in [0-9]+ suites? passed' <<< "$plain" | grep -oE '[0-9]+' | head -1 || true)
-(( rc != 124 )) || die "A2ALiveTests didn't finish within $TIMEOUT_MINUTES minutes (the build included), so it was stopped; its output is in $log. Don't ship."
+# The bound as set: 60 minutes for a cut, which unsets the test's override.
+(( TIMEOUT_SECONDS % 60 )) && bound="$TIMEOUT_SECONDS seconds" || bound="$(( TIMEOUT_SECONDS / 60 )) minutes"
+(( rc != 124 )) || die "A2ALiveTests didn't finish within $bound (the build included), so it and everything it started were stopped; its output is in $log. Don't ship."
 (( rc == 0 )) || die "A2ALiveTests failed (exit $rc); its output is above and in $log. Don't ship."
 (( skipped == 0 )) || die "A2ALiveTests skipped $skipped of its tests, so it proved nothing; its output is in $log"
 (( passed == expected )) \
