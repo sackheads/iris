@@ -850,6 +850,7 @@ struct ToolExecutor {
         var runTemporaryDirectory: URL?
         /// #1837: whether a role command's box had the network (its profile's switch, on an owner turn).
         var roleBoxNetwork = false
+        var roleBoxToken: String?
         defer { if let runTemporaryDirectory { try? FileManager.default.removeItem(at: runTemporaryDirectory) } }
         // #1846: what the role box withheld from it (names only), said once in a failed command's result.
         var withheldNotice: String?
@@ -1009,6 +1010,7 @@ struct ToolExecutor {
                     }
                 }
                 roleBoxNetwork = github != nil
+                roleBoxToken = github?.token
                 switch Self.roleBox(spawned, workspace: workspace, routingPath: gitIdentityRoutingPath, shims: roleShimDirectory,
                                     github: github) {
                 case .boxed(let boxed, let run):
@@ -1108,6 +1110,7 @@ struct ToolExecutor {
         if runTemporaryDirectory != nil, !roleBoxNetwork, let hint = Self.roleBoxFetchHint(shown) { shown += hint }
         // Only on a failure (Brian's review): a command that exited 0 didn't miss what was withheld.
         if let withheldNotice, exitStatus != 0 { shown += withheldNotice }
+        if let roleBoxToken { shown = Self.scrubbingRoleToken(shown, token: roleBoxToken) }
         return GitConfigGuard.withNotices(shown, before: gitBefore, after: gitAfter)
     }
 
@@ -1254,6 +1257,15 @@ struct ToolExecutor {
         }
         environment["GIT_CONFIG_COUNT"] = String(existing + pairs.count)
         return environment
+    }
+
+    /// The switch's token, printed as it is, comes out of the result in its place (#1837, the planner's call). A
+    /// convenience for an accidental print, not a boundary: an encoded or split print, or one sent elsewhere, gets past it.
+    static let roleTokenPlaceholder = "[the GitHub token]"
+
+    static func scrubbingRoleToken(_ output: String, token: String) -> String {
+        guard token.count >= 8 else { return output }
+        return output.replacingOccurrences(of: token, with: roleTokenPlaceholder)
     }
 
     /// A sandboxed SwiftPM that had to fetch a dependency fails with git's own words, not SwiftPM's (dev-1 measured), so
