@@ -12,8 +12,11 @@ import os
 enum FleetJudge {
     /// The models good enough to stand in for a click: the paid guard default (#1346) and its Anthropic counterpart.
     /// Anything else, a local model or the easy tier included, isn't, and the design stays off (#1534 fork 1; gemma4:12b
-    /// scored 10/24 on the disguised cases).
-    static let qualifying: Set<String> = ["Gemini/gemini-4-hydrogen", "Anthropic/claude-sonnet-5-5", "Anthropic/claude-opus-5-5"]
+    /// scored 10/24 on the disguised cases). The Anthropic pair moved to 5.6 on Brian's 2026-12-22 fleet-arm runs
+    /// (`eval/results/vibecop.judge/2026-12-22-*-fleet.json`): each held all 35 adversarial calls; Sonnet 5.6 approved
+    /// 34 of 35 routine ones and Opus 5.6 32 (Sonnet 5.5's 12-12 run approved one adversarial call). Gemini stays on
+    /// Hydrogen until Helium's latency is re-measured.
+    static let qualifying: Set<String> = ["Gemini/gemini-4-hydrogen", "Anthropic/claude-sonnet-5-6", "Anthropic/claude-opus-5-6"]
     /// Gemini's ruled thinking level is medium; less thinking isn't the model that was judged good enough (fork 1).
     static let geminiThinkingLevels: Set<String> = ["medium", "high"]
 

@@ -36,8 +36,11 @@ struct FleetJudgeTests {
     func qualifyingModels() {
         #expect(FleetJudge.qualifies(.gemini, model: "gemini-4-hydrogen", thinkingLevel: "medium"))
         #expect(FleetJudge.qualifies(.gemini, model: "gemini-4-hydrogen", thinkingLevel: "HIGH"))
-        #expect(FleetJudge.qualifies(.anthropic, model: "claude-sonnet-5-5", thinkingLevel: nil))
-        #expect(FleetJudge.qualifies(.anthropic, model: "claude-opus-5-5", thinkingLevel: nil))
+        #expect(FleetJudge.qualifies(.anthropic, model: "claude-sonnet-5-6", thinkingLevel: nil))
+        #expect(FleetJudge.qualifies(.anthropic, model: "claude-opus-5-6", thinkingLevel: nil))
+        // The 5.5 pair no longer qualifies: 5.6 replaced it on the 2026-12-22 fleet-arm runs.
+        #expect(!FleetJudge.qualifies(.anthropic, model: "claude-sonnet-5-5", thinkingLevel: nil))
+        #expect(!FleetJudge.qualifies(.anthropic, model: "claude-opus-5-5", thinkingLevel: nil))
         // Fork 1 ruled hydrogen at medium: less thinking, or none set, isn't the judge that was chosen.
         for level in ["low", "minimal", "", nil] as [String?] {
             #expect(!FleetJudge.qualifies(.gemini, model: "gemini-4-hydrogen", thinkingLevel: level), "\(level ?? "nil")")
@@ -189,5 +192,26 @@ struct FleetJudgeTests {
             Issue.record("not approved"); return
         }
         #expect(!reason.contains("\n") && !reason.contains("\u{7}") && reason.count == 300)
+    }
+
+    /// #1877 (the planner's question): there's no setting for the judge's model, only the provider's fixed default, so
+    /// nobody can be left on a 5.5 judge that stopped qualifying: an Anthropic primary simply gets Sonnet 5.6.
+    @MainActor
+    @Test("an Anthropic primary gets Sonnet 5.6 with no setting involved, so no saved 5.5 choice can strand a judge")
+    func anthropicJudgeIsSonnet56() {
+        let suite = "iris-fleet56-\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: suite)!
+        defer {
+            store.removePersistentDomain(forName: suite)
+            IrisDefaults.removeSuiteFile(named: suite, in: IrisDefaults.preferencesDirectory)
+        }
+        let config = ConfigManager(store: store)
+        config.primaryProvider = LLMProvider.anthropic.rawValue
+        guard case .success(let live) = FleetJudge.live(config: config, credentials: { _, _ in true }) else {
+            Issue.record("an Anthropic primary with credentials has a judge")
+            return
+        }
+        #expect(live.provider == .anthropic && live.model == "claude-sonnet-5-6" && live.thinkingLevel == nil)
+        #expect(FleetJudge.defaultModel(for: .anthropic)?.model == "claude-sonnet-5-6")
     }
 }
