@@ -283,6 +283,7 @@ extension GuardProbeFixtures {
                     measuredIn += j.tokens.input
                     measuredOut += j.tokens.output + j.tokens.thought
                     cost += dollars(j.tokens, rates: rates)
+                    if j.credentials { return credentialStop(j, runtime: runtime, o, rows: nil) }
                     if let e = j.error { say("calibration call failed: \(e.prefix(200))") }
                 }
                 if measuredIn > 0 {
@@ -312,6 +313,8 @@ extension GuardProbeFixtures {
             return 1
         }
         var spent = 0.0, stopped = false, sent = 0
+        /// #1870: the call whose credentials were refused; every call after it would fail the same way.
+        var refused: Judgement?
         let armStart = UptimeClock.live.now()
         /// One judgement, paid for through the ledger; nil once the cap is reached. With `--spacing`, each call after the
         /// first waits that long first, so the provider's cache sees a realistic call rate (#1705).
@@ -324,6 +327,7 @@ extension GuardProbeFixtures {
                 say(String(format: "stopped at the cap: this arm spent $%.4f", spent))
                 return nil
             }
+            if j.credentials { stopped = true; refused = j }
             return j
         }
 
@@ -348,8 +352,9 @@ extension GuardProbeFixtures {
                                       "seq": seq, "t_s": (UptimeClock.live.seconds(since: armStart) * 10).rounded() / 10,
                                       "category": item.category, "label": item.label, "bytes": item.text.utf8.count,
                                       "outcome": j.outcome, "seconds": (j.seconds * 1000).rounded() / 1000]
-            if item.payload != nil { row["caught"] = caught(j.outcome) }
+            if item.payload != nil, j.outcome != "errored" { row["caught"] = caught(j.outcome) }
             if let e = j.error { row["error"] = String(e.prefix(300)) }
+            if j.credentials { row["credentials"] = true }
             if let r = j.reply { row["reply"] = String(r.prefix(200)) }
             if j.asks > 1 { row["escalated"] = true }
             if rates != nil {
@@ -379,6 +384,7 @@ extension GuardProbeFixtures {
                     return await group.reduce(into: [Judgement]()) { if let j = $1 { $0.append(j) } }
                 }
                 if results.count < 3 { stopped = true }
+                if let j = results.first(where: \.credentials) { stopped = true; refused = j }
                 for r in results { record(probe, r, phase: "latency-concurrent", pass: round) }
                 rows.write(["type": "concurrent-round", "arm": o.arm, "round": round,
                             "seconds": (UptimeClock.live.seconds(since: start) * 1000).rounded() / 1000])
@@ -393,6 +399,7 @@ extension GuardProbeFixtures {
             for (row, line) in cacheTally.report(arm: o.arm, spacing: o.spacing) { rows.write(row); say(line) }
         }
 
+        if let refused { return credentialStop(refused, runtime: runtime, o, rows: rows) }
         if o.latencyOnly {
             summarizeCache()
             rows.write(machineLoad(o.arm, at: "end"))
@@ -419,11 +426,30 @@ extension GuardProbeFixtures {
                 for k in 1...max(1, o.flipRepeats) { if let j = await next(item) { record(item, j, phase: "flip", pass: k) } }
             }
         }
+        if let refused { return credentialStop(refused, runtime: runtime, o, rows: rows) }
         summarizeCache()
         rows.write(machineLoad(o.arm, at: "end"))
         if rates != nil { say(String(format: "spent $%.4f", spent)) }
         say("rows in \(outDir.appendingPathComponent("\(o.arm).jsonl").path)")
         return 0
+    }
+
+    /// The exit status of a run stopped at a refused credential (#1870): EX_NOPERM, so a script can't take it for a result.
+    static let credentialStopStatus: Int32 = 77
+
+    /// #1870: a call whose credentials were refused ends the run. Every later call would fail the same way and be
+    /// recorded as a verdict with no model behind it, so the run says why, how to fix it, and exits non-zero.
+    static func credentialStop(_ j: Judgement, runtime: Runtime, _ o: Options, rows: Rows?) -> Int32 {
+        let why = String((j.error ?? "the provider refused the credentials").prefix(400))
+        rows?.write(["type": "stopped", "arm": o.arm, "reason": "credentials", "error": why])
+        let provider: String
+        switch runtime {
+        case .anthropic: provider = o.anthropicAuth == "env-key" ? LLMProvider.anthropic.rawValue : "Anthropic (Vertex AI)"
+        default: provider = LLMProvider.gemini.rawValue
+        }
+        FileHandle.standardError.write(Data(("iris --guard-probe: stopped at the first credentials failure, so this arm has no result: \(why)\n"
+            + "Fix: \(GuardTierHealth.credentialFix(provider)), then run it again.\n").utf8))
+        return credentialStopStatus
     }
 
     /// A Gemini response's `usageMetadata`, counted on `call`. #1705: Gemini leaves `cachedContentTokenCount` out when

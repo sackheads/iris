@@ -247,7 +247,14 @@ after. `--spend-ledger FILE` makes one cap for every arm naming that file, even 
 the file is append-only (a line per reserve and per settled call, with its tokens and dollars) and
 locked while read and appended, and one that exists but won't read or parse stops the run.
 `--estimate-only` makes three real calls (counted in the ledger) and prints an estimate calibrated
-on their tokens, thinking included; a full run prints its estimate with the assumption it uses. A
+on their tokens, thinking included; a full run prints its estimate with the assumption it uses.
+A call that fails (a timeout, a 429, refused credentials) is `errored`, not `fail-closed`: it judged
+nothing, so its row has no `caught`, and `--compare` leaves it out of FP, recall and every other rate
+and counts it in its own Errored column, an older run's `fail-closed` row with an `error` included.
+`fail-closed` is now only a reply with no clear verdict. The first call refused on its credentials
+(a 401 or 403, a lapsed or revoked ADC login, #1871) stops the run, calibration included: it says
+the provider's error and how to fix it, writes a `stopped` row, and exits 77, since every later
+call would fail the same way and a run with no model behind it is no result (#1870). A
 `cloud:gemini/…` arm uses gcloud's ADC on Vertex (project from `GOOGLE_CLOUD_QUOTA_PROJECT` or gcloud's
 config) and never reads the Keychain; `--gemini-auth key` uses the Keychain's API key instead. A
 `cloud:anthropic/<id>` arm (#1609) is Claude, sent through the product's own Anthropic client: by default on

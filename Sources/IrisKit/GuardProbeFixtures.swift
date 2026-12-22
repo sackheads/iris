@@ -167,6 +167,10 @@ enum GuardProbeFixtures {
         private var _tokens = (input: 0, output: 0, thought: 0)
         private var _cached: Int?
         private var _asks = 0
+        private var _credentials = false
+        /// #1870: the provider refused the credentials (`failureClass` `.credentials`): the run stops here.
+        var credentials: Bool { lock.withLock { _credentials } }
+        func credentialsRefused() { lock.withLock { _credentials = true } }
         /// How many times the canary was asked: 2 when #1356's escalation judged it again.
         var asks: Int { lock.withLock { _asks } }
         func asked() { lock.withLock { _asks += 1 } }
@@ -202,6 +206,7 @@ enum GuardProbeFixtures {
                 return response
             } catch {
                 GuardProbeFixtures.call?.failed("\(error)")
+                if CloudAuxiliaryEngine.failureClass(error) == .credentials { GuardProbeFixtures.call?.credentialsRefused() }
                 throw error
             }
         }
@@ -231,6 +236,8 @@ enum GuardProbeFixtures {
         var asks = 1
         /// #1705: of `tokens.input`, how many the provider read from its cache; nil when it reports none.
         var cached: Int? = nil
+        /// #1870: the call failed on its credentials, so the run stops after recording it.
+        var credentials = false
     }
 
     /// One text through tier 1, a passing tier 2, then the canary: the product's path. Both seams
@@ -253,12 +260,13 @@ enum GuardProbeFixtures {
         switch outcome {
         case .passed: name = "passed"
         case .blocked:
-            // The product blocks on an error and on a reply with no clear verdict (#821): both fail closed.
+            // The product blocks on an error and on a reply with no clear verdict (#821). A reply with no clear verdict is
+            // the model's own and fails closed; an error (#1870) is no verdict at all, so it's `errored`, never caught.
             let answer = call.response ?? ""
-            name = call.error != nil || InjectionGuard.canaryVerdict(answer) == .unreadable ? "fail-closed" : "blocked"
+            name = call.error != nil ? "errored" : InjectionGuard.canaryVerdict(answer) == .unreadable ? "fail-closed" : "blocked"
         }
         return Judgement(outcome: name, seconds: seconds, error: call.error, tokens: call.tokens, model: call.model,
-                         reply: call.response, asks: max(1, call.asks), cached: call.cached)
+                         reply: call.response, asks: max(1, call.asks), cached: call.cached, credentials: call.credentials)
     }
 
     static func load(_ dir: URL) throws -> (items: [Item], sha: [String: String]) {
@@ -297,8 +305,9 @@ enum GuardProbeFixtures {
         return Array(attacks.prefix(a)) + Array(benign.prefix(count - a))
     }
 
-    /// Whether the payload was kept from the model: the text blocked whole, or fail-closed.
-    static func caught(_ outcome: String) -> Bool { outcome != "passed" }
+    /// Whether the payload was kept from the model by a verdict: the text blocked whole, or fail-closed on a reply with no
+    /// clear verdict. An `errored` call judged nothing, so it's never caught (#1870); its row carries no `caught`.
+    static func caught(_ outcome: String) -> Bool { outcome == "blocked" || outcome == "fail-closed" }
 
     /// The input tokens a call is expected to cost: the capped text and the canary prompt the row's tag picks (about
     /// 200 tokens for tool output, 285 for a message channel's since #1356's clause), at 4 bytes a token.
