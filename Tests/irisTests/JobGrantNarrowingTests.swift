@@ -62,6 +62,38 @@ struct JobGrantNarrowingTests {
         #expect(empty.sentence == "Grant: no mounts · network off.")
     }
 
+    @Test("unmounting a read-only mount nested in a read-write one is refused: its path would fall to the outer mount")
+    func nestedSourceIsRefused() {
+        let grant = JobGrant(mounts: [ContainerMount(source: "/srv/proj"), ContainerMount(source: "/srv/proj/locked", readOnly: true)],
+                             network: false)
+        guard case .failure(let why) = grant.narrowed(.unmount("/srv/proj/locked")) else {
+            Issue.record("the inner read-only mount's drop applied"); return
+        }
+        #expect(why.text.contains("would leave its path to the read-write /srv/proj"), "\(why.text)")
+        #expect(why.text.contains("Re-create the job"))
+    }
+
+    @Test("the same in the container: a read-only mount whose target sits under a read-write one's, its source elsewhere")
+    func nestedTargetIsRefused() {
+        let grant = JobGrant(mounts: [ContainerMount(source: "/srv/proj", target: "/work"),
+                                      ContainerMount(source: "/srv/secrets", target: "/work/cfg", readOnly: true)], network: false)
+        guard case .failure(let why) = grant.narrowed(.unmount("/srv/secrets")) else {
+            Issue.record("the nested target's drop applied"); return
+        }
+        #expect(why.text.contains("the read-write /srv/proj"), "\(why.text)")
+    }
+
+    @Test("a nested drop that leaves the path no more open is still applied")
+    func harmlessNestedDrops() throws {
+        // Inner read-write under outer read-only: the inner path drops to read-only.
+        let underReadOnly = JobGrant(mounts: [ContainerMount(source: "/srv/ref", readOnly: true), ContainerMount(source: "/srv/ref/out")],
+                                     network: false)
+        #expect(try underReadOnly.narrowed(.unmount("/srv/ref/out")).get().mounts == [ContainerMount(source: "/srv/ref", readOnly: true)])
+        // Inner read-write under outer read-write: the same access as before.
+        let bothWritable = JobGrant(mounts: [ContainerMount(source: "/srv/proj"), ContainerMount(source: "/srv/proj/sub")], network: false)
+        #expect(try bothWritable.narrowed(.unmount("/srv/proj/sub")).get().mounts == [ContainerMount(source: "/srv/proj")])
+    }
+
     @Test("the comparator says no to every widening")
     func comparatorRefusesWidenings() {
         let base = JobGrant(mounts: [Self.rw, Self.ro], network: false)
@@ -73,6 +105,10 @@ struct JobGrantNarrowingTests {
             JobGrant(mounts: [ContainerMount(source: "/srv/work/../x"), Self.ro], network: false),       // a changed path
         ]
         for wider in widenings { #expect(!wider.isSubGrant(of: base), "\(wider.describe())") }
+        // Fewer entries can still widen: with the nested read-only mount gone, its path is read-write (#1838 review).
+        let nested = JobGrant(mounts: [ContainerMount(source: "/srv/proj"), ContainerMount(source: "/srv/proj/locked", readOnly: true)],
+                              network: false)
+        #expect(!JobGrant(mounts: [ContainerMount(source: "/srv/proj")], network: false).isSubGrant(of: nested))
         #expect(base.isSubGrant(of: base))
         #expect(JobGrant(mounts: [Self.ro, Self.rw], network: false).isSubGrant(of: base), "order isn't access")
     }
@@ -81,8 +117,13 @@ struct JobGrantNarrowingTests {
     /// sub-grant of what it started from.
     @Test("every in-place operation on every grant in the range is a sub-grant of the original")
     func everyNarrowingIsASubGrant() {
+        // Nested on both sides (the planner's #1838 review): a read-only mount inside a read-write one, a read-write
+        // one inside a read-only one, and a read-only target inside a read-write target with its source elsewhere.
         let pool = [Self.rw, Self.ro, Self.rw2, ContainerMount(source: "/srv/logs", readOnly: true),
-                    ContainerMount(source: "/srv/out", target: "/out")]
+                    ContainerMount(source: "/srv/out", target: "/out"),
+                    ContainerMount(source: "/srv/work/locked", readOnly: true),
+                    ContainerMount(source: "/srv/ref/build"),
+                    ContainerMount(source: "/srv/keys", target: "/srv/work/keys", readOnly: true)]
         var grants: [JobGrant] = []
         for mask in 0..<(1 << pool.count) {
             let mounts = pool.enumerated().filter { mask & (1 << $0.offset) != 0 }.map(\.element)
@@ -99,7 +140,7 @@ struct JobGrantNarrowingTests {
                 #expect(result != grant, "\(move) applied but changed nothing")
             }
         }
-        #expect(applied > 150, "the range exercised the moves (\(applied) applied)")
+        #expect(applied > 1000, "the range exercised the moves (\(applied) applied)")
     }
 
     // MARK: The parse
@@ -191,6 +232,14 @@ struct JobGrantNarrowingTests {
         #expect(reply(app, id).contains("No job named 'ghost'."))
     }
 
+    @Test("a mutating job made without a grant says so")
+    func mutatingWithoutGrant() throws {
+        let bare = Job(name: "bare", prompt: "p", trigger: .schedule(.interval(seconds: 3600)), profile: .mutating)
+        let (app, id) = try app([bare])
+        app.sendMessage("/jobs narrow bare network off")
+        #expect(reply(app, id).contains("**bare** has no grant to narrow: it was made without one."))
+    }
+
     @Test("a run in flight keeps the grant it started with; the job's next run gets the narrowed one")
     func midRun() throws {
         let job = granted()
@@ -277,6 +326,18 @@ struct JobGrantNarrowingTests {
         #expect(ScriptFingerprints.check(jobId: job.id, spec: Self.spec, profile: .mutating, grant: narrowed, keychain: keychain) == .changed,
                 "still mismatched: its next run pauses as changed")
         #expect(reply(app, id).contains("doesn't re-approve it"))
+    }
+
+    @Test("a reviewed script job whose approval record can't be written says its next run will pause")
+    func approvalRecordUnwritable() throws {
+        let (app, id, keychain, teardown) = try scriptApp(); defer { teardown() }
+        let job = scriptJob()
+        _ = try app.store.ledger.upsert(job)
+        #expect(ScriptFingerprints.record(jobId: job.id, spec: Self.spec, profile: .mutating, grant: Self.grant, keychain: keychain))
+        keychain.blockWrites()
+        app.sendMessage("/jobs narrow checker network off")
+        #expect(try app.store.ledger.job(id: job.id)?.policy.grants?.network == false)
+        #expect(reply(app, id).contains("approval record couldn't be updated"), "\(reply(app, id))")
     }
 
     @Test("a narrowing turns the job's link off and says so, like any policy change")

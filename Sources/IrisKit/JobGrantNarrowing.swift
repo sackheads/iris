@@ -37,6 +37,19 @@ extension JobGrant {
                 + "read-write, and the first mount is the job's working directory. Make \(rw.source) read-only or "
                 + "unmount it first, then try again."))
         }
+        // A nested mount: dropping the inner one leaves its path to the mount around it, on the host (its source) or in
+        // the container (its target), and a read-write one there would widen the grant (the planner's #1838 review).
+        guard result.isSubGrant(of: self) else {
+            if case .unmount(let path) = narrowing, let index = mountIndex(path) {
+                let dropped = mounts[index]
+                let outer = result.mounts.first { !$0.readOnly
+                    && (Self.isUnder(dropped.source, $0.source) || Self.isUnder(dropped.target, $0.target)) }
+                return .failure(ToolMessage("unmounting \(dropped.source) would leave its path to "
+                    + (outer.map { "the read-write \($0.source)" } ?? "a wider mount") + ", which widens the grant. "
+                    + "Re-create the job with `schedule_job` in its conversation to change it."))
+            }
+            return .failure(ToolMessage("that would widen the grant; re-create the job with `schedule_job` in its conversation."))
+        }
         return .success(result)
     }
 
@@ -44,9 +57,27 @@ extension JobGrant {
     /// wherever `other`'s is, and the network is on only if `other`'s is. Order isn't access, so it isn't compared.
     func isSubGrant(of other: JobGrant) -> Bool {
         guard !network || other.network else { return false }
-        return mounts.allSatisfy { mine in
+        let entries = mounts.allSatisfy { mine in
             other.mounts.contains { $0.source == mine.source && $0.target == mine.target && (mine.readOnly || !$0.readOnly) }
         }
+        // And per path, as a mount nests (`covering`: the innermost wins): at every path any mount of either grant names,
+        // on the host (sources) and in the container (targets), this grant's access is no more than `other`'s. A widening
+        // anywhere shows at one of those paths, since the innermost mount there is one of them.
+        let named = mounts + other.mounts
+        return entries && [\ContainerMount.source, \ContainerMount.target].allSatisfy { side in
+            named.map { $0[keyPath: side] }.allSatisfy { access(at: $0, side) <= other.access(at: $0, side) }
+        }
+    }
+
+    /// What a path gets from the innermost mount covering it on `side` (stored, canonical paths, compared as spelled).
+    private func access(at path: String, _ side: KeyPath<ContainerMount, String>) -> Int {
+        guard let inner = mounts.filter({ Self.isUnder(path, $0[keyPath: side]) })
+                .max(by: { $0[keyPath: side].count < $1[keyPath: side].count }) else { return 0 }
+        return inner.readOnly ? 1 : 2
+    }
+
+    private static func isUnder(_ path: String, _ root: String) -> Bool {
+        path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
     }
 
     /// The mount `path` names: its source as stored (canonical), or `path` canonicalised the way a grant's sources were.

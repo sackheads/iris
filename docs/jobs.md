@@ -380,8 +380,10 @@ written from the outer root. Attended runs keep the ordinary path; nothing about
 **Narrowing one (#1683).** You can take access away from a job's grant in place, with no dialog, from any
 conversation: `/jobs narrow <name> unmount <path>` drops a mount, `/jobs narrow <name> readonly <path>` makes a
 read-write mount read-only, and `/jobs narrow <name> network off` turns its network off (its no-network mode, the
-isolated network). The path is the mount's host source, as `/jobs` prints it, or any spelling of it that resolves to
-the same directory. Nothing else is applied in place. Adding a mount, making one read-write, turning the network on or
+isolated network). The path is the mount's host source, as `/jobs` prints it; a `~` spelling or a link that resolves to
+it works too, in the same letter case. A mount nested inside a read-write one can't be unmounted in place, since its
+path would fall to the outer mount and widen the grant (re-create the job instead); making it read-only, or dropping
+the outer one first, works. Nothing else is applied in place. Adding a mount, making one read-write, turning the network on or
 changing a path widens what the job may do, so `/jobs narrow` refuses it and says to re-create the job with
 `schedule_job` in its conversation, where the new grant is shown for your approval.
 - **Only narrower.** Every change it makes leaves a grant no wider than the one before. A grant with every mount
