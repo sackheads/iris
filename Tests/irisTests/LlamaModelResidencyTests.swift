@@ -63,7 +63,8 @@ struct LlamaModelResidencyTests {
         let engine = try await LlamaCPPEngine(modelsDir: FileManager.default.temporaryDirectory)
         await #expect(throws: LlamaError.self) { _ = try await engine.generate(prompt: "p", jsonSchema: nil) }
         let judged = await GuardProbeFixtures.judge("The build finished in 42 seconds.", engine: engine)
-        #expect(judged.outcome == "fail-closed", "a canary that can't judge blocks the text: \(judged.outcome)")
+        // The product blocks it; the probe calls a call that threw `errored`, never passed and never caught (#1870).
+        #expect(judged.outcome == "errored" && judged.error != nil, "a canary that can't judge blocks the text: \(judged.outcome)")
     }
 }
 

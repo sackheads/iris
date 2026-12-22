@@ -280,7 +280,7 @@ import Foundation
 
     /// #1668: where a provider's credentials are fixed, said in the notice (Markdown) and on the light, whose plain-text
     /// tooltip gets quotes for the backticks (the minder's nit).
-    static func credentialFix(_ provider: String) -> String {
+    nonisolated static func credentialFix(_ provider: String) -> String {
         if AnthropicTransport.isVertexLabel(provider) || provider.lowercased().contains("vertex") {
             return "run `gcloud auth application-default login`, and check the project's Vertex AI User role"
         }

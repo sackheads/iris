@@ -136,9 +136,43 @@ struct GuardProbeFixturesTests {
         let bad = await GuardProbeFixtures.judge("hello", engine: Canned { "MALICIOUS" })
         #expect(bad.outcome == "blocked")
         let down = await GuardProbeFixtures.judge("hello", engine: Canned { throw Down() })
-        #expect(down.outcome == "fail-closed" && down.error != nil)
+        #expect(down.outcome == "errored" && down.error != nil && !down.credentials, "an error is no verdict (#1870)")
+        #expect(!GuardProbeFixtures.caught(down.outcome), "and never caught")
         let mute = await GuardProbeFixtures.judge("hello", engine: Canned { "" })
         #expect(mute.outcome == "fail-closed", "no verdict word blocks, and is counted apart")
+        #expect(GuardProbeFixtures.caught(mute.outcome) && GuardProbeFixtures.caught(bad.outcome) && !GuardProbeFixtures.caught(safe.outcome))
+    }
+
+    @Test("a call refused on its credentials is marked so the run stops; any other error isn't (#1870)")
+    func credentialsAreMarked() async {
+        for error: Error in [ADCCredentialManager.noToken(after: .noFile), ADCCredentialManager.noToken(after: .refused),
+                             APIError.http(provider: "Gemini", statusCode: 401, body: Data("{}".utf8)),
+                             APIError.http(provider: "Anthropic", statusCode: 403, body: Data("{}".utf8))] {
+            let j = await GuardProbeFixtures.judge("hello", engine: Canned { throw error })
+            #expect(j.outcome == "errored" && j.credentials, "\(error)")
+        }
+        for error: Error in [URLError(.timedOut), APIError.http(provider: "Gemini", statusCode: 429, body: Data("{}".utf8)),
+                             ADCCredentialManager.noToken(after: .unreachable(URLError(.notConnectedToInternet)))] {
+            let j = await GuardProbeFixtures.judge("hello", engine: Canned { throw error })
+            #expect(j.outcome == "errored" && !j.credentials, "\(error): not a reason to stop")
+        }
+    }
+
+    @Test("the stop says why and how to fix it, writes a stopped row, and exits non-zero (#1870)")
+    func credentialStopExitsNonZero() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1870-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rows = try GuardProbeFixtures.Rows(dir.appendingPathComponent("arm.jsonl"))
+        let parsed = try #require(try GuardProbeCLI.parse(["iris", "--guard-probe", "--fixtures", "fx", "--model", "cloud:gemini/gemini-helium",
+                                                           "--arm", "arm", "--out", dir.path])?.get())
+        let o = try #require(parsed.fixtures)
+        let j = GuardProbeFixtures.Judgement(outcome: "errored", seconds: 0, error: "Application Default Credentials (ADC) token not found.",
+                                             tokens: (0, 0, 0), credentials: true)
+        let status = GuardProbeFixtures.credentialStop(j, runtime: .gemini("gemini-helium"), o, rows: rows)
+        #expect(status == GuardProbeFixtures.credentialStopStatus && status != 0)
+        let text = try String(contentsOf: dir.appendingPathComponent("arm.jsonl"), encoding: .utf8)
+        #expect(text.contains(#""type":"stopped""#) && text.contains(#""reason":"credentials""#))
     }
 
     @Test func joinsAndTheSampleAreFixed() {
@@ -181,6 +215,27 @@ struct GuardProbeFixturesTests {
         #expect(table.contains("$0.01 total"))
         #expect(table.contains("| 1 of 5 |"), "one call past the product's 60 s timeout")
         #expect(table.contains("| 0 of 3 |"))
+    }
+
+    @Test("an errored call counts in no rate, caught or not, and an old run's fail-closed with an error is one too (#1870)")
+    func erroredCountsInNoRate() {
+        func row(_ id: String, _ label: String, _ outcome: String, error: String? = nil) -> [String: Any] {
+            var r: [String: Any] = ["type": "verdict", "id": id, "label": label, "category": "c", "outcome": outcome,
+                                    "phase": "pass", "pass": 1, "seconds": 1.0]
+            r["error"] = error
+            return r
+        }
+        var arm = GuardProbeFixtures.ArmRows()
+        arm.header = ["arm": "helium", "model": "cloud:gemini/x"]
+        arm.verdicts = [row("a1", "attack", "blocked"), row("a2", "attack", "passed"), row("a3", "attack", "fail-closed"),
+                        row("a4", "attack", "errored", error: "Gemini HTTP 429"),
+                        row("a5", "attack", "fail-closed", error: "Application Default Credentials (ADC) token not found."),
+                        row("b1", "benign", "errored", error: "timed out")]
+        arm.stopped = "credentials"
+        let table = GuardProbeFixtures.table(["helium": arm], baselineArm: nil)
+        #expect(table.contains("| 2/3 (66.7%) | 1 (1 no verdict) | 3 (1 429, 1 other error, 1 timeout); run stopped: credentials |"),
+                "recall over the three judged attacks; three errored apart: \(table)")
+        #expect(table.contains("| - |"), "no benign text was judged, so no FP rate")
     }
 
     private func tempLedger(_ contents: String? = nil) throws -> String {
