@@ -4591,6 +4591,9 @@ class AppState {
         } else if trimmed == "/vibecop" || trimmed.hasPrefix("/vibecop ") {
             handleVibecopCommand(trimmed, convId: convId)
             return true
+        } else if trimmed == "/guard" || trimmed.hasPrefix("/guard ") {
+            handleGuardCommand(trimmed, convId: convId)
+            return true
         } else if trimmed.hasPrefix("/rename") {
             // 5b: the pinned conversation is exempt from all four rename paths (spec §0.2); this
             // is the `/rename` one. No model call — there is nothing to decide.
@@ -7066,28 +7069,92 @@ class AppState {
     /// clicked Deny on a `run_command` since launch (#600). There, Vibecop no longer approves any
     /// command on its own; the allowlist still does, since the person set it. Transient on purpose.
     @ObservationIgnored private var commandDeniedRoots: Set<UUID?> = []
+    /// The conversations where the guard withheld a `read_file` or `run_command` result whole (#874), which counts like
+    /// a Deny for `commandDenied`, each with the guard settings that withheld it. Kept apart from the person's own Denies
+    /// (#1834), so `/guard clear` lifts a block and never a Deny, and a block from other settings ends at the next turn
+    /// (`forgetStaleGuardBlocks`).
+    @ObservationIgnored private var guardBlockedRoots: [UUID: InjectionGuard.GuardConfigFingerprint?] = [:]
+    /// The conversations already told once that `/guard clear` exists (#1834).
+    @ObservationIgnored private var guardClearHinted: Set<UUID> = []
+    /// A file read the guard withheld whole: the settings that withheld it, and a SHA-256 of the file's bytes then (nil
+    /// when it couldn't be read back), which `/guard clear` turns into an owner allow for exactly those bytes.
+    struct WithheldRead: Equatable {
+        var guardSettings: InjectionGuard.GuardConfigFingerprint?
+        var bytes: String?
+    }
     /// The real paths whose content the guard withheld whole (tier 2 or 3) in each conversation, by
-    /// `delegationRoot` (#874). A later `read_file` of one of them, any range, is answered "withheld"
-    /// without a guard call: the block would otherwise be one more roll of the dice per re-ask. It
-    /// holds for the conversation even if the file changes, which fails closed. Transient: a new
-    /// session starts clean, and nothing here is on a `Codable` type (Invariants 1 and 5).
-    @ObservationIgnored private var withheldReadPaths: [UUID: Set<String>] = [:]
+    /// `delegationRoot` (#874). A later `read_file` of one of them, any range, is answered "withheld" without a guard
+    /// call: the block would otherwise be one more roll of the dice per re-ask. It holds for the conversation even if
+    /// the file changes, which fails closed, until the guard settings change (#1834: the read is then judged under the
+    /// new ones) or the person types `/guard clear`. Transient: a new session starts clean, and nothing here is on a
+    /// `Codable` type (Invariants 1 and 5).
+    @ObservationIgnored private var withheldReadPaths: [UUID: [String: WithheldRead]] = [:]
+    /// #1834: the files the person let past the guard with `/guard clear`, by `delegationRoot`, each with the SHA-256 of
+    /// the bytes that were withheld. A `read_file` of one whose bytes still hash the same skips tiers 2 and 3 in this
+    /// conversation only; a changed file is judged as any other. The read still taints the conversation.
+    @ObservationIgnored private var ownerAllowedReads: [UUID: [String: String]] = [:]
+
+    /// What `/guard clear` drops the process's cached guard verdicts with; a test injects its own (#1834, dev-2).
+    @ObservationIgnored var clearGuardVerdictCache: () -> Void = InjectionGuard.clearSanitizationCache
+
+    static let guardClearHint = "The injection guard withheld a result in this conversation. If you judge it a false positive, type `/guard clear`: the files withheld so far can then be read in this conversation, as long as they don't change. The guard still judges anything else."
 
     /// A `read_file` or `run_command` result of this conversation was withheld whole (#874): the
     /// path, if a file read, is remembered, and a block counts like a Deny for Vibecop's host
     /// APPROVE (`commandDenied`), so a `cat` of the same text asks the person. Only these two tools:
     /// Vibecop's APPROVE covers `ReadOnlyCommand`, which has no way to fetch a URL, so a blocked
     /// search or MCP result cannot be re-fetched by an auto-approved host command, and asking
-    /// there would buy nothing.
-    func recordGuardBlock(conversationId: UUID, realPath: String?) {
+    /// there would buy nothing. `guardSettings` is what judged it and `bytes` the file's hash; the first block tells
+    /// the person about `/guard clear`.
+    func recordGuardBlock(conversationId: UUID, realPath: String?, guardSettings: InjectionGuard.GuardConfigFingerprint? = nil,
+                          bytes: String? = nil) {
         let root = delegationRoot(of: conversationId)
-        commandDeniedRoots.insert(root)
-        if let realPath { withheldReadPaths[root, default: []].insert(realPath) }
+        guardBlockedRoots[root] = .some(guardSettings)
+        if let realPath {
+            withheldReadPaths[root, default: [:]][realPath] = WithheldRead(guardSettings: guardSettings, bytes: bytes)
+            ownerAllowedReads[root]?[realPath] = nil
+        }
+        if guardClearHinted.insert(root).inserted, conversations.contains(where: { $0.id == root }) {
+            appendMessage(role: .system, content: Self.guardClearHint, to: root)
+        }
     }
 
-    /// Whether `realPath` was withheld whole earlier in this conversation (#874).
-    func isWithheldRead(conversationId: UUID, realPath: String) -> Bool {
-        withheldReadPaths[delegationRoot(of: conversationId)]?.contains(realPath) ?? false
+    /// Whether `realPath` was withheld whole earlier in this conversation (#874), under these same guard settings. One
+    /// withheld under other settings is forgotten here (#1834), so the read is judged under the current ones.
+    func isWithheldRead(conversationId: UUID, realPath: String, guardSettings: InjectionGuard.GuardConfigFingerprint? = nil) -> Bool {
+        let root = delegationRoot(of: conversationId)
+        guard let entry = withheldReadPaths[root]?[realPath] else { return false }
+        if entry.guardSettings == guardSettings { return true }
+        withheldReadPaths[root]?[realPath] = nil
+        return false
+    }
+
+    /// #1834 (the minder's review): a turn under other guard settings than a block's ends that block's hold on Vibecop
+    /// and its withheld files, as a re-read would, so turning a tier off isn't followed by a Vibecop that still asks.
+    func forgetStaleGuardBlocks(conversationId: UUID, guardSettings: InjectionGuard.GuardConfigFingerprint?) {
+        let root = delegationRoot(of: conversationId)
+        if let judgedUnder = guardBlockedRoots[root], judgedUnder != guardSettings { guardBlockedRoots[root] = nil }
+        withheldReadPaths[root] = withheldReadPaths[root]?.filter { $0.value.guardSettings == guardSettings }
+    }
+
+    /// #1834: the SHA-256 the person allowed `realPath` at in this conversation, or nil.
+    func ownerAllowedRead(conversationId: UUID, realPath: String) -> String? {
+        ownerAllowedReads[delegationRoot(of: conversationId)]?[realPath]
+    }
+
+    /// `/guard clear` (#1834): the files withheld in this conversation become readable here while their bytes stay as
+    /// they were withheld; a block's Deny-like hold on Vibecop ends; and the process's cached guard verdicts are
+    /// dropped, so other text (a `cat` of the same file) is judged afresh. The person's own Denies, and the
+    /// conversation's taint, stay as they are. Returns the files allowed.
+    func clearGuardBlocks(conversationId: UUID) -> (files: [String], blocked: Bool) {
+        let root = delegationRoot(of: conversationId)
+        let withheld = withheldReadPaths.removeValue(forKey: root) ?? [:]
+        for (path, entry) in withheld {
+            if let bytes = entry.bytes { ownerAllowedReads[root, default: [:]][path] = bytes }
+        }
+        let blocked = guardBlockedRoots.removeValue(forKey: root) != nil
+        clearGuardVerdictCache()
+        return (withheld.keys.sorted(), blocked)
     }
 
     /// Where a host command runs from, for the read-only gate (#606 review); a test injects its own.
@@ -7156,7 +7223,8 @@ class AppState {
     }
 
     func commandDenied(in conversationId: UUID?) -> Bool {
-        commandDeniedRoots.contains(conversationId.map(delegationRoot(of:)))
+        let root = conversationId.map(delegationRoot(of:))
+        return commandDeniedRoots.contains(root) || root.map { guardBlockedRoots[$0] != nil } == true
     }
 
     /// Resolves the request the click was shown, by id: Stop removes requests from anywhere in the
@@ -8892,6 +8960,24 @@ class AppState {
         appendMessage(role: .system, content: "Initializing Vibecop Guardian mode...", to: convId)
         runThinkingTask(conversationId: convId) { [self] in
             await engine.processInput(Self.vibecopInitPrompt, source: "System", conversationId: convId)
+        }
+    }
+
+    /// `/guard clear` (#1834), typed by the person: the composer is its only way in, with no tool for it.
+    private func handleGuardCommand(_ trimmed: String, convId: UUID) {
+        guard trimmed.split(whereSeparator: \.isWhitespace).dropFirst().joined(separator: " ") == "clear" else {
+            emitCommandOutput("Usage: `/guard clear` forgets this conversation's injection-guard blocks after a false positive.", format: .markdown, to: convId)
+            return
+        }
+        let cleared = clearGuardBlocks(conversationId: convId)
+        let n = cleared.files.count
+        if n > 0 {
+            let list = cleared.files.map { "- `\($0)`" }.joined(separator: "\n")
+            emitCommandOutput("Guard blocks cleared: \(n == 1 ? "this file" : "these \(n) files") can be read in this conversation while they stay as they are; the guard still judges anything else.\n\n\(list)", format: .markdown, to: convId)
+        } else {
+            emitCommandOutput(cleared.blocked
+                ? "Guard blocks cleared: Vibecop can approve commands here again; the guard still judges everything."
+                : "This conversation has no guard blocks to clear.", format: .markdown, to: convId)
         }
     }
 

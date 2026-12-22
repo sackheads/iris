@@ -109,6 +109,9 @@ public struct InjectionGuard {
     public static let sanitizationCacheCapacity = 128
     private static let cache = SanitizationCache(capacity: sanitizationCacheCapacity)
 
+    /// `/guard clear` (#1834): drops every memoized verdict, so text the guard blocked is judged again on its next read.
+    static func clearSanitizationCache() { cache.removeAll() }
+
     /// Whether an untrusted-channel caller wants the destructive role-marker/`---`/`###` strip
     /// relaxed to a non-destructive, judged display (#952, "narrowed A"). `.off` is every
     /// behavior the guard has today; `.preserveWhenJudged` judges the stripped text (detection is
@@ -228,7 +231,7 @@ public struct InjectionGuard {
         var onDeviceUnavailable: String? = nil
     }
 
-    private final class SanitizationCache: @unchecked Sendable {
+    final class SanitizationCache: @unchecked Sendable {
         private let lock = NSLock()
         private var entries: [String: Verdict] = [:]
         private var order: [String] = []   // least recently used first
@@ -241,6 +244,14 @@ public struct InjectionGuard {
             if let i = order.firstIndex(of: key) { order.remove(at: i); order.append(key) }
             return value
         }
+
+        func removeAll() {
+            lock.lock(); defer { lock.unlock() }
+            entries.removeAll(); order.removeAll()
+        }
+
+        /// For a test: how many verdicts are held, and how many keys the LRU order holds.
+        var sizes: (entries: Int, order: Int) { lock.withLock { (entries.count, order.count) } }
 
         func set(_ key: String, _ outcome: GuardOutcome, unjudged: [String] = [], divergedLines: Int = 0, structureOnlyLines: Int = 0) {
             let value = Verdict(outcome: outcome, cacheable: true, unjudged: unjudged, divergedLines: divergedLines,
