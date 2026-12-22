@@ -1258,7 +1258,7 @@ struct ToolExecutor {
             let boxed = try JudgedSandbox.wrap(executable: spawned.executable, arguments: arguments,
                                                workspace: IrisPaths.realPath(workspace), environment: environment,
                                                shims: try JudgedSandbox.installShims(in: shims), readable: readable,
-                                               network: github != nil)
+                                               network: github != nil, checkouts: github?.checkouts)
             return .boxed(boxed, run: made)
         } catch {
             if let run { try? FileManager.default.removeItem(at: run) }

@@ -432,6 +432,24 @@ struct RoleSandboxTests {
         #expect(refused.contains("Clone into $IRIS_CHECKOUTS"), "\(refused)")
     }
 
+    @Test("a session writes only its own checkout folder, and only with the switch open; never another session's (dev-2)")
+    func checkoutsAreEachSessionsOwn() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        let mine = UUID(), theirs = UUID()
+        let mineDir = ToolExecutor.checkoutsDirectory(for: mine), theirsDir = ToolExecutor.checkoutsDirectory(for: theirs)
+        defer { for dir in [mineDir, theirsDir] { try? FileManager.default.removeItem(atPath: dir) } }
+        for dir in [mineDir, theirsDir] { try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true) }
+        let probe = "print x > '\(mineDir)/own' && print OWN; print x > '\(theirsDir)/planted' && print OTHER; true"
+        let open = await gitHubExecutor(workspace: ws.root.path, switchOn: true).runCommand(probe, cwd: ws.root.path, conversationId: mine)
+        #expect(open.contains("OWN") && !open.contains("OTHER"), "\(open)")
+        let closed = await gitHubExecutor(workspace: ws.root.path, switchOn: true, guest: true)
+            .runCommand(probe, cwd: ws.root.path, conversationId: mine)
+        #expect(!closed.contains("OWN") && !closed.contains("OTHER"), "a guest-steered turn writes no checkout: \(closed)")
+        let off = await gitHubExecutor(workspace: ws.root.path, switchOn: false).runCommand(probe, cwd: ws.root.path, conversationId: mine)
+        #expect(!off.contains("OWN") && !off.contains("OTHER"), "\(off)")
+        #expect(!FileManager.default.fileExists(atPath: theirsDir + "/planted"))
+    }
+
     @Test("with the switch off there's no checkout folder, and no clone hint")
     func noCheckoutsWithoutSwitch() async throws {
         let ws = try Workspace(); defer { ws.remove() }

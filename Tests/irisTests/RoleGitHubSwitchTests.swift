@@ -64,6 +64,17 @@ struct RoleGitHubSwitchTests {
         // Everything else is the same text: loopback-only inbound, the writes, the FINAL credential deny-list.
         #expect(on.replacingOccurrences(of: outbound + "\n", with: "")
                     .replacingOccurrences(of: "(allow network-outbound \(lookup))\n", with: "") == off)
+        // Every run is denied the checkouts tree (dev-2's review); only a switch-open one gets its own folder back,
+        // after that deny and before the FINAL credential deny-list.
+        let deny = #"(deny file-write* (subpath (string-append (param "TMP") "/iris-checkouts")))"#
+        let own = #"(allow file-write* (subpath (param "CHECKOUTS")))"#
+        #expect(off.contains(deny) && !off.contains(own))
+        let opened = JudgedSandbox.profile(network: true, checkouts: true)
+        guard let denied = opened.range(of: deny)?.lowerBound, let allowed = opened.range(of: own)?.lowerBound,
+              let final = opened.range(of: "(deny file-read* file-write*")?.lowerBound else {
+            Issue.record("a rule is missing: \(opened)"); return
+        }
+        #expect(denied < allowed && allowed < final, "\(opened)")
     }
 
     @Test("the token comes out of a result in its place; a short token or a result without it is left alone")
