@@ -10,7 +10,7 @@ struct AgentProfileEditorSheet: View {
     let appState: AppState
     /// Called after a save, or a refusal that re-read the file, so the list re-reads it.
     var onChange: () -> Void
-    /// Whether Iris has a GitHub token, as read at launch: without one the switch gives the network alone (the minder).
+    /// Whether Iris has a GitHub token, as read at launch: without one the GitHub switch gives the network alone (the minder).
     var hasGitHubToken = ConfigManager.shared.hasGitHubToken
 
     @Environment(\.dismiss) private var dismiss
@@ -23,6 +23,7 @@ struct AgentProfileEditorSheet: View {
     @State private var skills: [String] = []
     @State private var vibecop = ""
     @State private var github = false
+    @State private var network = false
     @State private var error: String?
 
     init(profile: AgentProfile, store: AgentProfileStore = AgentProfileStore(), appState: AppState, onChange: @escaping () -> Void) {
@@ -40,6 +41,7 @@ struct AgentProfileEditorSheet: View {
         _skills = State(initialValue: profile.skills ?? [])
         _vibecop = State(initialValue: profile.vibecop ?? "")
         _github = State(initialValue: profile.github)
+        _network = State(initialValue: profile.network)
     }
 
     /// #1825: the least height the sheet asks for. It asked for 560, more than a sheet gets in a small Settings window, and
@@ -67,11 +69,14 @@ struct AgentProfileEditorSheet: View {
                 } footer: {
                     Text(FocusList.caption).font(.caption).foregroundColor(.secondary)
                 }
-                Section("GitHub and network") {
-                    Toggle("GitHub and network", isOn: $github)
+                Section("Network and GitHub") {
+                    // GitHub needs the network, so it shows the network on with it (Brian: split before merge).
+                    Toggle("Network", isOn: github ? .constant(true) : $network).disabled(github)
+                    Text(Self.networkSwitchText).font(.caption).foregroundColor(.secondary)
+                    Toggle("GitHub", isOn: $github)
                     Text(Self.githubSwitchText(hasToken: hasGitHubToken)).font(.caption).foregroundColor(.secondary)
-                    Text(Self.githubSwitchRisk).font(.caption).foregroundColor(.orange)
-                    Link("What this gives a session, and the risk", destination: Self.githubDocsURL).font(.caption)
+                    Text(github ? Self.githubSwitchRisk : Self.networkSwitchRisk).font(.caption).foregroundColor(.orange)
+                    Link("What these give a session, and the risk", destination: Self.githubDocsURL).font(.caption)
                 }
                 Section("Vibecop guidance") {
                     TextEditor(text: $vibecop).font(.body.monospaced()).frame(minHeight: 60, maxHeight: 120)
@@ -127,18 +132,21 @@ struct AgentProfileEditorSheet: View {
         let newVibecop = vibecop.trimmingCharacters(in: .whitespacesAndNewlines)
         if (newVibecop.isEmpty ? nil : newVibecop) != profile.vibecop { e.vibecop = .some(newVibecop.isEmpty ? nil : newVibecop) }
         if github != profile.github { e.github = github }
+        if network != profile.network { e.network = network }
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines) != profile.prompt { e.prompt = prompt }
         return e
     }
 
-    /// #1837: one line on what the switch gives, one on the risk, and the docs for the rest (planner).
+    /// #1837: one line on what each switch gives, one on the risk, and the docs for the rest (planner).
+    nonisolated static let networkSwitchText = "On your own turns, this profile's sessions' commands get the internet, with no GitHub account: curl, a public clone in their own checkout folder."
+    nonisolated static let networkSwitchRisk = "Anything they run can send out what the session can read, a cloned repository's build scripts included."
     nonisolated static func githubSwitchText(hasToken: Bool) -> String {
         hasToken
-            ? "On your own turns, this profile's sessions' commands get the internet and Iris's GitHub account: gh, git fetch and push, and clones in their own checkout folder."
-            : "On your own turns, this profile's sessions' commands get the internet. Iris has no GitHub token yet, so they get no GitHub account until one is set in Settings → GitHub."
+            ? "Turns the network on too, and adds Iris's GitHub account: gh, git fetch and push."
+            : "Turns the network on too. Iris has no GitHub token yet, so they get no GitHub account until one is set in Settings → GitHub."
     }
     static let githubSwitchRisk = "Anything they run can use or send that token, a cloned repository's build scripts included. Give Iris a fine-grained token limited to the repositories they need."
-    static let githubDocsURL = URL(string: "https://github.com/sackheads/iris/blob/main/docs/agent_profiles.md#github-and-network")!
+    static let githubDocsURL = URL(string: "https://github.com/sackheads/iris/blob/main/docs/agent_profiles.md#network-and-github")!
 
     private func save() {
         switch store.writeProfile(edit, forProfile: profile.name, expectingHash: profile.contentHash) {

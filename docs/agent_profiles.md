@@ -21,13 +21,14 @@ You review pull requests for this repository. Read the whole diff first, ...
 - **The body** below the frontmatter is added to the system prompt, under `# Agent Profile: <name>`.
 - **`model:`** names one specific model, as `provider/model` (`anthropic/claude-sonnet-5-5`, `deepseek/deepseek-v4-pro`), split at the first `/`, so the model id may hold one. The conversation's turns run on it, by the same checks a [subagent's provider](delegation.md) gets: a provider that's unknown, switched off, keyless or moved is refused, never swapped for another model. A refused turn says why in the chat; a `/loop` tick also pauses the loop and leaves one Inbox notice for it. The conversation's own `/model` wins over `model:`, as it does over `tier:`. One that doesn't read (Claude Code's `model: sonnet`, say) is ignored with a note in the profile's notice. Settings → Models → **Agent profiles** shows each profile's model and sets it with a picker: Default (the primary at the profile's `tier`) or any model of a usable [provider](features.md#providers). Picking rewrites only the file's `model:` line, and refuses a file edited on disk since Settings read it; a `model:` that doesn't read is shown, not rewritten. A new conversation, or Apply Agent Profile, takes the change; a running conversation keeps its model. A model that can't be used reads "unavailable" there with the reason, the profile menus add "(model unavailable)" to its name, and the model lights' detail says why; one with no known rate reads "estimated cost". Its turns are priced at that model's own rate, as a subagent on it would be ([token usage](token-usage.md)). Vibecop, the prompt-injection guard, compaction's summary and a goal's grader stay on your primary model (#1429).
 - **`vibecop:`** is guidance for Vibecop, the guardian that pre-screens this conversation's commands (#1005): one line, or a `|` block of indented lines (a folded `>` block or a list does not read, and the profile shows as unusable). It is added to the prompt Vibecop judges with, after the global and workspace rules and before anything the conversation's own `/vibecop tweak` added, 4 KB at most. It only adds allowances inside Vibecop's built-in rules: the host read-only gate still decides what an approval may run, a guest-origin turn is not given it and still asks you, except for a sandboxed command in the role's own worktree with nothing else mounted and no internet (#1088 S4), and a subagent of the conversation does not inherit it. It applies only while the file reads; if the file is missing or broken the guidance is dropped, not kept from the last good read. See [Vibecop](vibecop.md).
-- **`github: on`** is the "GitHub and network" switch, off when absent (#1837): its role sessions' commands get the
-  internet and Iris's GitHub token on your own turns. Read [GitHub and network](#github-and-network) before turning it on.
+- **`network: on`** is the network switch, and **`github: on`** the GitHub switch, both off when absent (#1837): its role
+  sessions' commands get the internet on your own turns, and with `github: on` Iris's GitHub token too (`github: on`
+  turns the network on whatever `network:` says). Read [Network and GitHub](#network-and-github) before turning either on.
 - **Lists** can be written inline (`[a, b]`) or one `- a` per line.
 - **Errors:** a file that doesn't parse shows in the menu as unusable, with the reason.
 - **Names that match nothing:** a name in `tools:` or `skills:` that isn't one of Iris's tools, one of your MCP servers (`mcp:<name>`) or tools, or one of your skills is ignored. The menu marks such a profile "(unknown names)" and lists them on hover, and a conversation started on it, or given it later, says so once, so a typo doesn't quietly leave a conversation with fewer tools than you meant.
 
-**Editing in Settings (#961).** Settings → Models → **Agent profiles** → **Edit…** opens a profile's prompt, role, tier, `tools:`, `skills:`, `vibecop:` and its **GitHub and network** switch (its model has the picker above). Tools and skills are each **All (default)**, which writes no list, or **Limit to a list…**, a checklist of what this launch knows plus any name the file already has, kept even when it's unknown now (#1854). They're focus, what the profile's conversations are offered: narrowing lowers prompt cost and tool eagerness. It isn't a permission: approvals don't change, and a command can still do what a left-out tool would, though a call to a left-out tool itself is refused, since it isn't declared. Saving rewrites only the keys you changed and the body, keeping every other line, comments and unknown keys included, and line endings. It refuses a file edited on disk since Settings read it, a key written in a form it can't safely replace (two lines of it, a value continued on indented lines), and any result that wouldn't read back as exactly your edit: nothing is written then. A prompt over 32 KB or guidance over 4 KB is saved with a warning. The editor says when open conversations or running loops use the profile, since they take the change on their next turn or tick. A file that doesn't read isn't editable there; fix it in the file. **New Agent Profile…** makes one from a short template (a tier and a prompt to replace); **Duplicate…** copies a profile byte for byte under a new name, rewriting only its `name:` line if it has one; neither ever replaces an existing file. A conversation remembers its profile by name, so one still naming a profile you deleted takes up a new profile of that name on its next turn; New says so when any does. A copy keeps the source's `role:`, as two conversations on one profile already share it; the session role stays unique among open sessions either way, numbered when it's taken. **Delete…** moves the file to the Trash, so it can be put back, after a confirm that says which open conversations or running loops use it: they keep running on the copy they last read.
+**Editing in Settings (#961).** Settings → Models → **Agent profiles** → **Edit…** opens a profile's prompt, role, tier, `tools:`, `skills:`, `vibecop:` and its **Network** and **GitHub** switches (its model has the picker above; ticking GitHub shows Network on with it). Tools and skills are each **All (default)**, which writes no list, or **Limit to a list…**, a checklist of what this launch knows plus any name the file already has, kept even when it's unknown now (#1854). They're focus, what the profile's conversations are offered: narrowing lowers prompt cost and tool eagerness. It isn't a permission: approvals don't change, and a command can still do what a left-out tool would, though a call to a left-out tool itself is refused, since it isn't declared. Saving rewrites only the keys you changed and the body, keeping every other line, comments and unknown keys included, and line endings. It refuses a file edited on disk since Settings read it, a key written in a form it can't safely replace (two lines of it, a value continued on indented lines), and any result that wouldn't read back as exactly your edit: nothing is written then. A prompt over 32 KB or guidance over 4 KB is saved with a warning. The editor says when open conversations or running loops use the profile, since they take the change on their next turn or tick. A file that doesn't read isn't editable there; fix it in the file. **New Agent Profile…** makes one from a short template (a tier and a prompt to replace); **Duplicate…** copies a profile byte for byte under a new name, rewriting only its `name:` line if it has one; neither ever replaces an existing file. A conversation remembers its profile by name, so one still naming a profile you deleted takes up a new profile of that name on its next turn; New says so when any does. A copy keeps the source's `role:`, as two conversations on one profile already share it; the session role stays unique among open sessions either way, numbered when it's taken. **Delete…** moves the file to the Trash, so it can be put back, after a confirm that says which open conversations or running loops use it: they keep running on the copy they last read.
 
 The folder is one Iris protects. The agent can't write a profile without asking you, and no background job can write one at all. Settings' editor is your own edit, not the agent's: no tool reaches it.
 
@@ -72,22 +73,27 @@ A conversation remembers its profile by name, and **the file is the source**. Ed
 - **Only you can apply one,** from that menu: no tool, command, system event or job can. Swapping to a profile with more tools widens the conversation, and that's yours to do.
 - **Not offered** for the pinned Iris conversation, a subagent's conversation or a job run, as at creation.
 
-## GitHub and network
+## Network and GitHub
 
-A role session's host commands run in [the role sandbox](loops.md), which has no network. The **GitHub and network**
-switch (`github: on` in the file, or the tick in Settings' profile editor, #1837) opens it for one profile, so its
-sessions can clone, fetch, push, read and review pull requests and use `gh` on any repository Iris's GitHub account can
-reach. On a turn of yours, every host command in that profile's role sessions gets:
+A role session's host commands run in [the role sandbox](loops.md), which has no network. Two switches open it for one
+profile (#1837), each a line in the file or a tick in Settings' profile editor:
+- **Network** (`network: on`) gives the internet alone: `curl`, a public clone, a package download. No token.
+- **GitHub** (`github: on`) gives the internet and Iris's GitHub token, so its sessions can clone, fetch, push, read and
+  review pull requests and use `gh` on any repository Iris's GitHub account can reach. It turns Network on with it.
+
+A profile that only searches the web needs neither: `search_web` runs outside the sandbox, and so does an MCP fetch
+server. Network is for a command that reaches out itself. On a turn of yours, every host command in that profile's role
+sessions gets (the token only with GitHub):
 - **The internet:** outbound connections to any address, and the one system socket macOS resolves names through.
   Inbound stays this Mac's loopback only, and every other Unix socket stays shut (an ssh or gpg agent's, Docker's).
 - **Iris's GitHub token:** as `GH_TOKEN`, so `gh` works, and as git's https credential for `github.com` only, so `git
   clone`, `fetch` and `push` work. `gh` keeps its settings, cache and state in the run's own temporary folder. With no
-  token set in Settings → GitHub, the switch gives the internet alone, and the editor says so.
+  token set in Settings → GitHub, the GitHub switch gives the internet alone, as Network does, and the editor says so.
 - **A checkout folder:** `$IRIS_CHECKOUTS`, one per session, for clones of other repositories. The workspace itself
   can't hold one (its `.git` and instruction files stay unwritable, switch or no switch), so a session clones there
   and works on it across commands. It lives in macOS's temporary folder, which the system clears after about three days
   untouched: it's scratch, not storage, a long-running review loop should expect to clone again, and a large clone
-  counts against your disk. Only this session's own turns with the switch open can write it, never another session or a guest-steered turn.
+  counts against your disk. Only this session's own turns with a switch open can write it, never another session or a guest-steered turn.
   The session's git runs there with the role's overrides (no hooks, no fsmonitor), but the
   clone's own `.git` is the session's to change, so don't run git there yourself without checking its `.git/hooks` and
   `.git/config` first. A role command otherwise gets
@@ -106,14 +112,15 @@ stay limited to the workspace, Vibecop still judges, and protected writes still 
 **Only your own turns.** A turn a guest steered gets neither, and nor does a session bound to an access profile; the
 sandbox VM's network follows the same rule. A turn another of your own sessions steered with `send_to_session` counts as
 yours, as it does for `vcs` and the VM's network. A job run never gets either: jobs have their own grant, not this
-switch. A `/loop` in such a session is yours, so its unattended ticks get both. The switch applies from the session's
-next turn. To turn it off, set `github: off` (or untick it in the editor): a session keeps the last copy of its
-profile it read while the file is missing or unreadable, so deleting or breaking the file doesn't turn it off.
+switch. A `/loop` in such a session is yours, so its unattended ticks get both. A switch applies from the session's
+next turn. To turn one off, set `network: off` or `github: off` (or untick it in the editor): a session keeps the last
+copy of its profile it read while the file is missing or unreadable, so deleting or breaking the file doesn't turn it
+off.
 
-**The risk, accepted on purpose.** The session holds Iris's GitHub token with everything that token can do, and the
-internet to send it anywhere. Any process the session runs gets both, a cloned repository's own build and install
+**The risk, accepted on purpose.** With Network, anything the session can read can be sent anywhere. With GitHub, the
+session also holds Iris's GitHub token with everything that token can do. Any process the session runs gets them, a cloned repository's own build and install
 scripts included (an npm `postinstall`, a Makefile, a SwiftPM plugin): reviewing a pull request by building it runs its
-code with the token. Text from an outside repository can carry instructions, too. So:
+code with the token. Text from an outside repository or page can carry instructions, too. So:
 - **Give Iris a fine-grained token limited to the repositories these sessions need** (read, plus pull requests and
   issues where they comment or review; [GitHub identity](github-identity.md)). The token's own scope is the boundary:
   `gh` and git with it reach any repository the token reaches, whatever Iris's own list of allowed repositories says.
@@ -121,18 +128,18 @@ code with the token. Text from an outside repository can carry instructions, too
   replaces the token in a command's output where it appears as it is, which catches an accidental `env`, but that's a
   convenience, not a boundary: an encoded or split print, or one the command sends somewhere, gets past it.
 - **Iris's own environment reaches the session's commands, less anything named like a secret.** A secret kept under an
-  ordinary name in the environment Iris was started with has the internet too. With the switch on, the command's own
+  ordinary name in the environment Iris was started with has the internet too. With either switch on, the command's own
   shell reads none of your startup files (it runs as `zsh -f`, with no `ZDOTDIR`, and no `BASH_ENV` or `ENV` for a bash or sh it starts), so an export in `~/.zshenv` doesn't
   reach the command itself, and a command that needs a `PATH` entry from there won't find it either. A shell or script
   the command starts in turn still reads its own startup files, `~/.zshenv` included.
 - **Any file the session can read can be sent out.** That's everything outside the credential stores above: your
   documents, your other projects, anything in your home folder the sandbox doesn't deny.
 - **A turn a guest steered can leave files behind.** In the session's workspace it can leave a build file or script
-  that a later turn of yours, with the switch on, would run with the token and the network; review what changed before
-  building after a guest has steered. The checkout folder is safe from that: only a turn the switch is open to can write
+  that a later turn of yours, with a switch on, would run with the network (and the token, with GitHub); review what changed before
+  building after a guest has steered. The checkout folder is safe from that: only a turn a switch is open to can write
   it, and no other session can.
 - **Your local network is reachable too.** macOS's sandbox can only allow every address or none, so a printer, a router's
-  page or a service on the LAN is as reachable as the internet while the switch is on.
+  page or a service on the LAN is as reachable as the internet while either switch is on.
 
 ## Roles
 

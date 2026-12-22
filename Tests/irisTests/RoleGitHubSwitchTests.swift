@@ -2,13 +2,14 @@ import Foundation
 import Testing
 @testable import IrisKit
 
-/// #1837: an agent profile's "GitHub and network" switch (`github: on`): how it reads and writes, who it applies to, and
-/// what it adds to a role command's sandbox and environment. Nothing here runs `sandbox-exec` (`RoleSandboxTests` and
+/// #1837: an agent profile's network switch (`network: on`) and GitHub switch (`github: on`, the network with Iris's GitHub
+/// token): how they read and write, who they apply to, and what they add to a role command's sandbox and environment. Nothing here runs `sandbox-exec` (`RoleSandboxTests` and
 /// `JudgedSandboxTests` measure the box itself) or reads the Keychain: the token is a fake.
 @Suite("An agent profile's GitHub and network switch (#1837)", .timeLimit(.minutes(1)))
 struct RoleGitHubSwitchTests {
-    private func profileText(_ github: String?) -> Data {
-        Data(("---\nname: reviewer\nrole: reviewer\n" + (github.map { "github: \($0)\n" } ?? "") + "---\nReview PRs.\n").utf8)
+    private func profileText(_ github: String?, network: String? = nil) -> Data {
+        let switches: String = (github.map { "github: \($0)\n" } ?? "") + (network.map { "network: \($0)\n" } ?? "")
+        return Data(("---\nname: reviewer\nrole: reviewer\n" + switches + "---\nReview PRs.\n").utf8)
     }
 
     @Test("github: on, true or yes turns it on; off, false or no, or no key, leaves it off; anything else doesn't read")
@@ -26,13 +27,31 @@ struct RoleGitHubSwitchTests {
         #expect(why.message == "github must be on or off, not always")
     }
 
-    @Test("the snapshot keeps it, and one saved before the switch existed reads as off (Invariant 1)")
+    @Test("network: on reads like github:, and github: on turns the network on whatever network: says")
+    func parseNetwork() throws {
+        func mode(_ github: String?, _ network: String?) throws -> AgentProfile.RoleNetwork {
+            try AgentProfileStore.parse(name: "reviewer", data: profileText(github, network: network)).get().roleNetwork
+        }
+        #expect(try mode(nil, nil) == .off)
+        #expect(try mode(nil, "on") == .network && mode("off", "yes") == .network)
+        #expect(try mode("on", nil) == .github && mode("on", "off") == .github && mode("on", "on") == .github)
+        guard case .failure(let why) = AgentProfileStore.parse(name: "reviewer", data: profileText(nil, network: "lan")) else {
+            Issue.record("network: lan read"); return
+        }
+        #expect(why.message == "network must be on or off, not lan")
+    }
+
+    @Test("the snapshot keeps both, and one saved before either switch existed reads as off (Invariant 1)")
     func snapshot() throws {
         let on = try AgentProfileStore.parse(name: "reviewer", data: profileText("on")).get().snapshot
         let round = try JSONDecoder().decode(AgentProfileSnapshot.self, from: try JSONEncoder().encode(on))
         #expect(round.github && round.profile.github)
-        let old = Data(#"{"name":"reviewer","prompt":"Review PRs.","contentHash":"h"}"#.utf8)
-        #expect(try !JSONDecoder().decode(AgentProfileSnapshot.self, from: old).github)
+        let net = try AgentProfileStore.parse(name: "reviewer", data: profileText(nil, network: "on")).get().snapshot
+        let netRound = try JSONDecoder().decode(AgentProfileSnapshot.self, from: try JSONEncoder().encode(net))
+        #expect(netRound.roleNetwork == .network && netRound.profile.roleNetwork == .network)
+        let old = try JSONDecoder().decode(AgentProfileSnapshot.self,
+                                           from: Data(#"{"name":"reviewer","prompt":"Review PRs.","contentHash":"h"}"#.utf8))
+        #expect(old.roleNetwork == .off)
     }
 
     @Test("the editor's edit writes github: on, and turning it off removes the key")
@@ -44,6 +63,10 @@ struct RoleGitHubSwitchTests {
         let off = try AgentProfileStore.rewriting(on, with: ProfileEdit(github: false)).get()
         #expect(!off.contains("github"))
         #expect(off == text, "off leaves the file as it was")
+        let net = try AgentProfileStore.rewriting(text, with: ProfileEdit(network: true)).get()
+        #expect(net.contains("network: on\n") && !net.contains("github"))
+        #expect(try AgentProfileStore.parse(name: "reviewer", data: Data(net.utf8)).get().roleNetwork == .network)
+        #expect(try AgentProfileStore.rewriting(net, with: ProfileEdit(network: false)).get() == text)
     }
 
     @Test("only an owner turn no guest or peer steered gets it, and only with the switch on")
@@ -106,24 +129,32 @@ struct RoleGitHubSwitchTests {
         #expect(off.environment["BASH_ENV"] == "/Users/x/.bashrc" && off.environment["ENV"] == "/Users/x/.shrc")
     }
 
-    @Test("the engine's executor reads the switch from the conversation's own profile snapshot, off without one")
+    @Test("the engine's executor reads the switches from the conversation's own profile snapshot, off without one")
     @MainActor
     func engineWiresTheSwitch() async throws {
         let state = AppState(store: try ConversationStore.inMemory(), tier2Provisioning: .provisioned, tier3Provisioning: .provisioned,
                              createIfEmpty: false, emitLaunchNotices: false)
         let on = state.createNewConversation(isBackground: false, select: false)
+        let net = state.createNewConversation(isBackground: false, select: false)
         let off = state.createNewConversation(isBackground: false, select: false)
         let bare = state.createNewConversation(isBackground: false, select: false)
         state.conversations[state.conversations.firstIndex { $0.id == on }!].agentProfileSnapshot =
             try AgentProfileStore.parse(name: "reviewer", data: profileText("on")).get().snapshot
+        state.conversations[state.conversations.firstIndex { $0.id == net }!].agentProfileSnapshot =
+            try AgentProfileStore.parse(name: "reviewer", data: profileText(nil, network: "on")).get().snapshot
         state.conversations[state.conversations.firstIndex { $0.id == off }!].agentProfileSnapshot =
             try AgentProfileStore.parse(name: "reviewer", data: profileText(nil)).get().snapshot
         let engine = IrisEngine(state: state, tier: .medium, client: FakeLLMClient(responses: []), retryDelays: [], protectionEnabled: false)
-        let seam = try #require(await engine.executor.roleGitHubSwitch)
-        #expect(await seam(on))
-        #expect(await !seam(off), "a profile without the switch")
-        #expect(await !seam(bare), "no profile at all")
-        #expect(await !seam(UUID()), "a conversation that doesn't exist")
+        let seam = try #require(await engine.executor.roleNetworkSwitch)
+        #expect(await seam(on) == .github)
+        #expect(await seam(net) == .network, "the network switch alone")
+        #expect(await seam(off) == .off, "a profile without either switch")
+        #expect(await seam(bare) == .off, "no profile at all")
+        #expect(await seam(UUID()) == .off, "a conversation that doesn't exist")
+        // A subagent with no profile of its own takes the wider switch of the conversation it was delegated from.
+        let child = UUID()
+        state.linkDelegate(child, of: net)
+        #expect(await seam(child) == .network, "the delegating conversation's switch")
     }
 
     @Test("without a GitHub token the switch's text promises the network alone")
@@ -131,6 +162,8 @@ struct RoleGitHubSwitchTests {
         #expect(AgentProfileEditorSheet.githubSwitchText(hasToken: true).contains("GitHub account"))
         let none = AgentProfileEditorSheet.githubSwitchText(hasToken: false)
         #expect(none.contains("no GitHub token") && none.contains("Settings → GitHub") && !none.contains("Iris's GitHub account"))
+        #expect(AgentProfileEditorSheet.networkSwitchText.contains("no GitHub account"), "the network switch promises no token")
+        #expect(!AgentProfileEditorSheet.networkSwitchRisk.contains("token"))
     }
 
     @Test("gh's update check, cache and state stay in the run's folder")

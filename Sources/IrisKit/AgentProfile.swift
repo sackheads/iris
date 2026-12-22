@@ -32,9 +32,20 @@ struct AgentProfile: Equatable, Sendable {
     /// the profile unusable (dev-2's #1457 review): Claude Code's agent files use `model: sonnet`. Such a profile runs on
     /// the default, and Settings shows it read-only. Not kept in the snapshot.
     var modelProblem: String? = nil
-    /// #1837: `github: on`, the "GitHub and network" switch. Its role sessions' host commands get outbound network and
-    /// Iris's GitHub token (`GH_TOKEN`, and git's https credential for github.com) on owner turns only. Off when absent.
+    /// #1837: `github: on`, the GitHub switch. Its role sessions' host commands get outbound network and Iris's GitHub
+    /// token (`GH_TOKEN`, and git's https credential for github.com) on owner turns only. Off when absent.
     var github: Bool = false
+    /// #1837 (Brian: split before merge): `network: on`, the network switch alone: outbound network with no token. `github`
+    /// turns it on too, whatever this says.
+    var network: Bool = false
+
+    /// What a role command of this profile's sessions may reach on an owner turn (#1837).
+    enum RoleNetwork: Int, Comparable, Sendable {
+        case off, network, github
+        static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+    }
+
+    var roleNetwork: RoleNetwork { github ? .github : network ? .network : .off }
 
     /// Tools a profile never narrows (#465, Fork B): each is already offered only on its own
     /// trigger or in its own state (Invariant 6), so narrowing it would break `/goal` or `/rename`
@@ -59,7 +70,7 @@ struct AgentProfile: Equatable, Sendable {
     var snapshot: AgentProfileSnapshot {
         AgentProfileSnapshot(name: name, role: role, tier: tier?.rawValue, skills: skills, tools: tools,
                              prompt: prompt, contentHash: contentHash, vibecop: vibecop,
-                             modelProvider: model?.providerId, modelId: model?.model, github: github)
+                             modelProvider: model?.providerId, modelId: model?.model, github: github, network: network)
     }
 }
 
@@ -79,13 +90,14 @@ struct AgentProfileSnapshot: Codable, Equatable, Sendable {
     var modelProvider: String?
     var modelId: String?
     var github: Bool
+    var network: Bool
 
     init(name: String, role: String?, tier: String?, skills: [String]?, tools: [String]?,
          prompt: String, contentHash: String, vibecop: String? = nil, modelProvider: String? = nil, modelId: String? = nil,
-         github: Bool = false) {
+         github: Bool = false, network: Bool = false) {
         self.name = name; self.role = role; self.tier = tier; self.skills = skills
         self.tools = tools; self.prompt = prompt; self.contentHash = contentHash; self.vibecop = vibecop
-        self.modelProvider = modelProvider; self.modelId = modelId; self.github = github
+        self.modelProvider = modelProvider; self.modelId = modelId; self.github = github; self.network = network
     }
 
     // Invariant 1: every field past the name and prompt may be absent in a later format.
@@ -102,12 +114,16 @@ struct AgentProfileSnapshot: Codable, Equatable, Sendable {
         modelProvider = try c.decodeIfPresent(String.self, forKey: .modelProvider)
         modelId = try c.decodeIfPresent(String.self, forKey: .modelId)
         github = try c.decodeIfPresent(Bool.self, forKey: .github) ?? false
+        network = try c.decodeIfPresent(Bool.self, forKey: .network) ?? false
     }
+
+    var roleNetwork: AgentProfile.RoleNetwork { github ? .github : network ? .network : .off }
 
     var profile: AgentProfile {
         AgentProfile(name: name, role: role, tier: tier.flatMap(ModelTier.init(rawValue:)), skills: skills,
                      tools: tools, prompt: prompt, contentHash: contentHash, vibecop: vibecop,
-                     model: modelProvider.flatMap { p in modelId.map { ModelRef(providerId: p, model: $0) } }, github: github)
+                     model: modelProvider.flatMap { p in modelId.map { ModelRef(providerId: p, model: $0) } }, github: github,
+                     network: network)
     }
 }
 
@@ -193,19 +209,20 @@ struct AgentProfileStore: Sendable {
             case .failure(let why): modelProblem = "`model: \(raw)` doesn't read: \(why.message)"
             }
         }
-        var github = false
-        if let raw = SkillFrontmatter.value(fields, key: "github") {
+        var switches: [String: Bool] = [:]
+        for key in ["github", "network"] {
+            guard let raw = SkillFrontmatter.value(fields, key: key) else { continue }
             switch raw.lowercased() {
-            case "on", "true", "yes": github = true
-            case "off", "false", "no": github = false
-            default: return .failure(.init(message: "github must be on or off, not \(raw)"))
+            case "on", "true", "yes": switches[key] = true
+            case "off", "false", "no": switches[key] = false
+            default: return .failure(.init(message: "\(key) must be on or off, not \(raw)"))
             }
         }
         guard !body.isEmpty else { return .failure(.init(message: "the profile has no text below its frontmatter")) }
         let hash = AgentProfile.hash(of: data)
         return .success(AgentProfile(name: name, role: role, tier: tier, skills: lists["skills"], tools: lists["tools"],
                                      prompt: body, contentHash: hash, vibecop: vibecop, model: model, modelProblem: modelProblem,
-                                     github: github))
+                                     github: switches["github"] ?? false, network: switches["network"] ?? false))
     }
 
     /// `vibecop: one line of text`, or the YAML literal block (`vibecop: |` and indented lines, one

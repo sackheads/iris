@@ -9,8 +9,10 @@ struct ProfileEdit: Equatable, Sendable {
     var skills: [String]?? = nil
     var tools: [String]?? = nil
     var vibecop: String?? = nil
-    /// #1837: the "GitHub and network" switch; nil keeps it. On writes `github: on`; off removes the key.
+    /// #1837: the GitHub switch and the network switch; nil keeps each. On writes `github: on` or `network: on`; off
+    /// removes the key.
     var github: Bool? = nil
+    var network: Bool? = nil
     /// The new body; nil keeps it.
     var prompt: String? = nil
 
@@ -109,6 +111,7 @@ extension AgentProfileStore {
             expected.vibecop = (trimmed?.isEmpty ?? true) ? nil : trimmed
         }
         if let github = edit.github { expected.github = github }
+        if let network = edit.network { expected.network = network }
         if let prompt = edit.prompt { expected.prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
         expected.contentHash = after.contentHash
         return after == expected
@@ -144,6 +147,7 @@ extension AgentProfileStore {
             keys.append(("vibecop", text.isEmpty ? [] : ["vibecop: |"] + text.components(separatedBy: "\n").map { $0.isEmpty ? "" : "  " + $0 }, true))
         }
         if let github = edit.github { keys.append(("github", github ? ["github: on"] : [], false)) }
+        if let network = edit.network { keys.append(("network", network ? ["network: on"] : [], false)) }
         for entry in keys {
             let at = (1..<close()).filter { key(lines[$0]) == entry.name }
             guard at.count <= 1 else { return .failure(.notWritable("it has more than one `\(entry.name):` line")) }
