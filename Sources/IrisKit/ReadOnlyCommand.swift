@@ -191,7 +191,8 @@ enum ReadOnlyCommand {
 
     /// The whole environment of a silent host read: the judged `PATH` and the few basics a read
     /// needs, from `base`. Nothing else is inherited, so no `DYLD_*`, `ZDOTDIR`, `ENV`, `GIT_*`,
-    /// `RIPGREP_CONFIG_PATH` or `GREP_OPTIONS` can change what runs.
+    /// `RIPGREP_CONFIG_PATH` or `GREP_OPTIONS` can change what runs. A role profile's named secrets (#1847) are never
+    /// added to a silent read; a fleet-judged run, which starts from this too, gets them on top inside the role sandbox.
     static func restrictedEnvironment(path: [String], base: [String: String]) -> [String: String] {
         var env = base.filter { key, _ in ["HOME", "USER", "LOGNAME", "TERM", "LANG"].contains(key) || key.hasPrefix("LC_") }
         env["PATH"] = path.joined(separator: ":")

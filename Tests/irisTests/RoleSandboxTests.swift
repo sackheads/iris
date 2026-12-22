@@ -506,7 +506,7 @@ struct RoleSandboxTests {
         #expect(!out.contains("[env]"), "a command that passed carries no note: \(out)")
     }
 
-    @Test("a guest- or peer-steered turn, or one that isn't the owner's, gets nothing, and a failure says why")
+    @Test("a guest-steered turn, or one that isn't the owner's, gets nothing, and a failure says so without naming them")
     func notPassedOtherwise() async throws {
         let ws = try Workspace(); defer { ws.remove() }
         for (label, owner, guest) in [("guest", true, true), ("not the owner's", false, false)] {
@@ -514,7 +514,8 @@ struct RoleSandboxTests {
                                        owner: owner, guest: guest)
             let out = await executor.runCommand(Self.envProbe + "\nfalse", cwd: ws.root.path, conversationId: UUID())
             #expect(out.contains("NPM=none") && !out.contains(String(Self.npmValue.reversed())), "\(label): \(out)")
-            #expect(out.contains("[env] not given to this command: NPM_TOKEN (passed only on the owner's own turns)"), "\(label): \(out)")
+            #expect(out.contains(RoleEnv.notThisTurnNotice.trimmingCharacters(in: .newlines)), "\(label): \(out)")
+            #expect(!out.components(separatedBy: "[env]").dropFirst().joined().contains("NPM_TOKEN"), "no name to such a turn: \(label): \(out)")
         }
     }
 
@@ -526,5 +527,29 @@ struct RoleSandboxTests {
         #expect(ok.contains("NPM=none") && !ok.contains("[env]"), "\(ok)")
         let failed = await executor.runCommand(Self.envProbe + "\nfalse", cwd: ws.root.path, conversationId: UUID())
         #expect(failed.contains("[env] not given to this command: NPM_TOKEN (no value set in Settings"), "\(failed)")
+    }
+
+    @Test("the owner seams unwired fail closed: no secret, with either one missing (the planner's review)")
+    func unwiredSeamsPassNothing() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        var noGuest = envExecutor(workspace: ws.root.path, names: ["NPM_TOKEN"], stored: ["NPM_TOKEN": Self.npmValue])
+        noGuest.isGuestOriginTurn = nil
+        var noOwner = envExecutor(workspace: ws.root.path, names: ["NPM_TOKEN"], stored: ["NPM_TOKEN": Self.npmValue])
+        noOwner.isOwnerTurn = nil
+        for (label, executor) in [("no guest seam", noGuest), ("no owner seam", noOwner)] {
+            let out = await executor.runCommand(Self.envProbe, cwd: ws.root.path, conversationId: UUID())
+            #expect(out.contains("NPM=none") && !out.contains(String(Self.npmValue.reversed())), "\(label): \(out)")
+        }
+    }
+
+    @Test("a read Vibecop approved gets no secret, even one named like a read's config, and no note (the planner's ruling)")
+    func vibecopReadGetsNone() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        let executor = envExecutor(workspace: ws.root.path, names: ["RIPGREP_CONFIG_PATH", "NPM_TOKEN"],
+                                   stored: ["RIPGREP_CONFIG_PATH": "/tmp/planted-ripgreprc", "NPM_TOKEN": Self.npmValue])
+        let out = await executor.runCommand("print -r -- \"RG=${RIPGREP_CONFIG_PATH:-none} NPM=${NPM_TOKEN:-none}\"; false",
+                                            cwd: ws.root.path, conversationId: UUID(), restrictedPath: ["/usr/bin", "/bin"])
+        #expect(out.contains("RG=none NPM=none"), "\(out)")
+        #expect(!out.contains("[env] this profile") && !out.contains("[env] not given"), "\(out)")
     }
 }

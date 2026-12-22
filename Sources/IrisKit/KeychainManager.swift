@@ -83,7 +83,7 @@ public final class KeychainManager: @unchecked Sendable {
     func resolvedService(_ base: String) -> String { base + serviceSuffix }
 
     /// Every value this process has read from, or written to, a secrets item other than the main one
-    /// (the GitHub token, MCP header secrets, plugin secrets, the A2A seed, the MCP provider's guest
+    /// (the GitHub token, MCP header secrets, plugin secrets, the role secrets of #1847, the A2A seed, the MCP provider's guest
     /// tokens), for `ConfigManager.knownSecretValues` (#1220). Recorded where the value is already in
     /// memory, so the scrub reads no Keychain of its own and cannot raise a prompt mid-turn. A value
     /// stays after it is rotated or deleted: text that carries the old one is still worth scrubbing.
