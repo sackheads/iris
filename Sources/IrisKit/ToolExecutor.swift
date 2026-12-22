@@ -1214,7 +1214,12 @@ struct ToolExecutor {
                 ? spawned.environment : appendingGitConfig(roleGitOverrides, to: spawned.environment)
             environment["TMPDIR"] = made.path
             environment = environment.filter { !isInheritedSecretName($0.key) }
+            var arguments = spawned.arguments
             if let github {
+                // With the network open, the shell reads none of the person's startup files (`~/.zshenv`, or `ZDOTDIR`'s),
+                // which could export a token again after the strip (the planner's #1843 review): `zsh -f`, and no ZDOTDIR.
+                if spawned.executable == "/bin/zsh", !arguments.contains("-f") { arguments.insert("-f", at: 0) }
+                environment["ZDOTDIR"] = nil
                 // gh keeps its config in the run's own folder: the person's ~/.config/gh stays denied.
                 let ghConfig = made.appendingPathComponent("gh")
                 try FileManager.default.createDirectory(at: ghConfig, withIntermediateDirectories: true)
@@ -1226,7 +1231,7 @@ struct ToolExecutor {
             }
             let readable = (routingPath.map { [GitIdentityEnvironment.fragmentPath(beside: $0), $0] } ?? [])
                 .filter { FileManager.default.fileExists(atPath: $0) }
-            let boxed = try JudgedSandbox.wrap(executable: spawned.executable, arguments: spawned.arguments,
+            let boxed = try JudgedSandbox.wrap(executable: spawned.executable, arguments: arguments,
                                                workspace: IrisPaths.realPath(workspace), environment: environment,
                                                shims: try JudgedSandbox.installShims(in: shims), readable: readable,
                                                network: github != nil)

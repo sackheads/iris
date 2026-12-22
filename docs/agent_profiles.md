@@ -104,7 +104,9 @@ code with the token. Text from an outside repository can carry instructions, too
   replaces the token in a command's output where it appears as it is, which catches an accidental `env`, but that's a
   convenience, not a boundary: an encoded or split print, or one the command sends somewhere, gets past it.
 - **Iris's own environment reaches the session's commands, less anything named like a secret.** A secret kept under an
-  ordinary name in the environment Iris was started with has the internet too.
+  ordinary name in the environment Iris was started with has the internet too. The shell reads none of your startup
+  files with the switch on (it runs as `zsh -f`, with no `ZDOTDIR`), so an export in `~/.zshenv` can't put a token back;
+  a command that needs a `PATH` entry from there won't find it either.
 - **Your local network is reachable too.** macOS's sandbox can only allow every address or none, so a printer, a router's
   page or a service on the LAN is as reachable as the internet while the switch is on.
 
