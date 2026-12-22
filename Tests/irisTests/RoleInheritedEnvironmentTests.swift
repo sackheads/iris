@@ -14,12 +14,20 @@ struct RoleInheritedEnvironmentTests {
                                   "CLIENT_SECRET", "AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID", "AWS_SESSION_TOKEN", "AWS_PROFILE",
                                   "DB_PASSWORD", "SMTP_PASSWD", "PGPASSWORD", "MYSQL_PWD", "DATABASE_URL",
                                   "GOOGLE_APPLICATION_CREDENTIALS", "AZURE_CREDENTIAL", "DEPLOY_PRIVATE_KEY", "STRIPE_SECRET_KEY",
-                                  "MINIO_ACCESS_KEY", "GH_CONFIG_DIR", "GH_HOST"]
+                                  "MINIO_ACCESS_KEY", "GH_CONFIG_DIR", "GH_HOST",
+                                  // The reviews' additions (dev-2's and the planner's).
+                                  "GITHUB_PAT", "NPM_AUTH", "FTP_PASS", "REDIS_PWD", "SENTRY_DSN", "TF_TOKEN_app_terraform_io",
+                                  "BW_SESSION", "OP_SESSION_my", "SIGNING_KEY", "LICENSE_KEY", "SECRET_KEY_BASE", "KUBECONFIG",
+                                  "DOCKER_CONFIG", "DOCKER_AUTH_CONFIG", "CLOUDSDK_CONFIG"]
     /// A toolchain's and git's own, and names that only contain a pattern's word.
     private static let kept = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "DEVELOPER_DIR", "SDKROOT", "CC", "SWIFTPM_ENABLE_PLUGINS",
                                "GIT_ASKPASS", "SSH_ASKPASS", "GIT_TERMINAL_PROMPT", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0",
                                "GIT_CONFIG_VALUE_0", "IRIS_SANDBOXED", "TOKENIZERS_PARALLELISM", "PASSWORD_STORE_DIR",
-                               "MY_SECRETARY", "AWSOME_FLAG"]
+                               "MY_SECRETARY", "AWSOME_FLAG",
+                               // A suffix-only word as the whole name, and what the planner said to leave alone.
+                               "PWD", "OLDPWD", "KEY", "PAT", "SSH_AUTH_SOCK", "GPG_AGENT_INFO", "HTTPS_PROXY", "NO_PROXY",
+                               "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "TERM_SESSION_ID", "XAUTHORITY",
+                               "DBUS_SESSION_BUS_ADDRESS"]
 
     @Test("the pattern list names every secret-shaped variable and leaves a toolchain's own alone")
     func patterns() {

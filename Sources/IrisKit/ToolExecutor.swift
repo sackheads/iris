@@ -1111,15 +1111,22 @@ struct ToolExecutor {
     /// A pattern list, not an allowlist, so a toolchain's own variables still arrive.
     static let secretNameSuffixes = ["TOKEN", "API_KEY", "APIKEY", "SECRET", "SECRET_KEY", "PASSWORD", "PASSWD",
                                      "CREDENTIAL", "CREDENTIALS", "PRIVATE_KEY", "ACCESS_KEY"]
-    static let secretNamePrefixes = ["AWS_"]
-    /// Named outright: secrets spelled without a suffix above, and `gh`'s own settings, which point it at the person's
-    /// login and host.
-    static let secretNames: Set<String> = ["PGPASSWORD", "MYSQL_PWD", "DATABASE_URL", "GH_CONFIG_DIR", "GH_HOST"]
+    /// After an underscore only, never as the whole name: a bare `PWD` is the shell's working directory.
+    static let secretNameSuffixesOnly = ["KEY", "PAT", "AUTH", "PASS", "PWD", "DSN", "SESSION"]
+    static let secretNamePrefixes = ["AWS_", "OP_SESSION_"]
+    /// Inside a name: Terraform's per-host `TF_TOKEN_<host>`.
+    static let secretNameInfixes = ["_TOKEN_"]
+    /// Named outright: secrets spelled without a pattern above, the files that hold a login (Kubernetes, Docker, gcloud),
+    /// and `gh`'s own settings, which point it at the person's login and host.
+    static let secretNames: Set<String> = ["PGPASSWORD", "MYSQL_PWD", "DATABASE_URL", "SECRET_KEY_BASE", "KUBECONFIG",
+                                           "DOCKER_CONFIG", "DOCKER_AUTH_CONFIG", "CLOUDSDK_CONFIG", "GH_CONFIG_DIR", "GH_HOST"]
 
     static func isInheritedSecretName(_ name: String) -> Bool {
         let upper = name.uppercased()
         return secretNames.contains(upper) || secretNamePrefixes.contains { upper.hasPrefix($0) }
+            || secretNameInfixes.contains { upper.contains($0) }
             || secretNameSuffixes.contains { upper == $0 || upper.hasSuffix("_" + $0) }
+            || secretNameSuffixesOnly.contains { upper.hasSuffix("_" + $0) }
     }
 
     static let roleWithoutWorkspaceRefusal = "This role conversation has no workspace, so its command can't run in the sandbox every role command runs in, and it was not run. Set the conversation's workspace first."
