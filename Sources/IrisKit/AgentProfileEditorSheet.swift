@@ -132,7 +132,7 @@ struct AgentProfileEditorSheet: View {
     }
 
     /// #1837: one line on what the switch gives, one on the risk, and the docs for the rest (planner).
-    static func githubSwitchText(hasToken: Bool) -> String {
+    nonisolated static func githubSwitchText(hasToken: Bool) -> String {
         hasToken
             ? "On your own turns, this profile's sessions' commands get the internet and Iris's GitHub account: gh, git fetch and push, and clones in their own checkout folder."
             : "On your own turns, this profile's sessions' commands get the internet. Iris has no GitHub token yet, so they get no GitHub account until one is set in Settings → GitHub."
