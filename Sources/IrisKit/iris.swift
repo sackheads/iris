@@ -4504,6 +4504,10 @@ actor IrisEngine {
     private func processInputBody(_ input: String, source: String, conversationId: UUID, inlineParts: [Part] = [], restrictToGoalComplete: Bool = false, turnBudget: TurnBudget? = nil, usageSink: (any TurnUsageSink)? = nil, goalFacts: GoalFacts? = nil, agentProfile: AgentProfile? = nil) async {
         // #1146: one id per user turn, so the rounds it runs are charged to one numbered turn.
         let usageTurn = UUID()
+        // #1834: a block judged under other guard settings ends here, before this turn's first call.
+        let currentGuardSettings = guardSettings()
+        let stateForGuard = state
+        await MainActor.run { stateForGuard?.forgetStaleGuardBlocks(conversationId: conversationId, guardSettings: currentGuardSettings) }
         if source == "UI" {
             loopDetectors[conversationId] = nil
             blockedResultTrackers[conversationId] = nil
@@ -6796,18 +6800,40 @@ actor IrisEngine {
         guard name == "read_file" || name == "run_command" else { return }
         let real = name == "read_file" ? path.map { IrisPaths.realPath($0) } : nil
         let localState = state
-        await MainActor.run { localState?.recordGuardBlock(conversationId: conversationId, realPath: real) }
+        let settings = guardSettings()
+        // #1834: what `/guard clear` may let past later, these bytes and no others.
+        let bytes = ContextHolds.sha256(ofFileAt: real)
+        await MainActor.run { localState?.recordGuardBlock(conversationId: conversationId, realPath: real, guardSettings: settings, bytes: bytes) }
     }
 
-    /// #874: whether this `read_file` target was withheld whole earlier in the conversation.
+    /// #1834: whether the person let this file past the guard in this conversation (`/guard clear`) and its bytes are
+    /// still the ones withheld then. Hashed after the read, so a file swapped between the two is judged as usual unless
+    /// it was swapped back in that window, which the PR names as the residual.
+    func ownerAllowsRead(_ conversationId: UUID, path: String) async -> Bool {
+        let real = IrisPaths.realPath(path)
+        let localState = state
+        guard let allowed = await MainActor.run(body: { localState?.ownerAllowedRead(conversationId: conversationId, realPath: real) })
+        else { return false }
+        return ContextHolds.sha256(ofFileAt: real) == allowed
+    }
+
+    /// #874: whether this `read_file` target was withheld whole earlier in the conversation, under the guard's current
+    /// settings (#1834).
     func isWithheldRead(_ conversationId: UUID, path: String) async -> Bool {
         let real = IrisPaths.realPath(path)
         let localState = state
-        return await MainActor.run { localState?.isWithheldRead(conversationId: conversationId, realPath: real) ?? false }
+        let settings = guardSettings()
+        return await MainActor.run { localState?.isWithheldRead(conversationId: conversationId, realPath: real, guardSettings: settings) ?? false }
     }
 
-    /// What a `read_file` of a path the guard already withheld whole returns (#874), for any range.
-    nonisolated static let withheldReadRefusal = "[Iris: the injection guard withheld this file's content earlier in this conversation and it stays withheld, whichever lines you ask for. Do not read it again — use a different source or report what you have.]"
+    /// #1834: the guard settings a block is recorded under, so a change in Settings ends it.
+    private func guardSettings() -> InjectionGuard.GuardConfigFingerprint {
+        InjectionGuard.currentConfigFingerprint(protectionEnabled: protectionEnabled)
+    }
+
+    /// What a `read_file` of a path the guard already withheld whole returns (#874), for any range. The `/guard clear`
+    /// sentence is information, not advice (#1834): a hijacked turn mustn't be handed a line urging the person to run it.
+    nonisolated static let withheldReadRefusal = "[Iris: the injection guard withheld this file's content earlier in this conversation and it stays withheld, whichever lines you ask for. Do not read it again — use a different source or report what you have. The person can type /guard clear if they judge it a false positive.]"
 
     /// 5c §1: never declared to an unattended turn, whatever a sticky set says.
     nonisolated static let unattendedNeverDeclared: Set<String> =
@@ -9930,7 +9956,12 @@ actor IrisEngine {
         // `executeFunctionCall`): the tier-1 choice rests on that bounded, flattened, quoted form
         // being structurally safe, not on the raw value happening to stay short.
         let trustedTools: Set<String> = ["set_workspace", "register_directory_watcher"]
-        let maxTier: InjectionGuard.SanitizationTier = trustedTools.contains(name) ? .tier1_structural : .tier3_canary
+        // #1834: a file the person let past with `/guard clear`, unchanged since, gets tier 1 alone; it was tainting above.
+        var ownerAllowed = false
+        if name == "read_file", let conversationId, let path = execArgs["path"]?.stringValue {
+            ownerAllowed = await ownerAllowsRead(conversationId, path: path)
+        }
+        let maxTier: InjectionGuard.SanitizationTier = trustedTools.contains(name) || ownerAllowed ? .tier1_structural : .tier3_canary
 
         // `search_web` is scored one result at a time (#235). Its ten concatenated snippets plus
         // their URLs read as a single malicious prompt to the tier-2 classifier (0.94-0.999), so

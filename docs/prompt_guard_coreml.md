@@ -373,14 +373,34 @@ appended line is the whole intervention.
 A block also sticks (#874). When tier 2 or tier 3 withholds a whole `read_file` result, that file's
 real path (after symlinks) is remembered for the conversation, and a later `read_file` of it, for
 any line range, is answered with Iris's own "withheld" line at once: no guard call, and no approval
-prompt, since the answer is already known. It holds for the rest of the conversation even if the
-file changes, and a block of one slice (lines 1-5 of a long file) withholds the whole file, not just
-that slice, which fails closed; a new conversation starts clean, and the record is in memory
-only. A block of a `read_file` or a `run_command` result also counts like a Deny for Vibecop: it no
-longer approves a host command on its own in that conversation (a person still can, and an
-unattended run is refused as before), so a `cat` of the withheld file asks. A blocked `search_web`
-or MCP result does not: Vibecop's host APPROVE covers only read-only commands, which cannot fetch a
-URL, so asking there would buy nothing. A block caused by a tier that errored and failed closed
+prompt, since the answer is already known. It holds even if the file changes, and a block of one
+slice (lines 1-5 of a long file) withholds the whole file, not just that slice, which fails closed;
+a new conversation starts clean, and the record is in memory only. A block of a `read_file` or a
+`run_command` result also counts like a Deny for Vibecop: it no longer approves a host command on its
+own in that conversation (a person still can, and an unattended run is refused as before), so a
+`cat` of the withheld file asks. A blocked `search_web` or MCP result does not: Vibecop's host
+APPROVE covers only read-only commands, which cannot fetch a URL, so asking there would buy nothing.
+
+Both end in two ways (#1834). A change to the guard's settings (a tier turned off or on, another
+model) ends them at the conversation's next turn, so what is read then is judged under the new
+settings. And `/guard clear`, typed by you, is for a false positive you have checked yourself,
+which the guard would block again on every read:
+
+- Each file withheld in this conversation can then be read in this conversation, as it was when it
+  was withheld: a SHA-256 of its bytes is kept at the block, and a `read_file` whose file still
+  hashes the same skips tiers 2 and 3. A file that has changed since is judged like any other, so an
+  edit planted afterwards doesn't ride the allow. The read still counts as outside text for the
+  conversation, so approvals after it behave as they do now.
+- The blocks' hold on Vibecop ends, but never a Deny you clicked yourself.
+- The guard's cached verdicts are dropped, every conversation's (the cache is shared), so other
+  text, a `cat` of the same file included, is judged afresh. The allow covers `read_file` only: a
+  `run_command` that prints the file goes through the guard as usual.
+
+It reaches nothing outside this conversation: no Settings change, no other conversation, and only
+you can run it, by typing it. The first block in a conversation says the command exists, and the
+model's "withheld" line mentions it too.
+
+A block caused by a tier that errored and failed closed
 (a timeout, a quota limit) is not remembered: it says nothing about the file. What this does not
 close: a text with only some lines withheld is not recorded, so a re-read gets a fresh draw; a
 command run in the sandbox is not matched against withheld paths (a string match is bypassable by

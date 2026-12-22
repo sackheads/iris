@@ -13,9 +13,10 @@ struct SlashCommandItemTests {
 
     @Test("matches filters commands by prefix")
     func testMatchesPrefix() {
-        let goalMatches = SlashCommandItem.matches(for: "/g")
+        let goalMatches = SlashCommandItem.matches(for: "/go")
         #expect(goalMatches.count == 1)
         #expect(goalMatches.first?.command == "/goal")
+        #expect(SlashCommandItem.matches(for: "/g").map(\.command).sorted() == ["/goal", "/guard clear"])
 
         let vMatches = SlashCommandItem.matches(for: "/v")
         #expect(vMatches.count == 1)

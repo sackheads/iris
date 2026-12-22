@@ -171,6 +171,40 @@ struct HostReadOnlyApprovalTests {
         #expect(try await call(state, "ls", in: other, engine: vibecop) == .silent(true), "another conversation is untouched")
     }
 
+    @Test("/guard clear lifts a block's hold on Vibecop and never the person's own Deny (#1834)")
+    func guardClearKeepsDeny() async throws {
+        let (state, home) = try app()
+        defer { try? FileManager.default.removeItem(at: home) }
+        state.clearGuardVerdictCache = {}   // not the process-wide cache (Invariant 7)
+        let blocked = state.createNewConversation(isBackground: false, select: false)
+        let denied = state.createNewConversation(isBackground: false, select: false)
+        let vibecop = Approver()
+        state.recordGuardBlock(conversationId: blocked, realPath: "/etc/hosts")
+        #expect(state.commandDenied(in: blocked))
+        _ = state.clearGuardBlocks(conversationId: blocked)
+        #expect(try await call(state, "cat /etc/hosts", in: blocked, engine: vibecop) == .silent(true))
+        #expect(try await call(state, "touch x", in: denied, engine: vibecop) == .asked)
+        state.recordGuardBlock(conversationId: denied, realPath: "/etc/hosts")
+        _ = state.clearGuardBlocks(conversationId: denied)
+        #expect(state.commandDenied(in: denied), "the person's Deny stays")
+        #expect(try await call(state, "ls", in: denied, engine: vibecop) == .asked)
+    }
+
+    @Test("a block from other guard settings ends at the next turn: Vibecop approves a read-only command again (#1834)")
+    func staleBlockEnds() async throws {
+        let (state, home) = try app()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let cid = state.createNewConversation(isBackground: false, select: false)
+        let on = InjectionGuard.currentConfigFingerprint(protectionEnabled: true)
+        let off = InjectionGuard.currentConfigFingerprint(protectionEnabled: false)
+        state.recordGuardBlock(conversationId: cid, realPath: "/etc/hosts", guardSettings: on)
+        state.forgetStaleGuardBlocks(conversationId: cid, guardSettings: on)
+        #expect(state.commandDenied(in: cid), "control: the same settings keep it")
+        state.forgetStaleGuardBlocks(conversationId: cid, guardSettings: off)
+        #expect(!state.commandDenied(in: cid))
+        #expect(try await call(state, "cat /etc/hosts", in: cid, engine: Approver()) == .silent(true))
+    }
+
     @Test("a blocked search_web does not: Vibecop still approves a read-only ls (#874)")
     func blockedSearchDoesNotAsk() async throws {
         let (state, home) = try app()
