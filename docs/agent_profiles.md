@@ -87,7 +87,8 @@ reach. On a turn of yours, every host command in that profile's role sessions ge
   can't hold one (its `.git` and instruction files stay unwritable, switch or no switch), so a session clones there
   and works on it across commands. It lives in macOS's temporary folder, which the system clears after about three days
   untouched: it's scratch, not storage, a long-running review loop should expect to clone again, and a large clone
-  counts against your disk. The session's git runs there with the role's overrides (no hooks, no fsmonitor), but the
+  counts against your disk. Only this session's own turns with the switch open can write it, never another session or a guest-steered turn.
+  The session's git runs there with the role's overrides (no hooks, no fsmonitor), but the
   clone's own `.git` is the session's to change, so don't run git there yourself without checking its `.git/hooks` and
   `.git/config` first. A role command otherwise gets
   the environment Iris itself was started with, less anything named like a secret (`*_TOKEN`, `*_API_KEY`,
@@ -126,6 +127,10 @@ code with the token. Text from an outside repository can carry instructions, too
   the command starts in turn still reads its own startup files, `~/.zshenv` included.
 - **Any file the session can read can be sent out.** That's everything outside the credential stores above: your
   documents, your other projects, anything in your home folder the sandbox doesn't deny.
+- **A turn a guest steered can leave files behind.** In the session's workspace it can leave a build file or script
+  that a later turn of yours, with the switch on, would run with the token and the network; review what changed before
+  building after a guest has steered. The checkout folder is safe from that: only a turn the switch is open to can write
+  it, and no other session can.
 - **Your local network is reachable too.** macOS's sandbox can only allow every address or none, so a printer, a router's
   page or a service on the LAN is as reachable as the internet while the switch is on.
 

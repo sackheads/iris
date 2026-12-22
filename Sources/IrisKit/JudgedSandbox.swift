@@ -60,7 +60,12 @@ enum JudgedSandbox {
     /// `network` (#1837, an agent profile's "GitHub and network" switch, owner turns only) adds outbound connections to
     /// any address, and the name-lookup socket, after the loopback rules. Inbound stays loopback-only. SBPL can't name an
     /// address range (a remote host is `*` or `localhost`, measured), so the local network is reachable with it too.
-    static func profile(readableCount: Int = 0, network: Bool = false) -> String {
+    /// `checkouts` (#1837, dev-2's review): the switch's own checkout folder, the one writable spot in the user-wide
+    /// `iris-checkouts`. Every run is denied that whole tree otherwise, so no role box can change another session's
+    /// clones (or, with the switch closed, its own) for a later turn with the network and the token to build.
+    static let checkoutsFolder = "iris-checkouts"
+
+    static func profile(readableCount: Int = 0, network: Bool = false, checkouts: Bool = false) -> String {
         let home = { (path: String) in "(string-append (param \"HOME\") \"/\(path)\")" }
         let workspaceGit = { (path: String) in "(string-append (param \"WS\") \"/.git/\(path)\")" }
         let denied = deniedHomeDirectories.map { "  (subpath \(home($0)))" }
@@ -81,7 +86,8 @@ enum JudgedSandbox {
         (deny file-write* (require-all (subpath (param "WS")) (require-any
           (regex #"\(gitComponent)")
         \(protectedWrites.map { "  (regex #\"\($0)\")" }.joined(separator: "\n")))))
-        (allow file-write*
+        (deny file-write* (subpath (string-append (param "TMP") "/\(checkoutsFolder)")))
+        \(checkouts ? "(allow file-write* (subpath (param \"CHECKOUTS\")))\n" : "")(allow file-write*
         \((commitWritableDirectories.map { "  (subpath \(workspaceGit($0)))" }
             + commitWritableFiles.flatMap { ["  (literal \(workspaceGit($0)))", "  (literal \(workspaceGit($0 + ".lock")))"] })
             .joined(separator: "\n")))
@@ -135,10 +141,10 @@ enum JudgedSandbox {
     static func spawn(_ command: String, workspace: String, environment: [String: String], shims: URL,
                       home: String = NSHomeDirectory(), irisHome: URL = IrisPaths.standard.root,
                       readable: [String] = [], userTemporaryDirectory: String = NSTemporaryDirectory(),
-                      network: Bool = false) throws -> Spawn {
+                      network: Bool = false, checkouts: String? = nil) throws -> Spawn {
         try wrap(executable: "/bin/zsh", arguments: ["-f", "-c", command], workspace: workspace, environment: environment,
                  shims: shims, home: home, irisHome: irisHome, readable: readable,
-                 userTemporaryDirectory: userTemporaryDirectory, network: network)
+                 userTemporaryDirectory: userTemporaryDirectory, network: network, checkouts: checkouts)
     }
 
     /// `executable` with `arguments` inside the profile, as `spawn` runs a command: what `ToolExecutor.hostSpawn` chose
@@ -146,7 +152,7 @@ enum JudgedSandbox {
     static func wrap(executable: String, arguments: [String], workspace: String, environment: [String: String], shims: URL,
                      home: String = NSHomeDirectory(), irisHome: URL = IrisPaths.standard.root,
                      readable: [String] = [], userTemporaryDirectory: String = NSTemporaryDirectory(),
-                     network: Bool = false) throws -> Spawn {
+                     network: Bool = false, checkouts: String? = nil) throws -> Spawn {
         // The user-wide one or inside it, never a parent of it (the home, `/`; dev-1).
         let userTemporary = try realPath(userTemporaryDirectory)
         guard let tmp = environment["TMPDIR"] else { throw SpawnError.sharedTemporaryDirectory }
@@ -154,14 +160,15 @@ enum JudgedSandbox {
         guard run == userTemporary || run.hasPrefix(userTemporary + "/") else { throw SpawnError.sharedTemporaryDirectory }
         // What the run may write or read must exist; what it may only be denied may not exist yet (no `~/.iris-dev` on a
         // fresh Mac or CI's runner, dev-2), and a deny on its spelling still holds once it's made.
-        let strict = [("WS", workspace), ("TMP", userTemporary)] + readable.enumerated().map { ("READ\($0.offset)", $0.element) }
+        let strict = [("WS", workspace), ("TMP", userTemporary)] + (checkouts.map { [("CHECKOUTS", $0)] } ?? [])
+            + readable.enumerated().map { ("READ\($0.offset)", $0.element) }
         let parameters = try strict.flatMap { ["-D", "\($0.0)=\(try realPath($0.1))"] }
             + [("HOME", home), ("IRISHOME", irisHome.path)].flatMap { ["-D", "\($0.0)=\(deniedPath($0.1))"] }
         var environment = environment
         environment["PATH"] = [shims.path, environment["PATH"]].compactMap { $0 }.joined(separator: ":")
         environment[environmentKey] = "1"
         return Spawn(executable: "/usr/bin/sandbox-exec",
-                     arguments: ["-p", profile(readableCount: readable.count, network: network)] + parameters + [executable] + arguments,
+                     arguments: ["-p", profile(readableCount: readable.count, network: network, checkouts: checkouts != nil)] + parameters + [executable] + arguments,
                      environment: environment)
     }
 
