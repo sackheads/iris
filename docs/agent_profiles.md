@@ -154,14 +154,18 @@ env: [NPM_TOKEN, PYPI_TOKEN]
 or **Secrets passed** in the profile's editor, beside the Network and GitHub switches. The values live in Iris's
 Keychain, set under Settings → Models → **Secrets for agent profiles**, one value per name, shared by every profile that
 names it. Settings writes or clears a value and never shows one back. A dev build keeps its own values.
-- **Every session using the profile gets them**, on your own turns only: a turn a guest or peer steered, or one that
-  isn't yours, gets none, as with the switches. A subagent gets its delegating conversation's names too.
+- **Every session using the profile gets them**, on your own turns only, as with the switches: a turn a guest steered,
+  directly or through another session, gets none, nor does a session bound to an access profile. A turn another of
+  your own sessions steered with `send_to_session` counts as yours, and so does a `/loop` there: its unattended ticks
+  get them, with nobody watching. A subagent gets its delegating conversation's names too. A read Vibecop approved on
+  its own never gets them: it keeps its fixed environment.
 - **Names are strict:** capital letters, digits and `_`, at most 16 a profile. A name the role sandbox sets or removes
   itself is refused, and the profile doesn't read until it's gone: `PATH`, `HOME`, `TMPDIR`, `SHELL`, `ZDOTDIR`,
   `BASH_ENV`, `ENV`, and anything starting `GIT_`, `GH_`, `IRIS_`, `XDG_`, `DYLD_` or `LD_`. The GitHub token is the
   GitHub switch's, never a pass-through.
-- **A name with no value set** is left out, and a command that fails says so in one line, as it does for a name that
-  wasn't passed on that turn. A command that succeeds says nothing.
+- **A name with no value set** is left out, and a command that fails names it in one line. On a turn they aren't
+  passed on, a failed command says only that the profile's secrets weren't passed, naming none. A command that
+  succeeds says nothing.
 - **A value printed back is replaced with `[secret NAME]`** where it appears as it is, for values of 8 characters or
   more. That's a convenience, not a boundary: anything the command runs can use the value, encode it or send it out,
   with Network on, a cloned repository's build scripts included. Pass only what the profile's work needs, and usually

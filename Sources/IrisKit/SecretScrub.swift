@@ -16,7 +16,7 @@ enum SecretScrub {
     /// interior of its encoding is added at each of the three alignments: the groups wholly inside the
     /// secret are the same whatever surrounds them, and only the one or two characters at each edge,
     /// which mix in the neighbours' bytes, are not matched. Longest first (see `scrubSecrets`).
-    private static func spellings(of secret: String) -> [String] {
+    static func spellings(of secret: String) -> [String] {
         var out: [String] = [secret]
         let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
         for allowed in [unreserved, CharacterSet.alphanumerics] {
@@ -70,11 +70,12 @@ extension ConfigManager {
     /// Every secret value Iris holds in memory: the cached secrets item (provider keys, Google tokens,
     /// ...) minus the guarded settings that live in the same item but are not secrets (a base URL, a
     /// repo list, a login), plus what the Keychain manager has read or written of the items that hold
-    /// the GitHub token, MCP header secrets, plugin secrets, the A2A seed and the MCP provider's guest
+    /// the GitHub token, MCP header secrets, plugin secrets, the role secrets (#1847), the A2A seed and the MCP provider's guest
     /// tokens (#1220). No Keychain read of its own: `secretsSnapshot` is cached at launch, but reads the
     /// Keychain once after a Settings write invalidates the cache, so the first non-owner result after a
     /// key change can pay that read, on the main actor. A value in an item Iris has not yet read in this
-    /// process is not here, but then nothing of Iris's has held it either.
+    /// process is not here, but then nothing of Iris's has held it either; the role secrets, which a transcript can hold
+    /// across launches, are read once at launch for that reason (#1847).
     var knownSecretValues: Set<String> {
         guard let keychain = guardedKeychain else { return [] }
         let settingKeys = Set(GuardedKey.allCases.map(\.rawValue)).union([GuardedSettings.markerKey])

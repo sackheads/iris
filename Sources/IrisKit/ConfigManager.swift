@@ -818,6 +818,9 @@ class ConfigManager: @unchecked Sendable {
         let keychain = guardedSecrets ?? (storeOverride == nil ? KeychainManager.shared : nil)
         self.guardedKeychain = keychain
         self.hasGitHubToken = keychain.map { GitHubProxyClient.hasToken(keychain: $0) } ?? false
+        // #1847 (the planner's review): read once at launch, as the GitHub token is, so `knownSecretValues` holds the role
+        // secrets for the guest-bound scrub before any role command has run in this process.
+        _ = keychain?.secrets(service: RoleEnv.keychainService)
         var secretsRead: [String: String]?
         var guarded: [GuardedKey: String]?
         var guardedWrite: [String: String]?

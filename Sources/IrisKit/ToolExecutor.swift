@@ -1030,13 +1030,16 @@ struct ToolExecutor {
                 roleBoxNetwork = github != nil
                 roleBoxToken = github?.token
                 // #1847: the profile's named secrets, on the same owner turns as the switches; read per command, never kept.
-                if let conversationId, let names = await roleEnvNames?(conversationId), !names.isEmpty {
+                // Never to a read Vibecop approved (the planner's ruling): it keeps its allowlisted environment (#600), and
+                // nothing is said about it. A judged run of the fleet judge isn't one of those.
+                let vibecopRead = restrictedPath != nil && Self.judgedRun == nil
+                if !vibecopRead, let conversationId, let names = await roleEnvNames?(conversationId), !names.isEmpty {
                     if await opensForOwner(conversationId) {
                         let found = RoleEnv.split(names, stored: await roleEnvValues?(names) ?? [:])
                         roleEnvPassed = found.values
-                        roleEnvNotGiven = RoleEnv.notGivenNotice(missing: found.missing, notThisTurn: [])
+                        roleEnvNotGiven = RoleEnv.missingNotice(found.missing)
                     } else {
-                        roleEnvNotGiven = RoleEnv.notGivenNotice(missing: [], notThisTurn: names.sorted())
+                        roleEnvNotGiven = RoleEnv.notThisTurnNotice
                     }
                 }
                 switch Self.roleBox(spawned, workspace: workspace, routingPath: gitIdentityRoutingPath, shims: roleShimDirectory,

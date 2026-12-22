@@ -26,7 +26,7 @@ struct RoleEnvTests {
 
     @Test("every name the box sets or removes is refused, GH_TOKEN and GH_CONFIG_DIR included, saying why")
     func boxNamesRefused() {
-        for name in ["PATH", "HOME", "TMPDIR", "SHELL", "ZDOTDIR", "BASH_ENV", "ENV", "GH_TOKEN", "GH_CONFIG_DIR",
+        for name in ["PATH", "HOME", "TMPDIR", "SHELL", "ZDOTDIR", "BASH_ENV", "ENV", "SSH_ASKPASS", "GH_TOKEN", "GH_CONFIG_DIR",
                      "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "IRIS_SANDBOXED", "IRIS_CHECKOUTS", "XDG_CACHE_HOME",
                      "DYLD_INSERT_LIBRARIES", "LD_PRELOAD"] {
             #expect(RoleEnv.refusal(name) == "`\(name)` can't be passed: the role sandbox sets this", "\(name)")
@@ -35,29 +35,39 @@ struct RoleEnvTests {
         for name in ["NODE_OPTIONS", "PYTHONSTARTUP", "NPM_TOKEN", "GITHUB_PAT", "ENVIRONMENT"] { #expect(RoleEnv.refusal(name) == nil, "\(name)") }
     }
 
-    @Test("the refusal list covers every variable roleBox sets, changes or removes, with every switch open (planner)")
+    @Test("the refusal list covers every variable hostSpawn and roleBox set, change or remove, judged or not, every switch open")
     func refusalCoversWhatTheBoxSets() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1847-\(UUID().uuidString)")
         let ws = root.appendingPathComponent("ws")
         try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let shims = root.appendingPathComponent("shims")
-        let checkouts = root.appendingPathComponent("iris-checkouts/conv").path
-        let before = ["PATH": "/usr/bin:/bin", "HOME": "/Users/x", "SHELL": "/bin/zsh", "ZDOTDIR": "/Users/x", "BASH_ENV": "/x", "ENV": "/x",
-                      "TMPDIR": "/var/folders/x/T/", "LANG": "en_US.UTF-8"]
-        guard case .boxed(let spawn, let run) = ToolExecutor.roleBox(
-            (executable: "/bin/zsh", arguments: ["-c", "true"], environment: before),
-            workspace: IrisPaths.realPath(ws.path), routingPath: nil, shims: shims,
-            github: .init(token: "ghp_fake_1847_token", checkouts: checkouts)) else {
-            Issue.record("not boxed"); return
+        let workspace = IrisPaths.realPath(ws.path)
+        let routing = root.appendingPathComponent("routing").path
+        // As an app started from a terminal would have it, with every variable the spawn or the box might touch.
+        let base = ["PATH": "/usr/bin:/bin", "HOME": "/Users/x", "SHELL": "/bin/zsh", "ZDOTDIR": "/Users/x", "BASH_ENV": "/x",
+                    "ENV": "/x", "TMPDIR": "/var/folders/x/T/", "LANG": "en_US.UTF-8", "USER": "x"]
+        var touchedAll: Set<String> = []
+        let spawns = [
+            ToolExecutor.hostSpawn("true", restrictedPath: nil, base: base),
+            ToolExecutor.hostSpawn("true", restrictedPath: nil, base: base, gitIdentityRepos: ["o/r"], gitIdentityRoutingPath: routing),
+            ToolExecutor.hostSpawn("true", restrictedPath: nil, base: base, gitIdentityRepos: ["o/r"], gitIdentityRoutingPath: routing,
+                                   judged: .init(path: ["/usr/bin", "/bin"], workspace: workspace)),
+        ]
+        for (n, spawned) in spawns.enumerated() {
+            guard case .boxed(let spawn, let run) = ToolExecutor.roleBox(
+                spawned, workspace: workspace, routingPath: routing, shims: root.appendingPathComponent("shims-\(n)"),
+                github: .init(token: "ghp_fake_1847_token", checkouts: root.appendingPathComponent("iris-checkouts/c\(n)").path)) else {
+                Issue.record("spawn \(n) not boxed"); continue
+            }
+            defer { try? FileManager.default.removeItem(at: run) }
+            let after = spawn.environment
+            touchedAll.formUnion(after.keys.filter { after[$0] != base[$0] })
+            touchedAll.formUnion(base.keys.filter { after[$0] == nil })
         }
-        defer { try? FileManager.default.removeItem(at: run) }
-        let after = spawn.environment
-        let touched = Set(after.keys.filter { after[$0] != before[$0] }).union(before.keys.filter { after[$0] == nil })
-        #expect(touched.contains("GIT_CONFIG_COUNT") && touched.contains("IRIS_SANDBOXED") && touched.contains("ZDOTDIR"), "\(touched)")
-        for name in touched { #expect(RoleEnv.refusal(name) != nil, "the box sets \(name), and a profile could pass it") }
-        // The prefix families are the ones the box uses; a name it only reads, like LANG, isn't touched.
-        #expect(!touched.contains("LANG"))
+        for name in ["GIT_CONFIG_COUNT", "IRIS_SANDBOXED", "ZDOTDIR", "SSH_ASKPASS", "GH_TOKEN"] {
+            #expect(touchedAll.contains(name), "the probe saw \(name) set: \(touchedAll.sorted())")
+        }
+        for name in touchedAll { #expect(RoleEnv.refusal(name) != nil, "the spawn or the box sets \(name), and a profile could pass it") }
     }
 
     @Test("env: reads as a list of names, each once; a refused name, a scalar or too many names don't read")
@@ -120,16 +130,22 @@ struct RoleEnvTests {
     func scrub() {
         let values = ["NPM_TOKEN": "abcdefgh12345678", "INNER": "abcdefgh", "PIN": "1234"]
         #expect(RoleEnv.scrubbing("a abcdefgh12345678 b abcdefgh c 1234", values) == "a [secret NPM_TOKEN] b [secret INNER] c 1234")
+        // As SecretScrub spells it: base64, hex and percent-encoded copies come out too (the planner's review).
+        let value = "npm_s3cret/value+1847"
+        let b64 = Data(value.utf8).base64EncodedString()
+        let hex = value.utf8.map { String(format: "%02x", $0) }.joined()
+        let pct = value.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        let out = RoleEnv.scrubbing("\(b64) \(hex) \(pct)", ["NPM_TOKEN": value])
+        #expect(out == "[secret NPM_TOKEN] [secret NPM_TOKEN] [secret NPM_TOKEN]", "\(out)")
     }
 
-    @Test("names split into those with a value and those without; the note names each kind, and is nil with none")
+    @Test("names split into those with a value and those without; the missing note names them, the other names none")
     func splitAndNote() {
         let found = RoleEnv.split(["B_TOKEN", "A_TOKEN", "C_TOKEN", "PATH"], stored: ["A_TOKEN": "x", "C_TOKEN": ""])
         #expect(found.values == ["A_TOKEN": "x"] && found.missing == ["B_TOKEN", "C_TOKEN"], "an empty value is no value; PATH never")
-        #expect(RoleEnv.notGivenNotice(missing: [], notThisTurn: []) == nil)
-        let note = RoleEnv.notGivenNotice(missing: ["B_TOKEN"], notThisTurn: ["A_TOKEN"]) ?? ""
-        #expect(note.contains("B_TOKEN (no value set in Settings → Models → Agent profiles)")
-                && note.contains("A_TOKEN (passed only on the owner's own turns)"), "\(note)")
+        #expect(RoleEnv.missingNotice([]) == nil)
+        #expect(RoleEnv.missingNotice(["B_TOKEN"])?.contains("B_TOKEN (no value set in Settings → Models → Agent profiles)") == true)
+        #expect(!RoleEnv.notThisTurnNotice.contains("TOKEN"))
     }
 
     @Test("the engine's executor reads the names from the profile snapshot, with the delegating root's, none without")
@@ -156,5 +172,21 @@ struct RoleEnvTests {
         #expect(AgentProfileEditorSheet.envRisk.contains("convenience, not a guarantee"))
         #expect(AgentProfileEditorSheet.envText.contains("your own turns") && AgentProfileEditorSheet.envText.contains("Network"))
         #expect(RoleEnvSecretsSection.caption.contains("Every session of a profile that names one gets it"))
+    }
+
+    @Test("a value already in the item at launch is known to the guest-bound scrub before any command reads it (the planner's review)")
+    @MainActor
+    func launchReadHoldsValues() {
+        let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
+        keychain.updateSecrets(service: RoleEnv.keychainService) { $0["NPM_TOKEN"] = "npm_launch_value_1847" }
+        keychain.forgetHeldSecretValuesForTesting()
+        let suite = "iris-1847-\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: suite)!
+        defer {
+            store.removePersistentDomain(forName: suite)
+            IrisDefaults.removeSuiteFile(named: suite, in: IrisDefaults.preferencesDirectory)
+        }
+        let config = ConfigManager(store: store, guardedSecrets: keychain)
+        #expect(config.knownSecretValues.contains("npm_launch_value_1847"))
     }
 }
