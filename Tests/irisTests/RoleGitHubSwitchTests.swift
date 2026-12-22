@@ -66,6 +66,15 @@ struct RoleGitHubSwitchTests {
                     .replacingOccurrences(of: "(allow network-outbound \(lookup))\n", with: "") == off)
     }
 
+    @Test("the token comes out of a result in its place; a short token or a result without it is left alone")
+    func scrub() {
+        let token = "ghp_abcdefgh12345678"
+        #expect(ToolExecutor.scrubbingRoleToken("a \(token) b \(token)", token: token)
+                    == "a \(ToolExecutor.roleTokenPlaceholder) b \(ToolExecutor.roleTokenPlaceholder)")
+        #expect(ToolExecutor.scrubbingRoleToken("nothing here", token: token) == "nothing here")
+        #expect(ToolExecutor.scrubbingRoleToken("x abc x", token: "abc") == "x abc x", "too short to scrub without mangling output")
+    }
+
     private func workspace() throws -> URL {
         let made = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1837-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)

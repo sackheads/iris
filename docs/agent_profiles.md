@@ -81,8 +81,10 @@ reach. On a turn of yours, every host command in that profile's role sessions ge
 - **The internet:** outbound connections to any address, and the one system socket macOS resolves names through.
   Inbound stays this Mac's loopback only, and every other Unix socket stays shut (an ssh or gpg agent's, Docker's).
 - **Iris's GitHub token:** as `GH_TOKEN`, so `gh` works, and as git's https credential for `github.com` only, so `git
-  clone`, `fetch` and `push` work. `gh` keeps its settings in the run's own temporary folder. Nothing the app itself was
-  started with (a terminal's own `GH_TOKEN`, say) reaches a role command, switch or no switch.
+  clone`, `fetch` and `push` work. `gh` keeps its settings in the run's own temporary folder. A role command otherwise gets
+  the environment Iris itself was started with, less anything named like a secret (`*_TOKEN`, `*_API_KEY`,
+  `*_SECRET`, `*_PASSWORD`, `AWS_*` and the like; see [Loops](loops.md)), so a terminal's own `GH_TOKEN` never
+  arrives, switch or no switch, but a secret under an ordinary name would.
 
 What doesn't change: the credential stores stay unreadable (your own `gh` login, `~/.ssh`, the Keychain), the writes
 stay limited to the workspace, Vibecop still judges, and protected writes still ask you.
@@ -99,7 +101,10 @@ code with the token. Text from an outside repository can carry instructions, too
   issues where they comment or review; [GitHub identity](github-identity.md)). The token's own scope is the boundary:
   `gh` and git with it reach any repository the token reaches, whatever Iris's own list of allowed repositories says.
 - **A command that prints the token puts it in the conversation**, and from there in what the model is sent. Iris
-  doesn't redact it on your own turns.
+  replaces the token in a command's output where it appears as it is, which catches an accidental `env`, but that's a
+  convenience, not a boundary: an encoded or split print, or one the command sends somewhere, gets past it.
+- **Iris's own environment reaches the session's commands, less anything named like a secret.** A secret kept under an
+  ordinary name in the environment Iris was started with has the internet too.
 - **Your local network is reachable too.** macOS's sandbox can only allow every address or none, so a printer, a router's
   page or a service on the LAN is as reachable as the internet while the switch is on.
 

@@ -86,6 +86,7 @@ struct RoleSandboxTests {
     /// What the box gave the command: its token, git's github.com credential, an outside connect's curl status.
     private static let probe = """
         print -r -- "TOKEN=${GH_TOKEN:-none}"
+        print -r -- "REVERSED=$(print -rn -- "${GH_TOKEN:-none}" | /usr/bin/rev)"
         print -r -- "GHDIR=${GH_CONFIG_DIR:-none}"
         printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill 2>/dev/null | grep '^password=' | sed 's/^/GITHUB_/'
         printf 'protocol=https\\nhost=example.com\\n\\n' | git credential fill 2>/dev/null | grep '^password=' | sed 's/^/OTHER_/'
@@ -97,11 +98,12 @@ struct RoleSandboxTests {
         let ws = try Workspace(); defer { ws.remove() }
         let out = await gitHubExecutor(workspace: ws.root.path, switchOn: true)
             .runCommand(Self.probe, cwd: ws.root.path, conversationId: UUID())
-        // What hold() scrubbing does with a printed token (planner): nothing at the tool, and the engine scrubs held
-        // secrets only from a turn that isn't the owner's (`IrisEngine.scrubbedForBinding`), which this switch never
-        // serves. So a printed token reaches the conversation as it is; the docs say so.
-        #expect(out.contains("TOKEN=\(Self.fakeToken)"), "\(out)")
-        #expect(out.contains("GITHUB_password=\(Self.fakeToken)"), "git's https credential for github.com: \(out)")
+        // The token reaches the command (its reversed spelling shows it), and a plain print of it comes out of the result
+        // in its place; a convenience, not a boundary, as the reversed print shows (the planner's call).
+        #expect(out.contains("REVERSED=\(String(Self.fakeToken.reversed()))"), "\(out)")
+        #expect(!out.contains(Self.fakeToken), "a plain print is scrubbed: \(out)")
+        #expect(out.contains("TOKEN=\(ToolExecutor.roleTokenPlaceholder)"), "\(out)")
+        #expect(out.contains("GITHUB_password=\(ToolExecutor.roleTokenPlaceholder)"), "git's https credential for github.com: \(out)")
         #expect(!out.contains("OTHER_password="), "no credential for another host: \(out)")
         #expect(out.contains("GHDIR=") && !out.contains("GHDIR=none") && !out.contains(".config/gh"), "\(out)")
         #expect(out.contains("CURL=28"), "an outside address is let through, then times out: \(out)")
