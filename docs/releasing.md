@@ -67,8 +67,9 @@ the whole thing from a maintainer's machine.
 8. **The a2a live check's config (#1822).** Every cut, dry runs included, runs `A2ALiveTests` against the deployed
    test gateway, and a cut can't go ahead without it. So a dry run now needs the test gateway up, its tokens valid and
    nothing else holding `iris`'s inbox there. Its settings come from one file you own,
-   `~/.config/iris/a2a-live.env` (or the file `IRIS_A2A_LIVE_CONFIG` names): `NAME=value` lines, with `#` comments
-   allowed. It's read, never sourced. It holds the suite's settings and never a token itself:
+   `~/.config/iris/a2a-live.env`: `NAME=value` lines, with `#` comments allowed. A cut reads only that file: it ignores
+   `IRIS_A2A_LIVE_CONFIG`, which only `scripts/a2a-live-check.sh` run by hand honours, so a leftover export can't point a
+   cut at another gateway (it says so when one is set, #1841). It's read, never sourced. It holds the suite's settings and never a token itself:
 
    ```sh
    IRIS_A2A_LIVE_URL=https://<test-gateway-host>
@@ -239,7 +240,11 @@ installed app, spends the one-time settings import. Install releases from the pu
   `a2a-live.log` in the run's directory under `~/Library/Developer/Iris/Release/`. Any of these stops the cut with "the a2a live check failed: do NOT ship":
   - a failing scenario;
   - a skipped one (the suite didn't see `IRIS_A2A_LIVE=1`);
-  - fewer passes than `A2ALiveTests.swift` declares, which includes a filter that matched nothing.
+  - a count other than what `A2ALiveTests.swift` declares, in the pass lines or in the run's `Test run with N tests`
+    summary. That covers a filter that matched nothing, or more than the suite; the filter names the type exactly,
+    `^irisTests\.A2ALiveTests(/|$)` (#1841);
+  - a run still going after 60 minutes, its build included: the check stops it, and everything it started, and says
+    "didn't finish within 60 minutes" (#1841).
 
   A sleep mid-run fails a scenario and says so: keep the lid open and re-run. Something else holding `iris`'s inbox on
   the test gateway fails the scenarios that ask it: quit that Iris and re-run.

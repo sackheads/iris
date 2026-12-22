@@ -130,8 +130,14 @@ if ! NOTARY_CHECK=$(xcrun notarytool history --keychain-profile "$NOTARY_PROFILE
 fi
 command -v xmllint >/dev/null || die "xmllint not found"
 # #1822: the a2a live check is required for a cut. Its config is checked here, so missing setup dies before anything
-# is built; the suite itself runs just before the archive. env -u: a stub test-filter is for its own test alone.
-env -u A2A_LIVE_CHECK_TEST_FILTER "$REPO_ROOT/scripts/a2a-live-check.sh" --config-only \
+# is built; the suite itself runs just before the archive. env -u: the stub test-filter and the short bound are for
+# the check's own test alone, and a cut reads only the documented config, so a leftover IRIS_A2A_LIVE_CONFIG export
+# can't point it at another gateway (#1841).
+LIVE_CHECK=(env -u A2A_LIVE_CHECK_TEST_FILTER -u A2A_LIVE_CHECK_TIMEOUT_SECONDS -u IRIS_A2A_LIVE_CONFIG
+            "$REPO_ROOT/scripts/a2a-live-check.sh")
+[[ -z "${IRIS_A2A_LIVE_CONFIG:-}" ]] \
+  || print -r -- "release: ignoring IRIS_A2A_LIVE_CONFIG; a cut reads only ~/.config/iris/a2a-live.env" >&2
+"${LIVE_CHECK[@]}" --config-only \
   || die "the a2a live check isn't set up (see docs/releasing.md, \"The a2a live check\")"
 
 IDENTITY="${CODESIGN_IDENTITY:-}"
@@ -191,7 +197,7 @@ KEYCHAIN_PUBLIC_KEY=$("$SPARKLE_BIN/generate_keys" --account iris -p 2>/dev/null
 # After every quick check (the notary profile's included: seconds, against this run's minutes), before the archive, so
 # a bad gateway or token costs no archive and no notarization. A dry run runs it too.
 step "Checking a2a against the deployed test gateway (A2ALiveTests)"
-env -u A2A_LIVE_CHECK_TEST_FILTER "$REPO_ROOT/scripts/a2a-live-check.sh" "$WORK/a2a-live.log" \
+"${LIVE_CHECK[@]}" "$WORK/a2a-live.log" \
   || die "the a2a live check failed: do NOT ship (its output is above and in $WORK/a2a-live.log)"
 
 # --- archive + export ----------------------------------------------------------------------
