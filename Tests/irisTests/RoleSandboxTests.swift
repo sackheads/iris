@@ -218,4 +218,44 @@ struct RoleSandboxTests {
         #expect(ToolExecutor.roleBoxFetchHint("Fetching https://x\nok") == nil)
         #expect(ToolExecutor.roleBoxFetchHint("error: Failed to clone repository x") == nil)
     }
+
+    /// The app's own environment without anything named like a secret, so each test's own are the only ones there.
+    private static let cleanInherited = ProcessInfo.processInfo.environment.filter { !ToolExecutor.isInheritedSecretName($0.key) }
+    private static let marker = "never-printed-\(UUID().uuidString)"
+
+    @Test("a role command's result names what it was denied, sorted, once and never a value; the command doesn't see them (#1846)")
+    func withheldNamed() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        var executor = executor(role: true, workspace: ws.root.path)
+        executor.inheritedEnvironment = Self.cleanInherited.merging(["NPM_TOKEN": Self.marker, "GH_TOKEN": Self.marker + "-gh",
+                                                                     "AWS_PROFILE": Self.marker + "-aws"]) { $1 }
+        let out = await executor.runCommand("print -r -- \"T=${NPM_TOKEN:-none} G=${GH_TOKEN:-none}\"", cwd: ws.root.path,
+                                            conversationId: UUID())
+        #expect(out.contains("T=none G=none"), "a withheld variable reached the command: \(out)")
+        #expect(out.hasSuffix("\n\n[env] withheld from this sandboxed command: AWS_PROFILE, GH_TOKEN, NPM_TOKEN (secret-named; see docs/loops.md)"),
+                "\(out)")
+        #expect(out.components(separatedBy: "[env] withheld").count == 2, "said more than once: \(out)")
+        #expect(!out.contains(Self.marker), "a value was printed: \(out)")
+    }
+
+    @Test("nothing withheld, or an owner's own conversation: no line (#1846)")
+    func nothingWithheld() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        var role = executor(role: true, workspace: ws.root.path)
+        role.inheritedEnvironment = Self.cleanInherited
+        let boxed = await role.runCommand("print ok", cwd: ws.root.path, conversationId: UUID())
+        #expect(boxed.contains("ok") && !boxed.contains("[env]"), "\(boxed)")
+        var owner = executor(role: false, workspace: nil)
+        owner.inheritedEnvironment = Self.cleanInherited.merging(["NPM_TOKEN": Self.marker]) { $1 }
+        let own = await owner.runCommand("print -r -- \"T=${NPM_TOKEN:-none}\"", cwd: ws.root.path, conversationId: UUID())
+        #expect(own.contains("T=\(Self.marker)") && !own.contains("[env]"), "an owner's command keeps its environment: \(own)")
+    }
+
+    @Test("the notice is names only, sorted, and nil for an environment with nothing to withhold (#1846)")
+    func withheldNotice() {
+        #expect(ToolExecutor.withheldNotice(["PATH": "/bin", "TOKENIZERS_PARALLELISM": "false"]) == nil)
+        let line = ToolExecutor.withheldNotice(["PATH": "/bin", "ZED_API_KEY": Self.marker, "DB_PASSWORD": Self.marker]) ?? ""
+        #expect(line == "\n\n[env] withheld from this sandboxed command: DB_PASSWORD, ZED_API_KEY (secret-named; see docs/loops.md)")
+        #expect(!line.contains(Self.marker))
+    }
 }
