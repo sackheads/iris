@@ -354,6 +354,18 @@ struct RoleSandboxTests {
         #expect(own.contains("T=\(Self.marker)") && !own.contains("[env]"), "an owner's command keeps its environment: \(own)")
     }
 
+    @Test("with the switch on, its own GH_TOKEN and GH_CONFIG_DIR aren't called withheld; another inherited secret still is")
+    func switchSuppliedNotWithheld() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        var executor = gitHubExecutor(workspace: ws.root.path, switchOn: true)
+        executor.inheritedEnvironment = Self.cleanInherited.merging(["GH_TOKEN": Self.marker, "GH_CONFIG_DIR": "/Users/x/.config/gh",
+                                                                     "NPM_TOKEN": Self.marker]) { $1 }
+        let out = await executor.runCommand("print -r -- \"G=${#GH_TOKEN}\"; exit 2", cwd: ws.root.path, conversationId: UUID())
+        #expect(out.hasSuffix("\n\n[env] withheld from this sandboxed command: NPM_TOKEN (secret-named; see docs/loops.md)"), "\(out)")
+        #expect(out.contains("G=\(Self.fakeToken.count)"), "the switch's own token, not the inherited one: \(out)")
+        #expect(!out.contains(Self.marker), "\(out)")
+    }
+
     @Test("the notice is names only, sorted, and nil for an environment with nothing to withhold (#1846)")
     func withheldNotice() {
         #expect(ToolExecutor.withheldNotice(["PATH": "/bin", "TOKENIZERS_PARALLELISM": "false"]) == nil)

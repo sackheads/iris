@@ -1016,7 +1016,7 @@ struct ToolExecutor {
                 case .boxed(let boxed, let run):
                     (executable, arguments, environment) = (boxed.executable, boxed.arguments, boxed.environment)
                     runTemporaryDirectory = run
-                    withheldNotice = Self.withheldNotice(spawned.environment)
+                    withheldNotice = Self.withheldNotice(spawned.environment, supplied: boxed.environment)
                 case .refused(let why):
                     return GitConfigGuard.withNotices(why, before: gitBefore, after: nil)
                 }
@@ -1167,9 +1167,11 @@ struct ToolExecutor {
 
     /// #1846: one line naming what `roleBox` dropped from `environment`, sorted, or nil when it dropped nothing. Names
     /// only, never a value: a build that needed one fails with its tool's own error, and this says why. Added to a
-    /// failed command's result only (Brian's review), so a successful one carries no boilerplate.
-    static func withheldNotice(_ environment: [String: String]) -> String? {
-        let names = environment.keys.filter(isInheritedSecretName).sorted()
+    /// failed command's result only (Brian's review), so a successful one carries no boilerplate. A name the box then
+    /// supplies itself (#1837's switch gives its own `GH_TOKEN` and `GH_CONFIG_DIR`) isn't called withheld: the command
+    /// has one (Brian's #1850 review, point 2).
+    static func withheldNotice(_ environment: [String: String], supplied: [String: String] = [:]) -> String? {
+        let names = environment.keys.filter { isInheritedSecretName($0) && supplied[$0] == nil }.sorted()
         guard !names.isEmpty else { return nil }
         return "\n\n[env] withheld from this sandboxed command: \(names.joined(separator: ", ")) (secret-named; see docs/loops.md)"
     }
