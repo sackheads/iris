@@ -142,6 +142,8 @@ struct IrisPaths: Sendable {
     /// memory/, rules/, config/ and plugins/, so a headless copy starts with no conversations,
     /// which is the choice `IrisDefaults.stripConversationBlob` already made for the old blob.
     var conversationsDB: URL { root.appendingPathComponent("conversations.sqlite") }
+    /// #184: the old conversation blob's backups, moved out of the app settings byte for byte.
+    var recoveredDirectory: URL { root.appendingPathComponent("recovered") }
 
     /// Written by `iris --seed-dev-home` into the home it creates. Its absence in a dev home that
     /// exists beside a release one means something else created that home first (a `swift run`

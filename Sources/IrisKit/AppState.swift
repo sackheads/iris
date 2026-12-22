@@ -2414,8 +2414,14 @@ class AppState {
         // is already set and the live key already removed (LegacyConversationBlob does both), so
         // this fires exactly once — say so in the app, not just the console log.
         if legacyBlobUndecodable, let target = noticeTarget {
-            appendLaunchNotice("The saved conversations from an earlier version could not be read. A copy was kept in the app settings under a key beginning iris_conversations_backup_.",
+            // #184: the copy is moved to a file at once when the store loaded; the notice below names it.
+            appendLaunchNotice(legacyRetirement.moved.isEmpty
+                               ? "The saved conversations from an earlier version could not be read. A copy was kept in the app settings under a key beginning iris_conversations_backup_."
+                               : "The saved conversations from an earlier version could not be read. A copy was kept.",
                                to: target)
+        }
+        if let moved = LegacyBlobRetirement.notice(legacyRetirement), let target = noticeTarget {
+            appendLaunchNotice(moved, to: target)
         }
         // The blob decoded fine but the write into the store failed: the live key is left in
         // place by `LegacyConversationBlob` for a retry, so say that instead of "could not be read".
@@ -7533,6 +7539,8 @@ class AppState {
     private var legacyBlobImportFailed = false
     /// Set by `loadConversations()` when `store.loadAll()` itself threw (not a per-row skip).
     private var loadFailureHeadline: String? = nil
+    /// #184: what retiring the old blob's settings keys did this launch, for its one-time notice.
+    private var legacyRetirement = LegacyBlobRetirement.Outcome()
 
     /// #920 slice 3 (dev-2's #1375 review): whether launch failed to read the conversations at all, and
     /// which ones it could not read. The inbox's stale sweep must never read "not loaded" as "gone".
@@ -7610,6 +7618,12 @@ class AppState {
             // launch, rather than growing the ledger forever. An open request is kept regardless
             // of age. Best-effort; a failure here must not stop the app from finishing its load.
             try? store.peers.prune(before: Date().addingTimeInterval(-30 * 86_400))
+            if LegacyBlobRetirement.isDue(storeOpened: store.openFailure == nil, loaded: true,
+                                          volatileSettings: IrisDefaults.isVolatileCopy) {
+                legacyRetirement = LegacyBlobRetirement.run(defaults: IrisDefaults.store,
+                                                            recoveredDirectory: IrisPaths.default.recoveredDirectory,
+                                                            force: outcome == .undecodable)
+            }
             sweepArtifacts()
             launchInboxRedeliver = redeliverInboxAnswers()
         } catch {
