@@ -473,4 +473,58 @@ struct RoleSandboxTests {
                         conversationId: UUID())
         #expect(out.contains("AT=none") && !out.contains("Clone into $IRIS_CHECKOUTS"), "\(out)")
     }
+
+    // MARK: #1847: a profile's named secrets
+
+    private static let npmValue = "npm_TEST_not_a_real_value_1847"
+
+    /// A role executor whose profile passes `names`, with `stored` as the Keychain item, on the turn given.
+    private func envExecutor(workspace: String, names: [String], stored: [String: String], owner: Bool = true,
+                             guest: Bool = false) -> ToolExecutor {
+        var executor = executor(role: true, workspace: workspace)
+        executor.isOwnerTurn = { _ in owner }
+        executor.isGuestOriginTurn = { _ in guest }
+        executor.roleEnvNames = { _ in names }
+        executor.roleEnvValues = { asked in stored.filter { asked.contains($0.key) } }
+        return executor
+    }
+
+    private static let envProbe = """
+        print -r -- "NPM=${NPM_TOKEN:-none}"
+        print -r -- "REVERSED=$(print -rn -- "${NPM_TOKEN:-none}" | /usr/bin/rev)"
+        print -r -- "OTHER=${OTHER_KEY:-none}"
+        """
+
+    @Test("on an owner turn the command gets the value, and a plain print of it comes out of the result as its name")
+    func passedOnOwnerTurn() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        let out = await envExecutor(workspace: ws.root.path, names: ["NPM_TOKEN"], stored: ["NPM_TOKEN": Self.npmValue])
+            .runCommand(Self.envProbe, cwd: ws.root.path, conversationId: UUID())
+        #expect(out.contains("REVERSED=\(String(Self.npmValue.reversed()))"), "it reached the command: \(out)")
+        #expect(out.contains("NPM=[secret NPM_TOKEN]") && !out.contains(Self.npmValue), "\(out)")
+        #expect(out.contains("OTHER=none"), "a name the profile doesn't pass isn't given: \(out)")
+        #expect(!out.contains("[env]"), "a command that passed carries no note: \(out)")
+    }
+
+    @Test("a guest- or peer-steered turn, or one that isn't the owner's, gets nothing, and a failure says why")
+    func notPassedOtherwise() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        for (label, owner, guest) in [("guest", true, true), ("not the owner's", false, false)] {
+            let executor = envExecutor(workspace: ws.root.path, names: ["NPM_TOKEN"], stored: ["NPM_TOKEN": Self.npmValue],
+                                       owner: owner, guest: guest)
+            let out = await executor.runCommand(Self.envProbe + "\nfalse", cwd: ws.root.path, conversationId: UUID())
+            #expect(out.contains("NPM=none") && !out.contains(String(Self.npmValue.reversed())), "\(label): \(out)")
+            #expect(out.contains("[env] not given to this command: NPM_TOKEN (passed only on the owner's own turns)"), "\(label): \(out)")
+        }
+    }
+
+    @Test("a name with no value set: the command runs without it, and only a failure notes it")
+    func missingValueNote() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        let executor = envExecutor(workspace: ws.root.path, names: ["NPM_TOKEN"], stored: [:])
+        let ok = await executor.runCommand(Self.envProbe, cwd: ws.root.path, conversationId: UUID())
+        #expect(ok.contains("NPM=none") && !ok.contains("[env]"), "\(ok)")
+        let failed = await executor.runCommand(Self.envProbe + "\nfalse", cwd: ws.root.path, conversationId: UUID())
+        #expect(failed.contains("[env] not given to this command: NPM_TOKEN (no value set in Settings"), "\(failed)")
+    }
 }

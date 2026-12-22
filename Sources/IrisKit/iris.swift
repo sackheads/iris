@@ -249,6 +249,19 @@ actor IrisEngine {
         }
         // Read when a role command with the GitHub switch on runs, as `vcs` reads the token on every call.
         executor.gitHubToken = { GitHubProxyClient.token(keychain: .shared) }
+        // #1847: the secret names the conversation's profile passes, with its delegating root's, as resolved this turn.
+        executor.roleEnvNames = { [weak state] id in
+            guard let state else { return [] }
+            return await MainActor.run {
+                let own = state.conversations.first { $0.id == id }?.agentProfileSnapshot?.env ?? []
+                let root = state.conversations.first { $0.id == state.delegationRoot(of: id) }?.agentProfileSnapshot?.env ?? []
+                return Array(Set(own + root)).sorted()
+            }
+        }
+        // Read when a role command that passes any runs, never cached.
+        executor.roleEnvValues = { names in
+            KeychainManager.shared.secrets(service: RoleEnv.keychainService).filter { names.contains($0.key) }
+        }
         return executor
     }
 

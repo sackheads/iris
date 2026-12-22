@@ -99,7 +99,8 @@ sessions gets (the token only with GitHub):
   `.git/config` first. A role command otherwise gets
   the environment Iris itself was started with, less anything named like a secret (`*_TOKEN`, `*_API_KEY`,
   `*_SECRET`, `*_PASSWORD`, `AWS_*` and the like; see [Loops](loops.md)), so a terminal's own `GH_TOKEN` never
-  arrives, switch or no switch, but a secret under an ordinary name would.
+  arrives, switch or no switch, but a secret under an ordinary name would. A secret its profile names arrives on
+  purpose ([Secrets](#secrets)).
 
 **Reviewing a pull request needs no clone.** `gh pr view`, `gh pr diff` and `gh pr checks` (with `-R owner/repo` for
 another repository) and `gh api` read it all, and in the workspace's own repository `git fetch origin
@@ -140,6 +141,32 @@ code with the token. Text from an outside repository or page can carry instructi
   it, and no other session can.
 - **Your local network is reachable too.** macOS's sandbox can only allow every address or none, so a printer, a router's
   page or a service on the LAN is as reachable as the internet while either switch is on.
+
+## Secrets
+
+A role session's commands get nothing named like a secret from Iris's own environment ([the role sandbox](loops.md)).
+One that needs one, such as an `NPM_TOKEN` for a private registry, gets it by name from its profile (#1847):
+
+```
+env: [NPM_TOKEN, PYPI_TOKEN]
+```
+
+or **Secrets passed** in the profile's editor, beside the Network and GitHub switches. The values live in Iris's
+Keychain, set under Settings → Models → **Secrets for agent profiles**, one value per name, shared by every profile that
+names it. Settings writes or clears a value and never shows one back. A dev build keeps its own values.
+- **Every session using the profile gets them**, on your own turns only: a turn a guest or peer steered, or one that
+  isn't yours, gets none, as with the switches. A subagent gets its delegating conversation's names too.
+- **Names are strict:** capital letters, digits and `_`, at most 16 a profile. A name the role sandbox sets or removes
+  itself is refused, and the profile doesn't read until it's gone: `PATH`, `HOME`, `TMPDIR`, `SHELL`, `ZDOTDIR`,
+  `BASH_ENV`, `ENV`, and anything starting `GIT_`, `GH_`, `IRIS_`, `XDG_`, `DYLD_` or `LD_`. The GitHub token is the
+  GitHub switch's, never a pass-through.
+- **A name with no value set** is left out, and a command that fails says so in one line, as it does for a name that
+  wasn't passed on that turn. A command that succeeds says nothing.
+- **A value printed back is replaced with `[secret NAME]`** where it appears as it is, for values of 8 characters or
+  more. That's a convenience, not a boundary: anything the command runs can use the value, encode it or send it out,
+  with Network on, a cloned repository's build scripts included. Pass only what the profile's work needs, and usually
+  Network with it, since a registry token is no use without the network.
+- **Profiles only:** a job has no `env:` of its own, and nothing passes a secret by pattern.
 
 ## Roles
 

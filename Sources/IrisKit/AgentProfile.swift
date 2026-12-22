@@ -38,6 +38,9 @@ struct AgentProfile: Equatable, Sendable {
     /// #1837 (Brian: split before merge): `network: on`, the network switch alone: outbound network with no token. `github`
     /// turns it on too, whatever this says.
     var network: Bool = false
+    /// #1847: `env: [NPM_TOKEN]`, the secrets its role sessions' host commands get by name on owner turns, their values
+    /// from Iris's Keychain (`RoleEnv`). Empty when absent.
+    var env: [String] = []
 
     /// What a role command of this profile's sessions may reach on an owner turn (#1837).
     enum RoleNetwork: Int, Comparable, Sendable {
@@ -70,7 +73,7 @@ struct AgentProfile: Equatable, Sendable {
     var snapshot: AgentProfileSnapshot {
         AgentProfileSnapshot(name: name, role: role, tier: tier?.rawValue, skills: skills, tools: tools,
                              prompt: prompt, contentHash: contentHash, vibecop: vibecop,
-                             modelProvider: model?.providerId, modelId: model?.model, github: github, network: network)
+                             modelProvider: model?.providerId, modelId: model?.model, github: github, network: network, env: env)
     }
 }
 
@@ -91,13 +94,16 @@ struct AgentProfileSnapshot: Codable, Equatable, Sendable {
     var modelId: String?
     var github: Bool
     var network: Bool
+    /// #1847: the names its role commands get from the Keychain.
+    var env: [String]
 
     init(name: String, role: String?, tier: String?, skills: [String]?, tools: [String]?,
          prompt: String, contentHash: String, vibecop: String? = nil, modelProvider: String? = nil, modelId: String? = nil,
-         github: Bool = false, network: Bool = false) {
+         github: Bool = false, network: Bool = false, env: [String] = []) {
         self.name = name; self.role = role; self.tier = tier; self.skills = skills
         self.tools = tools; self.prompt = prompt; self.contentHash = contentHash; self.vibecop = vibecop
         self.modelProvider = modelProvider; self.modelId = modelId; self.github = github; self.network = network
+        self.env = env
     }
 
     // Invariant 1: every field past the name and prompt may be absent in a later format.
@@ -115,6 +121,7 @@ struct AgentProfileSnapshot: Codable, Equatable, Sendable {
         modelId = try c.decodeIfPresent(String.self, forKey: .modelId)
         github = try c.decodeIfPresent(Bool.self, forKey: .github) ?? false
         network = try c.decodeIfPresent(Bool.self, forKey: .network) ?? false
+        env = try c.decodeIfPresent([String].self, forKey: .env) ?? []
     }
 
     var roleNetwork: AgentProfile.RoleNetwork { github ? .github : network ? .network : .off }
@@ -123,7 +130,7 @@ struct AgentProfileSnapshot: Codable, Equatable, Sendable {
         AgentProfile(name: name, role: role, tier: tier.flatMap(ModelTier.init(rawValue:)), skills: skills,
                      tools: tools, prompt: prompt, contentHash: contentHash, vibecop: vibecop,
                      model: modelProvider.flatMap { p in modelId.map { ModelRef(providerId: p, model: $0) } }, github: github,
-                     network: network)
+                     network: network, env: env)
     }
 }
 
@@ -218,11 +225,22 @@ struct AgentProfileStore: Sendable {
             default: return .failure(.init(message: "\(key) must be on or off, not \(raw)"))
             }
         }
+        var env: [String] = []
+        if let field = fields.first(where: { $0.key == "env" }) {
+            guard let names = Self.list(field) else { return .failure(.init(message: "env must be a list of names")) }
+            for name in names where !env.contains(name) {
+                if let why = RoleEnv.refusal(name) { return .failure(.init(message: "env: " + why)) }
+                env.append(name)
+            }
+            guard env.count <= RoleEnv.maxNames else {
+                return .failure(.init(message: "env names at most \(RoleEnv.maxNames) secrets"))
+            }
+        }
         guard !body.isEmpty else { return .failure(.init(message: "the profile has no text below its frontmatter")) }
         let hash = AgentProfile.hash(of: data)
         return .success(AgentProfile(name: name, role: role, tier: tier, skills: lists["skills"], tools: lists["tools"],
                                      prompt: body, contentHash: hash, vibecop: vibecop, model: model, modelProblem: modelProblem,
-                                     github: switches["github"] ?? false, network: switches["network"] ?? false))
+                                     github: switches["github"] ?? false, network: switches["network"] ?? false, env: env))
     }
 
     /// `vibecop: one line of text`, or the YAML literal block (`vibecop: |` and indented lines, one

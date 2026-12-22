@@ -118,6 +118,10 @@ struct ToolExecutor {
     /// #1837: Iris's GitHub token for a role command whose switch is on, read when the command runs, as `vcs` reads it on
     /// every call. Injectable so a test passes its own and reads no Keychain. nil, or no token: the network alone.
     var gitHubToken: (@Sendable () async -> String?)?
+    /// #1847: the secret names `conversationId`'s agent profile passes (its own and its delegating root's), and their
+    /// values, read from the Keychain when the command runs, as `gitHubToken` is. nil: none.
+    var roleEnvNames: (@Sendable (UUID) async -> [String])?
+    var roleEnvValues: (@Sendable ([String]) async -> [String: String])?
     /// Where the role sandbox's `swift` shim is installed: outside every path a run can write. Tests pass their own.
     var roleShimDirectory: URL = JudgedSandbox.defaultShimDirectory
     /// The environment a host command inherits; nil is the app's own. Tests pass their own, never mutating the process's.
@@ -852,6 +856,9 @@ struct ToolExecutor {
         /// #1837: whether a role command's box had the network (its profile's switch, on an owner turn).
         var roleBoxNetwork = false
         var roleBoxToken: String?
+        /// #1847: the profile's secrets this command got, for the scrub, and the note on a failure about any it didn't.
+        var roleEnvPassed: [String: String] = [:]
+        var roleEnvNotGiven: String?
         defer { if let runTemporaryDirectory { try? FileManager.default.removeItem(at: runTemporaryDirectory) } }
         // #1846: what the role box withheld from it (names only), said once in a failed command's result.
         var withheldNotice: String?
@@ -1003,10 +1010,18 @@ struct ToolExecutor {
                 // #1837: the profile's network or GitHub switch, on an owner turn no guest or peer steered. Either seam
                 // unwired fails closed: not the owner's, or guest-steered.
                 var github: RoleGitHub?
+                // Asked once, and only when a switch or a pass-through needs it.
+                var ownerTurnOpens: Bool?
+                func opensForOwner(_ id: UUID) async -> Bool {
+                    if let ownerTurnOpens { return ownerTurnOpens }
+                    let owner = await isOwnerTurn?(id) ?? false
+                    let guest = await isGuestOriginTurn?(id) ?? true
+                    let opens = Self.roleGitHubOpens(switchOn: true, ownerTurn: owner, guestOrigin: guest)
+                    ownerTurnOpens = opens
+                    return opens
+                }
                 if let conversationId, let roleNetworkSwitch, case let mode = await roleNetworkSwitch(conversationId), mode != .off {
-                    let owner = await isOwnerTurn?(conversationId) ?? false
-                    let guest = await isGuestOriginTurn?(conversationId) ?? true
-                    if Self.roleGitHubOpens(switchOn: true, ownerTurn: owner, guestOrigin: guest) {
+                    if await opensForOwner(conversationId) {
                         // The network switch alone opens the same box with no token (Brian: split before merge).
                         github = RoleGitHub(token: mode == .github ? await gitHubToken?() : nil,
                                             checkouts: Self.checkoutsDirectory(for: conversationId))
@@ -1014,8 +1029,18 @@ struct ToolExecutor {
                 }
                 roleBoxNetwork = github != nil
                 roleBoxToken = github?.token
+                // #1847: the profile's named secrets, on the same owner turns as the switches; read per command, never kept.
+                if let conversationId, let names = await roleEnvNames?(conversationId), !names.isEmpty {
+                    if await opensForOwner(conversationId) {
+                        let found = RoleEnv.split(names, stored: await roleEnvValues?(names) ?? [:])
+                        roleEnvPassed = found.values
+                        roleEnvNotGiven = RoleEnv.notGivenNotice(missing: found.missing, notThisTurn: [])
+                    } else {
+                        roleEnvNotGiven = RoleEnv.notGivenNotice(missing: [], notThisTurn: names.sorted())
+                    }
+                }
                 switch Self.roleBox(spawned, workspace: workspace, routingPath: gitIdentityRoutingPath, shims: roleShimDirectory,
-                                    github: github) {
+                                    github: github, passing: roleEnvPassed) {
                 case .boxed(let boxed, let run):
                     (executable, arguments, environment) = (boxed.executable, boxed.arguments, boxed.environment)
                     runTemporaryDirectory = run
@@ -1113,8 +1138,10 @@ struct ToolExecutor {
         if runTemporaryDirectory != nil, !roleBoxNetwork, let hint = Self.roleBoxFetchHint(shown) { shown += hint }
         // Only on a failure (Brian's review): a command that exited 0 didn't miss what was withheld.
         if let withheldNotice, exitStatus != 0 { shown += withheldNotice }
+        if let roleEnvNotGiven, exitStatus != 0 { shown += roleEnvNotGiven }
         if runTemporaryDirectory != nil, roleBoxNetwork, let hint = Self.roleBoxCloneHint(command: command, output: shown) { shown += hint }
         if let roleBoxToken { shown = Self.scrubbingRoleToken(shown, token: roleBoxToken) }
+        if !roleEnvPassed.isEmpty { shown = RoleEnv.scrubbing(shown, roleEnvPassed) }
         return GitConfigGuard.withNotices(shown, before: gitBefore, after: gitAfter)
     }
 
@@ -1243,7 +1270,7 @@ struct ToolExecutor {
     /// set last (`restrictedEnvironment` drops it; dev-2), the role's git overrides re-applied (the restricted
     /// environments drop #1549's), and #966's identity files readable when this run has them.
     static func roleBox(_ spawned: (executable: String, arguments: [String], environment: [String: String]), workspace: String?,
-                        routingPath: String?, shims: URL, github: RoleGitHub? = nil) -> RoleBox {
+                        routingPath: String?, shims: URL, github: RoleGitHub? = nil, passing: [String: String] = [:]) -> RoleBox {
         guard let workspace, FileManager.default.fileExists(atPath: workspace) else { return .refused(roleWithoutWorkspaceRefusal) }
         // The box writes the whole workspace, so a workspace at home or above, or holding a startup folder or a credential
         // store, would leave nothing contained (dev-2): refused as a sandbox mount of it is (#611). The person's per-path
@@ -1283,6 +1310,9 @@ struct ToolExecutor {
                     environment = appendingGitConfig(roleGitHubCredentialHelper, to: environment)
                 }
             }
+            // #1847: the profile's named secrets, after the strip so a secret-shaped name still arrives. Never one the box
+            // sets itself: the profile parser refuses those, and this refuses them again.
+            for (name, value) in passing where RoleEnv.refusal(name) == nil { environment[name] = value }
             let readable = (routingPath.map { [GitIdentityEnvironment.fragmentPath(beside: $0), $0] } ?? [])
                 .filter { FileManager.default.fileExists(atPath: $0) }
             let boxed = try JudgedSandbox.wrap(executable: spawned.executable, arguments: arguments,

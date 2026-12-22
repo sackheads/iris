@@ -333,6 +333,8 @@ struct SettingsView: View {
                 SubagentProvidersSection(config: config)
                 // #1429 slice 5: each profile's `model:`, with a picker that writes only that line.
                 AgentProfileModelsSection(config: config, appState: state)
+                // #1847: the values behind the secrets profiles pass by name.
+                RoleEnvSecretsSection()
             }
             .formStyle(.grouped)
             .padding(20)
