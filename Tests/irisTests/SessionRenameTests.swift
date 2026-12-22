@@ -31,8 +31,8 @@ struct SessionRenameTests {
         #expect(c.title == "review-minder" && c.sessionCard?.name == "review-minder")
         #expect(c.role == "developer-2", "the role is the address peers already use")
         #expect(c.sessionCard?.description == "builds #1856" && c.sessionCard?.lane == "roles")
-        #expect(try? SessionDirectory.resolve("name:review-minder", in: app.conversations, excluding: UUID()).get() == id)
-        #expect(try? SessionDirectory.resolve("role:developer-2", in: app.conversations, excluding: UUID()).get() == id)
+        #expect((try? SessionDirectory.resolve("name:review-minder", in: app.conversations, excluding: UUID()).get()) == id)
+        #expect((try? SessionDirectory.resolve("role:developer-2", in: app.conversations, excluding: UUID()).get()) == id)
 
         let bare = app.createNewConversation(select: false)
         #expect(app.renameSession(bare, to: "planner"))
