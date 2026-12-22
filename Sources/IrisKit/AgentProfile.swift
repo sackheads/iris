@@ -32,6 +32,9 @@ struct AgentProfile: Equatable, Sendable {
     /// the profile unusable (dev-2's #1457 review): Claude Code's agent files use `model: sonnet`. Such a profile runs on
     /// the default, and Settings shows it read-only. Not kept in the snapshot.
     var modelProblem: String? = nil
+    /// #1837: `github: on`, the "GitHub and network" switch. Its role sessions' host commands get outbound network and
+    /// Iris's GitHub token (`GH_TOKEN`, and git's https credential for github.com) on owner turns only. Off when absent.
+    var github: Bool = false
 
     /// Tools a profile never narrows (#465, Fork B): each is already offered only on its own
     /// trigger or in its own state (Invariant 6), so narrowing it would break `/goal` or `/rename`
@@ -56,7 +59,7 @@ struct AgentProfile: Equatable, Sendable {
     var snapshot: AgentProfileSnapshot {
         AgentProfileSnapshot(name: name, role: role, tier: tier?.rawValue, skills: skills, tools: tools,
                              prompt: prompt, contentHash: contentHash, vibecop: vibecop,
-                             modelProvider: model?.providerId, modelId: model?.model)
+                             modelProvider: model?.providerId, modelId: model?.model, github: github)
     }
 }
 
@@ -75,12 +78,14 @@ struct AgentProfileSnapshot: Codable, Equatable, Sendable {
     /// #1429: the profile's `model:`, kept with the snapshot so an edit to the file doesn't move a running conversation.
     var modelProvider: String?
     var modelId: String?
+    var github: Bool
 
     init(name: String, role: String?, tier: String?, skills: [String]?, tools: [String]?,
-         prompt: String, contentHash: String, vibecop: String? = nil, modelProvider: String? = nil, modelId: String? = nil) {
+         prompt: String, contentHash: String, vibecop: String? = nil, modelProvider: String? = nil, modelId: String? = nil,
+         github: Bool = false) {
         self.name = name; self.role = role; self.tier = tier; self.skills = skills
         self.tools = tools; self.prompt = prompt; self.contentHash = contentHash; self.vibecop = vibecop
-        self.modelProvider = modelProvider; self.modelId = modelId
+        self.modelProvider = modelProvider; self.modelId = modelId; self.github = github
     }
 
     // Invariant 1: every field past the name and prompt may be absent in a later format.
@@ -96,12 +101,13 @@ struct AgentProfileSnapshot: Codable, Equatable, Sendable {
         vibecop = try c.decodeIfPresent(String.self, forKey: .vibecop)
         modelProvider = try c.decodeIfPresent(String.self, forKey: .modelProvider)
         modelId = try c.decodeIfPresent(String.self, forKey: .modelId)
+        github = try c.decodeIfPresent(Bool.self, forKey: .github) ?? false
     }
 
     var profile: AgentProfile {
         AgentProfile(name: name, role: role, tier: tier.flatMap(ModelTier.init(rawValue:)), skills: skills,
                      tools: tools, prompt: prompt, contentHash: contentHash, vibecop: vibecop,
-                     model: modelProvider.flatMap { p in modelId.map { ModelRef(providerId: p, model: $0) } })
+                     model: modelProvider.flatMap { p in modelId.map { ModelRef(providerId: p, model: $0) } }, github: github)
     }
 }
 
@@ -187,10 +193,19 @@ struct AgentProfileStore: Sendable {
             case .failure(let why): modelProblem = "`model: \(raw)` doesn't read: \(why.message)"
             }
         }
+        var github = false
+        if let raw = SkillFrontmatter.value(fields, key: "github") {
+            switch raw.lowercased() {
+            case "on", "true", "yes": github = true
+            case "off", "false", "no": github = false
+            default: return .failure(.init(message: "github must be on or off, not \(raw)"))
+            }
+        }
         guard !body.isEmpty else { return .failure(.init(message: "the profile has no text below its frontmatter")) }
         let hash = AgentProfile.hash(of: data)
         return .success(AgentProfile(name: name, role: role, tier: tier, skills: lists["skills"], tools: lists["tools"],
-                                     prompt: body, contentHash: hash, vibecop: vibecop, model: model, modelProblem: modelProblem))
+                                     prompt: body, contentHash: hash, vibecop: vibecop, model: model, modelProblem: modelProblem,
+                                     github: github))
     }
 
     /// `vibecop: one line of text`, or the YAML literal block (`vibecop: |` and indented lines, one

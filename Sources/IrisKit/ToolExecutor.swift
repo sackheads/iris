@@ -110,6 +110,13 @@ struct ToolExecutor {
     /// of the sandbox every host command there runs in. Read from the conversation, never from the command's own `cd`.
     /// nil: no workspace, so the command doesn't run (fail closed).
     var roleWorkspace: (@Sendable (UUID) async -> String?)?
+
+    /// #1837: whether `conversationId`'s agent profile (its own, or the one of the conversation that delegated to it) has
+    /// its "GitHub and network" switch on (`github: on`). nil, or no conversation: off.
+    var roleGitHubSwitch: (@Sendable (UUID) async -> Bool)?
+    /// #1837: Iris's GitHub token for a role command whose switch is on, read when the command runs, as `vcs` reads it on
+    /// every call. Injectable so a test passes its own and reads no Keychain. nil, or no token: the network alone.
+    var gitHubToken: (@Sendable () async -> String?)?
     /// Where the role sandbox's `swift` shim is installed: outside every path a run can write. Tests pass their own.
     var roleShimDirectory: URL = JudgedSandbox.defaultShimDirectory
     /// The environment a host command inherits; nil is the app's own. Tests pass their own, never mutating the process's.
@@ -989,7 +996,18 @@ struct ToolExecutor {
             if roleConversation {
                 var workspace: String?
                 if let conversationId, let roleWorkspace { workspace = await roleWorkspace(conversationId) }
-                switch Self.roleBox(spawned, workspace: workspace, routingPath: gitIdentityRoutingPath, shims: roleShimDirectory) {
+                // #1837: the profile's "GitHub and network" switch, on an owner turn no guest or peer steered. Either seam
+                // unwired fails closed: not the owner's, or guest-steered.
+                var github: RoleGitHub?
+                if let conversationId, let roleGitHubSwitch, await roleGitHubSwitch(conversationId) {
+                    let owner = await isOwnerTurn?(conversationId) ?? false
+                    let guest = await isGuestOriginTurn?(conversationId) ?? true
+                    if Self.roleGitHubOpens(switchOn: true, ownerTurn: owner, guestOrigin: guest) {
+                        github = RoleGitHub(token: await gitHubToken?())
+                    }
+                }
+                switch Self.roleBox(spawned, workspace: workspace, routingPath: gitIdentityRoutingPath, shims: roleShimDirectory,
+                                    github: github) {
                 case .boxed(let boxed, let run):
                     (executable, arguments, environment) = (boxed.executable, boxed.arguments, boxed.environment)
                     runTemporaryDirectory = run
@@ -1148,13 +1166,32 @@ struct ToolExecutor {
         return "\n\n[env] withheld from this sandboxed command: \(names.joined(separator: ", ")) (secret-named; see docs/loops.md)"
     }
 
+    /// #1837: what a role command gets from its profile's "GitHub and network" switch: outbound network in the box, and
+    /// Iris's GitHub token when one is set.
+    struct RoleGitHub: Equatable, Sendable {
+        var token: String?
+    }
+
+    /// #1837 (planner's (c)): only an owner turn that no guest or peer steered, as the VM's own network rule
+    /// (`NetworkMode.forRun`). A session bound to an access profile, a job run and a guest's turn never get it.
+    static func roleGitHubOpens(switchOn: Bool, ownerTurn: Bool, guestOrigin: Bool) -> Bool {
+        switchOn && ownerTurn && !guestOrigin
+    }
+
+    /// #1837: git's https credential for github.com alone, from the command's own `GH_TOKEN`, appended after the emptied
+    /// helper list (`HostVCSCommands.withoutCredentials`), so git reads it last. Any other host asks no one.
+    static let roleGitHubCredentialHelper: [(key: String, value: String)] = [
+        ("credential.https://github.com.helper",
+         "!f() { test \"$1\" = get || exit 0; echo username=x-access-token; echo \"password=$GH_TOKEN\"; }; f"),
+    ]
+
     static let roleWithoutWorkspaceRefusal = "This role conversation has no workspace, so its command can't run in the sandbox every role command runs in, and it was not run. Set the conversation's workspace first."
 
     /// `spawned` (what `hostSpawn` chose) wrapped in `JudgedSandbox`, rooted at `workspace`, with a fresh per-run `TMPDIR`
     /// set last (`restrictedEnvironment` drops it; dev-2), the role's git overrides re-applied (the restricted
     /// environments drop #1549's), and #966's identity files readable when this run has them.
     static func roleBox(_ spawned: (executable: String, arguments: [String], environment: [String: String]), workspace: String?,
-                        routingPath: String?, shims: URL) -> RoleBox {
+                        routingPath: String?, shims: URL, github: RoleGitHub? = nil) -> RoleBox {
         guard let workspace, FileManager.default.fileExists(atPath: workspace) else { return .refused(roleWithoutWorkspaceRefusal) }
         // The box writes the whole workspace, so a workspace at home or above, or holding a startup folder or a credential
         // store, would leave nothing contained (dev-2): refused as a sandbox mount of it is (#611). The person's per-path
@@ -1170,11 +1207,22 @@ struct ToolExecutor {
                 ? spawned.environment : appendingGitConfig(roleGitOverrides, to: spawned.environment)
             environment["TMPDIR"] = made.path
             environment = environment.filter { !isInheritedSecretName($0.key) }
+            if let github {
+                // gh keeps its config in the run's own folder: the person's ~/.config/gh stays denied.
+                let ghConfig = made.appendingPathComponent("gh")
+                try FileManager.default.createDirectory(at: ghConfig, withIntermediateDirectories: true)
+                environment["GH_CONFIG_DIR"] = ghConfig.path
+                if let token = github.token {
+                    environment["GH_TOKEN"] = token
+                    environment = appendingGitConfig(roleGitHubCredentialHelper, to: environment)
+                }
+            }
             let readable = (routingPath.map { [GitIdentityEnvironment.fragmentPath(beside: $0), $0] } ?? [])
                 .filter { FileManager.default.fileExists(atPath: $0) }
             let boxed = try JudgedSandbox.wrap(executable: spawned.executable, arguments: spawned.arguments,
                                                workspace: IrisPaths.realPath(workspace), environment: environment,
-                                               shims: try JudgedSandbox.installShims(in: shims), readable: readable)
+                                               shims: try JudgedSandbox.installShims(in: shims), readable: readable,
+                                               network: github != nil)
             return .boxed(boxed, run: made)
         } catch {
             if let run { try? FileManager.default.removeItem(at: run) }

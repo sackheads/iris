@@ -237,6 +237,17 @@ actor IrisEngine {
                     || state.conversations.first { $0.id == state.delegationRoot(of: id) }?.role != nil
             }
         }
+        // #1837: the "GitHub and network" switch of the conversation's agent profile, or of the conversation that
+        // delegated to it, as resolved this turn. No state: off.
+        executor.roleGitHubSwitch = { [weak state] id in
+            guard let state else { return false }
+            return await MainActor.run {
+                state.conversations.first { $0.id == id }?.agentProfileSnapshot?.github == true
+                    || state.conversations.first { $0.id == state.delegationRoot(of: id) }?.agentProfileSnapshot?.github == true
+            }
+        }
+        // Read when a role command with the switch on runs, as `vcs` reads the token on every call.
+        executor.gitHubToken = { GitHubProxyClient.token(keychain: .shared) }
         return executor
     }
 

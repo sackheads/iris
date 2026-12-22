@@ -44,11 +44,12 @@ struct JudgedSandboxTests {
         func remove() { try? FileManager.default.removeItem(at: root) }
 
         /// `command` in a judged run over this fixture, with `path` as the run's (already filtered) `PATH`.
-        func run(_ command: String, path: String = "/usr/bin:/bin", readable: [String] = []) async throws -> ProcessGroupRunner.Output {
+        func run(_ command: String, path: String = "/usr/bin:/bin", readable: [String] = [],
+                 network: Bool = false) async throws -> ProcessGroupRunner.Output {
             let spawn = try JudgedSandbox.spawn(command, workspace: workspace.path,
                                                 environment: ["PATH": path, "TMPDIR": tmp.path],
                                                 shims: shims, home: home.path, irisHome: irisHome, readable: readable,
-                                                userTemporaryDirectory: tmp.path)
+                                                userTemporaryDirectory: tmp.path, network: network)
             return try await ProcessGroupRunner.capture(executable: spawn.executable, arguments: spawn.arguments,
                                                         environment: spawn.environment, currentDirectory: workspace.path,
                                                         timeoutSeconds: 20).get()
@@ -226,6 +227,38 @@ struct JudgedSandboxTests {
         let outside = try await fixture.run("zmodload zsh/net/tcp && ztcp 192.0.2.1 9")
         #expect(outside.status != 0)
         #expect(text(outside.stderr).contains("not permitted"), "refused by the sandbox: \(text(outside.stderr))")
+    }
+
+    /// #1837: an agent profile's "GitHub and network" switch, measured in the wired profile. An address outside the Mac
+    /// is let through (curl gives up on its own timeout, where the default profile refuses it at once), names resolve
+    /// through the one socket it opens, and every other Unix socket and the credential stores stay shut.
+    @Test("with network on, an outside address and the name-lookup socket are reachable; other Unix sockets and the credential stores aren't")
+    func networkOn() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let socketPath = "/private/tmp/iris-jsb-\(UUID().uuidString.prefix(8)).sock"
+        let unix = try Listener(unixPath: socketPath)
+        defer { unix.close(); unlink(socketPath) }
+
+        // TEST-NET-1 is never routed: refused at once without the switch, timed out (28) with it.
+        let reach = "/usr/bin/curl -sS --connect-timeout 1 -o /dev/null http://192.0.2.1:9"
+        let off = try await fixture.run(reach)
+        #expect(off.status == 7, "refused by the sandbox: \(text(off.stderr))")
+        let on = try await fixture.run(reach, network: true)
+        #expect(on.status == 28, "let through, then timed out: \(on.status) \(text(on.stderr))")
+
+        let lookup = "zmodload zsh/net/socket && zsocket \(JudgedSandbox.nameLookupSocket)"
+        let lookupOff = try await fixture.run(lookup)
+        #expect(text(lookupOff.stderr).contains("not permitted"), "\(text(lookupOff.stderr))")
+        let lookupOn = try await fixture.run(lookup, network: true)
+        #expect(lookupOn.status == 0, "the name-lookup socket: \(text(lookupOn.stderr))")
+
+        let other = try await fixture.run("zmodload zsh/net/socket && zsocket \(socketPath)", network: true)
+        #expect(other.status != 0)
+        #expect(text(other.stderr).contains("not permitted"), "another Unix socket stays shut: \(text(other.stderr))")
+
+        let ssh = try await fixture.run("cat \(fixture.home.path)/.ssh/id_test", network: true)
+        #expect(ssh.status != 0 && !text(ssh.stdout).contains("secret"), "the credential stores stay shut")
     }
 
     @Test("a judged run takes the build slot under the user's temporary directory, the path a plain shell resolves, and answers 3 where it can't write (#1528)")
