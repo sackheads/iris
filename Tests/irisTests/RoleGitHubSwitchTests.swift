@@ -146,6 +146,33 @@ struct RoleGitHubSwitchTests {
         for key in ["XDG_CACHE_HOME", "XDG_STATE_HOME"] { #expect(spawn.environment[key]?.hasPrefix(run.path) == true, "\(key)") }
     }
 
+    @Test("a checkout folder, or the folder above it, that's a link is refused, and nothing is made where it points (dev-2)")
+    func checkoutsLinkRefused() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1837-links-\(UUID().uuidString)")
+        let elsewhere = root.appendingPathComponent("elsewhere")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // The folder above planted as a link (the user temp dir's iris-checkouts, here under a test root).
+        let parentLink = root.appendingPathComponent("parent/iris-checkouts")
+        try FileManager.default.createDirectory(at: parentLink.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: parentLink, withDestinationURL: elsewhere)
+        #expect(throws: ToolExecutor.CheckoutsNotOurs.self) {
+            try ToolExecutor.makeCheckoutsDirectory(parentLink.appendingPathComponent("conv").path)
+        }
+        #expect(!FileManager.default.fileExists(atPath: elsewhere.appendingPathComponent("conv").path), "made where the link points")
+        // The session's own folder planted as a link.
+        let realParent = root.appendingPathComponent("real/iris-checkouts")
+        try FileManager.default.createDirectory(at: realParent, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: realParent.appendingPathComponent("conv"), withDestinationURL: elsewhere)
+        #expect(throws: ToolExecutor.CheckoutsNotOurs.self) {
+            try ToolExecutor.makeCheckoutsDirectory(realParent.appendingPathComponent("conv").path)
+        }
+        // A plain one is made and passes.
+        let plain = root.appendingPathComponent("plain/iris-checkouts/conv").path
+        try ToolExecutor.makeCheckoutsDirectory(plain)
+        #expect(FileManager.default.fileExists(atPath: plain))
+    }
+
     private func workspace() throws -> URL {
         let made = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1837-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
