@@ -4703,7 +4703,9 @@ class AppState {
             // (spec §0.2) — it keeps the name "Iris".
             // #1856: nor a session named after its role, which keeps that name in the sidebar; `/rename` still renames it.
             let namedAfterRole = conversations[idx].role.map { $0 == conversations[idx].title } ?? false
-            let shouldRename = !conversations[idx].isPinned && !conversations[idx].isGuest && !namedAfterRole
+            // #1829: nor a session the person named, which keeps its name; `/rename` still renames it.
+            let named = !conversations[idx].hasDefaultTitle && conversations[idx].sessionCard?.name == conversations[idx].title
+            let shouldRename = !conversations[idx].isPinned && !conversations[idx].isGuest && !namedAfterRole && !named
                 && userMessagesCount == 3 && conversations[idx].messageCountSinceReflection == 3
             // #1246: not after a guest's text has entered this history (`hasGuestInput`): the automatic reflection
             // would consolidate it into the owner's memory. `/reflect` is the owner's own ask and still runs.
@@ -7537,6 +7539,37 @@ class AppState {
 
     /// `nil` means the rename happened. Mirrors `archiveConversation`'s shape: check the refusal
     /// reasons in order, act only if there are none.
+    /// #1829: the person names a session from its sidebar row. The name is its title, which the sidebar shows, and its
+    /// card's name, which peers address (`name:`); its role, the address peers may already be using, never changes. A
+    /// refusal is said in the session itself. Returns whether it was renamed.
+    @discardableResult
+    func renameSession(_ id: UUID, to raw: String) -> Bool {
+        guard let idx = conversations.firstIndex(where: { $0.id == id }) else { return false }
+        let name = IrisEngine.flattenCardField(raw.trimmingCharacters(in: .whitespacesAndNewlines), cap: IrisEngine.cardNameCap)
+        let refusal: String?
+        if conversations[idx].isPinned {
+            refusal = "Iris keeps its name."
+        } else if name.isEmpty {
+            refusal = "a session's name can't be empty."
+        } else if !SessionRoles.sessions(named: name, in: conversations, excluding: id).isEmpty {
+            refusal = "another session is already named `\(name)`, and peers address sessions by name."
+        } else {
+            refusal = nil
+        }
+        if let refusal {
+            appendMessage(role: .system, content: "[session] Not renamed: " + refusal, to: id)
+            return false
+        }
+        conversations[idx].title = name
+        if conversations[idx].sessionCard != nil {
+            conversations[idx].sessionCard?.name = name
+        } else {
+            conversations[idx].sessionCard = SessionCard(name: name, description: "")
+        }
+        markChanged(id, .metadata)
+        return true
+    }
+
     @discardableResult
     func renameConversation(id: UUID, newTitle: String) -> RenameRefusal? {
         guard let idx = conversations.firstIndex(where: { $0.id == id }) else { return .noSuchConversation }

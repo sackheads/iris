@@ -41,6 +41,9 @@ struct ChatView: View {
     /// #960: the team being renamed, and the text field's live value.
     @State private var renamingTeam: SidebarGroup?
     @State private var renamingTeamText = ""
+    /// #1829: the session being renamed from its row, and the name being typed.
+    @State private var renamingSession: Conversation?
+    @State private var renamingSessionText = ""
     /// #960: the team pending the delete confirmation (non-destructive: ungroups its members).
     @State private var deletingTeam: SidebarGroup?
     /// #960: the "New Team" prompt's live text.
@@ -279,6 +282,16 @@ struct ChatView: View {
                     Button("Rename") {
                         if let team = renamingTeam { state.renameSidebarGroup(team.id, to: renamingTeamText) }
                     }
+                }
+                // #1829: a session's name, in the sidebar and to its peers; never its role.
+                .alert("Rename Session", isPresented: Binding(get: { renamingSession != nil }, set: { if !$0 { renamingSession = nil } })) {
+                    TextField("Session name", text: $renamingSessionText)
+                    Button("Cancel", role: .cancel) {}
+                    Button("Rename") {
+                        if let session = renamingSession { state.renameSession(session.id, to: renamingSessionText) }
+                    }
+                } message: {
+                    Text("Peers can address it by this name. Its role doesn't change.")
                 }
                 // #960: "delete the team" is non-destructive — it ungroups members, never deletes
                 // a conversation or a session, which the confirmation says plainly.
@@ -1019,6 +1032,13 @@ struct ChatView: View {
             }
             Button("Manage Directories...") {
                 manageDirectoriesTarget = conv
+            }
+            // #1829: never Iris, which keeps its name, nor a subagent's thread or a job run.
+            if !conv.isPinned && conv.isUserFacing {
+                Button("Rename Session…") {
+                    renamingSession = conv
+                    renamingSessionText = conv.sessionCard?.name ?? (conv.hasDefaultTitle ? "" : conv.title)
+                }
             }
             // #670: the only way a profile reaches a conversation after it starts. Never Iris, a
             // subagent's thread or a job run (AppState refuses them too).
