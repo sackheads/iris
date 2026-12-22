@@ -22,7 +22,16 @@ extension JobGrant {
             result.network = false
         case .unmount(let path):
             guard let index = mountIndex(path) else { return .failure(ToolMessage(Self.noMount(path, in: self))) }
+            let dropped = mounts[index]
             result.mounts.remove(at: index)
+            // A nested mount is never dropped in place, whatever either mode (the planner's #1838 round 2): the sandbox
+            // lays more than the grant says over every read-write mount (a read-only `.iris`, its own git dir for a repo
+            // at the root), which no comparison of grants can see, and a mount sharing another's container path is the
+            // same case. Re-creating the job is the way to change it.
+            if let outer = result.mounts.first(where: { Self.isUnder(dropped.source, $0.source) || Self.isUnder(dropped.target, $0.target) }) {
+                return .failure(ToolMessage("\(dropped.source) sits inside \(outer.source) (on the Mac or in the container), "
+                    + "so it can't be unmounted in place. Re-create the job with `schedule_job` in its conversation to change it."))
+            }
         case .readOnly(let path):
             guard let index = mountIndex(path) else { return .failure(ToolMessage(Self.noMount(path, in: self))) }
             let mount = mounts[index]
@@ -37,17 +46,8 @@ extension JobGrant {
                 + "read-write, and the first mount is the job's working directory. Make \(rw.source) read-only or "
                 + "unmount it first, then try again."))
         }
-        // A nested mount: dropping the inner one leaves its path to the mount around it, on the host (its source) or in
-        // the container (its target), and a read-write one there would widen the grant (the planner's #1838 review).
+        // Defence in depth behind the nested refusal above: nothing applied here may widen the grant by effective access.
         guard result.isSubGrant(of: self) else {
-            if case .unmount(let path) = narrowing, let index = mountIndex(path) {
-                let dropped = mounts[index]
-                let outer = result.mounts.first { !$0.readOnly
-                    && (Self.isUnder(dropped.source, $0.source) || Self.isUnder(dropped.target, $0.target)) }
-                return .failure(ToolMessage("unmounting \(dropped.source) would leave its path to "
-                    + (outer.map { "the read-write \($0.source)" } ?? "a wider mount") + ", which widens the grant. "
-                    + "Re-create the job with `schedule_job` in its conversation to change it."))
-            }
             return .failure(ToolMessage("that would widen the grant; re-create the job with `schedule_job` in its conversation."))
         }
         return .success(result)

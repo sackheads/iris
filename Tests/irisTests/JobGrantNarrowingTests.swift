@@ -62,36 +62,37 @@ struct JobGrantNarrowingTests {
         #expect(empty.sentence == "Grant: no mounts · network off.")
     }
 
-    @Test("unmounting a read-only mount nested in a read-write one is refused: its path would fall to the outer mount")
-    func nestedSourceIsRefused() {
-        let grant = JobGrant(mounts: [ContainerMount(source: "/srv/proj"), ContainerMount(source: "/srv/proj/locked", readOnly: true)],
-                             network: false)
-        guard case .failure(let why) = grant.narrowed(.unmount("/srv/proj/locked")) else {
-            Issue.record("the inner read-only mount's drop applied"); return
+    @Test("a nested mount is never unmounted in place, on the Mac or in the container, whatever either mode")
+    func nestedIsRefused() {
+        let cases: [(JobGrant, String)] = [
+            // A read-only mount inside a read-write one: its path would fall to the outer mount.
+            (JobGrant(mounts: [ContainerMount(source: "/srv/proj"), ContainerMount(source: "/srv/proj/locked", readOnly: true)],
+                      network: false), "/srv/proj/locked"),
+            // Read-write inside read-write: the outer's overlays (`.iris`, the git dir) would no longer cover it.
+            (JobGrant(mounts: [ContainerMount(source: "/srv/proj"), ContainerMount(source: "/srv/proj/sub")], network: false),
+             "/srv/proj/sub"),
+            // Read-write inside read-only.
+            (JobGrant(mounts: [ContainerMount(source: "/srv/ref", readOnly: true), ContainerMount(source: "/srv/ref/out")],
+                      network: false), "/srv/ref/out"),
+            // In the container: a target inside another's target, its source elsewhere.
+            (JobGrant(mounts: [ContainerMount(source: "/srv/proj", target: "/work"),
+                               ContainerMount(source: "/srv/secrets", target: "/work/cfg", readOnly: true)], network: false),
+             "/srv/secrets"),
+            // Two mounts at one container path (dev-2's tie).
+            (JobGrant(mounts: [ContainerMount(source: "/srv/a", target: "/data"),
+                               ContainerMount(source: "/srv/b", target: "/data", readOnly: true)], network: false), "/srv/b"),
+        ]
+        for (grant, path) in cases {
+            guard case .failure(let why) = grant.narrowed(.unmount(path)) else { Issue.record("\(path) was unmounted"); continue }
+            #expect(why.text.contains("can't be unmounted in place") && why.text.contains("Re-create the job"), "\(why.text)")
         }
-        #expect(why.text.contains("would leave its path to the read-write /srv/proj"), "\(why.text)")
-        #expect(why.text.contains("Re-create the job"))
     }
 
-    @Test("the same in the container: a read-only mount whose target sits under a read-write one's, its source elsewhere")
-    func nestedTargetIsRefused() {
-        let grant = JobGrant(mounts: [ContainerMount(source: "/srv/proj", target: "/work"),
-                                      ContainerMount(source: "/srv/secrets", target: "/work/cfg", readOnly: true)], network: false)
-        guard case .failure(let why) = grant.narrowed(.unmount("/srv/secrets")) else {
-            Issue.record("the nested target's drop applied"); return
-        }
-        #expect(why.text.contains("the read-write /srv/proj"), "\(why.text)")
-    }
-
-    @Test("a nested drop that leaves the path no more open is still applied")
-    func harmlessNestedDrops() throws {
-        // Inner read-write under outer read-only: the inner path drops to read-only.
-        let underReadOnly = JobGrant(mounts: [ContainerMount(source: "/srv/ref", readOnly: true), ContainerMount(source: "/srv/ref/out")],
-                                     network: false)
-        #expect(try underReadOnly.narrowed(.unmount("/srv/ref/out")).get().mounts == [ContainerMount(source: "/srv/ref", readOnly: true)])
-        // Inner read-write under outer read-write: the same access as before.
-        let bothWritable = JobGrant(mounts: [ContainerMount(source: "/srv/proj"), ContainerMount(source: "/srv/proj/sub")], network: false)
-        #expect(try bothWritable.narrowed(.unmount("/srv/proj/sub")).get().mounts == [ContainerMount(source: "/srv/proj")])
+    @Test("the outer mount of a nested pair can be unmounted, and the inner made read-only")
+    func outerAndReadOnlyStillWork() throws {
+        let grant = JobGrant(mounts: [ContainerMount(source: "/srv/proj"), ContainerMount(source: "/srv/proj/sub")], network: false)
+        #expect(try grant.narrowed(.unmount("/srv/proj")).get().mounts == [ContainerMount(source: "/srv/proj/sub")])
+        #expect(try grant.narrowed(.readOnly("/srv/proj/sub")).get().mounts.last?.readOnly == true)
     }
 
     @Test("the comparator says no to every widening")
