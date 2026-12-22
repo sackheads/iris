@@ -112,6 +112,8 @@ struct ToolExecutor {
     var roleWorkspace: (@Sendable (UUID) async -> String?)?
     /// Where the role sandbox's `swift` shim is installed: outside every path a run can write. Tests pass their own.
     var roleShimDirectory: URL = JudgedSandbox.defaultShimDirectory
+    /// The environment a host command inherits; nil is the app's own. Tests pass their own, never mutating the process's.
+    var inheritedEnvironment: [String: String]?
 
     /// Where the no-conversation sandboxed branch of `run_command` finds the `container` CLI, or
     /// nil for "not installed". Injectable so a test can drive that branch against a stub binary
@@ -840,6 +842,8 @@ struct ToolExecutor {
         // #1534 S4: a role-sandboxed run's own TMPDIR, removed when this function returns, by any path.
         var runTemporaryDirectory: URL?
         defer { if let runTemporaryDirectory { try? FileManager.default.removeItem(at: runTemporaryDirectory) } }
+        // #1846: what the role box withheld from it (names only), said once in its result.
+        var withheldNotice: String?
         // Named, so a timeout or a cancel can delete it: killing the `container run` client does
         // not stop the container, and the command ran on in the VM (#353).
         var ephemeralContainer: (binary: String, name: String)? = nil
@@ -915,7 +919,7 @@ struct ToolExecutor {
             if let refusal = gitGuard.hostRefusal(cwd: directory, command: command) {
                 return GitConfigGuard.withNotices(refusal, before: gitBefore, after: nil)
             }
-            var base = ProcessInfo.processInfo.environment
+            var base = inheritedEnvironment ?? ProcessInfo.processInfo.environment
             let gitOwner = conversationId.map(SandboxSessionManager.containerName(for:))
             var roleConversation = false
             if let conversationId, let isRoleConversation { roleConversation = await isRoleConversation(conversationId) }
@@ -989,6 +993,7 @@ struct ToolExecutor {
                 case .boxed(let boxed, let run):
                     (executable, arguments, environment) = (boxed.executable, boxed.arguments, boxed.environment)
                     runTemporaryDirectory = run
+                    withheldNotice = Self.withheldNotice(spawned.environment)
                 case .refused(let why):
                     return GitConfigGuard.withNotices(why, before: gitBefore, after: nil)
                 }
@@ -1076,6 +1081,7 @@ struct ToolExecutor {
         // #607: what actually ran, Iris's prefix included, in the result the pill and the ledger show.
         var shown = restrictedPath != nil && !useSandbox ? GitRead.argv(command).map { "Ran: \($0.joined(separator: " "))\n" + result } ?? result : result
         if runTemporaryDirectory != nil, let hint = Self.roleBoxFetchHint(shown) { shown += hint }
+        if let withheldNotice { shown += withheldNotice }
         return GitConfigGuard.withNotices(shown, before: gitBefore, after: gitAfter)
     }
 
@@ -1127,6 +1133,14 @@ struct ToolExecutor {
             || secretNameInfixes.contains { upper.contains($0) }
             || secretNameSuffixes.contains { upper == $0 || upper.hasSuffix("_" + $0) }
             || secretNameSuffixesOnly.contains { upper.hasSuffix("_" + $0) }
+    }
+
+    /// #1846: one line naming what `roleBox` dropped from `environment`, sorted, or nil when it dropped nothing. Names
+    /// only, never a value: a build that needed one fails with its tool's own error, and this says why.
+    static func withheldNotice(_ environment: [String: String]) -> String? {
+        let names = environment.keys.filter(isInheritedSecretName).sorted()
+        guard !names.isEmpty else { return nil }
+        return "\n\n[env] withheld from this sandboxed command: \(names.joined(separator: ", ")) (secret-named; see docs/loops.md)"
     }
 
     static let roleWithoutWorkspaceRefusal = "This role conversation has no workspace, so its command can't run in the sandbox every role command runs in, and it was not run. Set the conversation's workspace first."
