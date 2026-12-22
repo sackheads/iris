@@ -111,10 +111,14 @@ jobs:
         # or uploaded, and the log says only whether it built. Reproduce a failure locally (docs/releasing.md).
         env:
           # The App's token, lent to git for romar's https URL in this step's processes only (the script clones with
-          # whatever credentials git has); nothing else is fetched with it.
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ steps.romar-token.outputs.token }}@github.com/sackheads/romar.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/sackheads/romar
+          # whatever credentials git has); nothing else is fetched with it. The rewrite is for romar.git, not
+          # sackheads/romar-* (#1840). An empty credential.helper clears every helper the runner configures (a macOS
+          # image's osxkeychain), so git never hands the token in the URL to one to store (#1840).
+          GIT_CONFIG_COUNT: "2"
+          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ steps.romar-token.outputs.token }}@github.com/sackheads/romar.git.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/sackheads/romar.git
+          GIT_CONFIG_KEY_1: credential.helper
+          GIT_CONFIG_VALUE_1: ""
           # The public proxy only, with no `direct` fallback: a module only the token could fetch fails the build
           # instead of landing in the cached module cache.
           GOPROXY: https://proxy.golang.org
