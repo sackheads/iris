@@ -75,24 +75,57 @@ expect 0 "complete config"         "is complete ($expected tests to run)" "$(con
 # --- the run: only a full, unskipped pass passes ---------------------------------------------
 cfg="$(config good good)"
 pass_lines() { local i; for ((i = 1; i <= $1; i++)); do echo "echo '✔ Test \"scenario $i\" passed after 0.1 seconds.'"; done; }
+summary_line() { echo "echo '✔ Test run with $1 tests in 1 suite passed after 0.5 seconds.'"; }
+full_pass() { pass_lines "$expected"; summary_line "$expected"; }
 stub 'echo "✔ Test run with 0 tests in 0 suites passed after 0.001 seconds."; exit 0'
 expect 1 "a run of 0 tests fails"   "passed 0 tests"                 "$cfg"
 # Enough passes, so only the skip itself can fail it.
-stub "$(pass_lines "$expected"); echo '➜ Test \"scenario extra\" skipped.'; exit 0"
+stub "$(full_pass); echo '➜ Test \"scenario extra\" skipped.'; exit 0"
 expect 1 "a skipped run fails"      "skipped"                        "$cfg"
-stub "$(pass_lines $((expected - 1))); exit 0"
+stub "$(pass_lines $((expected - 1))); $(summary_line $((expected - 1))); exit 0"
 expect 1 "one test short fails"     "passed $((expected - 1)) tests" "$cfg"
+# #1841: exactly the declared count, in the pass lines and in the run's summary.
+stub "$(pass_lines $((expected + 1))); $(summary_line $((expected + 1))); exit 0"
+expect 1 "one test too many fails"  "passed $((expected + 1)) tests" "$cfg"
+stub "$(pass_lines "$expected"); $(summary_line $((expected + 3))); exit 0"
+expect 1 "a summary that counts more fails" "summary counts $((expected + 3)) tests" "$cfg"
+stub "$(pass_lines "$expected"); exit 0"
+expect 1 "no summary fails"         "summary counts no tests"        "$cfg"
 stub "$(pass_lines "$expected"); echo '✘ Test run with $expected tests failed.'; exit 1"
 expect 1 "a failing run fails"      "failed (exit 1)"                "$cfg"
 # Coloured output still counts: the escapes are stripped, and NO_COLOR reaches the run.
 colour_lines() { local i; for ((i = 1; i <= $1; i++)); do echo "printf '\\033[32m✔\\033[0m Test \"scenario $i\" passed after 0.1 seconds.\\n'"; done; }
 stub "[ \"\$NO_COLOR\" = 1 ] || exit 4
-$(colour_lines "$expected"); exit 0"
+$(colour_lines "$expected"); printf '\\033[32m✔\\033[0m Test run with $expected tests in 1 suite passed after 0.5 seconds.\\n'; exit 0"
 expect 0 "coloured pass lines count, and NO_COLOR is set" "all $expected of A2ALiveTests' tests passed" "$cfg"
 # The stub fails unless the config reached it and the calling shell's stray setting didn't.
 stub "[ \"\$IRIS_A2A_LIVE\" = 1 ] && [ -n \"\$IRIS_A2A_LIVE_URL\" ] && [ -z \"\${IRIS_A2A_LIVE_GATEWAY_KEY:-}\" ] || exit 3
-$(pass_lines "$expected"); exit 0"
+$(full_pass); exit 0"
 IRIS_A2A_LIVE_GATEWAY_KEY=stray-from-the-shell expect 0 "a full pass passes, on the config's settings only" \
     "all $expected of A2ALiveTests' tests passed" "$cfg"
+
+# #1841: the filter names the type exactly, never a substring of other types' names.
+stub "[ \"\$1\" = '^irisTests\\.A2ALiveTests(/|\$)' ] || { echo \"filter was \$1\"; exit 5; }
+$(full_pass); exit 0"
+expect 0 "the filter is anchored to the type" "all $expected of A2ALiveTests' tests passed" "$cfg"
+
+# #1841: a hung run is stopped at the bound, its whole group with it, and the check names the bound.
+stub "sleep 300 & echo \$! > '$tmp/grandchild'; sleep 300"
+started=$SECONDS
+A2A_LIVE_CHECK_TIMEOUT_SECONDS=2 expect 1 "a hung run fails at the bound" "didn't finish within 60 minutes" "$cfg"
+if (( SECONDS - started > 40 )); then echo "FAIL the bound took $((SECONDS - started)) s"; fail=1; fi
+sleep 1
+if [ ! -s "$tmp/grandchild" ]; then echo "FAIL the hung stub never ran"; fail=1
+elif kill -0 "$(cat "$tmp/grandchild")" 2>/dev/null; then
+    echo "FAIL the hung run's child outlived the bound"; kill "$(cat "$tmp/grandchild")"; fail=1
+else echo "ok   and nothing it started outlives it"; fi
+
+# #1841: a cut reads only the documented config; a leftover IRIS_A2A_LIVE_CONFIG never reaches the check. release.sh
+# can't run here (it signs and notarizes), so this pins the line both its calls go through.
+if grep -qF 'LIVE_CHECK=(env -u A2A_LIVE_CHECK_TEST_FILTER -u A2A_LIVE_CHECK_TIMEOUT_SECONDS -u IRIS_A2A_LIVE_CONFIG' \
+        "$here/release.sh" && [ "$(grep -c '"${LIVE_CHECK\[@\]}"' "$here/release.sh")" -eq 2 ] \
+        && ! grep -q 'a2a-live-check.sh"* --config-only\|a2a-live-check.sh"* "\$WORK' "$here/release.sh"; then
+    echo "ok   release.sh runs the check without IRIS_A2A_LIVE_CONFIG, both times"
+else echo "FAIL release.sh can run the check with IRIS_A2A_LIVE_CONFIG"; fail=1; fi
 
 exit $fail
