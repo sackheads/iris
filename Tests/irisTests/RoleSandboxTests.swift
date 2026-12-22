@@ -361,4 +361,68 @@ struct RoleSandboxTests {
         #expect(line == "\n\n[env] withheld from this sandboxed command: DB_PASSWORD, ZED_API_KEY (secret-named; see docs/loops.md)")
         #expect(!line.contains(Self.marker))
     }
+
+    // MARK: #1837, the minder's review: fetch in the workspace, clones in the session's checkout folder
+
+    /// Runs `script` outside any box, for a fixture.
+    private func unboxed(_ script: String, in dir: URL) async throws -> String {
+        let out = try await ProcessGroupRunner.capture(executable: "/bin/zsh", arguments: ["-f", "-c", script], environment:
+            ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(), "GIT_CONFIG_NOSYSTEM": "1"],
+            currentDirectory: dir.path, timeoutSeconds: 30).get()
+        return String(decoding: out.stdout + out.stderr, as: UTF8.self)
+    }
+
+    /// A bare repository outside the workspace holding one commit with an `AGENTS.md`, as an outside project would.
+    private func bareRepository(in root: URL) async throws -> URL {
+        let bare = root.appendingPathComponent("remote.git"), seed = root.appendingPathComponent("seed")
+        _ = try await unboxed("""
+            git init -q --bare remote.git && git init -q seed && cd seed && print hi > AGENTS.md && git add AGENTS.md \
+              && git -c user.name=t -c user.email=t@example.com commit -qm one && git push -q ../remote.git HEAD:refs/heads/main
+            """, in: root)
+        return bare
+    }
+
+    @Test("git fetch works in the workspace's own repository: FETCH_HEAD and shallow are git's own work (the minder's review)")
+    func fetchInWorkspace() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        let outside = try Workspace(); defer { outside.remove() }
+        let bare = try await bareRepository(in: outside.root)
+        _ = try await unboxed("git init -q . && git remote add origin '\(bare.path)'", in: ws.root)
+        let out = await executor(role: true, workspace: ws.root.path)
+            .runCommand("git fetch -q origin && git fetch -q --depth 1 origin main && print FETCHED", cwd: ws.root.path, conversationId: UUID())
+        #expect(out.contains("FETCHED"), "\(out)")
+        #expect(FileManager.default.fileExists(atPath: ws.root.appendingPathComponent(".git/FETCH_HEAD").path))
+    }
+
+    @Test("with the switch on, a clone into $IRIS_CHECKOUTS works and a later command reads it; in the workspace it's refused, with the hint")
+    func cloneIntoCheckouts() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        let outside = try Workspace(); defer { outside.remove() }
+        let bare = try await bareRepository(in: outside.root)
+        let conversation = UUID()
+        let checkouts = ToolExecutor.checkoutsDirectory(for: conversation)
+        defer { try? FileManager.default.removeItem(atPath: checkouts) }
+        let executor = gitHubExecutor(workspace: ws.root.path, switchOn: true)
+        let cloned = await executor.runCommand("git clone -q '\(bare.path)' \"$IRIS_CHECKOUTS/project\" && print CLONED",
+                                                cwd: ws.root.path, conversationId: conversation)
+        #expect(cloned.contains("CLONED"), "\(cloned)")
+        // A second command, after the first's run folder is gone: the clone is still there, under the user temp dir.
+        let read = await executor.runCommand("print -r -- \"AT=$IRIS_CHECKOUTS\"; cat \"$IRIS_CHECKOUTS/project/AGENTS.md\"",
+                                             cwd: ws.root.path, conversationId: conversation)
+        #expect(read.contains("hi") && read.contains("AT=\(checkouts)"), "\(read)")
+        #expect(checkouts.hasPrefix(URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("iris-checkouts").path))
+        // In the workspace its .git and AGENTS.md are unwritable, so the clone fails and says where to clone instead.
+        let refused = await executor.runCommand("git clone -q '\(bare.path)' project", cwd: ws.root.path, conversationId: conversation)
+        #expect(!FileManager.default.fileExists(atPath: ws.root.appendingPathComponent("project/AGENTS.md").path), "\(refused)")
+        #expect(refused.contains("Clone into $IRIS_CHECKOUTS"), "\(refused)")
+    }
+
+    @Test("with the switch off there's no checkout folder, and no clone hint")
+    func noCheckoutsWithoutSwitch() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        let out = await gitHubExecutor(workspace: ws.root.path, switchOn: false)
+            .runCommand("print -r -- \"AT=${IRIS_CHECKOUTS:-none}\"; git clone -q /nonexistent project", cwd: ws.root.path,
+                        conversationId: UUID())
+        #expect(out.contains("AT=none") && !out.contains("Clone into $IRIS_CHECKOUTS"), "\(out)")
+    }
 }

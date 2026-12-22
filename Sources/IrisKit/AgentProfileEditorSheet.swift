@@ -10,6 +10,8 @@ struct AgentProfileEditorSheet: View {
     let appState: AppState
     /// Called after a save, or a refusal that re-read the file, so the list re-reads it.
     var onChange: () -> Void
+    /// Whether Iris has a GitHub token, as read at launch: without one the switch gives the network alone (the minder).
+    var hasGitHubToken = ConfigManager.shared.hasGitHubToken
 
     @Environment(\.dismiss) private var dismiss
     @State private var prompt = ""
@@ -67,7 +69,7 @@ struct AgentProfileEditorSheet: View {
                 }
                 Section("GitHub and network") {
                     Toggle("GitHub and network", isOn: $github)
-                    Text(Self.githubSwitchText).font(.caption).foregroundColor(.secondary)
+                    Text(Self.githubSwitchText(hasToken: hasGitHubToken)).font(.caption).foregroundColor(.secondary)
                     Text(Self.githubSwitchRisk).font(.caption).foregroundColor(.orange)
                     Link("What this gives a session, and the risk", destination: Self.githubDocsURL).font(.caption)
                 }
@@ -130,7 +132,11 @@ struct AgentProfileEditorSheet: View {
     }
 
     /// #1837: one line on what the switch gives, one on the risk, and the docs for the rest (planner).
-    static let githubSwitchText = "On your own turns, this profile's sessions' commands get the internet and Iris's GitHub account (gh, git clone and push)."
+    static func githubSwitchText(hasToken: Bool) -> String {
+        hasToken
+            ? "On your own turns, this profile's sessions' commands get the internet and Iris's GitHub account: gh, git fetch and push, and clones in their own checkout folder."
+            : "On your own turns, this profile's sessions' commands get the internet. Iris has no GitHub token yet, so they get no GitHub account until one is set in Settings → GitHub."
+    }
     static let githubSwitchRisk = "Anything they run can use or send that token, a cloned repository's build scripts included. Give Iris a fine-grained token limited to the repositories they need."
     static let githubDocsURL = URL(string: "https://github.com/sackheads/iris/blob/main/docs/agent_profiles.md#github-and-network")!
 
