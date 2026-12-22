@@ -130,6 +130,16 @@ struct RoleSandboxTests {
         #expect(out.contains("TOKEN=none") && out.contains("CURL=7"), "\(out)")
     }
 
+    @Test("the no-network fetch hint isn't added to a box that had the network (#1837)")
+    func fetchHintOnlyWithoutNetwork() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        let failed = "print 'Fetching https://github.com/acme/widget.git'; print 'error: Failed to clone repository https://github.com/acme/widget.git'"
+        let off = await gitHubExecutor(workspace: ws.root.path, switchOn: false).runCommand(failed, cwd: ws.root.path, conversationId: UUID())
+        #expect(off.contains("`vcs resolve`"), "\(off)")
+        let on = await gitHubExecutor(workspace: ws.root.path, switchOn: true).runCommand(failed, cwd: ws.root.path, conversationId: UUID())
+        #expect(!on.contains("no network"), "\(on)")
+    }
+
     @Test("a role conversation with no workspace runs nothing")
     func noWorkspaceRunsNothing() async throws {
         let ws = try Workspace(); defer { ws.remove() }

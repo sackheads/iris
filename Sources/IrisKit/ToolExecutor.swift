@@ -848,6 +848,8 @@ struct ToolExecutor {
         defer { if let gitIdentityRoutingPath { try? FileManager.default.removeItem(atPath: gitIdentityRoutingPath) } }
         // #1534 S4: a role-sandboxed run's own TMPDIR, removed when this function returns, by any path.
         var runTemporaryDirectory: URL?
+        /// #1837: whether a role command's box had the network (its profile's switch, on an owner turn).
+        var roleBoxNetwork = false
         defer { if let runTemporaryDirectory { try? FileManager.default.removeItem(at: runTemporaryDirectory) } }
         // #1846: what the role box withheld from it (names only), said once in a failed command's result.
         var withheldNotice: String?
@@ -1006,6 +1008,7 @@ struct ToolExecutor {
                         github = RoleGitHub(token: await gitHubToken?())
                     }
                 }
+                roleBoxNetwork = github != nil
                 switch Self.roleBox(spawned, workspace: workspace, routingPath: gitIdentityRoutingPath, shims: roleShimDirectory,
                                     github: github) {
                 case .boxed(let boxed, let run):
@@ -1101,7 +1104,8 @@ struct ToolExecutor {
         }
         // #607: what actually ran, Iris's prefix included, in the result the pill and the ledger show.
         var shown = restrictedPath != nil && !useSandbox ? GitRead.argv(command).map { "Ran: \($0.joined(separator: " "))\n" + result } ?? result : result
-        if runTemporaryDirectory != nil, let hint = Self.roleBoxFetchHint(shown) { shown += hint }
+        // The hint says the box has no network, so a box that had it (#1837) gets no hint.
+        if runTemporaryDirectory != nil, !roleBoxNetwork, let hint = Self.roleBoxFetchHint(shown) { shown += hint }
         // Only on a failure (Brian's review): a command that exited 0 didn't miss what was withheld.
         if let withheldNotice, exitStatus != 0 { shown += withheldNotice }
         return GitConfigGuard.withNotices(shown, before: gitBefore, after: gitAfter)

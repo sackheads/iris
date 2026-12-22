@@ -96,8 +96,8 @@ enum JudgedSandbox {
     static let swiftShim = """
     #!/bin/zsh -f
     # Iris's judged-run shim (#1534 S4): SwiftPM's own sandbox can't nest inside the judged run's,
-    # so the subcommands that build or run plugins get --disable-sandbox; and the run has no network,
-    # so they use only Package.resolved's pins, from the mirrors vcs resolve fills (#1550). Each flag
+    # so the subcommands that build or run plugins get --disable-sandbox; and the run usually has no network
+    # (#1837's switch aside), so they use only Package.resolved's pins, from the mirrors vcs resolve fills (#1550). Each flag
     # is added once, and not when the caller gave it (or an alias of it).
     path=(${path:#${(b)0:A:h}})
     case "$1" in
