@@ -13,6 +13,8 @@ struct ProfileEdit: Equatable, Sendable {
     /// removes the key.
     var github: Bool? = nil
     var network: Bool? = nil
+    /// #1847: the secrets passed by name; nil keeps them, and an empty list removes the key.
+    var env: [String]? = nil
     /// The new body; nil keeps it.
     var prompt: String? = nil
 
@@ -84,6 +86,10 @@ extension AgentProfileStore {
                 return "\"\(bad)\" isn't a tool or skill name: letters, digits and _ . : - / only"
             }
         }
+        if let env = edit.env {
+            if let why = env.lazy.compactMap(RoleEnv.refusal).first { return why }
+            if Set(env).count > RoleEnv.maxNames { return "a profile passes at most \(RoleEnv.maxNames) secrets" }
+        }
         // A line of `---` would close the frontmatter there and spill the rest into the body.
         if case .some(.some(let text)) = edit.vibecop,
            text.components(separatedBy: "\n").contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == "---" }) {
@@ -112,6 +118,7 @@ extension AgentProfileStore {
         }
         if let github = edit.github { expected.github = github }
         if let network = edit.network { expected.network = network }
+        if let env = edit.env { expected.env = env }
         if let prompt = edit.prompt { expected.prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
         expected.contentHash = after.contentHash
         return after == expected
@@ -148,6 +155,7 @@ extension AgentProfileStore {
         }
         if let github = edit.github { keys.append(("github", github ? ["github: on"] : [], false)) }
         if let network = edit.network { keys.append(("network", network ? ["network: on"] : [], false)) }
+        if let env = edit.env { keys.append(("env", env.isEmpty ? [] : ["env: [\(env.joined(separator: ", "))]"], true)) }
         for entry in keys {
             let at = (1..<close()).filter { key(lines[$0]) == entry.name }
             guard at.count <= 1 else { return .failure(.notWritable("it has more than one `\(entry.name):` line")) }

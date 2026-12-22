@@ -24,6 +24,7 @@ struct AgentProfileEditorSheet: View {
     @State private var vibecop = ""
     @State private var github = false
     @State private var network = false
+    @State private var envText = ""
     @State private var error: String?
 
     init(profile: AgentProfile, store: AgentProfileStore = AgentProfileStore(), appState: AppState, onChange: @escaping () -> Void) {
@@ -42,6 +43,7 @@ struct AgentProfileEditorSheet: View {
         _vibecop = State(initialValue: profile.vibecop ?? "")
         _github = State(initialValue: profile.github)
         _network = State(initialValue: profile.network)
+        _envText = State(initialValue: profile.env.joined(separator: ", "))
     }
 
     /// #1825: the least height the sheet asks for. It asked for 560, more than a sheet gets in a small Settings window, and
@@ -77,6 +79,12 @@ struct AgentProfileEditorSheet: View {
                     Text(Self.githubSwitchText(hasToken: hasGitHubToken)).font(.caption).foregroundColor(.secondary)
                     Text(github ? Self.githubSwitchRisk : Self.networkSwitchRisk).font(.caption).foregroundColor(.orange)
                     Link("What these give a session, and the risk", destination: Self.githubDocsURL).font(.caption)
+                    // #1847: named secrets, beside the switches. The values are set in Settings, never here.
+                    TextField("Secrets passed", text: $envText, prompt: Text("none, e.g. NPM_TOKEN"))
+                    Text(Self.envText).font(.caption).foregroundColor(.secondary)
+                    if !envNames.isEmpty {
+                        Text(Self.envRisk).font(.caption).foregroundColor(.orange)
+                    }
                 }
                 Section("Vibecop guidance") {
                     TextEditor(text: $vibecop).font(.body.monospaced()).frame(minHeight: 60, maxHeight: 120)
@@ -133,9 +141,21 @@ struct AgentProfileEditorSheet: View {
         if (newVibecop.isEmpty ? nil : newVibecop) != profile.vibecop { e.vibecop = .some(newVibecop.isEmpty ? nil : newVibecop) }
         if github != profile.github { e.github = github }
         if network != profile.network { e.network = network }
+        if envNames != profile.env { e.env = envNames }
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines) != profile.prompt { e.prompt = prompt }
         return e
     }
+
+    /// #1847: the names typed, split on commas and spaces, in order, each once.
+    private var envNames: [String] { Self.envNames(envText) }
+
+    nonisolated static func envNames(_ text: String) -> [String] {
+        text.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init)
+            .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+    }
+
+    nonisolated static let envText = "On your own turns, this profile's sessions' commands get these secrets as environment variables, their values from Iris's Keychain (set in Settings → Models → Agent profiles). Usually needs Network too."
+    nonisolated static let envRisk = "Every session using this profile gets them, and anything it runs can use or send them, a cloned repository's build scripts included. A value printed back is hidden as a convenience, not a guarantee."
 
     /// #1837: one line on what each switch gives, one on the risk, and the docs for the rest (planner).
     nonisolated static let networkSwitchText = "On your own turns, this profile's sessions' commands get the internet, with no GitHub account: curl, a public clone in their own checkout folder."
