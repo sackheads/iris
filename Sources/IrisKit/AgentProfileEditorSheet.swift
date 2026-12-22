@@ -55,11 +55,13 @@ struct AgentProfileEditorSheet: View {
                     ForEach(ModelTier.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
                 }
                 Section {
-                    names("Tools", narrowed: $toolsNarrowed, names: $tools, known: knownTools,
-                          always: AgentProfile.flowTools.sorted())
-                    names("Skills", narrowed: $skillsNarrowed, names: $skills, known: knownSkills, always: [])
+                    FocusList(title: "Tools", narrowed: $toolsNarrowed, names: $tools, known: knownTools,
+                              always: AgentProfile.flowTools.sorted())
+                    FocusList(title: "Skills", narrowed: $skillsNarrowed, names: $skills, known: knownSkills, always: [])
                 } header: {
-                    Text("Focus: what this profile's conversations are offered. Not a permission.")
+                    Text("Focus: what this profile's conversations are offered.")
+                } footer: {
+                    Text(FocusList.caption).font(.caption).foregroundColor(.secondary)
                 }
                 Section("Vibecop guidance") {
                     TextEditor(text: $vibecop).font(.body.monospaced()).frame(minHeight: 60, maxHeight: 120)
@@ -102,33 +104,6 @@ struct AgentProfileEditorSheet: View {
     private var knownTools: [String] { (appState.knownCapabilities?.tools ?? []).sorted() }
     private var knownSkills: [String] { (appState.knownCapabilities?.skills ?? []).sorted() }
 
-    /// A list key: all (no list), or a checklist of what this launch knows plus any name the file already has, which is
-    /// kept even when it's unknown now (an MCP server can simply be off).
-    private func names(_ title: String, narrowed: Binding<Bool>, names: Binding<[String]>, known: [String],
-                       always: [String]) -> some View {
-        VStack(alignment: .leading) {
-            Toggle("\(title): only these", isOn: narrowed)
-            if narrowed.wrappedValue {
-                let all = Array(Set(known).union(names.wrappedValue)).sorted()
-                ScrollView {
-                    VStack(alignment: .leading) {
-                        ForEach(all, id: \.self) { name in
-                            Toggle(isOn: Binding(get: { names.wrappedValue.contains(name) }, set: { on in
-                                if on { names.wrappedValue.append(name) } else { names.wrappedValue.removeAll { $0 == name } }
-                            })) {
-                                Text(verbatim: known.contains(name) ? name : "\(name) (unknown now)")
-                            }
-                        }
-                    }
-                }
-                .frame(maxHeight: 160)
-                if !always.isEmpty {
-                    Text(verbatim: "Always offered: " + always.joined(separator: ", ")).font(.caption).foregroundColor(.secondary)
-                }
-            }
-        }
-    }
-
     /// Only what differs from the file.
     private var edit: ProfileEdit {
         var e = ProfileEdit()
@@ -154,6 +129,50 @@ struct AgentProfileEditorSheet: View {
             // The sheet stays open on every refusal, so the message is read and the typed edit isn't lost (dev-3).
             error = why.message
             if why == .changedOnDisk { onChange() }
+        }
+    }
+}
+
+/// #1854: a list key as a two-way choice that reads right at a glance: all (the default, no list in the file) or a list,
+/// with the checklist under the second. It used to be a "<Title>: only these" checkbox, which unchecked looked like
+/// nothing was offered. A checklist of what this launch knows plus any name the file already has, which is kept even
+/// when it's unknown now (an MCP server can simply be off).
+struct FocusList: View {
+    let title: String
+    @Binding var narrowed: Bool
+    @Binding var names: [String]
+    let known: [String]
+    let always: [String]
+
+    static let allLabel = "All (default)"
+    static let listLabel = "Limit to a list…"
+    static let caption = "Narrowing lowers prompt cost and tool eagerness. It approves or blocks nothing."
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Picker("\(title):", selection: $narrowed) {
+                Text(Self.allLabel).tag(false)
+                Text(Self.listLabel).tag(true)
+            }
+            .pickerStyle(.radioGroup)
+            if narrowed {
+                let all = Array(Set(known).union(names)).sorted()
+                ScrollView {
+                    VStack(alignment: .leading) {
+                        ForEach(all, id: \.self) { name in
+                            Toggle(isOn: Binding(get: { names.contains(name) }, set: { on in
+                                if on { names.append(name) } else { names.removeAll { $0 == name } }
+                            })) {
+                                Text(verbatim: known.contains(name) ? name : "\(name) (unknown now)")
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 160)
+                if !always.isEmpty {
+                    Text(verbatim: "Always offered: " + always.joined(separator: ", ")).font(.caption).foregroundColor(.secondary)
+                }
+            }
         }
     }
 }
