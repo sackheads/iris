@@ -16,7 +16,8 @@ actor ADCCredentialManager {
         }
         
         // 1. Try to fetch via ADC JSON file (Direct refresh token flow if ~/.config/gcloud/application_default_credentials.json exists)
-        if let jsonToken = await fetchTokenFromADCFile() {
+        let file = await fetchTokenFromADCFile()
+        if case .token(let jsonToken) = file {
             self.cachedToken = jsonToken.token
             self.tokenExpiration = Date().addingTimeInterval(jsonToken.expiresIn)
             return jsonToken.token
@@ -29,7 +30,25 @@ actor ADCCredentialManager {
             return gcloudToken
         }
         
-        throw APIError(message: "Application Default Credentials (ADC) token not found. Please run 'gcloud auth application-default login --scopes=\"https://www.googleapis.com/auth/cloud-platform\"' (or with --client-id-file for generative-language scope) in terminal.")
+        throw Self.noToken(after: file)
+    }
+
+    static let loginAdvice = "Please run 'gcloud auth application-default login --scopes=\"https://www.googleapis.com/auth/cloud-platform\"' (or with --client-id-file for generative-language scope) in terminal."
+
+    /// #1871: what getting no token means, typed so `CloudAuxiliaryEngine.failureClass` reads it without matching text: a
+    /// missing or refused sign-in is the person's to fix (credentials), and a token endpoint that couldn't be reached is
+    /// thrown as its `URLError`, an outage. Before, all three were one untyped error, so a lapsed login blocked every
+    /// guarded text as if the text had caused it.
+    static func noToken(after file: FileOutcome) -> Error {
+        switch file {
+        case .unreachable(let error):
+            return error
+        case .refused:
+            return APIError(message: "Application Default Credentials (ADC) were refused: the sign-in has expired or was revoked. " + loginAdvice,
+                            adcFailure: .refreshRefused)
+        case .noFile, .token:
+            return APIError(message: "Application Default Credentials (ADC) token not found. " + loginAdvice, adcFailure: .noCredentials)
+        }
     }
     
     func getQuotaProject() async -> String? {
@@ -75,12 +94,34 @@ actor ADCCredentialManager {
         self.cachedQuotaProject = nil
     }
     
-    private struct ADCFileToken {
+    struct ADCFileToken: Equatable {
         let token: String
         let expiresIn: TimeInterval
     }
+
+    /// What the ADC file's refresh came to (#1871).
+    enum FileOutcome: Equatable {
+        case token(ADCFileToken)
+        /// No file, or one with no refresh token (a service account's): nothing to refresh.
+        case noFile
+        /// The token endpoint answered and refused the refresh token: expired or revoked.
+        case refused
+        /// The token endpoint couldn't be reached, or answered 5xx or nothing readable.
+        case unreachable(URLError)
+    }
+
+    /// #1871: the token endpoint's answer to a refresh. A 4xx (`invalid_grant`, 401) refuses the sign-in; a 5xx, or a
+    /// 200 with no token, says nothing about it.
+    static func refreshOutcome(status: Int, body: Data) -> FileOutcome {
+        if status == 200 {
+            guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let accessToken = json["access_token"] as? String else { return .unreachable(URLError(.cannotParseResponse)) }
+            return .token(ADCFileToken(token: accessToken, expiresIn: (json["expires_in"] as? Double) ?? 3600.0))
+        }
+        return (400..<500).contains(status) ? .refused : .unreachable(URLError(.badServerResponse))
+    }
     
-    private func fetchTokenFromADCFile() async -> ADCFileToken? {
+    private func fetchTokenFromADCFile() async -> FileOutcome {
         let home = FileManager.default.homeDirectoryForCurrentUser
         
         let envADCPath = ProcessInfo.processInfo.environment["GOOGLE_APPLICATION_CREDENTIALS"]
@@ -91,17 +132,16 @@ actor ADCCredentialManager {
             adcURL = home.appendingPathComponent(".config/gcloud/application_default_credentials.json")
         }
         
-        guard FileManager.default.fileExists(atPath: adcURL.path) else { return nil }
+        guard FileManager.default.fileExists(atPath: adcURL.path),
+              let data = try? Data(contentsOf: adcURL),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let clientID = json["client_id"] as? String,
+              let clientSecret = json["client_secret"] as? String,
+              let refreshToken = json["refresh_token"] as? String else {
+            return .noFile
+        }
         
         do {
-            let data = try Data(contentsOf: adcURL)
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let clientID = json["client_id"] as? String,
-                  let clientSecret = json["client_secret"] as? String,
-                  let refreshToken = json["refresh_token"] as? String else {
-                return nil
-            }
-            
             var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
             request.httpMethod = "POST"
             request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -116,16 +156,11 @@ actor ADCCredentialManager {
             request.httpBody = bodyString.data(using: .utf8)
             
             let (respData, resp) = try await URLSession.shared.data(for: request)
-            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-            
-            guard let respJson = try JSONSerialization.jsonObject(with: respData) as? [String: Any],
-                  let accessToken = respJson["access_token"] as? String else {
-                return nil
-            }
-            let expiresIn = (respJson["expires_in"] as? Double) ?? 3600.0
-            return ADCFileToken(token: accessToken, expiresIn: expiresIn)
+            return Self.refreshOutcome(status: (resp as? HTTPURLResponse)?.statusCode ?? 0, body: respData)
+        } catch let error as URLError {
+            return .unreachable(error)
         } catch {
-            return nil
+            return .unreachable(URLError(.unknown))
         }
     }
     

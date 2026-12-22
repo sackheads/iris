@@ -156,6 +156,12 @@ struct GuardProviderTests {
                                     provider: "Anthropic (Vertex AI)")) == .credentials, "a Vertex 403 is a setup error")
         #expect(C.failureClass(http(401, #"{"error":{"message":"invalid x-api-key"}}"#)) == .credentials)
         #expect(C.failureClass(APIError(message: "GEMINI_FALLBACK_AUTH_ERROR_1013")) == .credentials, "an ADC sign-in that failed")
+        // #1871: no ADC token, by its type: a missing or refused sign-in is credentials, an unreachable endpoint an outage.
+        #expect(C.failureClass(ADCCredentialManager.noToken(after: .noFile)) == .credentials, "a lapsed ADC login")
+        #expect(C.failureClass(ADCCredentialManager.noToken(after: .refused)) == .credentials, "an expired or revoked one")
+        #expect(C.failureClass(ADCCredentialManager.noToken(after: .unreachable(URLError(.notConnectedToInternet)))) == .availability)
+        #expect(C.failureClass(APIError(message: "Application Default Credentials (ADC) token not found.")) == .request,
+                "the words alone decide nothing: only the type does")
         #expect(C.failureClass(http(400, #"{"error":{"message":"the text says this model does not exist"}}"#)) == .notServedByText,
                 "a 400's words may be the text's own")
         #expect(C.failureClass(APIError(message: "declined", refusal: "refusal")) == .request)
@@ -279,6 +285,7 @@ struct GuardProviderTests {
     func credentialsNeedTheProbe() async {
         for error: Error in [APIError.http(provider: "Anthropic", statusCode: 401, body: Data("{}".utf8)),
                              APIError(message: "GEMINI_FALLBACK_AUTH_ERROR_1013"),
+                             ADCCredentialManager.noToken(after: .noFile), ADCCredentialManager.noToken(after: .refused),
                              CloudAuxiliaryEngine.GuardRouteRefused(ref: "anthropic/claude-haiku-5-5", reason: "no key")] {
             let refused = Probe(.credentials)
             let (a, _) = routed(failing: [error], probe: refused)

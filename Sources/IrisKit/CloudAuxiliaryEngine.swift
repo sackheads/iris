@@ -99,7 +99,7 @@ struct CloudAuxiliaryEngine: AuxiliaryInferenceEngine {
         if let url = error as? URLError { return url.code == .cancelled ? .request : .availability }
         if error is GuardRouteRefused { return .credentials }
         guard let api = error as? APIError else { return .request }
-        if api.message.hasPrefix("GEMINI_FALLBACK_AUTH_ERROR") { return .credentials }
+        if api.message.hasPrefix("GEMINI_FALLBACK_AUTH_ERROR") || api.adcFailure != nil { return .credentials }
         guard let status = api.statusCode else { return .request }
         if status == 404 { return .notServed }
         if isModelUnavailable(api) { return .notServedByText }

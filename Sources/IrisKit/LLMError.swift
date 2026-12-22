@@ -15,6 +15,11 @@ struct APIError: LocalizedError, Equatable {
     /// #1560: the provider answered but declined: Gemini's `blockReason` or a safety `finishReason`, Anthropic's
     /// `refusal`. Set only on an empty reply, so it's never confused with an unreachable provider.
     var refusal: String? = nil
+    /// #1871: set when no Google ADC token could be had because the sign-in is missing or was refused, so the guard
+    /// reads it as a credentials failure.
+    var adcFailure: ADCFailure? = nil
+
+    enum ADCFailure: Equatable, Sendable { case noCredentials, refreshRefused }
 
     var errorDescription: String? { message }
 
