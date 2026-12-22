@@ -22,7 +22,7 @@ struct GeminiOpenAIDefaultModelsTests {
         withStore { store in
             let config = ConfigManager(store: store)
             #expect(config.geminiModelEasy == "gemini-3.1-flash-lite")
-            #expect(config.geminiModelMedium == "gemini-4-hydrogen")
+            #expect(config.geminiModelMedium == "gemini-helium")
             #expect(config.geminiModelHard == "gemini-4-neon")
             #expect(config.openaiModelEasy == "gpt-5.6-luna")
             #expect(config.openaiModelMedium == "gpt-5.6-terra")
