@@ -29,6 +29,10 @@ struct GeminiRequest: Codable {
     /// reply's text, so a model that would be asked for a `"summarized"` thinking display is asked for `"omitted"`, the
     /// API's default: thinking stays adaptive, only the summary nobody reads goes. Never encoded.
     var thinkingSummaryUnread: Bool = false
+    /// #1705: a one-shot auxiliary call (`CloudAuxiliaryEngine`: the guard, Vibecop, the fleet judge; and its health probe)
+    /// whose prompt no later call reads back, so on the Gemini API-key route it asks Google not to write it to the
+    /// implicit cache (`LLMClient.cacheWritesOffRoute`). Never encoded.
+    var oneShot: Bool = false
     /// #800: Gemini's `generationConfig.thinkingConfig.thinkingLevel`, set by a cloud tier 3 that
     /// has one, else by the tier's own setting (#1019). `LLMClient.encodeGeminiBody` adds it to the
     /// wire body; no other provider reads it. Never encoded here.

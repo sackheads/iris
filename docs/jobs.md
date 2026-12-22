@@ -1179,7 +1179,11 @@ then an overlap (skipped or queued by `policy.overlap`), then the breaker, then 
   From 2027-01-12 (00:00 UTC), Google charges 1.25x input for Gemini 4's implicit cache writes, but
   Gemini's usage doesn't say which tokens were written. So from that instant a Gemini 4 model's
   uncached input weighs 1.25, not 1, as if all of it were written: an upper bound, so a budget errs
-  high (#1701). Gemini 3.x models are unaffected. A model the run routes to (a subagent, a profile's
+  high (#1701). Gemini 3.x models are unaffected. On the Gemini API-key route, Iris's one-shot calls (the
+  cloud guard, Vibecop's cloud judge, the fleet judge, and the health and model probes) ask Google to write
+  nothing to the cache (`cacheControl`, #1705), so Google bills their input at 1.0x; they still weigh 1.25
+  here (#1876). On Vertex AI (ADC), Google offers no per-request opt-out ([context caching](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/context-cache/context-cache-overview)),
+  so those calls are written to the cache and billed as Google bills them. A model the run routes to (a subagent, a profile's
   turn, the guard's own model) gets the same weight. A run's own usage is re-weighed whenever it's
   read, so a run that spans the date counts its earlier Gemini 4 input at 1.25 too. A routed model's
   charge is priced from all its calls so far while the run is going, then fixed when the run's row
