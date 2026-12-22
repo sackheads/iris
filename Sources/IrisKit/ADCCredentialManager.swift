@@ -110,15 +110,15 @@ actor ADCCredentialManager {
         case unreachable(URLError)
     }
 
-    /// #1871: the token endpoint's answer to a refresh. A 4xx (`invalid_grant`, 401) refuses the sign-in; a 5xx, or a
-    /// 200 with no token, says nothing about it.
+    /// #1871: the token endpoint's answer to a refresh. A 400 (`invalid_grant`), 401 or 403 refuses the sign-in; any
+    /// other status (a 408 or 429 throttle, a 5xx) or a 200 with no token says nothing about it (dev-1).
     static func refreshOutcome(status: Int, body: Data) -> FileOutcome {
         if status == 200 {
             guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
                   let accessToken = json["access_token"] as? String else { return .unreachable(URLError(.cannotParseResponse)) }
             return .token(ADCFileToken(token: accessToken, expiresIn: (json["expires_in"] as? Double) ?? 3600.0))
         }
-        return (400..<500).contains(status) ? .refused : .unreachable(URLError(.badServerResponse))
+        return [400, 401, 403].contains(status) ? .refused : .unreachable(URLError(.badServerResponse))
     }
     
     private func fetchTokenFromADCFile() async -> FileOutcome {
