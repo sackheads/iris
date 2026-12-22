@@ -5011,7 +5011,7 @@ actor IrisEngine {
                 name: "describe_session",
                 description: "Show one peer's full card: role, name, status, project, lane, and for a role-holder each skill with example requests. Use it before asking a role-holder for something, to phrase the request the way it advertises.",
                 parameters: Schema(type: "OBJECT", properties: [
-                    "to": Schema(type: "STRING", description: "A session_id, role:<name>, name:<name>, or iris.")
+                    "to": Schema(type: "STRING", description: "A session_id, a role or name (bare, or role:<name> / name:<name> to be explicit), or iris.")
                 ], required: ["to"])
             ))
             toolsList.append(Self.sendToSessionDeclaration)
@@ -6870,7 +6870,7 @@ actor IrisEngine {
         name: "send_to_session",
         description: "Send a message to another active session. It arrives as a request that session may decline, not an instruction it must follow. Use it to ask a peer working elsewhere for something only it can do. Address by role for whoever holds it now; topic:<name> sends to every other subscriber of a topic you subscribe to (one send each; a turn a topic message started cannot publish). Archived sessions and job runs cannot be reached. Every message gets a msg id; the receiver answers it with in_reply_to, and the reply arrives as a message of its own. A request with expects_reply tracks it as awaiting an answer until one arrives or it is closed.",
         parameters: Schema(type: "OBJECT", properties: [
-            "to": Schema(type: "STRING", description: "A session_id from list_sessions, role:<name> for whoever holds that role now, name:<name>, iris for the pinned Iris conversation, or topic:<name>. Omit when replying with in_reply_to."),
+            "to": Schema(type: "STRING", description: "A session_id from list_sessions, a role or name (bare, as list_sessions shows it; role:<name> for whoever holds that role now, or name:<name>, to be explicit), iris for the pinned Iris conversation, or topic:<name>. Omit when replying with in_reply_to."),
             "message": Schema(type: "STRING", description: "What to say. Include enough context to act on without seeing your conversation."),
             "in_reply_to": Schema(type: "STRING", description: "The msg id of a message you received, to answer it. The reply goes to that message's sender."),
             "expects_reply": Schema(type: "BOOLEAN", description: "True when you are handing off work and want an answer; it then shows in your Awaiting replies until answered or closed. Default false."),

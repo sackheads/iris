@@ -183,6 +183,8 @@ enum SessionAddressError: Error, Equatable {
     case roleVacant(String)
     /// `name:<name>` that no active session carries.
     case unknownName
+    /// #1829: a bare word that is one session's role and another's name, so it could mean either.
+    case bareConflict(word: String, role: UUID, name: UUID)
 
     var message: String {
         switch self {
@@ -194,7 +196,9 @@ enum SessionAddressError: Error, Equatable {
         // #231: archiving is now often automatic, so the sender is told it can come back.
         case .archived: return "That session is archived; the person can unarchive it."
         case .isSelf: return "That is this session — refused."
-        case .malformed: return "Address a session as a session_id, role:<name>, name:<name>, or iris."
+        case .malformed: return "Address a session as a session_id, its role or name (role:<name> or name:<name> to be explicit), or iris."
+        case .bareConflict(let word, let role, let name):
+            return "`\(word)` is two sessions: role:\(word) is \(role.uuidString) and name:\(word) is \(name.uuidString). Use the prefix you mean."
         }
     }
 }
@@ -223,6 +227,18 @@ extension SessionDirectory {
             guard c.isUserFacing, !c.isSubagent else { return .failure(.inactive) }
             guard !c.isArchived else { return .failure(.archived) }
             target = id
+        } else if !raw.isEmpty {
+            // #1829 (owner: "tell the review-minder to do xyz"): a bare word is a role or a name, whichever one open
+            // session has. If the role and the name are two sessions, it's refused, naming both.
+            let byRole = SessionRoles.normalizedName(raw).flatMap { SessionRoles.holder(of: $0, in: conversations) }
+            let byName = SessionRoles.sessions(named: raw, in: conversations, excluding: nil)
+            guard byName.count <= 1 else { return .failure(.ambiguous(byName.count)) }
+            switch (byRole, byName.first) {
+            case (nil, nil): return .failure(.notFound)
+            case (let r?, let n?) where r != n: return .failure(.bareConflict(word: raw, role: r, name: n))
+            case (let r?, _): target = r
+            case (nil, let n?): target = n
+            }
         } else {
             return .failure(.malformed)
         }
