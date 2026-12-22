@@ -41,7 +41,7 @@ happens: a repo not on the list sends nothing.
       before.
     - `resolve` (#1550): the Swift packages the workspace's `Package.resolved` pins, into `.build/repositories`,
       so `swift build` works in a role's sandbox, which has no network (unless its profile's
-      [GitHub and network](agent_profiles.md#github-and-network) switch is on). Only packages already in `main`'s
+      [GitHub](agent_profiles.md#network-and-github) switch is on). Only packages already in `main`'s
       `Package.resolved` are fetched (a version bump of one is fine). A **new** dependency refuses the whole call: you
       run `swift package resolve` from your own terminal, or merge the dependency to `main` first. A package at a
       commit `main` doesn't pin brings code nobody here reviewed, so it taints the conversation.

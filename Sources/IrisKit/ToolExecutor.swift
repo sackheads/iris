@@ -111,9 +111,10 @@ struct ToolExecutor {
     /// nil: no workspace, so the command doesn't run (fail closed).
     var roleWorkspace: (@Sendable (UUID) async -> String?)?
 
-    /// #1837: whether `conversationId`'s agent profile (its own, or the one of the conversation that delegated to it) has
-    /// its "GitHub and network" switch on (`github: on`). nil, or no conversation: off.
-    var roleGitHubSwitch: (@Sendable (UUID) async -> Bool)?
+    /// #1837: what `conversationId`'s agent profile (its own, or the one of the conversation that delegated to it) lets
+    /// its role commands reach: `network: on` the network alone, `github: on` the network and the token. nil, or no
+    /// conversation: off.
+    var roleNetworkSwitch: (@Sendable (UUID) async -> AgentProfile.RoleNetwork)?
     /// #1837: Iris's GitHub token for a role command whose switch is on, read when the command runs, as `vcs` reads it on
     /// every call. Injectable so a test passes its own and reads no Keychain. nil, or no token: the network alone.
     var gitHubToken: (@Sendable () async -> String?)?
@@ -999,14 +1000,16 @@ struct ToolExecutor {
             if roleConversation {
                 var workspace: String?
                 if let conversationId, let roleWorkspace { workspace = await roleWorkspace(conversationId) }
-                // #1837: the profile's "GitHub and network" switch, on an owner turn no guest or peer steered. Either seam
+                // #1837: the profile's network or GitHub switch, on an owner turn no guest or peer steered. Either seam
                 // unwired fails closed: not the owner's, or guest-steered.
                 var github: RoleGitHub?
-                if let conversationId, let roleGitHubSwitch, await roleGitHubSwitch(conversationId) {
+                if let conversationId, let roleNetworkSwitch, case let mode = await roleNetworkSwitch(conversationId), mode != .off {
                     let owner = await isOwnerTurn?(conversationId) ?? false
                     let guest = await isGuestOriginTurn?(conversationId) ?? true
                     if Self.roleGitHubOpens(switchOn: true, ownerTurn: owner, guestOrigin: guest) {
-                        github = RoleGitHub(token: await gitHubToken?(), checkouts: Self.checkoutsDirectory(for: conversationId))
+                        // The network switch alone opens the same box with no token (Brian: split before merge).
+                        github = RoleGitHub(token: mode == .github ? await gitHubToken?() : nil,
+                                            checkouts: Self.checkoutsDirectory(for: conversationId))
                     }
                 }
                 roleBoxNetwork = github != nil
@@ -1176,8 +1179,8 @@ struct ToolExecutor {
         return "\n\n[env] withheld from this sandboxed command: \(names.joined(separator: ", ")) (secret-named; see docs/loops.md)"
     }
 
-    /// #1837: what a role command gets from its profile's "GitHub and network" switch: outbound network in the box, and
-    /// Iris's GitHub token when one is set.
+    /// #1837: what a role command gets from its profile's network or GitHub switch: outbound network in the box, and
+    /// Iris's GitHub token only under the GitHub switch with one set (nil under the network switch alone).
     struct RoleGitHub: Equatable, Sendable {
         var token: String?
         /// Where the session clones: `checkoutsDirectory(for:)`, made by `roleBox` and exported as `IRIS_CHECKOUTS`.

@@ -73,10 +73,12 @@ struct RoleSandboxTests {
 
     private static let fakeToken = "ghp_TEST_not_a_real_token_1837"
 
-    /// A role executor with the switch as given, and the turn's owner and guest facts.
-    private func gitHubExecutor(workspace: String, switchOn: Bool, owner: Bool = true, guest: Bool = false) -> ToolExecutor {
+    /// A role executor with the switch as given (`switchOn` is the GitHub switch), and the turn's owner and guest facts.
+    private func gitHubExecutor(workspace: String, switchOn: Bool, mode: AgentProfile.RoleNetwork? = nil, owner: Bool = true,
+                                guest: Bool = false) -> ToolExecutor {
         var executor = executor(role: true, workspace: workspace)
-        executor.roleGitHubSwitch = { _ in switchOn }
+        let mode = mode ?? (switchOn ? .github : .off)
+        executor.roleNetworkSwitch = { _ in mode }
         executor.isOwnerTurn = { _ in owner }
         executor.isGuestOriginTurn = { _ in guest }
         executor.gitHubToken = { Self.fakeToken }
@@ -122,11 +124,24 @@ struct RoleSandboxTests {
         }
     }
 
+    @Test("the network switch alone, on an owner turn: the network, and no token or credential even with one stored")
+    func networkSwitchAlone() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        let out = await gitHubExecutor(workspace: ws.root.path, switchOn: false, mode: .network)
+            .runCommand(Self.probe, cwd: ws.root.path, conversationId: UUID())
+        #expect(out.contains("TOKEN=none"), "\(out)")
+        #expect(!out.contains(Self.fakeToken) && !out.contains("GITHUB_password="), "\(out)")
+        #expect(out.contains("CURL=28"), "an outside address is let through, then times out: \(out)")
+        let guest = await gitHubExecutor(workspace: ws.root.path, switchOn: false, mode: .network, guest: true)
+            .runCommand(Self.probe, cwd: ws.root.path, conversationId: UUID())
+        #expect(guest.contains("CURL=7"), "a guest-steered turn gets no network from it either: \(guest)")
+    }
+
     @Test("the switch's seams unwired fail closed: no token and no network")
     func unwiredFailsClosed() async throws {
         let ws = try Workspace(); defer { ws.remove() }
         var unwired = executor(role: true, workspace: ws.root.path)
-        unwired.roleGitHubSwitch = { _ in true }
+        unwired.roleNetworkSwitch = { _ in .github }
         unwired.gitHubToken = { Self.fakeToken }   // isOwnerTurn and isGuestOriginTurn left nil
         let out = await unwired.runCommand(Self.probe, cwd: ws.root.path, conversationId: UUID())
         #expect(out.contains("TOKEN=none") && out.contains("CURL=7"), "\(out)")

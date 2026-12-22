@@ -2,7 +2,7 @@ import Foundation
 
 /// The guard rail a judge-approved host command runs inside (#1534 S4): `sandbox-exec` with no network but loopback (an outbound
 /// connection only to a loopback address: every socket has a local address, so allowing by it allowed every remote; dev-1;
-/// an agent profile's "GitHub and network" switch adds outbound network on its owner turns, #1837, `profile(network:)`),
+/// an agent profile's network or GitHub switch adds outbound network on its owner turns, #1837, `profile(network:)`),
 /// writes only to the workspace and the user-wide temporary directory (`/var/folders/…/T/`, which Foundation uses whatever
 /// `TMPDIR` says, so a Swift build or test needs it; planner's ruling (a)), never the shared `/private/tmp`, where other
 /// agents keep scripts they run unsandboxed (dev-1, planner). The residual: other apps' state in the user-wide one, which
@@ -57,7 +57,7 @@ enum JudgedSandbox {
     /// through it). Every other Unix socket stays denied: an ssh or gpg agent's, Docker's.
     static let nameLookupSocket = "/private/var/run/mDNSResponder"
 
-    /// `network` (#1837, an agent profile's "GitHub and network" switch, owner turns only) adds outbound connections to
+    /// `network` (#1837, an agent profile's network or GitHub switch, owner turns only) adds outbound connections to
     /// any address, and the name-lookup socket, after the loopback rules. Inbound stays loopback-only. SBPL can't name an
     /// address range (a remote host is `*` or `localhost`, measured), so the local network is reachable with it too.
     /// `checkouts` (#1837, dev-2's review): the switch's own checkout folder, the one writable spot in the user-wide
