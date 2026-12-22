@@ -23,6 +23,12 @@ struct AgentProfileModelsSection: View {
     @State private var listError: String?
 
     var body: some View {
+        profilesSection
+        // #1847: beside the profiles, sharing their revision, so a secret a profile edit names shows at once (the minder).
+        RoleEnvSecretsSection(store: store, keychain: keychain, profilesRevision: revision)
+    }
+
+    @ViewBuilder private var profilesSection: some View {
         let _ = revision
         let profiles = store.list()
         let registered = config.registeredModels(keychain: keychain)

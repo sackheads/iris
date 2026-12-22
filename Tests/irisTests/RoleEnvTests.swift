@@ -144,7 +144,7 @@ struct RoleEnvTests {
         let found = RoleEnv.split(["B_TOKEN", "A_TOKEN", "C_TOKEN", "PATH"], stored: ["A_TOKEN": "x", "C_TOKEN": ""])
         #expect(found.values == ["A_TOKEN": "x"] && found.missing == ["B_TOKEN", "C_TOKEN"], "an empty value is no value; PATH never")
         #expect(RoleEnv.missingNotice([]) == nil)
-        #expect(RoleEnv.missingNotice(["B_TOKEN"])?.contains("B_TOKEN (no value set in Settings → Models → Agent profiles)") == true)
+        #expect(RoleEnv.missingNotice(["B_TOKEN"])?.contains("B_TOKEN (no value set in Settings → Models → Secrets for agent profiles)") == true)
         #expect(!RoleEnv.notThisTurnNotice.contains("TOKEN"))
     }
 
@@ -188,5 +188,17 @@ struct RoleEnvTests {
         }
         let config = ConfigManager(store: store, guardedSecrets: keychain)
         #expect(config.knownSecretValues.contains("npm_launch_value_1847"))
+    }
+
+    @Test("the secrets section reads the Keychain and the profiles outside body, so typing a value reads neither (the minder)")
+    func secretsSectionBodyReadsNothing() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/IrisKit/RoleEnvSecretsSection.swift")
+        let source = try String(contentsOf: file, encoding: .utf8)
+        let body = try #require(source.range(of: "var body: some View {").flatMap { start in
+            source.range(of: "\n    }\n", range: start.upperBound..<source.endIndex).map { source[start.lowerBound..<$0.lowerBound] }
+        })
+        #expect(!body.contains("keychain.") && !body.contains("store.list"), "\(body)")
+        #expect(source.contains(".onChange(of: profilesRevision)"), "a profile edit refreshes the names")
     }
 }
