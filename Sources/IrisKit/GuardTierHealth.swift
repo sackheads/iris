@@ -178,7 +178,10 @@ import Foundation
             + "so guarded output is being blocked rather than checked until that's fixed. That can mean the provider doesn't serve "
             + "the model, or that its project or location is wrong. "
             + (notServed.onAnthropicVertex
-                ? "On Vertex AI a Claude model must also be enabled for \(project) in Model Garden: " + enable
+                // Not only "enable it": Opus 5.6 answered 404 on global while Model Garden listed it as callable,
+                // mid-rollout (a probe, 2026-12-22).
+                ? "On Vertex AI a Claude model may need enabling in Model Garden for \(project), or may not be available in "
+                    + "this region or project yet; try another location or wait. To enable it, " + enable
                 : "")
             + "To use a model the provider does serve, set " + switchModel
     }

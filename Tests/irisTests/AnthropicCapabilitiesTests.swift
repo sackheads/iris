@@ -118,3 +118,69 @@ struct AnthropicCapabilitiesTests {
         #expect(req.value(forHTTPHeaderField: "anthropic-beta") == "other-beta-2026-01-01,\(AnthropicCapabilities.bindingBeta)")
     }
 }
+
+/// Claude Opus 5.6 and Sonnet 5.6 (2026-12-21), probed on Anthropic's API only (2026-12-22, Brian's key): there they get
+/// the binding beta, adaptive thinking with the summarized display and any of the five efforts; on Vertex, which wasn't
+/// probed, none of the three, as `apiProbedModels` does for Haiku 5.5. The docs answer 400 to `disabled` and to `enabled`
+/// on both, so neither is ever sent, on either route.
+@Suite("Claude 5.6: its API-probed rows apply on the API, and Vertex gets nothing new")
+struct Claude56UnprobedTests {
+    @Test("on the API: the beta, adaptive thinking with the summary, and the effort; on Vertex none of them; never disabled",
+          arguments: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-6@20261221"])
+    func apiOnlyRows(model: String) throws {
+        var request = GeminiRequest(contents: [Content(role: "user", parts: [Part(text: "hi")])], systemInstruction: nil, tools: nil)
+        request.reasoningEffort = "xhigh"
+        func sent(_ transport: AnthropicTransport) throws -> (beta: String?, body: String) {
+            let req = try AnthropicClient.makeURLRequest(request: request, model: model, transport: transport, stream: true)
+            return (req.value(forHTTPHeaderField: "anthropic-beta"), String(decoding: try #require(req.httpBody), as: UTF8.self))
+        }
+        let api = try sent(AnthropicCapabilitiesTests.direct)
+        #expect(api.beta == AnthropicCapabilities.bindingBeta, Comment(rawValue: model))
+        #expect(api.body.contains("\"adaptive\"") && api.body.contains("\"display\":\"summarized\"")
+                && api.body.contains("\"effort\":\"xhigh\""), "\(model): \(api.body)")
+        let vertex = try sent(AnthropicCapabilitiesTests.vertex)
+        #expect(vertex.beta == nil, Comment(rawValue: model))
+        #expect(!vertex.body.contains("\"thinking\"") && !vertex.body.contains("output_config"), "\(model): \(vertex.body)")
+        for body in [api.body, vertex.body] {
+            #expect(!body.contains("disabled") && !body.contains("\"enabled\""), "\(model): \(body)")
+        }
+        #expect(AnthropicCapabilities.effortLevels(model: model) == AnthropicCapabilities.effortScale)
+        #expect(AnthropicCapabilities.effortHelp(model: model)?.contains("which is medium on this model") == true)
+        #expect(AnthropicClient.maxTokensByModel[AnthropicClient.maxTokensKey(model)] == 32_000)
+    }
+
+    @Test("the Claude API's retention 400 says what to do, with the provider's words kept")
+    func retention400() {
+        let body = Data(#"{"type":"error","error":{"type":"invalid_request_error","message":"In order to access this model, your organization or workspace must have data retention enabled."}}"#.utf8)
+        let raw = APIError.http(provider: "Anthropic", statusCode: 400, body: body)
+        let plain = AnthropicClient.explained(raw, model: "claude-opus-5-6") as? APIError
+        #expect(plain?.message == "Claude Opus 5.6 needs 30-day data retention on this API account; choose another model for this tier (for example claude-opus-5-5) in Settings.")
+        #expect(plain?.statusCode == 400)
+        let detail: String? = plain?.detail
+        #expect(detail?.contains("must have data retention enabled") == true)
+    }
+
+    /// The docs give only the status and that "the error message includes `requires data sharing`"; this body is a
+    /// stand-in shaped like Google's errors around those words.
+    @Test("Google Cloud's data-sharing 403 says what to do")
+    func dataSharing403() {
+        let body = Data(#"{"error":{"code":403,"message":"Claude Opus 5.6 requires data sharing to be enabled for this project.","status":"PERMISSION_DENIED"}}"#.utf8)
+        let raw = APIError.http(provider: "Anthropic (Vertex AI)", statusCode: 403, body: body)
+        let plain = AnthropicClient.explained(raw, model: "claude-opus-5-6@20261221") as? APIError
+        #expect(plain?.message == "Claude Opus 5.6 on Google Cloud needs data sharing turned on for this project (see Anthropic's Opus 5.6 notes); or choose another model for this tier in Settings.")
+        #expect(plain?.statusCode == 403)
+    }
+
+    @Test("any other error is left as it was")
+    func othersUntouched() {
+        let other = APIError.http(provider: "Anthropic", statusCode: 400,
+                                  body: Data(#"{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: too large"}}"#.utf8))
+        #expect(AnthropicClient.explained(other, model: "claude-opus-5-6") as? APIError == other)
+        let forbidden = APIError.http(provider: "Anthropic (Vertex AI)", statusCode: 403, body: Data(#"{"error":{"message":"Permission denied"}}"#.utf8))
+        #expect(AnthropicClient.explained(forbidden, model: "claude-opus-5-6") as? APIError == forbidden)
+        // The same retention words at another status aren't this error.
+        let wrongStatus = APIError.http(provider: "Anthropic", statusCode: 500,
+                                        body: Data(#"{"error":{"message":"must have data retention enabled"}}"#.utf8))
+        #expect(AnthropicClient.explained(wrongStatus, model: "claude-opus-5-6") as? APIError == wrongStatus)
+    }
+}

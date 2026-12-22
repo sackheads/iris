@@ -35,8 +35,10 @@ struct AnthropicClient {
         "claude-mythos-5-1": 32_000,
         "claude-fable-5": 32_000,
         "claude-mythos-5": 32_000,
+        "claude-opus-5-6": 32_000,     // 128K (Opus 5.6's model page, platform.claude.com, 2026-12-22)
         "claude-opus-5-5": 32_000,
         "claude-opus-5": 32_000,
+        "claude-sonnet-5-6": 32_000,   // 128K (Sonnet 5.6's model page, 2026-12-22)
         "claude-sonnet-5-5": 32_000,
         "claude-sonnet-5": 32_000,
         "claude-haiku-5-5": 32_000,    // 128K (models overview, platform.claude.com, 2026-12-07)
@@ -472,7 +474,7 @@ struct AnthropicClient {
                             }
                             break
                         } catch let error where !yielded {
-                            guard let next = retry(after: error, of: current) else { throw error }
+                            guard let next = retry(after: error, of: current) else { throw explained(error, model: model) }
                             current = next.request
                             droppedBlocks = droppedBlocks || next.dropsBlock
                         }
@@ -567,11 +569,34 @@ struct AnthropicClient {
                 if droppedBlocks { response.anthropicBindingFallback = true }
                 return response
             } catch {
-                guard let next = retry(after: error, of: current) else { throw error }
+                guard let next = retry(after: error, of: current) else { throw explained(error, model: model) }
                 current = next.request
                 droppedBlocks = droppedBlocks || next.dropsBlock
             }
         }
+    }
+
+    /// A model whose data-retention requirement this account doesn't meet (Claude Opus 5.6): the Claude API answers 400
+    /// "…must have data retention enabled" (platform.claude.com, API and data retention, 2026-12-22), and Claude on
+    /// Google Cloud answers 403 with "requires data sharing" until the project turns data sharing on (Anthropic's
+    /// Google-managed docs, the same day). Said plainly, with the fix; never retried, and never switched to another
+    /// model on the person's behalf, so which model answered stays theirs to choose.
+    static func explained(_ error: Error, model: String) -> Error {
+        guard let api = error as? APIError, let status = api.statusCode else { return error }
+        let text = api.message + " " + (api.detail ?? "")
+        let name = maxTokensKey(model) == "claude-opus-5-6" ? "Claude Opus 5.6" : model
+        let plain: String
+        if status == 400, text.contains("must have data retention enabled") {
+            plain = "\(name) needs 30-day data retention on this API account; choose another model for this tier "
+                + "(for example claude-opus-5-5) in Settings."
+        } else if status == 403, text.contains("requires data sharing") {
+            plain = "\(name) on Google Cloud needs data sharing turned on for this project (see Anthropic's Opus 5.6 "
+                + "notes); or choose another model for this tier in Settings."
+        } else {
+            return error
+        }
+        // The provider's own words stay in the detail.
+        return APIError(message: plain, statusCode: status, provider: api.provider, detail: api.detail ?? api.message)
     }
 
     /// The request to retry with after `error`, or nil to throw it. Each retry fires at most once,

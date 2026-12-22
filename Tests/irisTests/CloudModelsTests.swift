@@ -41,15 +41,17 @@ struct CloudModelsTests {
         #expect(GuardProbeFixtures.probeThinkingLevel(named: nil, model: "not-listed") == nil)
     }
 
-    @Test("the bench takes gemini-helium (primary, at medium), gemini-4-hydrogen and gemini-3.8-flash (baselines) and claude-opus-5-5")
+    @Test("the bench takes gemini-helium (primary, at medium), gemini-4-hydrogen and gemini-3.8-flash (baselines), claude-opus-5-6 (primary) and claude-opus-5-5 (its baseline)")
     func benchModels() {
         #expect(BenchCloudTarget.allowed == ["gemini-helium": .gemini, "gemini-4-hydrogen": .gemini, "gemini-3.8-flash": .gemini,
-                                             "claude-opus-5-5": .anthropic])
+                                             "claude-opus-5-6": .anthropic, "claude-opus-5-5": .anthropic])
         // Brian, 2026-12-21: Helium is the primary, at Hydrogen's levels; Hydrogen stays a bench arm.
         #expect(CloudModels.row(provider: .gemini, id: "gemini-helium")?.bench == .primary)
         #expect(CloudModels.row(provider: .gemini, id: "gemini-helium")?.thinkingLevel == "medium")
         #expect(CloudModels.row(provider: .gemini, id: "gemini-helium")?.guardThinkingLevel == "low")
         #expect(CloudModels.row(provider: .gemini, id: "gemini-4-hydrogen")?.bench == .allowed)
+        #expect(CloudModels.row(provider: .anthropic, id: "claude-opus-5-6")?.bench == .primary)
+        #expect(CloudModels.row(provider: .anthropic, id: "claude-opus-5-5")?.bench == .allowed)
         #expect(CloudModels.row(provider: .gemini, id: "gemini-4-hydrogen")?.thinkingLevel == "medium")
         // #1351: as a guard, low; the bench's agent above keeps medium.
         #expect(CloudModels.row(provider: .gemini, id: "gemini-4-hydrogen")?.guardThinkingLevel == "low")

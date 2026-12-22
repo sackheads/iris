@@ -131,6 +131,8 @@ struct GuardNotServedTests {
         let onVertex = GuardTierHealth.notServedNotice(.init(provider: vertex, model: "claude-haiku-5-5", detail: "x"))
         #expect(onVertex.contains("Model Garden") && onVertex.contains("Vertex AI User role"), "\(onVertex)")
         #expect(onVertex.contains("project or location"))
+        #expect(onVertex.contains("may need enabling in Model Garden for your Vertex AI project, or may not be available in this region or project yet; try another location or wait."),
+                "\(onVertex)")
         let direct = GuardTierHealth.notServedNotice(.init(provider: "Anthropic", model: "claude-haiku-5-5", detail: "x"))
         #expect(!direct.contains("Model Garden") && !direct.contains("Vertex AI User"), "\(direct)")
         #expect(direct.contains("project or location"))
@@ -149,7 +151,7 @@ struct GuardNotServedTests {
         #expect(GuardTierHealth.notServedReason(refused) == "model not enabled or not allowed on Vertex AI (\(vertex), claude-haiku-5-5)")
         // A Vertex 404 names the project too; with no project known it says so rather than guessing one.
         let missing = GuardTierHealth.notServedNotice(.init(provider: vertex, model: "m", detail: "x", project: "my-proj"))
-        #expect(missing.contains("for project my-proj in Model Garden"))
+        #expect(missing.contains("may need enabling in Model Garden for project my-proj"))
         #expect(GuardTierHealth.notServedNotice(.init(provider: vertex, model: "m", detail: "x")).contains("your Vertex AI project"))
     }
 }

@@ -14,7 +14,10 @@ enum AnthropicCapabilities {
     /// #1597: models probed through Anthropic's API only (#1609's run, 2026-12-08), not on Vertex. A Vertex refusal of the
     /// binding beta, adaptive thinking or an effort would be a 400 on every request (only the display has a retry), so on
     /// Vertex they're sent none of the three, as before their rows existed (`unprobedOnRoute`, dev-1's review).
-    static let apiProbedModels: Set<String> = ["claude-haiku-5-5", "claude-fable-5-2"]
+    /// Opus and Sonnet 5.6 joined from Brian's API probe (2026-12-22, scripts/anthropic-capability-probe.sh at 1a65f403):
+    /// all 14 calls 200. Vertex wasn't probed: the Vertex project tried answered 404 for Opus 5.6 mid-rollout, and Sonnet 5.6 wasn't
+    /// enabled there.
+    static let apiProbedModels: Set<String> = ["claude-haiku-5-5", "claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"]
 
     /// Whether `model` was probed only on Anthropic's API and `transport` is Vertex: such a request gets no binding beta,
     /// no thinking object and no effort.
@@ -77,6 +80,11 @@ enum AnthropicCapabilities {
         "claude-sonnet-5-5": ThinkingSupport(effortLevels: effortScale, display: "summarized", defaultEffort: "high", alwaysThinks: false),
         "claude-haiku-5-5": ThinkingSupport(effortLevels: effortScale, display: "summarized", defaultEffort: "medium", alwaysThinks: false),
         "claude-fable-5-2": ThinkingSupport(effortLevels: effortScale, display: "summarized", defaultEffort: "high", alwaysThinks: true),
+        // Probe 2026-12-22, 1a65f403, Brian's key, API only: adaptive with display summarized, the binding beta and all
+        // five efforts answered 200; summarized blocks came back at the higher efforts (a trivial question at low effort
+        // isn't thought about). Default medium and always on, per the docs (thinking can't be disabled, only turned down).
+        "claude-opus-5-6": ThinkingSupport(effortLevels: effortScale, display: "summarized", defaultEffort: "medium", alwaysThinks: true),
+        "claude-sonnet-5-6": ThinkingSupport(effortLevels: effortScale, display: "summarized", defaultEffort: "medium", alwaysThinks: true),
     ]
 
     /// The effort levels this model accepts, in the order the picker lists them. Empty for a
