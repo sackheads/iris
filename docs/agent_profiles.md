@@ -81,10 +81,23 @@ reach. On a turn of yours, every host command in that profile's role sessions ge
 - **The internet:** outbound connections to any address, and the one system socket macOS resolves names through.
   Inbound stays this Mac's loopback only, and every other Unix socket stays shut (an ssh or gpg agent's, Docker's).
 - **Iris's GitHub token:** as `GH_TOKEN`, so `gh` works, and as git's https credential for `github.com` only, so `git
-  clone`, `fetch` and `push` work. `gh` keeps its settings in the run's own temporary folder. A role command otherwise gets
+  clone`, `fetch` and `push` work. `gh` keeps its settings, cache and state in the run's own temporary folder. With no
+  token set in Settings → GitHub, the switch gives the internet alone, and the editor says so.
+- **A checkout folder:** `$IRIS_CHECKOUTS`, one per session, for clones of other repositories. The workspace itself
+  can't hold one (its `.git` and instruction files stay unwritable, switch or no switch), so a session clones there
+  and works on it across commands. It lives in macOS's temporary folder, which the system clears after about three days
+  untouched: it's scratch, not storage, a long-running review loop should expect to clone again, and a large clone
+  counts against your disk. The session's git runs there with the role's overrides (no hooks, no fsmonitor), but the
+  clone's own `.git` is the session's to change, so don't run git there yourself without checking its `.git/hooks` and
+  `.git/config` first. A role command otherwise gets
   the environment Iris itself was started with, less anything named like a secret (`*_TOKEN`, `*_API_KEY`,
   `*_SECRET`, `*_PASSWORD`, `AWS_*` and the like; see [Loops](loops.md)), so a terminal's own `GH_TOKEN` never
   arrives, switch or no switch, but a secret under an ordinary name would.
+
+**Reviewing a pull request needs no clone.** `gh pr view`, `gh pr diff` and `gh pr checks` (with `-R owner/repo` for
+another repository) and `gh api` read it all, and in the workspace's own repository `git fetch origin
+pull/<n>/head:pr-<n>` then `git checkout pr-<n>` checks one out. Clone only to build or run another repository's code,
+which runs that code with the token (below).
 
 What doesn't change: the credential stores stay unreadable (your own `gh` login, `~/.ssh`, the Keychain), the writes
 stay limited to the workspace, Vibecop still judges, and protected writes still ask you.
@@ -93,7 +106,8 @@ stay limited to the workspace, Vibecop still judges, and protected writes still 
 sandbox VM's network follows the same rule. A turn another of your own sessions steered with `send_to_session` counts as
 yours, as it does for `vcs` and the VM's network. A job run never gets either: jobs have their own grant, not this
 switch. A `/loop` in such a session is yours, so its unattended ticks get both. The switch applies from the session's
-next turn.
+next turn. To turn it off, set `github: off` (or untick it in the editor): a session keeps the last copy of its
+profile it read while the file is missing or unreadable, so deleting or breaking the file doesn't turn it off.
 
 **The risk, accepted on purpose.** The session holds Iris's GitHub token with everything that token can do, and the
 internet to send it anywhere. Any process the session runs gets both, a cloned repository's own build and install

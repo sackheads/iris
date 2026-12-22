@@ -15,7 +15,7 @@
 - **In the workspace:** no path with a `.git` component is writable except what git's own commits, rebases, merges and cherry-picks write in its own top `.git` (never `hooks/` or `config`). `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/` and `.iris/` aren't writable either.
 
 Each run gets its own temporary folder, removed after it, and git runs with no hooks. The limits:
-- **git:** commits, rebases, merges and cherry-picks work, but `git init` and `git config` fail, and so does a commit in a linked worktree, so a role's workspace is a plain clone.
+- **git:** commits, rebases, merges, cherry-picks and fetches work, but `git init` and `git config` fail, and so does a commit in a linked worktree, so a role's workspace is a plain clone.
 - **Never continue a role's rebase, merge or cherry-pick yourself (terminal or owner conversation): `--abort` it, or read .git/rebase-merge/git-rebase-todo first.** Its todo can hold a command the role planted, which runs boxed for the role but not for you.
 - **Dependencies:** a build can't fetch one. The agent runs `vcs resolve`, which fetches the packages main's `Package.resolved` already has (a version bump included) into the workspace; only a new dependency needs you to run `swift package resolve` ([details](github-identity.md)).
 - **Other apps:** their files in the temporary folder can be written.
