@@ -9,8 +9,9 @@ The command runs in a session of its own, and its output comes through this proc
 descendants also hold: an orphan that kept a pipe to `tee` open used to hang the check past its bound (the planner's
 #1855 review). SwiftPM starts its test helper as the leader of its own process group, so stopping the session's
 group alone misses it. Every group seen among the command's descendants is recorded while it runs, and a stop
-signals each of them: SIGINT first (swift-test's own handler ends the helper), then TERM, then KILL. Nothing is
-matched by name, so another session's tests on this Mac are never touched.
+signals each of them that still holds a process seen during the run: SIGINT first (swift-test's own handler ends
+the helper), then TERM, then KILL. Nothing is matched by name, and an emptied group's number, which another
+process may reuse, isn't signalled, so another session's tests on this Mac aren't touched.
 """
 import os
 import signal
@@ -22,48 +23,60 @@ import time
 GRACE = 10.0  # seconds after SIGINT, and again after TERM, before the next step
 
 
-def descendant_groups(root):
-    """The process groups of `root` and everything under it now, from one `ps` snapshot."""
+def snapshot():
+    """Every process now, as (pid, ppid, pgid), from one `ps`."""
     try:
         out = subprocess.run(["/bin/ps", "-A", "-o", "pid=,ppid=,pgid="], capture_output=True, text=True,
                              env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"}).stdout
     except OSError:
-        return set()
-    children, groups = {}, {}
+        return []
+    rows = []
     for line in out.splitlines():
         parts = line.split()
-        if len(parts) != 3 or not all(p.isdigit() for p in parts):
-            continue
-        pid, ppid, pgid = map(int, parts)
+        if len(parts) == 3 and all(p.isdigit() for p in parts):
+            rows.append(tuple(map(int, parts)))
+    return rows
+
+
+def descendants(root, rows):
+    """`root` and everything under it in `rows`, as {pid: pgid}."""
+    children, groups = {}, {}
+    for pid, ppid, pgid in rows:
         children.setdefault(ppid, []).append(pid)
         groups[pid] = pgid
-    found, todo = set(), [root]
+    found, todo = {}, [root]
     while todo:
         pid = todo.pop()
-        if pid in groups:
-            found.add(groups[pid])
-        todo.extend(children.get(pid, []))
+        if pid in groups and pid not in found:
+            found[pid] = groups[pid]
+            todo.extend(children.get(pid, []))
     return found
+
+
+def live_groups(seen, rows):
+    """The groups to signal now: each one that still holds a process seen during the run, in the group it was seen
+    in. A group that has emptied isn't signalled, since its number may already be another process's: pids wrap,
+    and a peer's test helper leads a group of its own (dev-3's review)."""
+    return {pgid for pid, _, pgid in rows if pgid > 1 and seen.get(pid) == pgid}
 
 
 def main():
     limit, log_path, command = float(sys.argv[1]), sys.argv[2], sys.argv[3:]
-    state = {"child": None, "groups": set()}
+    state = {"child": None, "seen": {}}  # every descendant seen while the run goes, {pid: pgid}
     stopping = threading.Event()
 
     def signal_all(sig):
         child = state["child"]
         if child is None:
             return
+        rows = snapshot()
         if child.poll() is None:
-            state["groups"] |= descendant_groups(child.pid)
-        state["groups"].add(child.pid)  # the session's own group
-        for group in state["groups"]:
-            if group > 1:
-                try:
-                    os.killpg(group, sig)
-                except (ProcessLookupError, PermissionError):
-                    pass
+            state["seen"].update(descendants(child.pid, rows))
+        for group in live_groups(state["seen"], rows):
+            try:
+                os.killpg(group, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
 
     def wait(seconds):
         child = state["child"]
@@ -107,10 +120,11 @@ def main():
     reader = threading.Thread(target=copy, daemon=True)
     reader.start()
 
-    # Groups are recorded while the run goes, so one whose parent has already exited is still known at the stop.
+    # Descendants are recorded while the run goes, so one whose parent has already exited is still known at the stop.
+    state["seen"][child.pid] = child.pid
     deadline = time.monotonic() + limit
     while child.poll() is None and time.monotonic() < deadline:
-        state["groups"] |= descendant_groups(child.pid)
+        state["seen"].update(descendants(child.pid, snapshot()))
         try:
             child.wait(timeout=min(1.0, max(0.0, deadline - time.monotonic())))
         except subprocess.TimeoutExpired:
