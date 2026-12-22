@@ -7537,8 +7537,6 @@ class AppState {
         case pinned
     }
 
-    /// `nil` means the rename happened. Mirrors `archiveConversation`'s shape: check the refusal
-    /// reasons in order, act only if there are none.
     /// #1829: the person names a session from its sidebar row. The name is its title, which the sidebar shows, and its
     /// card's name, which peers address (`name:`); its role, the address peers may already be using, never changes. A
     /// refusal is said in the session itself. Returns whether it was renamed.
@@ -7553,6 +7551,10 @@ class AppState {
             refusal = "a session's name can't be empty."
         } else if !SessionRoles.sessions(named: name, in: conversations, excluding: id).isEmpty {
             refusal = "another session is already named `\(name)`, and peers address sessions by name."
+        } else if let role = SessionRoles.normalizedName(name), let holder = SessionRoles.holder(of: role, in: conversations),
+                  holder != id {
+            // dev-1's review: a bare `name` would then be two sessions, which send_to_session refuses.
+            refusal = "`\(name)` is another session's role, and peers address sessions by role too."
         } else {
             refusal = nil
         }
@@ -7570,6 +7572,8 @@ class AppState {
         return true
     }
 
+    /// `nil` means the rename happened. Mirrors `archiveConversation`'s shape: check the refusal
+    /// reasons in order, act only if there are none.
     @discardableResult
     func renameConversation(id: UUID, newTitle: String) -> RenameRefusal? {
         guard let idx = conversations.firstIndex(where: { $0.id == id }) else { return .noSuchConversation }
