@@ -223,13 +223,13 @@ struct RoleSandboxTests {
     private static let cleanInherited = ProcessInfo.processInfo.environment.filter { !ToolExecutor.isInheritedSecretName($0.key) }
     private static let marker = "never-printed-\(UUID().uuidString)"
 
-    @Test("a role command's result names what it was denied, sorted, once and never a value; the command doesn't see them (#1846)")
+    @Test("a failed role command's result names what it was denied, sorted, once and never a value; the command doesn't see them (#1846)")
     func withheldNamed() async throws {
         let ws = try Workspace(); defer { ws.remove() }
         var executor = executor(role: true, workspace: ws.root.path)
         executor.inheritedEnvironment = Self.cleanInherited.merging(["NPM_TOKEN": Self.marker, "GH_TOKEN": Self.marker + "-gh",
                                                                      "AWS_PROFILE": Self.marker + "-aws"]) { $1 }
-        let out = await executor.runCommand("print -r -- \"T=${NPM_TOKEN:-none} G=${GH_TOKEN:-none}\"", cwd: ws.root.path,
+        let out = await executor.runCommand("print -r -- \"T=${NPM_TOKEN:-none} G=${GH_TOKEN:-none}\"; exit 3", cwd: ws.root.path,
                                             conversationId: UUID())
         #expect(out.contains("T=none G=none"), "a withheld variable reached the command: \(out)")
         #expect(out.hasSuffix("\n\n[env] withheld from this sandboxed command: AWS_PROFILE, GH_TOKEN, NPM_TOKEN (secret-named; see docs/loops.md)"),
@@ -238,16 +238,21 @@ struct RoleSandboxTests {
         #expect(!out.contains(Self.marker), "a value was printed: \(out)")
     }
 
-    @Test("nothing withheld, or an owner's own conversation: no line (#1846)")
+    @Test("a command that exited 0, nothing withheld, or an owner's own conversation: no line (#1846)")
     func nothingWithheld() async throws {
         let ws = try Workspace(); defer { ws.remove() }
+        // Brian's review: a successful command didn't miss what was withheld, so it carries no line.
+        var succeeded = executor(role: true, workspace: ws.root.path)
+        succeeded.inheritedEnvironment = Self.cleanInherited.merging(["NPM_TOKEN": Self.marker]) { $1 }
+        let ok = await succeeded.runCommand("print ok", cwd: ws.root.path, conversationId: UUID())
+        #expect(ok.contains("ok") && !ok.contains("[env]"), "\(ok)")
         var role = executor(role: true, workspace: ws.root.path)
         role.inheritedEnvironment = Self.cleanInherited
-        let boxed = await role.runCommand("print ok", cwd: ws.root.path, conversationId: UUID())
-        #expect(boxed.contains("ok") && !boxed.contains("[env]"), "\(boxed)")
+        let boxed = await role.runCommand("print failed; exit 1", cwd: ws.root.path, conversationId: UUID())
+        #expect(boxed.contains("failed") && !boxed.contains("[env]"), "\(boxed)")
         var owner = executor(role: false, workspace: nil)
         owner.inheritedEnvironment = Self.cleanInherited.merging(["NPM_TOKEN": Self.marker]) { $1 }
-        let own = await owner.runCommand("print -r -- \"T=${NPM_TOKEN:-none}\"", cwd: ws.root.path, conversationId: UUID())
+        let own = await owner.runCommand("print -r -- \"T=${NPM_TOKEN:-none}\"; exit 1", cwd: ws.root.path, conversationId: UUID())
         #expect(own.contains("T=\(Self.marker)") && !own.contains("[env]"), "an owner's command keeps its environment: \(own)")
     }
 
