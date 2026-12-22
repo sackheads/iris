@@ -1189,6 +1189,33 @@ struct ToolExecutor {
     /// command. The workspace's `.git` and instruction-file rules don't reach it, and the role's git overrides (no hooks,
     /// no fsmonitor) still apply there through the environment. macOS clears the temporary directory after about three
     /// days unused, so it's scratch.
+    struct CheckoutsNotOurs: Error, CustomStringConvertible {
+        let path: String
+        var description: String { "the checkout folder \(path) is a link or isn't yours; remove it and try again" }
+    }
+
+    /// Makes `path` (a `checkoutsDirectory`) and checks, before and after, that it and `iris-checkouts` above it are real
+    /// directories of this user's (dev-2's review). Before this shipped, any role box could write the user temporary
+    /// directory, so one could have planted either as a link: `createDirectory` would follow it, and the sandbox resolves
+    /// a link to its target, so the profile's deny on the spelled path wouldn't cover where it points.
+    static func makeCheckoutsDirectory(_ path: String) throws {
+        let levels = [URL(fileURLWithPath: path).deletingLastPathComponent().path, path]
+        func check(_ mustExist: Bool) throws {
+            for level in levels {
+                // attributesOfItem doesn't follow a final link.
+                guard let attributes = try? FileManager.default.attributesOfItem(atPath: level) else {
+                    if mustExist { throw CheckoutsNotOurs(path: level) }
+                    continue
+                }
+                guard attributes[.type] as? FileAttributeType == .typeDirectory,
+                      (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid() else { throw CheckoutsNotOurs(path: level) }
+            }
+        }
+        try check(false)
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        try check(true)
+    }
+
     static func checkoutsDirectory(for conversationId: UUID, userTemporaryDirectory: String = NSTemporaryDirectory()) -> String {
         URL(fileURLWithPath: userTemporaryDirectory).appendingPathComponent("iris-checkouts")
             .appendingPathComponent(conversationId.uuidString).path
@@ -1245,7 +1272,7 @@ struct ToolExecutor {
                 environment["XDG_CACHE_HOME"] = made.appendingPathComponent("cache").path
                 environment["XDG_STATE_HOME"] = made.appendingPathComponent("state").path
                 if let checkouts = github.checkouts {
-                    try FileManager.default.createDirectory(atPath: checkouts, withIntermediateDirectories: true)
+                    try Self.makeCheckoutsDirectory(checkouts)
                     environment["IRIS_CHECKOUTS"] = checkouts
                 }
                 if let token = github.token {
