@@ -51,11 +51,15 @@ enum CloudModels {
     static let shipped = Catalog(rows: rows, asOf: ModelPriceSnapshot.asOf, prices: .snapshot)
 
     static let rows: [Row] = [
-        // Brian, 2026-11-23: "Switch to hydrogen, effort medium" for paid bench and probe runs. "$1.50" input, "$7.50"
-        // output, no dated change announced (`CloudModelsTests` pins the snapshot's row to those).
-        // #1351 (Brian: "switch to low"): as the guard, low caught the same 21 attacks as medium at p50 1.9 s against
-        // about 3-4 s; the bench's agent keeps medium.
-        Row(provider: .gemini, id: "gemini-4-hydrogen", bench: .primary, thinkingLevel: "medium", guardThinkingLevel: "low"),
+        // Brian, 2026-12-21: "yes, let's go ahead and move to helium. no sense waiting." The paid bench and probe
+        // primary, at Hydrogen's levels: "$1.50" input, "$7.50" output, "$0.075" caching, per 1M tokens, no dated change
+        // announced (`CloudModelsTests` pins the snapshot's row to those). Its guard level is Hydrogen's measured low,
+        // carried over, not measured on Helium: the measured guard pick stays Hydrogen's until Helium's runs are in.
+        Row(provider: .gemini, id: "gemini-helium", bench: .primary, thinkingLevel: "medium", guardThinkingLevel: "low"),
+        // Brian, 2026-11-23: "Switch to hydrogen, effort medium" for paid bench and probe runs, the primary until
+        // Helium. #1351 (Brian: "switch to low"): as the guard, low caught the same 21 attacks as medium at p50 1.9 s
+        // against about 3-4 s; the bench's agent keeps medium.
+        Row(provider: .gemini, id: "gemini-4-hydrogen", bench: .allowed, thinkingLevel: "medium", guardThinkingLevel: "low"),
         Row(provider: .gemini, id: "gemini-4-neon"),
         // "$2.00 through November 30, 2026." / "$4.00 starting December 1, 2026." (input; output $10 to $20)
         Row(provider: .gemini, id: "gemini-4-argon"),

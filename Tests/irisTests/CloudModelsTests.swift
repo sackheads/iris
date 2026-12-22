@@ -41,10 +41,15 @@ struct CloudModelsTests {
         #expect(GuardProbeFixtures.probeThinkingLevel(named: nil, model: "not-listed") == nil)
     }
 
-    @Test("the bench takes gemini-4-hydrogen (primary, at medium), gemini-3.8-flash (#1351's baseline) and claude-opus-5-5")
+    @Test("the bench takes gemini-helium (primary, at medium), gemini-4-hydrogen and gemini-3.8-flash (baselines) and claude-opus-5-5")
     func benchModels() {
-        #expect(BenchCloudTarget.allowed == ["gemini-4-hydrogen": .gemini, "gemini-3.8-flash": .gemini, "claude-opus-5-5": .anthropic])
-        #expect(CloudModels.row(provider: .gemini, id: "gemini-4-hydrogen")?.bench == .primary)
+        #expect(BenchCloudTarget.allowed == ["gemini-helium": .gemini, "gemini-4-hydrogen": .gemini, "gemini-3.8-flash": .gemini,
+                                             "claude-opus-5-5": .anthropic])
+        // Brian, 2026-12-21: Helium is the primary, at Hydrogen's levels; Hydrogen stays a bench arm.
+        #expect(CloudModels.row(provider: .gemini, id: "gemini-helium")?.bench == .primary)
+        #expect(CloudModels.row(provider: .gemini, id: "gemini-helium")?.thinkingLevel == "medium")
+        #expect(CloudModels.row(provider: .gemini, id: "gemini-helium")?.guardThinkingLevel == "low")
+        #expect(CloudModels.row(provider: .gemini, id: "gemini-4-hydrogen")?.bench == .allowed)
         #expect(CloudModels.row(provider: .gemini, id: "gemini-4-hydrogen")?.thinkingLevel == "medium")
         // #1351: as a guard, low; the bench's agent above keeps medium.
         #expect(CloudModels.row(provider: .gemini, id: "gemini-4-hydrogen")?.guardThinkingLevel == "low")
@@ -54,6 +59,16 @@ struct CloudModelsTests {
     /// The snapshot is LiteLLM's table; Google's own page is the authority. "$1.50" input, "$7.50" output (thinking
     /// included), "$0.075" context caching, per 1M tokens, Standard paid tier: https://aistudio.google.com/docs/pricing,
     /// fetched 2026-11-23. A drift in a later re-pin shows up here, in review.
+    /// Brian, 2026-12-21: Helium is priced as Hydrogen is, "$1.50" input, "$7.50" output, "$0.075" caching, per 1M
+    /// tokens, Standard paid tier (https://aistudio.google.com/docs/pricing, via the planner). The snapshot is LiteLLM's.
+    @Test("the snapshot's gemini-helium price is Google's listed one, and a paid run on it isn't refused")
+    func heliumMatchesTheDocs() throws {
+        let r = try #require(EvalCost.rates(provider: .gemini, model: "gemini-helium"))
+        #expect(r.input == 1.5e-06 && r.output == 7.5e-06 && r.cacheRead == 7.5e-08, "\(r)")
+        let asOf = try #require(CloudModels.parse(ModelPriceSnapshot.asOf))
+        #expect(CloudModels.paidRefusal(provider: .gemini, id: "gemini-helium", now: asOf) == nil)
+    }
+
     @Test("the snapshot's gemini-4-hydrogen price is Google's listed one")
     func hydrogenMatchesTheDocs() throws {
         let r = try #require(EvalCost.rates(provider: .gemini, model: "gemini-4-hydrogen"))

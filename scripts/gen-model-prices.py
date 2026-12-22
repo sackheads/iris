@@ -19,7 +19,10 @@ long-context prices (#1607: the plain `*_above_<N>k_tokens` fields, one threshol
 present; never the batch, priority, flex or cache-duration variants) gets five more fields: the threshold
 in tokens, then the same four prices above it. `ModelPriceFeed.longContext` reads the live feed the same way.
 
-The pinned commit is the last one LiteLLM merged to the table on 2026-12-01 (UTC), `5dc614df5a14` (#1350: gemini-4-carbon
+The pinned commit is the last one LiteLLM merged to the table on 2026-12-21 (UTC), `014bb3255559` (Brian, 2026-12-21:
+gemini-helium, at $1.50/$7.50/$0.075 per 1M tokens as Google lists it; it also added claude-opus-5-6, claude-sonnet-5-6
+and six OpenAI rows, and gave gpt-6-cyber's long-context cache creation a price; no other row changed). Before that it
+was the last one merged on 2026-12-01 (UTC), `5dc614df5a14` (#1350: gemini-4-carbon
 and -argon at their doubled list price, $4 and $20 per 1M tokens; gpt-5.6, gpt-5.6-sol and daybreak-blue-latest up
 from $4/$20 to $5/$30; four OpenAI healthcare rows added; no other row changed). Before that it was `846ffe0f3882`,
 LiteLLM's `main` on 2026-11-23 (UTC) (#1346: it added gemini-4-hydrogen, -carbon and -neon and claude-fable-5-2), and
@@ -35,8 +38,8 @@ import pathlib
 import sys
 import urllib.request
 
-PINNED_COMMIT = "5dc614df5a14be790afd011d8fa1b170bc071d05"
-AS_OF = "2026-12-01"
+PINNED_COMMIT = "014bb3255559ab986112c11ebf70c966d9510613"
+AS_OF = "2026-12-21"
 
 FAMILIES = ("anthropic", "deepseek", "gemini", "openai")
 MODES = ("chat", "responses")
