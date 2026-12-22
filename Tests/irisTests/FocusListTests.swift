@@ -21,11 +21,11 @@ struct FocusListTests {
         }
     }
 
-    @Test("the two choices read as all or a list, and the caption says narrowing approves or blocks nothing")
+    @Test("the two choices read as all or a list, and the caption says narrowing isn't a permission")
     func labels() {
         #expect(FocusList.allLabel == "All (default)")
         #expect(FocusList.listLabel == "Limit to a list…")
-        #expect(FocusList.caption.contains("approves or blocks nothing") && FocusList.caption.contains("prompt cost"))
+        #expect(FocusList.caption.contains("isn't a permission") && FocusList.caption.contains("prompt cost"))
     }
 
     @Test("choosing a list shows the checklist")

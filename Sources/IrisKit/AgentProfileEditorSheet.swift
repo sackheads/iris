@@ -146,7 +146,8 @@ struct FocusList: View {
 
     static let allLabel = "All (default)"
     static let listLabel = "Limit to a list…"
-    static let caption = "Narrowing lowers prompt cost and tool eagerness. It approves or blocks nothing."
+    // A left-out tool isn't declared, so a call to it is refused (#811): "not a permission" is the true line, not "blocks nothing".
+    static let caption = "Narrowing lowers prompt cost and tool eagerness. It isn't a permission: approvals don't change, and a command can still do what a left-out tool would."
 
     var body: some View {
         VStack(alignment: .leading) {
