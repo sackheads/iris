@@ -62,6 +62,13 @@ expect 1 "unknown variable"        "line 9 sets IRIS_A2A_LIVE_TYPO"      \
     "$(config typo plus IRIS_A2A_LIVE_TYPO=x)" --config-only
 expect 1 "a line that isn't NAME=value, never echoed" "line 9 isn't NAME=value" \
     "$(config bare plus placeholder-pasted-token)" --config-only
+# The planner's review: a trailing comment, trailing spaces and CRLF endings aren't part of a value.
+commented() { good | sed 's|^\(IRIS_A2A_LIVE_[A-Z_]*_FILE=.*\)$|\1    # a trailing comment|'; }
+expect 0 "a trailing comment after a path is ignored" "is complete" "$(config commented commented)" --config-only
+spaced() { good | sed 's|$|   |'; }
+expect 0 "trailing whitespace is ignored"         "is complete" "$(config spaced spaced)" --config-only
+crlf() { good | sed $'s|$|\r|'; }
+expect 0 "CRLF line endings are ignored"          "is complete" "$(config crlf crlf)" --config-only
 expect 1 "a mistyped option isn't a log path" "unknown option --config-onyl" "$(config good good)" --config-onyl
 expect 0 "complete config"         "is complete ($expected tests to run)" "$(config good good)" --config-only
 
@@ -77,6 +84,11 @@ stub "$(pass_lines $((expected - 1))); exit 0"
 expect 1 "one test short fails"     "passed $((expected - 1)) tests" "$cfg"
 stub "$(pass_lines "$expected"); echo '✘ Test run with $expected tests failed.'; exit 1"
 expect 1 "a failing run fails"      "failed (exit 1)"                "$cfg"
+# Coloured output still counts: the escapes are stripped, and NO_COLOR reaches the run.
+colour_lines() { local i; for ((i = 1; i <= $1; i++)); do echo "printf '\\033[32m✔\\033[0m Test \"scenario $i\" passed after 0.1 seconds.\\n'"; done; }
+stub "[ \"\$NO_COLOR\" = 1 ] || exit 4
+$(colour_lines "$expected"); exit 0"
+expect 0 "coloured pass lines count, and NO_COLOR is set" "all $expected of A2ALiveTests' tests passed" "$cfg"
 # The stub fails unless the config reached it and the calling shell's stray setting didn't.
 stub "[ \"\$IRIS_A2A_LIVE\" = 1 ] && [ -n \"\$IRIS_A2A_LIVE_URL\" ] && [ -z \"\${IRIS_A2A_LIVE_GATEWAY_KEY:-}\" ] || exit 3
 $(pass_lines "$expected"); exit 0"

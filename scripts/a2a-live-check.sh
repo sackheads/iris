@@ -42,7 +42,11 @@ typeset -A conf
 n=0
 while IFS= read -r line || [[ -n "$line" ]]; do
   (( ++n ))
+  # A CRLF file's \r, a trailing comment (" # …", after whitespace) and surrounding whitespace aren't part of a value.
+  line=${line%$'\r'}
+  [[ "$line" == *[[:space:]]\#* ]] && line=${line%%[[:space:]]\#*}
   line="${line#"${line%%[![:space:]]*}"}"
+  line="${line%"${line##*[![:space:]]}"}"
   [[ -z "$line" || "$line" == \#* ]] && continue
   [[ "$line" == *=* ]] || die "$CONFIG line $n isn't NAME=value"
   name=${line%%=*} value=${line#*=}
@@ -82,7 +86,8 @@ expected=$(grep -cE '^[[:space:]]*@Test\(' "$SUITE_FILE") || die "can't count th
 # Only the config's settings reach the suite: one of these left in the calling shell could contradict the file.
 unset_args=()
 for name in $ALLOWED; do unset_args+=(-u "$name"); done
-env_args=(IRIS_A2A_LIVE=1)
+# NO_COLOR: a coloured ✔ line wouldn't match the count below, and the escapes are stripped before counting anyway.
+env_args=(IRIS_A2A_LIVE=1 NO_COLOR=1)
 for name value in ${(kv)conf}; do env_args+=("$name=$value"); done
 
 cd "$REPO_ROOT"
@@ -91,8 +96,9 @@ env "${unset_args[@]}" "${env_args[@]}" caffeinate -dims "$TEST_FILTER" A2ALiveT
 rc=${pipestatus[1]}
 set -e
 
-passed=$(grep -cE '^✔ Test ".*" passed' "$log" || true)
-skipped=$(grep -cE '(Test|Suite) ".*" skipped' "$log" || true)
+plain=$(sed $'s/\x1b\\[[0-9;]*m//g' "$log")
+passed=$(grep -cE '^✔ Test ".*" passed' <<< "$plain" || true)
+skipped=$(grep -cE '(Test|Suite) ".*" skipped' <<< "$plain" || true)
 (( rc == 0 )) || die "A2ALiveTests failed (exit $rc); its output is above and in $log. Don't ship."
 (( skipped == 0 )) || die "A2ALiveTests skipped $skipped of its tests, so it proved nothing; its output is in $log"
 (( passed >= expected )) \
