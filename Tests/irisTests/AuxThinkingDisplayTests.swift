@@ -30,7 +30,7 @@ struct AuxThinkingDisplayTests {
     }
 
     @Test("for each model with a display row, the aux request is the chat request with display omitted instead of summarized, and nothing else changed",
-          arguments: ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-fable-5-2"])
+          arguments: ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-fable-5-2", "claude-sonnet-5-6", "claude-opus-5-6"])
     func perModel(model: String) throws {
         let chat = try Self.body(Self.request(aux: false), model)
         let aux = try Self.body(Self.request(aux: true), model)
@@ -41,7 +41,7 @@ struct AuxThinkingDisplayTests {
         #expect(try Self.withoutDisplay(aux) == Self.withoutDisplay(chat), "byte-identical apart from display")
     }
 
-    @Test("Sonnet 5.5 (the fleet judge) and Haiku 5.5 aux requests, pinned whole", arguments: ["claude-sonnet-5-5", "claude-haiku-5-5"])
+    @Test("Sonnet 5.6 and Opus 5.6 (the fleet judge), Sonnet 5.5 and Haiku 5.5 aux requests, pinned whole", arguments: ["claude-sonnet-5-6", "claude-opus-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"])
     func pinned(model: String) throws {
         let aux = try Self.body(Self.request(aux: true), model)
         let thinking = try #require(aux["thinking"] as? [String: Any])
