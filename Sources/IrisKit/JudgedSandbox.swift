@@ -34,7 +34,8 @@ enum JudgedSandbox {
     /// scoped to the workspace, whose repository and instruction files Iris and the agents read later; a test's fixture
     /// repository under `TMPDIR` is left writable, or a role's `swift test` would fail in hundreds of places (measured). One rule, not a list of names
     /// (planner's ruling (c), after dev-2 repointed git around the named paths). The only exception is what git's own
-    /// work writes in the workspace's own top `.git`: `git add` and `git commit`, and a rebase, merge or cherry-pick's
+    /// work writes in the workspace's own top `.git`: `git add` and `git commit`, a fetch (`FETCH_HEAD`, and `shallow` for a
+    /// shallow one; the minder's #1837 review), and a rebase, merge or cherry-pick's
     /// state files and their locks (measured, the planner's rebase brief). `hooks/` and `config` stay unwritable, so
     /// `git init` and `git config` fail. A rebase or sequencer todo (`rebase-merge/git-rebase-todo`, `sequencer/todo`) can
     /// hold an `exec` line a run planted: it runs boxed when the role continues, but unboxed if the person continues that
@@ -45,7 +46,7 @@ enum JudgedSandbox {
     /// Each is writable with its `.lock` (git writes the lock, then renames it into place).
     static let commitWritableFiles = ["index", "HEAD", "ORIG_HEAD", "COMMIT_EDITMSG", "packed-refs", "AUTO_MERGE",
                                       "REBASE_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_AUTOSTASH",
-                                      "CHERRY_PICK_HEAD", "REVERT_HEAD"]
+                                      "CHERRY_PICK_HEAD", "REVERT_HEAD", "FETCH_HEAD", "shallow"]
 
     /// The profile. Parameters, all real paths: `WS` the workspace, `TMP` the user-wide temporary directory, `HOME`, `IRISHOME`, and
     /// `READ0`… for each of `readableCount` files re-opened for reading. The deny-list comes after every write allow: a

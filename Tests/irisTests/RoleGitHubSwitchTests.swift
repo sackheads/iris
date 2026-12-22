@@ -115,6 +115,26 @@ struct RoleGitHubSwitchTests {
         #expect(await !seam(UUID()), "a conversation that doesn't exist")
     }
 
+    @Test("without a GitHub token the switch's text promises the network alone")
+    func switchTextWithoutToken() {
+        #expect(AgentProfileEditorSheet.githubSwitchText(hasToken: true).contains("GitHub account"))
+        let none = AgentProfileEditorSheet.githubSwitchText(hasToken: false)
+        #expect(none.contains("no GitHub token") && none.contains("Settings → GitHub") && !none.contains("Iris's GitHub account"))
+    }
+
+    @Test("gh's update check, cache and state stay in the run's folder")
+    func ghStateInRun() throws {
+        let ws = try workspace()
+        defer { try? FileManager.default.removeItem(at: ws) }
+        let shims = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1837-shims-\(UUID().uuidString)")
+        let spawned = (executable: "/bin/zsh", arguments: ["-c", "true"], environment: ["PATH": "/usr/bin:/bin"])
+        guard case .boxed(let spawn, let run) = ToolExecutor.roleBox(spawned, workspace: ws.path, routingPath: nil, shims: shims,
+                                                                      github: .init(token: nil)) else { throw CancellationError() }
+        defer { try? FileManager.default.removeItem(at: run) }
+        #expect(spawn.environment["GH_NO_UPDATE_NOTIFIER"] == "1")
+        for key in ["XDG_CACHE_HOME", "XDG_STATE_HOME"] { #expect(spawn.environment[key]?.hasPrefix(run.path) == true, "\(key)") }
+    }
+
     private func workspace() throws -> URL {
         let made = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1837-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)

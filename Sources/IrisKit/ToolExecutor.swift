@@ -1006,7 +1006,7 @@ struct ToolExecutor {
                     let owner = await isOwnerTurn?(conversationId) ?? false
                     let guest = await isGuestOriginTurn?(conversationId) ?? true
                     if Self.roleGitHubOpens(switchOn: true, ownerTurn: owner, guestOrigin: guest) {
-                        github = RoleGitHub(token: await gitHubToken?())
+                        github = RoleGitHub(token: await gitHubToken?(), checkouts: Self.checkoutsDirectory(for: conversationId))
                     }
                 }
                 roleBoxNetwork = github != nil
@@ -1110,6 +1110,7 @@ struct ToolExecutor {
         if runTemporaryDirectory != nil, !roleBoxNetwork, let hint = Self.roleBoxFetchHint(shown) { shown += hint }
         // Only on a failure (Brian's review): a command that exited 0 didn't miss what was withheld.
         if let withheldNotice, exitStatus != 0 { shown += withheldNotice }
+        if runTemporaryDirectory != nil, roleBoxNetwork, let hint = Self.roleBoxCloneHint(command: command, output: shown) { shown += hint }
         if let roleBoxToken { shown = Self.scrubbingRoleToken(shown, token: roleBoxToken) }
         return GitConfigGuard.withNotices(shown, before: gitBefore, after: gitAfter)
     }
@@ -1177,6 +1178,18 @@ struct ToolExecutor {
     /// Iris's GitHub token when one is set.
     struct RoleGitHub: Equatable, Sendable {
         var token: String?
+        /// Where the session clones: `checkoutsDirectory(for:)`, made by `roleBox` and exported as `IRIS_CHECKOUTS`.
+        var checkouts: String? = nil
+    }
+
+    /// #1837, the minder's review (the planner's (c)): one folder per conversation for clones, under the user-wide
+    /// temporary directory but outside the run's own folder (which goes when the command ends), so a clone outlasts the
+    /// command. The workspace's `.git` and instruction-file rules don't reach it, and the role's git overrides (no hooks,
+    /// no fsmonitor) still apply there through the environment. macOS clears the temporary directory after about three
+    /// days unused, so it's scratch.
+    static func checkoutsDirectory(for conversationId: UUID, userTemporaryDirectory: String = NSTemporaryDirectory()) -> String {
+        URL(fileURLWithPath: userTemporaryDirectory).appendingPathComponent("iris-checkouts")
+            .appendingPathComponent(conversationId.uuidString).path
     }
 
     /// #1837 (planner's (c)): only an owner turn that no guest or peer steered, as the VM's own network rule
@@ -1225,6 +1238,14 @@ struct ToolExecutor {
                 let ghConfig = made.appendingPathComponent("gh")
                 try FileManager.default.createDirectory(at: ghConfig, withIntermediateDirectories: true)
                 environment["GH_CONFIG_DIR"] = ghConfig.path
+                // gh's update check and caches go to the run's folder too, not ~/.cache or ~/.local/state (the minder).
+                environment["GH_NO_UPDATE_NOTIFIER"] = "1"
+                environment["XDG_CACHE_HOME"] = made.appendingPathComponent("cache").path
+                environment["XDG_STATE_HOME"] = made.appendingPathComponent("state").path
+                if let checkouts = github.checkouts {
+                    try FileManager.default.createDirectory(atPath: checkouts, withIntermediateDirectories: true)
+                    environment["IRIS_CHECKOUTS"] = checkouts
+                }
                 if let token = github.token {
                     environment["GH_TOKEN"] = token
                     environment = appendingGitConfig(roleGitHubCredentialHelper, to: environment)
@@ -1272,6 +1293,14 @@ struct ToolExecutor {
     static func scrubbingRoleToken(_ output: String, token: String) -> String {
         guard token.count >= 8 else { return output }
         return output.replacingOccurrences(of: token, with: roleTokenPlaceholder)
+    }
+
+    /// A clone refused in the workspace (its `.git` and instruction files are unwritable there) says where one works. Only
+    /// for a box with the switch on, where `IRIS_CHECKOUTS` exists.
+    static func roleBoxCloneHint(command: String, output: String) -> String? {
+        guard command.contains("clone"), !command.contains("IRIS_CHECKOUTS"),
+              output.contains("Operation not permitted") || output.contains("Permission denied") else { return nil }
+        return "\n\nClone into $IRIS_CHECKOUTS (this session's checkout folder, kept between commands), not the workspace."
     }
 
     /// A sandboxed SwiftPM that had to fetch a dependency fails with git's own words, not SwiftPM's (dev-1 measured), so
