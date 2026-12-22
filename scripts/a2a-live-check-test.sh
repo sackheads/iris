@@ -140,22 +140,33 @@ elif kill -0 "$(cat "$tmp/helper")" 2>/dev/null; then
     echo "FAIL the helper in its own group outlived the bound"; kill -9 "$(cat "$tmp/helper")"; fail=1
 else echo "ok   and a helper in its own group is stopped too"; fi
 
-# dev-3's review: a group is signalled only while it still holds a process seen during the run, in the group it was
-# seen in, so a dead group's reused number (a peer's test helper, after the pids wrap) is never signalled.
+# dev-3's and the planner's reviews: a process is signalled only while its pid still carries the start time recorded
+# for it, so a pid reused since (a peer's test helper, after the pids wrap, leading its own group) never is.
 if python3 -I - "$here/a2a-live-bounded.py" <<'PY'
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("bounded", sys.argv[1]); m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
-seen = {100: 100, 101: 100, 102: 150, 103: 200}          # the run, its group, a helper leading 150, one in 200
-rows = [(101, 1, 100), (102, 1, 150), (500, 1, 200), (600, 9, 300)]   # 100 gone; 103 gone, 200 reused by 500
-assert m.live_groups(seen, rows) == {100, 150}, m.live_groups(seen, rows)
-assert m.live_groups(seen, [(102, 1, 400)]) == set(), "a seen pid now in another group is someone else's"
-assert m.live_groups({1: 1}, [(1, 0, 1)]) == set(), "never group 1"
-tree = [(100, 50, 100), (101, 100, 100), (102, 101, 150), (103, 102, 150), (104, 7, 104)]
-assert m.descendants(100, tree) == {100: 100, 101: 100, 102: 150, 103: 150}, m.descendants(100, tree)
+T1, T2 = "Mon Dec 22 01:00:00 2026", "Mon Dec 22 01:30:00 2026"
+rows = m.parse(f"""  100    50 {T1}
+  101   100 {T1}
+  102     1 {T1}
+93368 71923 {T2}
+  600     9 {T1}
+""")
+assert rows[93368] == (71923, T2), rows
+seen = {100: T1, 101: T1, 102: T1, 93368: T1, 103: T1}   # 93368 was ours; a peer's helper has it now; 103 is gone
+assert m.live(seen, rows) == {100, 101, 102}, m.live(seen, rows)
+assert m.live({1: T1}, m.parse(f"    1     0 {T1}")) == set(), "never pid 1"
+tree = m.parse(f"""  100    50 {T1}
+  101   100 {T1}
+  102   101 {T1}
+  104     7 {T1}
+""")
+assert m.descendants([100], tree) == {100: T1, 101: T1, 102: T1}, m.descendants([100], tree)
+assert m.descendants([102, 999], tree) == {102: T1}
 PY
-then echo "ok   only a group still holding a process seen in the run is signalled"
-else echo "FAIL the group filter"; fail=1; fi
+then echo "ok   only a process still carrying its recorded start time is signalled, never a reused pid"
+else echo "FAIL the reuse filter"; fail=1; fi
 
 # dev-3's review: a Ctrl-C passed on to the run ends what it started too, background jobs that ignore SIGINT included.
 stub "sleep 300 & echo \$! > '$tmp/grandchild2'; sleep 300"

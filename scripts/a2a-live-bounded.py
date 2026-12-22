@@ -8,10 +8,12 @@ Exits with the command's status, 124 when the bound stopped it, or 128+N when si
 The command runs in a session of its own, and its output comes through this process, never a pipe the command's
 descendants also hold: an orphan that kept a pipe to `tee` open used to hang the check past its bound (the planner's
 #1855 review). SwiftPM starts its test helper as the leader of its own process group, so stopping the session's
-group alone misses it. Every group seen among the command's descendants is recorded while it runs, and a stop
-signals each of them that still holds a process seen during the run: SIGINT first (swift-test's own handler ends
-the helper), then TERM, then KILL. Nothing is matched by name, and an emptied group's number, which another
-process may reuse, isn't signalled, so another session's tests on this Mac aren't touched.
+group alone misses it. So every descendant is recorded while the run goes, by pid and start time, and a stop
+signals each recorded process, and whatever it has started since, by pid: SIGINT first (swift-test's own handler
+ends the helper), then TERM, then KILL, each after up to 10 s for all of them to end. A process is signalled only
+while its pid still carries the start time recorded for it, so a pid another process has reused since (pids wrap
+within the hour on a busy Mac) is never signalled, and nothing is matched by name or by group: another session's
+processes on this Mac aren't touched.
 """
 import os
 import signal
@@ -20,73 +22,80 @@ import sys
 import threading
 import time
 
-GRACE = 10.0  # seconds after SIGINT, and again after TERM, before the next step
+GRACE = 10.0  # the longest wait after SIGINT, and again after TERM, for every recorded process to end
 
 
 def snapshot():
-    """Every process now, as (pid, ppid, pgid), from one `ps`."""
+    """Every process now, as {pid: (ppid, start)}, from one `ps`; `start` is its `lstart`, which a reused pid changes."""
     try:
-        out = subprocess.run(["/bin/ps", "-A", "-o", "pid=,ppid=,pgid="], capture_output=True, text=True,
+        out = subprocess.run(["/bin/ps", "-A", "-o", "pid=,ppid=,lstart="], capture_output=True, text=True,
                              env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"}).stdout
     except OSError:
-        return []
-    rows = []
+        return {}
+    return parse(out)
+
+
+def parse(out):
+    rows = {}
     for line in out.splitlines():
-        parts = line.split()
-        if len(parts) == 3 and all(p.isdigit() for p in parts):
-            rows.append(tuple(map(int, parts)))
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            rows[int(parts[0])] = (int(parts[1]), parts[2].strip())
     return rows
 
 
-def descendants(root, rows):
-    """`root` and everything under it in `rows`, as {pid: pgid}."""
-    children, groups = {}, {}
-    for pid, ppid, pgid in rows:
+def descendants(roots, rows):
+    """Each of `roots` still in `rows`, and everything under it, as {pid: start}."""
+    children = {}
+    for pid, (ppid, _) in rows.items():
         children.setdefault(ppid, []).append(pid)
-        groups[pid] = pgid
-    found, todo = {}, [root]
+    found, todo = {}, list(roots)
     while todo:
         pid = todo.pop()
-        if pid in groups and pid not in found:
-            found[pid] = groups[pid]
+        if pid in rows and pid not in found:
+            found[pid] = rows[pid][1]
             todo.extend(children.get(pid, []))
     return found
 
 
-def live_groups(seen, rows):
-    """The groups to signal now: each one that still holds a process seen during the run, in the group it was seen
-    in. A group that has emptied isn't signalled, since its number may already be another process's: pids wrap,
-    and a peer's test helper leads a group of its own (dev-3's review)."""
-    return {pgid for pid, _, pgid in rows if pgid > 1 and seen.get(pid) == pgid}
+def live(seen, rows):
+    """The recorded processes still running: same pid, same start time. A pid reused by another process since has
+    another start time, so it isn't one of ours (the planner's round-2 review: a reused pid leading its own group
+    passed a group check)."""
+    return {pid for pid, start in seen.items() if pid > 1 and rows.get(pid, (0, None))[1] == start}
 
 
 def main():
     limit, log_path, command = float(sys.argv[1]), sys.argv[2], sys.argv[3:]
-    state = {"child": None, "seen": {}}  # every descendant seen while the run goes, {pid: pgid}
+    state = {"child": None, "seen": {}}  # every descendant seen while the run goes, {pid: start}
     stopping = threading.Event()
 
+    def ours(rows):
+        # What's ours now: the recorded processes still running, and anything they've started since.
+        mine = live(state["seen"], rows)
+        state["seen"].update(descendants(mine | {state["child"].pid} if state["child"].poll() is None else mine, rows))
+        return live(state["seen"], rows)
+
     def signal_all(sig):
-        child = state["child"]
-        if child is None:
+        if state["child"] is None:
             return
-        rows = snapshot()
-        if child.poll() is None:
-            state["seen"].update(descendants(child.pid, rows))
-        for group in live_groups(state["seen"], rows):
+        for pid in ours(snapshot()):
             try:
-                os.killpg(group, sig)
+                os.kill(pid, sig)
             except (ProcessLookupError, PermissionError):
                 pass
 
     def wait(seconds):
-        child = state["child"]
-        try:
-            child.wait(timeout=seconds)
-        except subprocess.TimeoutExpired:
-            pass
+        # Until every recorded process has ended, or `seconds` pass.
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            state["child"].poll()  # reaps it, so it leaves the process table
+            if not ours(snapshot()):
+                return
+            time.sleep(0.2)
 
     def stop_all():
-        # INT, then TERM, then KILL, to every group seen, the helper's included.
+        # INT, then TERM, then KILL, to every process recorded and still running, the helper included.
         stopping.set()
         signal_all(signal.SIGINT)
         wait(GRACE)
@@ -109,9 +118,14 @@ def main():
     out_fd = child.stdout.fileno() if child.stdout else -1
 
     def copy():
+        terminal = True
         for chunk in iter(lambda: os.read(out_fd, 65536), b""):
-            sys.stdout.buffer.write(chunk)
-            sys.stdout.buffer.flush()
+            if terminal:
+                try:
+                    sys.stdout.buffer.write(chunk)
+                    sys.stdout.buffer.flush()
+                except OSError:
+                    terminal = False  # a closed terminal: keep draining into the log, so the run never blocks on it
             log.write(chunk)
             log.flush()
             if stopping.is_set():
@@ -121,10 +135,9 @@ def main():
     reader.start()
 
     # Descendants are recorded while the run goes, so one whose parent has already exited is still known at the stop.
-    state["seen"][child.pid] = child.pid
     deadline = time.monotonic() + limit
     while child.poll() is None and time.monotonic() < deadline:
-        state["seen"].update(descendants(child.pid, snapshot()))
+        state["seen"].update(descendants([child.pid], snapshot()))
         try:
             child.wait(timeout=min(1.0, max(0.0, deadline - time.monotonic())))
         except subprocess.TimeoutExpired:

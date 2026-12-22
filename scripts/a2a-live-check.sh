@@ -14,8 +14,8 @@
 # A run passes only when the suite exits 0, nothing skipped, and exactly as many tests passed as A2ALiveTests.swift
 # declares, in its own pass lines and in the run's summary: a filter that matched nothing or more than the suite, or a
 # suite that skipped itself, is a failure. The filter is anchored to the type (#1841). The run is bounded: past
-# $TIMEOUT_MINUTES minutes every process group among the run's descendants is stopped, SwiftPM's test helper's
-# included, and the check fails, so a hung build or suite fails the cut instead of hanging it (#1841).
+# $TIMEOUT_MINUTES minutes every process seen among the run's descendants is stopped, SwiftPM's test helper included,
+# and the check fails, so a hung build or suite fails the cut instead of hanging it (#1841).
 # A2A_LIVE_CHECK_TEST_FILTER replaces scripts/test-filter.sh and A2A_LIVE_CHECK_TIMEOUT_SECONDS the bound, for
 # scripts/a2a-live-check-test.sh only; release.sh unsets both.
 set -euo pipefail
@@ -98,8 +98,8 @@ env_args=(IRIS_A2A_LIVE=1 NO_COLOR=1)
 for name value in ${(kv)conf}; do env_args+=("$name=$value"); done
 
 # The bound: scripts/a2a-live-bounded.py runs the suite in its own session, writes its output here and to the log
-# itself (no pipe an orphan could hold open), and at the deadline stops every process group it has seen among the
-# run's descendants, SwiftPM's test helper included: SIGINT, then TERM, then KILL, answering 124. A Ctrl-C or TERM
+# itself (no pipe an orphan could hold open), and at the deadline stops every process it has seen among the run's
+# descendants, by pid and start time, SwiftPM's test helper included: SIGINT, then TERM, then KILL, answering 124. A Ctrl-C or TERM
 # to the check does the same (the planner's and dev-3's reviews).
 cd "$REPO_ROOT"
 set +e
