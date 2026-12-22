@@ -268,6 +268,14 @@ if [ -x /usr/bin/sandbox-exec ]; then
     sandbox-exec -p "$profile" -D WS="$(cd "$work/ws" && pwd -P)" -D TMP="$user_temp" \
         /usr/bin/env BUILD_SLOT_DIR="$HOME/.local/state/iris-build-slot-test-$$" "$slot" run --purpose sandboxed -- true 2>/dev/null
     check "and answers 3 where the sandbox denies writes" 3 $?
+    # A sandbox that can't even read the directory: unreachable, never a traceback (#1830, dev-2's review). chmod 000
+    # can't show this, since lstat needs only the parent's search bit.
+    mkdir -p "$work/hidden"
+    hidden=$(cd "$work/hidden" && pwd -P)
+    sandbox-exec -p "(version 1)(allow default)(deny file-read* (subpath \"$hidden\"))" \
+        /usr/bin/env BUILD_SLOT_DIR="$hidden" "$slot" status >/dev/null 2>"$work/err"
+    check "status answers 3 where the sandbox denies reading the slot" 3 $?
+    grep -q Traceback "$work/err"; check "and prints no traceback" 1 $?
     rm -rf "$probe"
 fi
 
