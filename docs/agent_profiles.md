@@ -89,9 +89,11 @@ reach. On a turn of yours, every host command in that profile's role sessions ge
 What doesn't change: the credential stores stay unreadable (your own `gh` login, `~/.ssh`, the Keychain), the writes
 stay limited to the workspace, Vibecop still judges, and protected writes still ask you.
 
-**Only your own turns.** A turn a guest or a peer steered gets neither, and nor does a session bound to an access
-profile, or a job run, as the sandbox VM's network works. A `/loop` in such a session is yours, so its unattended ticks
-get both. The switch applies from the session's next turn.
+**Only your own turns.** A turn a guest steered gets neither, and nor does a session bound to an access profile; the
+sandbox VM's network follows the same rule. A turn another of your own sessions steered with `send_to_session` counts as
+yours, as it does for `vcs` and the VM's network. A job run never gets either: jobs have their own grant, not this
+switch. A `/loop` in such a session is yours, so its unattended ticks get both. The switch applies from the session's
+next turn.
 
 **The risk, accepted on purpose.** The session holds Iris's GitHub token with everything that token can do, and the
 internet to send it anywhere. Any process the session runs gets both, a cloned repository's own build and install
@@ -104,9 +106,12 @@ code with the token. Text from an outside repository can carry instructions, too
   replaces the token in a command's output where it appears as it is, which catches an accidental `env`, but that's a
   convenience, not a boundary: an encoded or split print, or one the command sends somewhere, gets past it.
 - **Iris's own environment reaches the session's commands, less anything named like a secret.** A secret kept under an
-  ordinary name in the environment Iris was started with has the internet too. The shell reads none of your startup
-  files with the switch on (it runs as `zsh -f`, with no `ZDOTDIR`), so an export in `~/.zshenv` can't put a token back;
-  a command that needs a `PATH` entry from there won't find it either.
+  ordinary name in the environment Iris was started with has the internet too. With the switch on, the command's own
+  shell reads none of your startup files (it runs as `zsh -f`, with no `ZDOTDIR`, and no `BASH_ENV` or `ENV` for a bash or sh it starts), so an export in `~/.zshenv` doesn't
+  reach the command itself, and a command that needs a `PATH` entry from there won't find it either. A shell or script
+  the command starts in turn still reads its own startup files, `~/.zshenv` included.
+- **Any file the session can read can be sent out.** That's everything outside the credential stores above: your
+  documents, your other projects, anything in your home folder the sandbox doesn't deny.
 - **Your local network is reachable too.** macOS's sandbox can only allow every address or none, so a printer, a router's
   page or a service on the LAN is as reachable as the internet while the switch is on.
 

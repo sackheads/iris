@@ -81,15 +81,38 @@ struct RoleGitHubSwitchTests {
             let ws = try workspace()
             defer { try? FileManager.default.removeItem(at: ws) }
             let shims = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1837-shims-\(UUID().uuidString)")
-            let spawned = (executable: "/bin/zsh", arguments: ["-c", "true"], environment: ["PATH": "/usr/bin:/bin", "ZDOTDIR": "/Users/x"])
+            let spawned = (executable: "/bin/zsh", arguments: ["-c", "true"], environment: ["PATH": "/usr/bin:/bin", "ZDOTDIR": "/Users/x",
+                                                                          "BASH_ENV": "/Users/x/.bashrc", "ENV": "/Users/x/.shrc"])
             guard case .boxed(let spawn, let run) = ToolExecutor.roleBox(spawned, workspace: ws.path, routingPath: nil, shims: shims,
                                                                           github: github) else { throw CancellationError() }
             try? FileManager.default.removeItem(at: run)
             return spawn
         }
         let on = try boxed(.init(token: "ghp_fake")), off = try boxed(nil)
-        #expect(on.arguments.suffix(3) == ["-f", "-c", "true"] && on.environment["ZDOTDIR"] == nil, "\(on.arguments)")
+        #expect(on.arguments.suffix(3) == ["-f", "-c", "true"], "\(on.arguments)")
+        for key in ["ZDOTDIR", "BASH_ENV", "ENV"] { #expect(on.environment[key] == nil, "\(key) with the switch on") }
         #expect(off.arguments.suffix(2) == ["-c", "true"] && !off.arguments.contains("-f") && off.environment["ZDOTDIR"] == "/Users/x")
+        #expect(off.environment["BASH_ENV"] == "/Users/x/.bashrc" && off.environment["ENV"] == "/Users/x/.shrc")
+    }
+
+    @Test("the engine's executor reads the switch from the conversation's own profile snapshot, off without one")
+    @MainActor
+    func engineWiresTheSwitch() async throws {
+        let state = AppState(store: try ConversationStore.inMemory(), tier2Provisioning: .provisioned, tier3Provisioning: .provisioned,
+                             createIfEmpty: false, emitLaunchNotices: false)
+        let on = state.createNewConversation(isBackground: false, select: false)
+        let off = state.createNewConversation(isBackground: false, select: false)
+        let bare = state.createNewConversation(isBackground: false, select: false)
+        state.conversations[state.conversations.firstIndex { $0.id == on }!].agentProfileSnapshot =
+            try AgentProfileStore.parse(name: "reviewer", data: profileText("on")).get().snapshot
+        state.conversations[state.conversations.firstIndex { $0.id == off }!].agentProfileSnapshot =
+            try AgentProfileStore.parse(name: "reviewer", data: profileText(nil)).get().snapshot
+        let engine = IrisEngine(state: state, tier: .medium, client: FakeLLMClient(responses: []), retryDelays: [], protectionEnabled: false)
+        let seam = try #require(await engine.executor.roleGitHubSwitch)
+        #expect(await seam(on))
+        #expect(await !seam(off), "a profile without the switch")
+        #expect(await !seam(bare), "no profile at all")
+        #expect(await !seam(UUID()), "a conversation that doesn't exist")
     }
 
     private func workspace() throws -> URL {
