@@ -105,6 +105,43 @@ struct SandboxRealVMTests {
         #expect(termChild.exitCode == 143)
     }
 
+    /// #1842: `mountList` puts the working directory first and a grant's other mounts after it, so a mount that
+    /// contains it can come later in the list. The runtime mounts by target depth whatever the order (container CLI
+    /// 1.1.0), so the inner directory and its read-only `.iris/` still win, as `JobGrant.covering` assumes on the
+    /// host. A runtime that mounted in list order would hide both, and fail here.
+    @Test("a mount listed after one nested in it doesn't hide it or its read-only .iris")
+    func innerMountWinsWhateverTheOrder() async throws {
+        let root = IrisPaths.realPath(FileManager.default.temporaryDirectory.appendingPathComponent("iris-1842-vm-\(UUID().uuidString)").path)
+        let outer = root + "/outer", inner = root + "/inner"
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try FileManager.default.createDirectory(atPath: outer + "/sub", withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: inner, withIntermediateDirectories: true)
+        try "outer\n".write(toFile: outer + "/sub/who", atomically: false, encoding: .utf8)
+        try "inner\n".write(toFile: inner + "/who", atomically: false, encoding: .utf8)
+        // Both are read-write, so each gets its read-only .iris overlay, prepared as the session path prepares them.
+        guard case .ready = WorkspaceIrisDir.prepareForMount(inner), case .ready = WorkspaceIrisDir.prepareForMount(outer) else {
+            Issue.record("prepare refused"); return
+        }
+        try "inner rules\n".write(toFile: inner + "/.iris/vibecop.md", atomically: false, encoding: .utf8)
+        let mounts = SandboxSessionManager.mountList(workspace: ContainerMount(source: inner, target: "/q/sub"),
+                                                    extra: ["\(outer):/q"])
+        let innerAt = mounts.firstIndex(of: "\(inner):/q/sub"), outerAt = mounts.firstIndex(of: "\(outer):/q")
+        #expect(innerAt != nil && outerAt != nil && innerAt! < outerAt!, "the outer mount isn't listed after the inner one: \(mounts)")
+        let name = RealContainer.uniqueName(1842)
+        defer { RealContainer.delete(name) }
+        let rt = RealContainer.runtime()
+        try await rt.createDetached(name: name, image: RealContainer.image, mounts: mounts, workdir: "/q/sub")
+        let who = try await rt.exec(name: name, workdir: "/q/sub", command: "cat /q/sub/who /q/sub/.iris/vibecop.md", timeoutSeconds: 30)
+        #expect(who.stdout == "inner\ninner rules\n", "the outer mount covered the inner one: \(who.stdout) \(who.stderr)")
+        let overlay = try await rt.exec(name: name, workdir: "/q/sub", command: "echo x > /q/sub/.iris/vibecop.md", timeoutSeconds: 30)
+        #expect(overlay.exitCode != 0, "the inner .iris was writable")
+        let write = try await rt.exec(name: name, workdir: "/q/sub", command: "echo made > /q/sub/made", timeoutSeconds: 30)
+        #expect(write.exitCode == 0)
+        #expect(FileManager.default.fileExists(atPath: inner + "/made") && !FileManager.default.fileExists(atPath: outer + "/sub/made"),
+                "a write to /q/sub landed in the outer mount")
+        #expect(try String(contentsOfFile: inner + "/.iris/vibecop.md", encoding: .utf8) == "inner rules\n")
+    }
+
     /// #377: with every pool thread held, the in-VM group killer still fires on time. It used to
     /// start in a `Task` after `exec` threw, so it waited for the pool while the command ran on in
     /// the VM. Run in an exit-test child, like `KillEscalationPoolStarvationTests`, so the hold

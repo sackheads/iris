@@ -222,7 +222,9 @@ because they need something the default suite must not depend on:
 - `IRIS_REAL_VM=1` runs `SandboxRealVMTests` against the installed `container` runtime (zombies in
   the session container, the in-VM kill with the pool held). It still skips without a started
   runtime and a local `ubuntu:latest`; it never pulls one. Containers are named `iristest-*` and
-  deleted by the test. The stub-binary sandbox tests run by default.
+  deleted by the test. The stub-binary sandbox tests run by default. **Run it after upgrading the
+  `container` runtime:** it also pins what Iris relies on the runtime for, such as mounting by target depth
+  whatever order the mounts are listed in, so an inner mount and its read-only `.iris/` win (#1842).
 - `IRIS_ONNX_TEST_BUNDLE=<dir>` runs the on-device ONNX prompt-guard tests against that bundle.
 - `IRIS_A2A_GATEWAY_BIN` + `IRIS_A2A_NATS_BIN` run `A2AFullPathTests` against romar's real a2a gateway and NATS,
   and `IRIS_A2A_H2_PROXY_BIN` puts a TLS + HTTP/2 front before the gateway (fake or real). `scripts/a2a-gateway-build.sh`
