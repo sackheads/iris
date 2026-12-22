@@ -121,7 +121,7 @@ struct AgentProfileTests {
         #expect(conv.role == "reviewer")
     }
 
-    @Test("a role another session holds is not taken: no role, and the notice names the holder")
+    @Test("a role another session holds is not taken: a new session on the profile gets the next number, and says so (#1856)")
     func roleHeldElsewhere() throws {
         let (paths, root) = try home(); defer { try? FileManager.default.removeItem(at: root) }
         try write(Self.reviewer, as: "reviewer", in: paths)
@@ -129,8 +129,8 @@ struct AgentProfileTests {
         let first = app.createNewConversation(select: false, agentProfile: "reviewer")
         let second = app.createNewConversation(select: false, agentProfile: "reviewer")
         #expect(app.conversations.first { $0.id == first }?.role == "reviewer", "the holder keeps it")
-        #expect(app.conversations.first { $0.id == second }?.role == nil)
-        #expect(notes(app, second).contains { $0.contains("held by") })
+        #expect(app.conversations.first { $0.id == second }?.role == "reviewer-2")
+        #expect(notes(app, second).contains("[agent profile] The role `reviewer` is taken, so this conversation is `reviewer-2`."))
     }
 
     @Test("the pinned Iris conversation never runs on a profile, even with one stored")
