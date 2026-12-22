@@ -367,7 +367,9 @@ struct RoleSandboxTests {
     /// Runs `script` outside any box, for a fixture.
     private func unboxed(_ script: String, in dir: URL) async throws -> String {
         let out = try await ProcessGroupRunner.capture(executable: "/bin/zsh", arguments: ["-f", "-c", script], environment:
-            ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(), "GIT_CONFIG_NOSYSTEM": "1"],
+            // No global or system git config: CI's git defaults to `master` and this Mac's to `main`, and a bare
+            // repository whose HEAD names a missing branch clones empty, exit 0 (the CI failure at 581c4887).
+            ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"],
             currentDirectory: dir.path, timeoutSeconds: 30).get()
         return String(decoding: out.stdout + out.stderr, as: UTF8.self)
     }
@@ -376,7 +378,7 @@ struct RoleSandboxTests {
     private func bareRepository(in root: URL) async throws -> URL {
         let bare = root.appendingPathComponent("remote.git")
         _ = try await unboxed("""
-            git init -q --bare remote.git && git init -q seed && cd seed && print hi > AGENTS.md && git add AGENTS.md \
+            git init -q --bare -b main remote.git && git init -q -b main seed && cd seed && print hi > AGENTS.md && git add AGENTS.md \
               && git -c user.name=t -c user.email=t@example.com commit -qm one && git push -q ../remote.git HEAD:refs/heads/main
             """, in: root)
         return bare
@@ -387,7 +389,7 @@ struct RoleSandboxTests {
         let ws = try Workspace(); defer { ws.remove() }
         let outside = try Workspace(); defer { outside.remove() }
         let bare = try await bareRepository(in: outside.root)
-        _ = try await unboxed("git init -q . && git remote add origin '\(bare.path)'", in: ws.root)
+        _ = try await unboxed("git init -q -b main . && git remote add origin '\(bare.path)'", in: ws.root)
         let out = await executor(role: true, workspace: ws.root.path)
             .runCommand("git fetch -q origin && git fetch -q --depth 1 origin main && print FETCHED", cwd: ws.root.path, conversationId: UUID())
         #expect(out.contains("FETCHED"), "\(out)")
@@ -409,7 +411,8 @@ struct RoleSandboxTests {
         // A second command, after the first's run folder is gone: the clone is still there, under the user temp dir.
         let read = await executor.runCommand("print -r -- \"AT=$IRIS_CHECKOUTS\"; cat \"$IRIS_CHECKOUTS/project/AGENTS.md\"",
                                              cwd: ws.root.path, conversationId: conversation)
-        #expect(read.contains("hi") && read.contains("AT=\(checkouts)"), "\(read)")
+        #expect(read.contains("AT=\(checkouts)"), "the second command's folder vs \(checkouts): \(read)")
+        #expect(read.contains("hi"), "the clone read back from \(checkouts): \(read)")
         #expect(checkouts.hasPrefix(URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("iris-checkouts").path))
         // In the workspace its .git and AGENTS.md are unwritable, so the clone fails and says where to clone instead.
         let refused = await executor.runCommand("git clone -q '\(bare.path)' project", cwd: ws.root.path, conversationId: conversation)
