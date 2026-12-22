@@ -13,7 +13,11 @@ struct ADCFailureTests {
         let grant = Data(#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#.utf8)
         #expect(ADCCredentialManager.refreshOutcome(status: 400, body: grant) == .refused)
         #expect(ADCCredentialManager.refreshOutcome(status: 401, body: Data()) == .refused)
-        #expect(ADCCredentialManager.refreshOutcome(status: 503, body: Data()) == .unreachable(URLError(.badServerResponse)))
+        #expect(ADCCredentialManager.refreshOutcome(status: 403, body: Data()) == .refused)
+        for status in [408, 429, 503] {
+            #expect(ADCCredentialManager.refreshOutcome(status: status, body: Data()) == .unreachable(URLError(.badServerResponse)),
+                    "\(status): a throttle or outage isn't a refused sign-in (dev-1)")
+        }
         #expect(ADCCredentialManager.refreshOutcome(status: 200, body: Data("{}".utf8)) == .unreachable(URLError(.cannotParseResponse)))
     }
 
