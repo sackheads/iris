@@ -112,13 +112,33 @@ expect 0 "the filter is anchored to the type" "all $expected of A2ALiveTests' te
 # #1841: a hung run is stopped at the bound, its whole group with it, and the check names the bound.
 stub "sleep 300 & echo \$! > '$tmp/grandchild'; sleep 300"
 started=$SECONDS
-A2A_LIVE_CHECK_TIMEOUT_SECONDS=2 expect 1 "a hung run fails at the bound" "didn't finish within 60 minutes" "$cfg"
+A2A_LIVE_CHECK_TIMEOUT_SECONDS=2 expect 1 "a hung run fails at the bound, naming it" "didn't finish within 2 seconds" "$cfg"
 if (( SECONDS - started > 40 )); then echo "FAIL the bound took $((SECONDS - started)) s"; fail=1; fi
 sleep 1
 if [ ! -s "$tmp/grandchild" ]; then echo "FAIL the hung stub never ran"; fail=1
 elif kill -0 "$(cat "$tmp/grandchild")" 2>/dev/null; then
     echo "FAIL the hung run's child outlived the bound"; kill "$(cat "$tmp/grandchild")"; fail=1
 else echo "ok   and nothing it started outlives it"; fi
+
+# The planner's review: SwiftPM's test helper leads a process group of its own, so stopping the run's group misses
+# it. A grandchild like it, in its own group and deaf to INT and TERM, holding the output, is gone after the bound
+# too, and the check isn't held past it.
+cat > "$tmp/helper.py" <<'PY'
+import os, signal, sys, time
+os.setpgid(0, 0)
+signal.signal(signal.SIGINT, signal.SIG_IGN); signal.signal(signal.SIGTERM, signal.SIG_IGN)
+open(sys.argv[1], "w").write(str(os.getpid()))
+time.sleep(300)
+PY
+stub "python3 '$tmp/helper.py' '$tmp/helper' & sleep 300"
+started=$SECONDS
+A2A_LIVE_CHECK_TIMEOUT_SECONDS=2 expect 1 "a hung run whose helper leads its own group fails at the bound" "didn't finish within 2 seconds" "$cfg"
+if (( SECONDS - started > 40 )); then echo "FAIL the bound took $((SECONDS - started)) s with a helper in its own group"; fail=1; fi
+sleep 1
+if [ ! -s "$tmp/helper" ]; then echo "FAIL the helper stub never ran"; fail=1
+elif kill -0 "$(cat "$tmp/helper")" 2>/dev/null; then
+    echo "FAIL the helper in its own group outlived the bound"; kill -9 "$(cat "$tmp/helper")"; fail=1
+else echo "ok   and a helper in its own group is stopped too"; fi
 
 # dev-3's review: a Ctrl-C passed on to the run ends what it started too, background jobs that ignore SIGINT included.
 stub "sleep 300 & echo \$! > '$tmp/grandchild2'; sleep 300"
