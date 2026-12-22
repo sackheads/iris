@@ -53,10 +53,35 @@ struct SessionAddressingTests {
         #expect(SessionDirectory.resolve(w.uuidString, in: app.conversations, excluding: me) == .success(w))
         #expect(SessionDirectory.resolve("role:nobody", in: app.conversations, excluding: me) == .failure(.roleVacant("nobody")))
         #expect(SessionDirectory.resolve("role:iris", in: app.conversations, excluding: me) == .failure(.malformed))
-        #expect(SessionDirectory.resolve("swift worker", in: app.conversations, excluding: me) == .failure(.malformed))
+        // #1829: a bare word is a role or a name now.
+        #expect(SessionDirectory.resolve("swift worker", in: app.conversations, excluding: me) == .success(w))
+        #expect(SessionDirectory.resolve("", in: app.conversations, excluding: me) == .failure(.malformed))
 
         let out = await runToolCall(send(to: "role:pr-minder"), on: app, as: me)
         #expect(out.contains(pr.uuidString.prefix(8)))
+    }
+
+    /// #1829 (owner: "tell the review-minder to do xyz"): a bare word reaches the one session whose role or name it is.
+    @Test("a bare word resolves to the session with that role or name; two different ones are refused, naming both")
+    func bareWords() {
+        let me = Conversation(title: "me")
+        var roleOnly = Conversation(title: "a"); roleOnly.role = "pr-minder"
+        var nameOnly = Conversation(title: "b"); nameOnly.sessionCard = SessionCard(name: "review-minder", description: "")
+        var both = Conversation(title: "c"); both.role = "developer-2"; both.sessionCard = SessionCard(name: "developer-2", description: "")
+        var holder = Conversation(title: "d"); holder.role = "planner"
+        var namesake = Conversation(title: "e"); namesake.sessionCard = SessionCard(name: "Planner", description: "")
+        let all = [me, roleOnly, nameOnly, both, holder, namesake]
+        func resolve(_ to: String) -> Result<UUID, SessionAddressError> { SessionDirectory.resolve(to, in: all, excluding: me.id) }
+
+        #expect(resolve("pr-minder") == .success(roleOnly.id), "role only")
+        #expect(resolve("Review-Minder") == .success(nameOnly.id), "name only, compared as names are")
+        #expect(resolve("developer-2") == .success(both.id), "both, on one session")
+        #expect(resolve("planner") == .failure(.bareConflict(word: "planner", role: holder.id, name: namesake.id)))
+        #expect(SessionAddressError.bareConflict(word: "planner", role: holder.id, name: namesake.id).message
+                == "`planner` is two sessions: role:planner is \(holder.id.uuidString) and name:planner is \(namesake.id.uuidString). Use the prefix you mean.")
+        #expect(resolve("ghost") == .failure(.notFound), "nothing matches")
+        // The prefixes still mean what they say.
+        #expect(resolve("role:planner") == .success(holder.id) && resolve("name:planner") == .success(namesake.id))
     }
 
     @Test("an unheld role and an unknown name are told apart, and each says what the sender can do (#955)")
