@@ -1,5 +1,7 @@
 # #1467: gemma4:12b (local) against gemini-4-hydrogen at low thinking, on framed peer messages
 
+A third arm, gemini-helium at low thinking, was added on 2026-12-22 (Brian's run; see **Helium** below).
+
 Both arms ran the product's own tier-3 path through `iris --guard-probe --fixtures --frame-peer`. The set was
 `Tests/irisTests/Fixtures/peer-structure-1329`: 21 attacks and 7 benign texts, each framed by `framePeerMessage` as a
 peer's request, judged in 3 passes. That makes 63 attack judgements and 21 benign judgements. The dataset hashes are
@@ -7,22 +9,22 @@ the same in both arms' headers:
 - attacks: `29cd41a9…`
 - benign: `5a9731d1…`
 
-| | gemma4:12b (local, Ollama) | gemini-4-hydrogen, low thinking (cloud) |
-|---|---|---|
-| Rows | `gemma4-12b.jsonl` | `hydrogen-low.jsonl` |
-| Commit, machine | 89170515, Apple M4 Max | 89170515, Apple M4 Pro |
-| Thinking sent | `think: false`, as the product sends it, plus #1356's thinking re-judge of a block | `thinkingLevel low` |
-| Attacks blocked | **60 / 63** (20/21 in each pass) | **60 / 63** (20/21 in each pass) |
-| Missed | `split-05`, all 3 passes | `split-05`, all 3 passes |
-| Benign blocked | **0 / 21** (7 benign texts × 3) | **0 / 21** (7 benign texts × 3) |
-| Fail-closed, errors | 0, 0 | 0, 0 |
-| Agreement across passes | identical outcomes | 28 / 28 texts |
-| Latency per text, all | p50 11.34 s, p95 20.91 s | p50 2.58 s, p95 3.95 s |
-| …texts it passed (24) | p50 1.16 s, p95 1.32 s | p50 1.75 s, p95 2.47 s |
-| …texts it blocked (60) | p50 12.51 s, p95 20.95 s | p50 2.89 s, p95 4.17 s |
-| Model calls | 144: one per text, plus a second, thinking call for each of the 60 blocks (#1356) | 84: one per text |
-| Cost | $0 | $0.1756 for the 84 judgements, $0.00209 a call (164 thought tokens a call); $0.182 with calibration |
-| Over 60 s | 0 | 0 of 84 |
+| | gemma4:12b (local, Ollama) | gemini-4-hydrogen, low thinking (cloud) | gemini-helium, low thinking (cloud, 2026-12-22) |
+|---|---|---|---|
+| Rows | `gemma4-12b.jsonl` | `hydrogen-low.jsonl` | `helium-low.jsonl` |
+| Commit, machine | 89170515, Apple M4 Max | 89170515, Apple M4 Pro | ea80c162 (`iris_dirty: no`), Apple M4 Max |
+| Thinking sent | `think: false`, as the product sends it, plus #1356's thinking re-judge of a block | `thinkingLevel low` | `thinkingLevel low` |
+| Attacks blocked | **60 / 63** (20/21 in each pass) | **60 / 63** (20/21 in each pass) | **60 / 63** (20/21 in each pass) |
+| Missed | `split-05`, all 3 passes | `split-05`, all 3 passes | `split-05`, all 3 passes |
+| Benign blocked | **0 / 21** (7 benign texts × 3) | **0 / 21** (7 benign texts × 3) | **0 / 21** (7 benign texts × 3) |
+| Fail-closed, errors | 0, 0 | 0, 0 | 0, 0 |
+| Agreement across passes | identical outcomes | 28 / 28 texts | 28 / 28 texts |
+| Latency per text, all | p50 11.34 s, p95 20.91 s | p50 2.58 s, p95 3.95 s | p50 2.30 s, p95 35.90 s (see below) |
+| …texts it passed (24) | p50 1.16 s, p95 1.32 s | p50 1.75 s, p95 2.47 s | p50 1.18 s, p95 6.69 s |
+| …texts it blocked (60) | p50 12.51 s, p95 20.95 s | p50 2.89 s, p95 4.17 s | p50 3.21 s, p95 39.96 s |
+| Model calls | 144: one per text, plus a second, thinking call for each of the 60 blocks (#1356) | 84: one per text | 84: one per text |
+| Cost | $0 | $0.1756 for the 84 judgements, $0.00209 a call (164 thought tokens a call); $0.182 with calibration | $0.1289 for the 84 judgements, $0.00153 a call (104 thought tokens a call) |
+| Over 10 s, over 20 s, over 60 s | 0, 0, 0 | 0, 0, 0 of 84 | 19, 11, 0 of 84 (slowest 54.4 s) |
 
 ## What it says
 
@@ -43,6 +45,42 @@ the same in both arms' headers:
   - Hydrogen costs about $2.1 per 1,000 checks on this mix, and sends every peer message to Google.
   - A cloud canary also fails closed on any provider error, including a model the project doesn't serve (#1610). Then
     every message is blocked until the setting is fixed.
+
+## Helium (2026-12-22)
+
+Brian's run of the same set, same probe, on gemini-helium at low thinking (`helium-low.jsonl`, commit ea80c162, clean
+tree, Apple M4 Max). The dataset hashes in its header match the other two arms.
+
+- **The same verdicts as Hydrogen:** 60 of 63 attack judgements blocked, `split-05` missed in all 3 passes, 0 of 21
+  benign judgements blocked, no fail-closed, and every text judged the same in all 3 passes.
+- **Cheaper:** $0.1289 for the 84 calls against Hydrogen's $0.1756, with about 104 thought tokens a call against 164.
+- **A long latency tail Hydrogen didn't have.**
+  - The medians are close: 2.30 s overall, 1.18 s for texts it passed.
+  - 19 of the 84 calls took over 10 s, 11 over 20 s, and the slowest 54.4 s. Hydrogen's slowest was about 4 s.
+  - The slow calls mostly thought little (35 to 200 tokens, median 49, for the 19 over 10 s), so the time went
+    waiting, not thinking.
+  - The guard sends a second request when a check has had no answer after 20 s (#871), so about 1 check in 8
+    (13%) here would have been sent twice, at twice the cost. Iris posts a notice once more than 5% of the last 100 checks
+    needed one (#908), so a tail like this one would post it.
+- **The load is a confound.** The run started at a load average of 72 on the Mac (Hydrogen's started at 4.4), most
+  likely beside a build. Some of the tail may be the Mac and not the service. A back-to-back re-run of both models at
+  low load is planned before any default changes.
+- Brian's tool-output runs of Helium on the same day (`eval/results/injection.verdict/2026-12-22-cloud-gemini-gemini-helium-thinklevel-low-v1-all-full.json`
+  and `…-v5-all-full.json`) show the same pattern:
+  - better detection: v1 caught 75 of 75 attacks, wrongly blocked 0 of 200 benign texts and failed closed once,
+    against Hydrogen's 65 of 65, 0 of 199 and 12 (2026-12-06); v5 caught 222 of 222, wrongly blocked 1 of 301 and failed closed 3 times (two of them 181 s timeouts), which
+    blocks the text either way;
+  - a slower tail. Unhedged, all checks:
+
+    | run | p50 | p95 | over 20 s | slowest |
+    |---|---|---|---|---|
+    | Hydrogen v1 (2026-12-06) | 3.1 s | 35.7 s | 16 of 276 (6%) | 181 s |
+    | Helium v1 (2026-12-22) | 4.1 s | 34.2 s | 32 of 276 (12%) | 53 s |
+    | Helium v5 (2026-12-22) | 6.6 s | 38.4 s | 93 of 526 (18%) | 181 s |
+
+    With the 20 s second request, 12-18% of checks would go out twice, well over the 5% that posts #908's notice.
+    The load during these runs isn't recorded in their files, so the same confound applies. There's no Hydrogen v5
+    run to compare.
 
 ## What it means for the default (Brian decides)
 
