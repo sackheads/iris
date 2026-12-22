@@ -842,7 +842,7 @@ struct ToolExecutor {
         // #1534 S4: a role-sandboxed run's own TMPDIR, removed when this function returns, by any path.
         var runTemporaryDirectory: URL?
         defer { if let runTemporaryDirectory { try? FileManager.default.removeItem(at: runTemporaryDirectory) } }
-        // #1846: what the role box withheld from it (names only), said once in its result.
+        // #1846: what the role box withheld from it (names only), said once in a failed command's result.
         var withheldNotice: String?
         // Named, so a timeout or a cancel can delete it: killing the `container run` client does
         // not stop the container, and the command ran on in the VM (#353).
@@ -1021,15 +1021,17 @@ struct ToolExecutor {
             onKilled = nil
         }
         let result: String
+        // The command's exit status; nil when it didn't run to an exit (an error, a timeout).
+        var exitStatus: Int32?
         do {
-            result = try await withTimeout(seconds: timeoutSeconds) {
+            (result, exitStatus) = try await withTimeout(seconds: timeoutSeconds) { () async -> (String, Int32?) in
                 await withTaskCancellationHandler {
                     // Its name carries `SandboxSessionManager.namePrefix`: registered for its whole
                     // life so the launch sweep does not take it for an orphan (#364). Here, inside
                     // the work, not before `withTimeout`: a caller already cancelled never starts
                     // the work, and a name registered outside it was never given back.
                     if let ephemeralName, !(await registry.register(ephemeralName)) {
-                        return "Error: \(LiveContainerNames.exitingError)"
+                        return ("Error: \(LiveContainerNames.exitingError)", nil)
                     }
                     let outcome = await runner.run(executable: executable, arguments: arguments,
                                                    environment: environment, currentDirectory: directory,
@@ -1042,7 +1044,7 @@ struct ToolExecutor {
                     let output: ProcessGroupRunner.Output
                     switch outcome {
                     case .success(let o): output = o
-                    case .failure(let error): return "Error executing command: \(error.localizedDescription)"
+                    case .failure(let error): return ("Error executing command: \(error.localizedDescription)", nil)
                     }
                     var result = ""
                     // A stream the drain cut can join its head and tail inside a character: decoded
@@ -1061,9 +1063,9 @@ struct ToolExecutor {
                     // user aren't left guessing (which previously led to confabulated "auth wall"
                     // explanations).
                     if useSandbox, output.status != 0, let hint = Self.sandboxSetupHint(for: result) {
-                        return hint
+                        return (hint, output.status)
                     }
-                    return result.isEmpty ? "Success" : result
+                    return (result.isEmpty ? "Success" : result, output.status)
                 } onCancel: {
                     // Safe before the launch too: the runner then never spawns. `Process.terminate()`
                     // raised on a process that had not been launched yet.
@@ -1072,6 +1074,7 @@ struct ToolExecutor {
             }
         } catch {
             result = Self.commandTimedOutMessage(seconds: timeoutSeconds)
+            exitStatus = nil
         }
         var gitAfter: String? = nil
         if let ephemeralName {
@@ -1081,7 +1084,8 @@ struct ToolExecutor {
         // #607: what actually ran, Iris's prefix included, in the result the pill and the ledger show.
         var shown = restrictedPath != nil && !useSandbox ? GitRead.argv(command).map { "Ran: \($0.joined(separator: " "))\n" + result } ?? result : result
         if runTemporaryDirectory != nil, let hint = Self.roleBoxFetchHint(shown) { shown += hint }
-        if let withheldNotice { shown += withheldNotice }
+        // Only on a failure (Brian's review): a command that exited 0 didn't miss what was withheld.
+        if let withheldNotice, exitStatus != 0 { shown += withheldNotice }
         return GitConfigGuard.withNotices(shown, before: gitBefore, after: gitAfter)
     }
 
@@ -1136,7 +1140,8 @@ struct ToolExecutor {
     }
 
     /// #1846: one line naming what `roleBox` dropped from `environment`, sorted, or nil when it dropped nothing. Names
-    /// only, never a value: a build that needed one fails with its tool's own error, and this says why.
+    /// only, never a value: a build that needed one fails with its tool's own error, and this says why. Added to a
+    /// failed command's result only (Brian's review), so a successful one carries no boilerplate.
     static func withheldNotice(_ environment: [String: String]) -> String? {
         let names = environment.keys.filter(isInheritedSecretName).sorted()
         guard !names.isEmpty else { return nil }
