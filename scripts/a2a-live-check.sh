@@ -98,7 +98,8 @@ env_args=(IRIS_A2A_LIVE=1 NO_COLOR=1)
 for name value in ${(kv)conf}; do env_args+=("$name=$value"); done
 
 # The bound: the run gets its own process group, stopped whole at the deadline (SIGTERM, then SIGKILL after 30 s),
-# answering 124. A stop sent to the check (Ctrl-C, a TERM) reaches that group too, since it isn't the terminal's.
+# answering 124. A stop sent to the check (Ctrl-C, a TERM) reaches that group too, since it isn't the terminal's, and
+# is followed by a KILL after 10 s: a shell's background jobs ignore SIGINT (dev-3's review).
 bounded() {
   python3 -c '
 import os, signal, subprocess, sys
@@ -109,6 +110,9 @@ def stop(sig):
     except ProcessLookupError: pass
 def forwarded(sig, _):
     stop(sig)
+    try: child.wait(timeout=10)
+    except subprocess.TimeoutExpired: pass
+    stop(signal.SIGKILL)
     sys.exit(128 + sig)
 for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP): signal.signal(sig, forwarded)
 try:

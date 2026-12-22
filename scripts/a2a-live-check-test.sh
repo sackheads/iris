@@ -120,6 +120,20 @@ elif kill -0 "$(cat "$tmp/grandchild")" 2>/dev/null; then
     echo "FAIL the hung run's child outlived the bound"; kill "$(cat "$tmp/grandchild")"; fail=1
 else echo "ok   and nothing it started outlives it"; fi
 
+# dev-3's review: a Ctrl-C passed on to the run ends what it started too, background jobs that ignore SIGINT included.
+stub "sleep 300 & echo \$! > '$tmp/grandchild2'; sleep 300"
+IRIS_A2A_LIVE_CONFIG="$cfg" A2A_LIVE_CHECK_TEST_FILTER="$tmp/stub" "$check" >/dev/null 2>&1 & checker=$!
+for _ in $(seq 1 50); do [ -s "$tmp/grandchild2" ] && break; sleep 0.2; done
+started=$SECONDS
+pkill -INT -f "$tmp/stub" 2>/dev/null
+wait "$checker"; got=$?
+if [ ! -s "$tmp/grandchild2" ]; then echo "FAIL the interrupted stub never ran"; fail=1
+elif (( SECONDS - started > 30 )); then echo "FAIL the interrupt took $((SECONDS - started)) s"; fail=1
+elif [ "$got" -eq 0 ]; then echo "FAIL an interrupted run passed"; fail=1
+elif kill -0 "$(cat "$tmp/grandchild2")" 2>/dev/null; then
+    echo "FAIL an interrupted run's background job outlived it"; kill "$(cat "$tmp/grandchild2")"; fail=1
+else echo "ok   an interrupt ends the run and everything it started (exit $got)"; fi
+
 # #1841: a cut reads only the documented config; a leftover IRIS_A2A_LIVE_CONFIG never reaches the check. release.sh
 # can't run here (it signs and notarizes), so this pins the line both its calls go through.
 if grep -qF 'LIVE_CHECK=(env -u A2A_LIVE_CHECK_TEST_FILTER -u A2A_LIVE_CHECK_TIMEOUT_SECONDS -u IRIS_A2A_LIVE_CONFIG' \
