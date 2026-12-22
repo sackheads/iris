@@ -7560,6 +7560,10 @@ class AppState {
         }
         if let refusal {
             appendMessage(role: .system, content: "[session] Not renamed: " + refusal, to: id)
+            // The minder's review: a refused rename from another row's menu would otherwise show nothing on screen.
+            if let shown = selectedConversationId, shown != id, conversations.contains(where: { $0.id == shown }) {
+                appendMessage(role: .system, content: "[session] `\(conversations[idx].title)` not renamed: " + refusal, to: shown)
+            }
             return false
         }
         conversations[idx].title = name

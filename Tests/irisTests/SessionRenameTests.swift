@@ -68,4 +68,20 @@ struct SessionRenameTests {
         #expect(notes(app, a).last == "[session] Not renamed: `Review-Minder` is another session's role, and peers address sessions by role too.")
         #expect(app.renameSession(holder, to: "review-minder"), "its own role is fine")
     }
+
+    @Test("a refusal from another row's menu is shown in the conversation on screen too, and only once in its own")
+    func refusalShownWhereThePersonIs() throws {
+        let app = try app()
+        let shown = app.createNewConversation(select: false)
+        let other = app.createNewConversation(title: "Release notes", select: false)
+        app.selectedConversationId = shown
+        #expect(!app.renameSession(other, to: " "))
+        #expect(notes(app, other).last == "[session] Not renamed: a session's name can't be empty.")
+        #expect(notes(app, shown).last == "[session] `Release notes` not renamed: a session's name can't be empty.")
+
+        app.selectedConversationId = other
+        let before = notes(app, other).count
+        #expect(!app.renameSession(other, to: " "))
+        #expect(notes(app, other).count == before + 1, "the selected session itself gets one note, not two")
+    }
 }
