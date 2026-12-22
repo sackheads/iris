@@ -140,6 +140,23 @@ elif kill -0 "$(cat "$tmp/helper")" 2>/dev/null; then
     echo "FAIL the helper in its own group outlived the bound"; kill -9 "$(cat "$tmp/helper")"; fail=1
 else echo "ok   and a helper in its own group is stopped too"; fi
 
+# dev-3's review: a group is signalled only while it still holds a process seen during the run, in the group it was
+# seen in, so a dead group's reused number (a peer's test helper, after the pids wrap) is never signalled.
+if python3 -I - "$here/a2a-live-bounded.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("bounded", sys.argv[1]); m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+seen = {100: 100, 101: 100, 102: 150, 103: 200}          # the run, its group, a helper leading 150, one in 200
+rows = [(101, 1, 100), (102, 1, 150), (500, 1, 200), (600, 9, 300)]   # 100 gone; 103 gone, 200 reused by 500
+assert m.live_groups(seen, rows) == {100, 150}, m.live_groups(seen, rows)
+assert m.live_groups(seen, [(102, 1, 400)]) == set(), "a seen pid now in another group is someone else's"
+assert m.live_groups({1: 1}, [(1, 0, 1)]) == set(), "never group 1"
+tree = [(100, 50, 100), (101, 100, 100), (102, 101, 150), (103, 102, 150), (104, 7, 104)]
+assert m.descendants(100, tree) == {100: 100, 101: 100, 102: 150, 103: 150}, m.descendants(100, tree)
+PY
+then echo "ok   only a group still holding a process seen in the run is signalled"
+else echo "FAIL the group filter"; fail=1; fi
+
 # dev-3's review: a Ctrl-C passed on to the run ends what it started too, background jobs that ignore SIGINT included.
 stub "sleep 300 & echo \$! > '$tmp/grandchild2'; sleep 300"
 IRIS_A2A_LIVE_CONFIG="$cfg" A2A_LIVE_CHECK_TEST_FILTER="$tmp/stub" "$check" >/dev/null 2>&1 & checker=$!
