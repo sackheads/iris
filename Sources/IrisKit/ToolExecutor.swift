@@ -1218,8 +1218,9 @@ struct ToolExecutor {
             if let github {
                 // With the network open, the shell reads none of the person's startup files (`~/.zshenv`, or `ZDOTDIR`'s),
                 // which could export a token again after the strip (the planner's #1843 review): `zsh -f`, and no ZDOTDIR.
-                if spawned.executable == "/bin/zsh", !arguments.contains("-f") { arguments.insert("-f", at: 0) }
-                environment["ZDOTDIR"] = nil
+                if spawned.executable == "/bin/zsh", arguments.first != "-f" { arguments.insert("-f", at: 0) }
+                // BASH_ENV and ENV make every non-interactive bash or sh the command starts source a file (dev-2, planner).
+                for key in ["ZDOTDIR", "BASH_ENV", "ENV"] { environment[key] = nil }
                 // gh keeps its config in the run's own folder: the person's ~/.config/gh stays denied.
                 let ghConfig = made.appendingPathComponent("gh")
                 try FileManager.default.createDirectory(at: ghConfig, withIntermediateDirectories: true)
