@@ -1105,6 +1105,23 @@ struct ToolExecutor {
         case refused(String)
     }
 
+    /// What a role command never inherits from the app's own environment: anything named like a secret. A run the judge
+    /// didn't approve (an Inbox "Run it", an allowlist rule) keeps the app's whole environment, so a dev build started from
+    /// a terminal handed that terminal's `GH_TOKEN`, `ANTHROPIC_API_KEY` or `AWS_*` to every command its role sessions ran.
+    /// A pattern list, not an allowlist, so a toolchain's own variables still arrive.
+    static let secretNameSuffixes = ["TOKEN", "API_KEY", "APIKEY", "SECRET", "SECRET_KEY", "PASSWORD", "PASSWD",
+                                     "CREDENTIAL", "CREDENTIALS", "PRIVATE_KEY", "ACCESS_KEY"]
+    static let secretNamePrefixes = ["AWS_"]
+    /// Named outright: secrets spelled without a suffix above, and `gh`'s own settings, which point it at the person's
+    /// login and host.
+    static let secretNames: Set<String> = ["PGPASSWORD", "MYSQL_PWD", "DATABASE_URL", "GH_CONFIG_DIR", "GH_HOST"]
+
+    static func isInheritedSecretName(_ name: String) -> Bool {
+        let upper = name.uppercased()
+        return secretNames.contains(upper) || secretNamePrefixes.contains { upper.hasPrefix($0) }
+            || secretNameSuffixes.contains { upper == $0 || upper.hasSuffix("_" + $0) }
+    }
+
     static let roleWithoutWorkspaceRefusal = "This role conversation has no workspace, so its command can't run in the sandbox every role command runs in, and it was not run. Set the conversation's workspace first."
 
     /// `spawned` (what `hostSpawn` chose) wrapped in `JudgedSandbox`, rooted at `workspace`, with a fresh per-run `TMPDIR`
@@ -1126,6 +1143,7 @@ struct ToolExecutor {
             var environment = endsWithGitConfig(roleGitOverrides, spawned.environment)
                 ? spawned.environment : appendingGitConfig(roleGitOverrides, to: spawned.environment)
             environment["TMPDIR"] = made.path
+            environment = environment.filter { !isInheritedSecretName($0.key) }
             let readable = (routingPath.map { [GitIdentityEnvironment.fragmentPath(beside: $0), $0] } ?? [])
                 .filter { FileManager.default.fileExists(atPath: $0) }
             let boxed = try JudgedSandbox.wrap(executable: spawned.executable, arguments: spawned.arguments,
