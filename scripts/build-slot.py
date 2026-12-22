@@ -66,7 +66,10 @@ def ensure_dir(path):
         pass
     except OSError as error:
         raise Unreachable(f"{path}: {error.strerror}")
-    info = os.lstat(path)
+    try:
+        info = os.lstat(path)
+    except OSError as error:  # a sandbox that denies reading it (#1830, dev-2's review)
+        raise Unreachable(f"{path}: {error.strerror}")
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
         raise Unreachable(f"{path}: not a directory of this user's")
 
