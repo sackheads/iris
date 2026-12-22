@@ -2652,7 +2652,8 @@ class AppState {
     // MARK: Agent profiles (#465)
 
     /// Starts `id` on the profile named `name`: the link, its first good read as the fallback,
-    /// and its role when no other active session holds it (Fork A: never moved from its holder).
+    /// and its role, or the next free numbered one when another active session holds it (Fork A: never moved from its
+    /// holder; #1856).
     /// What a profile's lists can name, as last gathered (#465). Nil until the first refresh: the
     /// picker then lists nothing as unknown rather than guessing.
     var knownCapabilities: KnownCapabilities?
@@ -2712,11 +2713,15 @@ class AppState {
             appendMessage(role: .system, content: "[agent profile] \(applied); it takes effect from the next turn." + role, to: id)
         }
         if keptRole == nil, let role = profile.role, SessionRoles.mayHoldRole(conversations[idx]) {
-            if let holder = SessionRoles.holder(of: role, in: conversations), holder != id {
-                let other = conversations.first { $0.id == holder }.map { $0.sessionCard?.name ?? $0.title } ?? "another session"
-                appendMessage(role: .system, content: "[agent profile] The role `\(role)` is held by \(other), so this conversation has no role. `/role` sets one.", to: id)
+            // #1856: a second session on the profile gets the next numbered role, so it's a role session too (boxed,
+            // with the profile's switches), not a session with none.
+            if let free = SessionRoles.firstFree(role, for: id, in: conversations) {
+                conversations[idx].role = free
+                if free != role {
+                    appendMessage(role: .system, content: "[agent profile] The role `\(role)` is taken, so this conversation is `\(free)`.", to: id)
+                }
             } else {
-                conversations[idx].role = role
+                appendMessage(role: .system, content: "[agent profile] The role `\(role)` and its numbered forms are all taken, so this conversation has no role. `/role` sets one.", to: id)
             }
         }
         if let line = knownCapabilities?.unknownLine(for: profile) {

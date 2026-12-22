@@ -24,6 +24,27 @@ enum SessionRoles {
         conversations.first { $0.role == role && mayHoldRole($0) }?.id
     }
 
+    /// #1856: the role a session on a profile whose role is `base` gets: `base` while it's free, else the first free
+    /// `base-2`, `base-3`…, so two to four sessions on one profile are all role sessions. A base too long for its
+    /// suffix is cut to fit the 32 characters (and loses a trailing `-`). Nil when none up to `base-99` is free.
+    static func firstFree(_ base: String, for id: UUID, in conversations: [Conversation]) -> String? {
+        for n in 1...99 {
+            let candidate: String
+            if n == 1 {
+                candidate = base
+            } else {
+                let suffix = "-\(n)"
+                var stem = String(base.prefix(maxLength - suffix.count))
+                while stem.hasSuffix("-") { stem.removeLast() }
+                candidate = stem + suffix
+            }
+            guard normalizedName(candidate) == candidate else { continue }
+            if let holder = holder(of: candidate, in: conversations), holder != id { continue }
+            return candidate
+        }
+        return nil
+    }
+
     static func mayHoldRole(_ c: Conversation) -> Bool {
         !c.isArchived && !c.isPinned && c.isUserFacing
     }

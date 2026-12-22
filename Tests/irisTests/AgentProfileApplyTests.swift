@@ -92,7 +92,7 @@ struct AgentProfileApplyTests {
         #expect(notes(app, id) == before)
     }
 
-    @Test("a role set by /role is kept; with none the profile's applies; one held elsewhere is not taken")
+    @Test("a role set by /role is kept; with none the profile's applies; one held elsewhere is numbered, not taken")
     func roles() throws {
         let (app, _, root) = try setUp(); defer { try? FileManager.default.removeItem(at: root) }
         let kept = app.createNewConversation(select: false)
@@ -110,9 +110,34 @@ struct AgentProfileApplyTests {
         app.applyAgentProfile("writer", toExisting: elsewhere)
         let c = try conv(app, elsewhere)
         #expect(c.agentProfile == "writer", "the profile still applies")
-        #expect(c.role == nil, "the holder keeps the role")
-        #expect(try conv(app, applied).role == "writer")
-        #expect(notes(app, elsewhere).contains { $0.contains("held by") })
+        #expect(c.role == "writer-2", "#1856: the next numbered role, not none")
+        #expect(try conv(app, applied).role == "writer", "the holder keeps the bare role")
+        #expect(notes(app, elsewhere).last == "[agent profile] The role `writer` is taken, so this conversation is `writer-2`.")
+        #expect(!notes(app, applied).contains { $0.contains("is taken") }, "the first one says nothing about numbering")
+    }
+
+    /// #1856 (owner: "I'm going to want 2,3,4 'developers' right out of the box"): every session on the profile is a role
+    /// session, so its host commands are boxed and the profile's switches apply to all of them alike.
+    @Test("three sessions on one profile are writer, writer-2 and writer-3, all role sessions; a closed number is reused")
+    func numberedRoles() async throws {
+        let (app, _, root) = try setUp(); defer { try? FileManager.default.removeItem(at: root) }
+        let ids = (0..<3).map { _ in app.createNewConversation(select: false) }
+        for id in ids { app.applyAgentProfile("writer", toExisting: id) }
+        #expect(try ids.map { try conv(app, $0).role } == ["writer", "writer-2", "writer-3"])
+        let engine = IrisEngine(state: app, tier: .medium, client: FakeLLMClient(responses: []), retryDelays: [], protectionEnabled: false)
+        let executor = await engine.executor
+        for id in ids { #expect(await executor.isRoleConversation?(id) == true, "every one is boxed") }
+
+        app.deleteConversation(ids[1])
+        let fourth = app.createNewConversation(select: false)
+        app.applyAgentProfile("writer", toExisting: fourth)
+        #expect(try conv(app, fourth).role == "writer-2", "the lowest free number comes back")
+        // A role set by hand stays its own: a session already holding one keeps it when the profile is applied.
+        let manual = app.createNewConversation(select: false)
+        app.conversations[try #require(app.conversations.firstIndex { $0.id == manual })].role = "writer-9"
+        let fifth = app.createNewConversation(select: false)
+        app.applyAgentProfile("writer", toExisting: fifth)
+        #expect(try conv(app, fifth).role == "writer-4" && conv(app, manual).role == "writer-9")
     }
 
     @Test("Iris, a subagent's thread and a job run are refused: nothing changes, nothing is said")
