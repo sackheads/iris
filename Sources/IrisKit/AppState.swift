@@ -4701,7 +4701,10 @@ class AppState {
             let userMessagesCount = conversations[idx].messages.filter { $0.role == .user }.count
             // 5b: the pinned conversation is exempt from the 3-message auto-rename trigger
             // (spec §0.2) — it keeps the name "Iris".
-            let shouldRename = !conversations[idx].isPinned && !conversations[idx].isGuest && userMessagesCount == 3 && conversations[idx].messageCountSinceReflection == 3
+            // #1856: nor a session named after its role, which keeps that name in the sidebar; `/rename` still renames it.
+            let namedAfterRole = conversations[idx].role.map { $0 == conversations[idx].title } ?? false
+            let shouldRename = !conversations[idx].isPinned && !conversations[idx].isGuest && !namedAfterRole
+                && userMessagesCount == 3 && conversations[idx].messageCountSinceReflection == 3
             // #1246: not after a guest's text has entered this history (`hasGuestInput`): the automatic reflection
             // would consolidate it into the owner's memory. `/reflect` is the owner's own ask and still runs.
             let shouldReflect = !conversations[idx].isGuest && !conversations[idx].hasGuestInput

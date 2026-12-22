@@ -188,6 +188,22 @@ import Foundation
         }
     }
 
+    /// #1856: a session a profile named after its role keeps that name: the 3-message trigger skips it, as it skips
+    /// the pinned one. `renameTriggerFiresInNonPinnedControl` below is the control that the trigger fires otherwise.
+    @Test func renameTriggerNeverFiresInRoleNamedSession() async throws {
+        let (_, state) = try app()
+        let id = UUID()
+        state.createNewConversation(id: id)
+        let idx = try #require(state.conversations.firstIndex { $0.id == id })
+        state.conversations[idx].role = "developer-2"
+        state.conversations[idx].title = "developer-2"
+        let requests = try await driveThreeTurns(state, into: id)
+        #expect(requests.count >= 3, "expected at least the three driven turns to have reached the engine")
+        #expect(!requests.contains { requestTexts($0).contains { $0.contains(IrisEngine.renameTriggerPrefix) } },
+                "a session named after its role keeps its name")
+        #expect(state.conversations.first { $0.id == id }?.title == "developer-2")
+    }
+
     /// Positive control for the test above: the same three turns into a non-pinned conversation DO
     /// produce a rename-trigger request. If this ever stopped passing, the negative test above
     /// would be vacuous.
