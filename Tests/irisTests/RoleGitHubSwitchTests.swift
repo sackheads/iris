@@ -75,6 +75,23 @@ struct RoleGitHubSwitchTests {
         #expect(ToolExecutor.scrubbingRoleToken("x abc x", token: "abc") == "x abc x", "too short to scrub without mangling output")
     }
 
+    @Test("with the switch, the shell reads no startup file: zsh -f, and no ZDOTDIR; without it, roleBox leaves both alone")
+    func noStartupFiles() throws {
+        func boxed(_ github: ToolExecutor.RoleGitHub?) throws -> JudgedSandbox.Spawn {
+            let ws = try workspace()
+            defer { try? FileManager.default.removeItem(at: ws) }
+            let shims = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1837-shims-\(UUID().uuidString)")
+            let spawned = (executable: "/bin/zsh", arguments: ["-c", "true"], environment: ["PATH": "/usr/bin:/bin", "ZDOTDIR": "/Users/x"])
+            guard case .boxed(let spawn, let run) = ToolExecutor.roleBox(spawned, workspace: ws.path, routingPath: nil, shims: shims,
+                                                                          github: github) else { throw CancellationError() }
+            try? FileManager.default.removeItem(at: run)
+            return spawn
+        }
+        let on = try boxed(.init(token: "ghp_fake")), off = try boxed(nil)
+        #expect(on.arguments.suffix(3) == ["-f", "-c", "true"] && on.environment["ZDOTDIR"] == nil, "\(on.arguments)")
+        #expect(off.arguments.suffix(2) == ["-c", "true"] && !off.arguments.contains("-f") && off.environment["ZDOTDIR"] == "/Users/x")
+    }
+
     private func workspace() throws -> URL {
         let made = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1837-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)

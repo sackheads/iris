@@ -132,6 +132,31 @@ struct RoleSandboxTests {
         #expect(out.contains("TOKEN=none") && out.contains("CURL=7"), "\(out)")
     }
 
+    @Test("a startup file's export reaches a role command without the switch, and not with it (the planner's #1843 review)")
+    func startupFilesOnlyWithoutNetwork() async throws {
+        let ws = try Workspace(); defer { ws.remove() }
+        // A ZDOTDIR of the test's own stands in for the person's home, whose ~/.zshenv a test mustn't write.
+        let dot = ws.root.appendingPathComponent("dot")
+        try FileManager.default.createDirectory(at: dot, withIntermediateDirectories: true)
+        try "export STARTUP_TOKEN=from-zshenv\n".write(to: dot.appendingPathComponent(".zshenv"), atomically: true, encoding: .utf8)
+        let shims = FileManager.default.temporaryDirectory.appendingPathComponent("iris-rolebox-shims-\(UUID().uuidString)")
+        func run(_ github: ToolExecutor.RoleGitHub?) async throws -> String {
+            let spawned = (executable: "/bin/zsh", arguments: ["-c", #"print -r -- "STARTUP=${STARTUP_TOKEN:-none}""#],
+                           environment: ["PATH": "/usr/bin:/bin", "ZDOTDIR": dot.path])
+            guard case .boxed(let spawn, let run) = ToolExecutor.roleBox(spawned, workspace: ws.root.path, routingPath: nil,
+                                                                          shims: shims, github: github) else {
+                Issue.record("the role box refused"); return ""
+            }
+            defer { try? FileManager.default.removeItem(at: run) }
+            let out = try await ProcessGroupRunner.capture(executable: spawn.executable, arguments: spawn.arguments,
+                                                           environment: spawn.environment, currentDirectory: ws.root.path,
+                                                           timeoutSeconds: 20).get()
+            return String(decoding: out.stdout, as: UTF8.self)
+        }
+        #expect(try await run(nil).contains("STARTUP=from-zshenv"), "the case is real without the switch")
+        #expect(try await run(.init(token: "ghp_fake")).contains("STARTUP=none"), "no startup file with the network")
+    }
+
     @Test("the no-network fetch hint isn't added to a box that had the network (#1837)")
     func fetchHintOnlyWithoutNetwork() async throws {
         let ws = try Workspace(); defer { ws.remove() }
