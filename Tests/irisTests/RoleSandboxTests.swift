@@ -374,7 +374,7 @@ struct RoleSandboxTests {
 
     /// A bare repository outside the workspace holding one commit with an `AGENTS.md`, as an outside project would.
     private func bareRepository(in root: URL) async throws -> URL {
-        let bare = root.appendingPathComponent("remote.git"), seed = root.appendingPathComponent("seed")
+        let bare = root.appendingPathComponent("remote.git")
         _ = try await unboxed("""
             git init -q --bare remote.git && git init -q seed && cd seed && print hi > AGENTS.md && git add AGENTS.md \
               && git -c user.name=t -c user.email=t@example.com commit -qm one && git push -q ../remote.git HEAD:refs/heads/main
