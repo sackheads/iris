@@ -1184,11 +1184,6 @@ struct ToolExecutor {
         var checkouts: String? = nil
     }
 
-    /// #1837, the minder's review (the planner's (c)): one folder per conversation for clones, under the user-wide
-    /// temporary directory but outside the run's own folder (which goes when the command ends), so a clone outlasts the
-    /// command. The workspace's `.git` and instruction-file rules don't reach it, and the role's git overrides (no hooks,
-    /// no fsmonitor) still apply there through the environment. macOS clears the temporary directory after about three
-    /// days unused, so it's scratch.
     struct CheckoutsNotOurs: Error, CustomStringConvertible {
         let path: String
         var description: String { "the checkout folder \(path) is a link or isn't yours; remove it and try again" }
@@ -1216,6 +1211,11 @@ struct ToolExecutor {
         try check(true)
     }
 
+    /// #1837, the minder's review (the planner's (c)): one folder per conversation for clones, under the user-wide
+    /// temporary directory but outside the run's own folder (which goes when the command ends), so a clone outlasts the
+    /// command. The workspace's `.git` and instruction-file rules don't reach it, and the role's git overrides (no hooks,
+    /// no fsmonitor) still apply there through the environment. macOS clears the temporary directory after about three
+    /// days unused, so it's scratch.
     static func checkoutsDirectory(for conversationId: UUID, userTemporaryDirectory: String = NSTemporaryDirectory()) -> String {
         URL(fileURLWithPath: userTemporaryDirectory).appendingPathComponent("iris-checkouts")
             .appendingPathComponent(conversationId.uuidString).path
