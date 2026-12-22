@@ -154,7 +154,7 @@ struct AgentProfileEditorSheet: View {
             .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
     }
 
-    nonisolated static let envText = "On your own turns, this profile's sessions' commands get these secrets as environment variables, their values from Iris's Keychain (set in Settings → Models → Agent profiles). Usually needs Network too."
+    nonisolated static let envText = "On your own turns, this profile's sessions' commands get these secrets as environment variables, their values from Iris's Keychain (set in Settings → Models → Secrets for agent profiles). Usually needs Network too."
     nonisolated static let envRisk = "Every session using this profile gets them, and anything it runs can use or send them, a cloned repository's build scripts included. A value printed back is hidden as a convenience, not a guarantee."
 
     /// #1837: one line on what each switch gives, one on the risk, and the docs for the rest (planner).

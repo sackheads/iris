@@ -1,19 +1,20 @@
 import SwiftUI
 
-/// Settings → Models → Agent profiles' secrets (#1847): the values behind the names profiles pass to their role sessions'
-/// commands (`env:`), kept in one Keychain item (`RoleEnv.keychainService`). A value is only ever written or cleared here,
-/// never shown back.
+/// Settings → Models → Secrets for agent profiles (#1847): the values behind the names profiles pass to their role
+/// sessions' commands (`env:`), kept in one Keychain item (`RoleEnv.keychainService`). A value is only ever written or
+/// cleared here, never shown back. The profiles and the item's names are read on appear, after a profile edit
+/// (`profilesRevision`) and after a save, never in `body`, so typing a value reads neither (the minder's review).
 struct RoleEnvSecretsSection: View {
     var store = AgentProfileStore()
     var keychain: KeychainManager = .shared
+    /// `AgentProfileModelsSection`'s revision, bumped by a profile save, so a newly named secret shows at once.
+    var profilesRevision = 0
 
-    @State private var revision = 0
+    @State private var usedBy: [String: [String]] = [:]
+    @State private var stored: Set<String> = []
     @State private var typed: [String: String] = [:]
 
     var body: some View {
-        let _ = revision
-        let usedBy = Self.usedBy(store.list())
-        let stored = Set(keychain.secrets(service: RoleEnv.keychainService).keys)
         let names = usedBy.keys.sorted() + stored.subtracting(usedBy.keys).sorted()
         Section(header: Text("Secrets for agent profiles").font(.headline)) {
             Text(Self.caption).font(.caption).foregroundColor(.secondary)
@@ -38,6 +39,8 @@ struct RoleEnvSecretsSection: View {
                 }
             }
         }
+        .onAppear(perform: load)
+        .onChange(of: profilesRevision) { load() }
     }
 
     nonisolated static let caption = "The values of the secrets agent profiles pass to their role sessions' commands, on your own turns only. Every session of a profile that names one gets it. Stored in Iris's Keychain, and never shown here again."
@@ -52,10 +55,15 @@ struct RoleEnvSecretsSection: View {
         return out
     }
 
+    private func load() {
+        usedBy = Self.usedBy(store.list())
+        stored = Set(keychain.secrets(service: RoleEnv.keychainService).keys)
+    }
+
     private func save(_ name: String, _ value: String?) {
         guard RoleEnv.refusal(name) == nil else { return }
         keychain.updateSecrets(service: RoleEnv.keychainService) { $0[name] = value }
         typed[name] = nil
-        revision += 1
+        stored = Set(keychain.secrets(service: RoleEnv.keychainService).keys)
     }
 }

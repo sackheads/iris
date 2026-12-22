@@ -526,7 +526,7 @@ struct RoleSandboxTests {
         let ok = await executor.runCommand(Self.envProbe, cwd: ws.root.path, conversationId: UUID())
         #expect(ok.contains("NPM=none") && !ok.contains("[env]"), "\(ok)")
         let failed = await executor.runCommand(Self.envProbe + "\nfalse", cwd: ws.root.path, conversationId: UUID())
-        #expect(failed.contains("[env] not given to this command: NPM_TOKEN (no value set in Settings"), "\(failed)")
+        #expect(failed.contains("[env] not given to this command: NPM_TOKEN (no value set in Settings → Models → Secrets for agent profiles)"), "\(failed)")
     }
 
     @Test("the owner seams unwired fail closed: no secret, with either one missing (the planner's review)")

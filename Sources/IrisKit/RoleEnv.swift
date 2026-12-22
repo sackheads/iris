@@ -1,7 +1,7 @@
 import Foundation
 
 /// #1847: secrets an agent profile passes to its role sessions' host commands by name (`env: [NPM_TOKEN]`). The values
-/// live in one Iris Keychain item, a name-to-value map set in Settings → Models → Agent profiles, shared by every profile
+/// live in one Iris Keychain item, a name-to-value map set in Settings → Models → Secrets for agent profiles, shared by every profile
 /// that names them: no patterns, no per-profile values, nothing for jobs. A role command gets them on an owner turn no
 /// guest or peer steered (as #1837's switches), set after #1843's strip, so a name that strip would remove still arrives.
 enum RoleEnv {
@@ -55,7 +55,7 @@ enum RoleEnv {
     /// One line on a failed owner-turn command naming what its profile passes but has no value for.
     static func missingNotice(_ missing: [String]) -> String? {
         missing.isEmpty ? nil
-            : "\n\n[env] not given to this command: \(missing.joined(separator: ", ")) (no value set in Settings → Models → Agent profiles)"
+            : "\n\n[env] not given to this command: \(missing.joined(separator: ", ")) (no value set in Settings → Models → Secrets for agent profiles)"
     }
 
     /// The line on a failed command of a turn the secrets aren't passed on. It names none of them (the planner's review):
