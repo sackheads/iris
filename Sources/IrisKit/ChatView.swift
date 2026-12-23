@@ -445,7 +445,10 @@ struct ChatView: View {
                         .onChange(of: conv.messages.count) { _, _ in
                             selectedMessageIDs = MessageSelection.apply(.messagesChanged(groupedMessages(for: conv)),
                                                                         to: selectedMessageIDs)
-                            scrollAfterUpdate(proxy, ownSendPending ? .ownSend : .messagesChanged)
+                            // Consumed here, not in the pass: a pass queued before the send can run first (#1887 review).
+                            let trigger: TranscriptFollow.Trigger = ownSendPending ? .ownSend : .messagesChanged
+                            ownSendPending = false
+                            scrollAfterUpdate(proxy, trigger)
                         }
                         .onChange(of: conv.messages.last?.content) { _, _ in
                             scrollAfterUpdate(proxy, .streamTick)
@@ -475,6 +478,7 @@ struct ChatView: View {
                         // evaluation), and that cleared the selection under the person.
                         .onChange(of: state.selectedConversationId) { _, _ in
                             selectedMessageIDs = MessageSelection.apply(.conversationSwitched, to: selectedMessageIDs)
+                            ownSendPending = false
                             scrollAfterUpdate(proxy, .conversationSwitched)
                         }
                         // Covers revealing a hit that belongs to the conversation already open,
@@ -1237,7 +1241,6 @@ struct ChatView: View {
                 proxy.scrollTo("bottomAnchor", anchor: .bottom)
             }
             scrollPassFollows = false
-            ownSendPending = false
             scrollPassScheduled = false
         }
     }
