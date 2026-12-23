@@ -18,7 +18,7 @@ extension FleetJudge {
 
     static func defaultModel(for provider: LLMProvider) -> (model: String, thinkingLevel: String?)? {
         switch provider {
-        case .gemini: ("gemini-4-hydrogen", "medium")
+        case .gemini: ("gemini-helium", "medium")
         case .anthropic: ("claude-sonnet-5-6", nil)
         case .openai: nil
         }
@@ -51,7 +51,7 @@ extension FleetJudge {
             case .noProvider:
                 "Judge fleet loops' calls is on, but no primary provider is set, so there's no judge: this loop's calls wait for you as before."
             case .noQualifyingModel(let p):
-                "Judge fleet loops' calls is on, but \(p.rawValue) has no model good enough to judge (Gemini's gemini-4-hydrogen or Anthropic's claude-sonnet-5-6), so this loop's calls wait for you as before."
+                "Judge fleet loops' calls is on, but \(p.rawValue) has no model good enough to judge (Gemini's gemini-helium or Anthropic's claude-sonnet-5-6), so this loop's calls wait for you as before."
             case .noCredentials(let p):
                 "Judge fleet loops' calls is on, but \(p.rawValue)'s credentials aren't set, so there's no judge: this loop's calls wait for you as before."
             }
