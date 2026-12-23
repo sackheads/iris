@@ -55,10 +55,19 @@ enum TranscriptFollow {
     /// call in the pass asks `request`, only the first schedules the pass's one block, and that block
     /// asks `drain` whether to follow. The person's send is marked by `sent` and consumed where the
     /// count changes, never by the block: a block queued before the send can run first (#1887's review).
+    /// It also holds whether the person is at the bottom: geometry moves it, and so does a pass that
+    /// scrolled there, since a scroll that moves no offset (into a short chat) reports no geometry.
     struct Pass: Equatable {
+        private(set) var atBottom: Bool
         private(set) var scheduled = false
         private(set) var follows = false
         private(set) var ownSendPending = false
+
+        init(atBottom: Bool = true) { self.atBottom = atBottom }
+
+        mutating func geometryChanged(old: Probe, new: Probe) {
+            atBottom = TranscriptFollow.atBottom(previous: atBottom, old: old, new: new)
+        }
 
         mutating func sent() { ownSendPending = true }
 
@@ -71,17 +80,20 @@ enum TranscriptFollow {
         mutating func switched() { ownSendPending = false }
 
         /// Whether this call must schedule the pass's block (the first in the pass does).
-        mutating func request(_ trigger: Trigger, atBottom: Bool) -> Bool {
+        mutating func request(_ trigger: Trigger) -> Bool {
             if shouldScrollToBottom(trigger: trigger, atBottom: atBottom) { follows = true }
             guard !scheduled else { return false }
             scheduled = true
             return true
         }
 
-        /// The block ran: whether it scrolls to the bottom. Ends the pass.
-        mutating func drain() -> Bool {
+        /// The block ran: whether it scrolls to the bottom, which a search reveal (`revealing`) wins over.
+        /// A scroll to the bottom leaves the person at it. Ends the pass.
+        mutating func drain(revealing: Bool) -> Bool {
             defer { follows = false; scheduled = false }
-            return follows
+            let scrolls = follows && !revealing
+            if scrolls { atBottom = true }
+            return scrolls
         }
     }
 }

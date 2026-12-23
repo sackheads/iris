@@ -58,28 +58,30 @@ struct TranscriptFollowTests {
 
     @Test("one pass schedules one block, which follows if any of its calls said so")
     func passCoalesces() {
-        var pass = F.Pass()
-        let first = pass.request(.streamTick, atBottom: false)
-        let second = pass.request(.conversationSwitched, atBottom: false)
-        let follows = pass.drain()
+        var pass = F.Pass(atBottom: false)
+        let first = pass.request(.streamTick)
+        let second = pass.request(.conversationSwitched)
+        let follows = pass.drain(revealing: false)
         #expect(first, "the first call schedules the block")
         #expect(!second, "later calls in the pass don't")
         #expect(follows, "the switch's yes wins over the tick's no")
-        let next = pass.request(.streamTick, atBottom: false)
-        let nextFollows = pass.drain()
+        pass.geometryChanged(old: F.Probe(offsetY: 500, visibleMaxY: 1000, contentHeight: 1000, containerHeight: 500),
+                             new: F.Probe(offsetY: 100, visibleMaxY: 600, contentHeight: 1000, containerHeight: 500))
+        let next = pass.request(.streamTick)
+        let nextFollows = pass.drain(revealing: false)
         #expect(next, "the drained pass is over; the next one schedules again")
         #expect(!nextFollows)
     }
 
     @Test("a send while scrolled up scrolls even when a pass queued before it drains first (#1887's review)")
     func queuedPassDoesNotEatTheSend() {
-        var pass = F.Pass()
-        _ = pass.request(.streamTick, atBottom: false)   // a tick's block, queued before the send
+        var pass = F.Pass(atBottom: false)
+        _ = pass.request(.streamTick)   // a tick's block, queued before the send
         pass.sent()
-        let queuedFollows = pass.drain()
+        let queuedFollows = pass.drain(revealing: false)
         let trigger = pass.messagesChanged()
-        let scheduled = pass.request(trigger, atBottom: false)
-        let follows = pass.drain()
+        let scheduled = pass.request(trigger)
+        let follows = pass.drain(revealing: false)
         let after = pass.messagesChanged()
         #expect(!queuedFollows, "the queued block runs first and doesn't follow")
         #expect(trigger == .ownSend, "the send's append is the person's own")
@@ -90,10 +92,46 @@ struct TranscriptFollowTests {
 
     @Test("a switch drops a pending send's mark")
     func switchDropsTheMark() {
-        var pass = F.Pass()
+        var pass = F.Pass(atBottom: true)
         pass.sent()
         pass.switched()
         let trigger = pass.messagesChanged()
         #expect(trigger == .messagesChanged)
+    }
+
+    @Test("a pass that scrolls to the bottom leaves the person at it, even when no offset moved (the minder's switch case)")
+    func scrolledToBottomIsAtBottom() {
+        // Scrolled to the top of a long chat, then switched into a short one: the offset stays 0, so geometry
+        // alone would keep "away" and the reply after would never be followed.
+        var pass = F.Pass(atBottom: false)
+        _ = pass.request(.conversationSwitched)
+        let scrolls = pass.drain(revealing: false)
+        #expect(scrolls)
+        #expect(pass.atBottom)
+        let top = F.Probe(offsetY: 0, visibleMaxY: 500, contentHeight: 200, containerHeight: 500)
+        pass.geometryChanged(old: top, new: F.Probe(offsetY: 0, visibleMaxY: 500, contentHeight: 900, containerHeight: 500))
+        #expect(pass.atBottom, "the reply growing under a still viewport keeps it")
+        let follows = pass.request(.streamTick)
+        #expect(follows)
+        let tickScrolls = pass.drain(revealing: false)
+        #expect(tickScrolls, "so the reply is followed")
+    }
+
+    @Test("a search reveal wins over the bottom and doesn't claim the person is at it")
+    func revealIsNotAtBottom() {
+        var pass = F.Pass(atBottom: false)
+        _ = pass.request(.searchReveal)
+        let scrolls = pass.drain(revealing: true)
+        #expect(!scrolls, "the view scrolls to the hit instead")
+        #expect(!pass.atBottom)
+    }
+
+    @Test("a pass that doesn't scroll leaves the at-bottom state alone")
+    func noScrollKeepsState() {
+        var pass = F.Pass(atBottom: false)
+        _ = pass.request(.streamTick)
+        let scrolls = pass.drain(revealing: false)
+        #expect(!scrolls)
+        #expect(!pass.atBottom)
     }
 }
