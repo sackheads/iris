@@ -13,7 +13,9 @@ struct ExternalHarnessTests {
         for (mode, flag) in [(H.Mode.plan, "plan"), (.acceptEdits, "acceptEdits"), (.auto, "auto")] {
             let args = H.claude.arguments(task: "do it", mode: mode, timeoutSeconds: 900)
             #expect(args == ["-p", "--output-format", "json", "--permission-prompts", "none", "--permission-mode", flag,
-                             "--no-session-persistence", "--no-chrome", "--setting-sources", "user", "--", "do it"], "\(mode)")
+                             "--no-session-persistence", "--no-chrome", "--setting-sources", "user", "--strict-mcp-config",
+                             "--", "do it"], "\(mode)")
+            #expect(!args.contains("--mcp-config"), "strict with no list: no MCP server from any config, the repo's .mcp.json included")
         }
     }
 
@@ -22,7 +24,7 @@ struct ExternalHarnessTests {
         for (mode, flag) in [(H.Mode.plan, "plan"), (.acceptEdits, "accept-edits"), (.auto, "auto")] {
             let args = H.agy.arguments(task: "do it", mode: mode, timeoutSeconds: 900)
             #expect(args == ["-p", "--output-format", "json", "--mode", flag, "--print-timeout", "885s", "--no-server",
-                             "--", "do it"], "\(mode)")
+                             "--disable-slash-commands", "--", "do it"], "\(mode)")
         }
         #expect(H.agy.arguments(task: "t", mode: .plan, timeoutSeconds: 5).contains("1s"), "never below a second")
     }
@@ -114,6 +116,27 @@ struct ExternalHarnessTests {
         #expect(H.agy.workspaceClamp(mode: .plan, workspace: ws.path).note == nil)
         let claude = H.claude.workspaceClamp(mode: .auto, workspace: ws.path)
         #expect(claude.mode == .auto && claude.note == nil, "claude skips it with --setting-sources")
+    }
+
+    @Test("a nested workspace is clamped by its repository's .gemini, up to the first .git, never past it or the home folder")
+    func agyConfigAbove() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1851-up-\(UUID().uuidString)")
+        let repo = root.appendingPathComponent("repo"), nested = repo.appendingPathComponent("pkg/sub")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fakeHome = root.path
+        #expect(H.agyConfigFolder(above: nested.path, home: fakeHome) == nil)
+        try FileManager.default.createDirectory(at: repo.appendingPathComponent(".gemini"), withIntermediateDirectories: true)
+        #expect(H.agyConfigFolder(above: nested.path, home: fakeHome) == repo.appendingPathComponent(".gemini").path, "the repo's, from below")
+        #expect(H.agy.workspaceClamp(mode: .auto, workspace: nested.path, home: fakeHome).mode == .plan)
+        // A .git between them ends the walk: the repository's root is the last folder checked.
+        try FileManager.default.createDirectory(at: repo.appendingPathComponent("pkg/.git"), withIntermediateDirectories: true)
+        #expect(H.agyConfigFolder(above: nested.path, home: fakeHome) == nil, "a nested repo's root stops the walk")
+        // The home folder's own .gemini is the person's, never a reason to clamp.
+        try FileManager.default.removeItem(at: repo.appendingPathComponent("pkg/.git"))
+        try FileManager.default.removeItem(at: repo.appendingPathComponent(".gemini"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".gemini"), withIntermediateDirectories: true)
+        #expect(H.agyConfigFolder(above: nested.path, home: fakeHome) == nil, "home's .gemini")
     }
 
     // MARK: the runner, against stub binaries
