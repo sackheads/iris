@@ -1528,14 +1528,7 @@ struct MessageView: View {
                             .textSelection(.enabled)
                     }
                 } else {
-                    // Agent messages render via MarkdownUI. We deliberately do NOT apply
-                    // `.textSelection(.enabled)` here: on a large Markdown message, MarkdownUI's
-                    // layout + SwiftUI text selection form an AttributeGraph cycle that re-fires
-                    // on every re-layout (selection, background observable updates), spamming
-                    // ~265 "cycle detected" per event (#28). Isolated by bisection: plain Text = 0
-                    // cycles, Markdown without textSelection = 0, Markdown WITH textSelection = spam.
-                    // Trade-off: no drag-to-select of partial text inside an agent bubble; whole-
-                    // message copy still works via row selection + Cmd-C.
+                    // Agent messages render via MarkdownUI, selectable as the user's are (#895).
                     // Live: a reply still streaming reads its box (#541); only this row does.
                     messageMarkdown(state.liveContent(of: message))
                         .padding(.vertical, 4)
@@ -1548,9 +1541,12 @@ struct MessageView: View {
         }
     }
     
-    /// Agent and user bubbles share this renderer. It deliberately does NOT apply
-    /// `.textSelection(.enabled)` (see the comment at the agent call site, #28): that is why the user
-    /// bubble lost drag-to-select when it moved here (#968). Whole-message copy still works.
+    /// Agent and user bubbles share this renderer, so both take drag-to-select within a paragraph
+    /// (#895). `.textSelection` was off here from 0ed19c8 (#28: an AttributeGraph cycle with MarkdownUI)
+    /// until Brian's 2026-12-23 check found 0 cycles with it on (unproven: no capture has yet seen a known cycle).
+    /// Row selection and Cmd-C still copy whole messages, but a click on the text goes to the text: Cmd-click and
+    /// Shift-click add rows only from the space beside it (Brian, #895: "modifier-clicks only on blank space"), and a
+    /// Cmd-C after a click on the text copies that text's selection, possibly nothing, not the rows.
     @ViewBuilder
     private func messageMarkdown(_ content: String) -> some View {
         let linkColor = IrisPalette.chatLink(isUserBubble: message.role == .user, isSelected: isSelected, scheme)
@@ -1562,14 +1558,14 @@ struct MessageView: View {
                 UnderlineStyle(.single)
             }
             .tint(linkColor)
+            .textSelection(.enabled)
             // Render fenced code blocks WITHOUT MarkdownUI's default horizontal
             // ScrollView (Theme.basic wraps the label in ScrollView(.horizontal)).
             // That scroll view swallows trackpad scroll when hovered (#30); wrapping
             // long lines instead keeps the outer list scrollable everywhere.
             .markdownBlockStyle(\.codeBlock) { configuration in
-                // A copy button, not `.textSelection` (#32): the AttributeGraph cycle
-                // above is between SwiftUI's TextSelection and MarkdownUI's layout, so
-                // this sidesteps it entirely rather than risking it on a subview.
+                // A copy button for the whole block (#32): a drag selects within it too, but
+                // the button takes it all in one click.
                 CodeBlockView(
                     configuration: configuration,
                     // An open fence is not a document yet (#896 PR 2, spec section 2):
@@ -1715,9 +1711,8 @@ protocol CodeBlockPasteboard {
 
 extension NSPasteboard: CodeBlockPasteboard {}
 
-/// Copies a fenced code block's text to the clipboard (#32). Agent messages can't carry
-/// `.textSelection` — see the comment on `Markdown(state.liveContent(of:))` above — so this is
-/// the one piece of their content a user can grab without the whole-row Cmd-C fallback.
+/// Copies a fenced code block's text to the clipboard (#32), whole, in one click: a drag selects
+/// within a block too (#895), but a long block is slow to drag over.
 struct CodeBlockCopyButton: View {
     let text: String
     @State private var copied = false
