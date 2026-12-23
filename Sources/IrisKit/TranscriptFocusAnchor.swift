@@ -6,6 +6,8 @@ import AppKit
 /// key), Cmd-C went to the composer, which had nothing selected, and beeped. Only a click moves
 /// focus here, never a selection change, so nothing the app does on its own (an append, a
 /// conversation switch, a prune) can pull focus out of the composer while someone types.
+/// Since #895 a bubble's text is selectable, so a click on the text goes to the text, not the table:
+/// this applies to clicks beside the text.
 ///
 /// Placed as the transcript List's background, so its frame is the List's. The table is found by
 /// that frame, not by position in the view tree: SwiftUI doesn't nest a background inside the
