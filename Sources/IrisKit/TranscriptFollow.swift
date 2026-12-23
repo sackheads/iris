@@ -50,4 +50,38 @@ enum TranscriptFollow {
         }
         return new.visibleMaxY >= new.contentHeight - atBottomThreshold
     }
+
+    /// One SwiftUI update's scroll (#183's coalescing), pure so a test can drive an ordering: every
+    /// call in the pass asks `request`, only the first schedules the pass's one block, and that block
+    /// asks `drain` whether to follow. The person's send is marked by `sent` and consumed where the
+    /// count changes, never by the block: a block queued before the send can run first (#1887's review).
+    struct Pass: Equatable {
+        private(set) var scheduled = false
+        private(set) var follows = false
+        private(set) var ownSendPending = false
+
+        mutating func sent() { ownSendPending = true }
+
+        /// The trigger for a change in the message count: the person's send when one is pending.
+        mutating func messagesChanged() -> Trigger {
+            defer { ownSendPending = false }
+            return ownSendPending ? .ownSend : .messagesChanged
+        }
+
+        mutating func switched() { ownSendPending = false }
+
+        /// Whether this call must schedule the pass's block (the first in the pass does).
+        mutating func request(_ trigger: Trigger, atBottom: Bool) -> Bool {
+            if shouldScrollToBottom(trigger: trigger, atBottom: atBottom) { follows = true }
+            guard !scheduled else { return false }
+            scheduled = true
+            return true
+        }
+
+        /// The block ran: whether it scrolls to the bottom. Ends the pass.
+        mutating func drain() -> Bool {
+            defer { follows = false; scheduled = false }
+            return follows
+        }
+    }
 }
