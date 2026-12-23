@@ -23,8 +23,6 @@ struct ChatView: View {
     /// pass, and only coalescing to a single, later-evaluated scroll makes the pending search-reveal
     /// target reliably win regardless of which handler happened to run first.
     @State private var scrollPass = TranscriptFollow.Pass()
-    /// Whether the person is at the bottom of the transcript (#1882), from `TranscriptFollow.atBottom`.
-    @State private var transcriptAtBottom = true
     /// Toggled by the toolbar "cpu" badge; drives `ActivityStripView`'s collapsed/expanded state.
     /// Replaces the old `SubagentPopoverView` popover (#217 + #19). Not persisted. Starts `true`:
     /// fix round 1's ruling is that the strip defaults to expanded whenever a subagent/evaluator
@@ -399,7 +397,7 @@ struct ChatView: View {
                                                    contentHeight: geo.contentSize.height,
                                                    containerHeight: geo.containerSize.height)
                         } action: { old, new in
-                            transcriptAtBottom = TranscriptFollow.atBottom(previous: transcriptAtBottom, old: old, new: new)
+                            scrollPass.geometryChanged(old: old, new: new)
                         }
                         .overlay {
                             if conv.messages.isEmpty || DebugForceAnimation.isOn(.welcome) {
@@ -455,7 +453,7 @@ struct ChatView: View {
                         }
                         .onChange(of: state.isThinking(in: conv.id)) { _, isThinking in
                             if isThinking,
-                               TranscriptFollow.shouldScrollToBottom(trigger: .thinkingStarted, atBottom: transcriptAtBottom) {
+                               TranscriptFollow.shouldScrollToBottom(trigger: .thinkingStarted, atBottom: scrollPass.atBottom) {
                                 DispatchQueue.main.async {
                                     proxy.scrollTo("thinkingIndicator", anchor: .bottom)
                                 }
@@ -1222,9 +1220,9 @@ struct ChatView: View {
     /// `TranscriptFollow.shouldScrollToBottom`, and the pass scrolls if any of them said yes, so a
     /// stream tick while scrolled up stays put but a send or a switch in the same pass still moves.
     private func scrollAfterUpdate(_ proxy: ScrollViewProxy, _ trigger: TranscriptFollow.Trigger) {
-        guard scrollPass.request(trigger, atBottom: transcriptAtBottom) else { return }
+        guard scrollPass.request(trigger) else { return }
         DispatchQueue.main.async {
-            let follows = scrollPass.drain()
+            let follows = scrollPass.drain(revealing: state.pendingScrollTarget != nil)
             if let target = state.pendingScrollTarget {
                 proxy.scrollTo(target, anchor: .center)
                 state.pendingScrollTarget = nil
