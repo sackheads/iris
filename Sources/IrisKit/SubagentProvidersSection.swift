@@ -111,9 +111,9 @@ struct SubagentProvidersSection: View {
             }
             .disabled(entry?.hasKey != true)
             // Its sign-in, editable here whether or not it's the primary (#1824).
-            FamilySignInDisclosure(config: config, family: family, enabled: use.enabled, configured: entry?.hasKey == true)
+            FamilySignInDisclosure(config: config, family: family, configured: entry?.hasKey == true)
             Text(entry?.hasKey == true
-                 ? "Its tier models, plus any extra models below. Subagents sent here send their whole context to \(family.rawValue)."
+                 ? Self.tierCaption(family, config: config)
                  : "\(family.rawValue) isn't signed in yet. Sign it in above to use it for subagents and profiles.")
                 .font(.caption).foregroundColor(.secondary)
             if use.enabled {
@@ -126,6 +126,17 @@ struct SubagentProvidersSection: View {
                 }
             }
         }
+    }
+
+    /// A signed-in row's caption: the family's tier models, read-only (#1831). They're edited in the primary block while
+    /// the family is the primary, so the row shows them without fields of its own.
+    static func tierCaption(_ family: LLMProvider, config: ConfigManager) -> String {
+        let tiers = zip(["easy", "medium", "hard"], config.tierModels(of: family)).map { name, model in
+            let id = model.trimmingCharacters(in: .whitespacesAndNewlines)
+            return "\(name) \(id.isEmpty ? "not set" : id)"
+        }
+        return "Tier models: \(tiers.joined(separator: " · ")) (set in the primary block while it's the primary), "
+            + "plus any extra models below. Subagents sent here send their whole context to \(family.rawValue)."
     }
 
     // MARK: Custom endpoints
