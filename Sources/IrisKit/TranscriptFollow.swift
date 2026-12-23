@@ -1,0 +1,53 @@
+import CoreGraphics
+
+/// Whether the transcript follows to the bottom after an update (#1882). A streamed reply used to
+/// pull the person back down on every token, so nobody could scroll up to read while Iris wrote.
+enum TranscriptFollow {
+    enum Trigger {
+        /// A streamed token, or the last message's text changing.
+        case streamTick
+        /// A message arriving: a card, a peer's message, a tool pill.
+        case messagesChanged
+        /// The thinking indicator appearing.
+        case thinkingStarted
+        case conversationSwitched
+        /// The transcript appearing on screen.
+        case appeared
+        /// The person's own send.
+        case ownSend
+        /// A sidebar search hit being revealed (#183).
+        case searchReveal
+    }
+
+    /// How far above the bottom still counts as at it, so a row Iris adds just before its own scroll
+    /// doesn't read as the person having scrolled away.
+    static let atBottomThreshold: CGFloat = 40
+
+    /// What the person does always moves them; what Iris does moves them only if they were already at the bottom.
+    static func shouldScrollToBottom(trigger: Trigger, atBottom: Bool) -> Bool {
+        switch trigger {
+        case .conversationSwitched, .appeared, .ownSend, .searchReveal:
+            return true
+        case .streamTick, .messagesChanged, .thinkingStarted:
+            return atBottom
+        }
+    }
+
+    /// The part of the scroll geometry the decision reads.
+    struct Probe: Equatable, Sendable {
+        var offsetY: CGFloat
+        var visibleMaxY: CGFloat
+        var contentHeight: CGFloat
+        var containerHeight: CGFloat
+    }
+
+    /// Content growing under a still viewport isn't the person scrolling away: it's the reply
+    /// arriving before the follow-scroll, and reading it as "away" would stop the follow for good.
+    /// Only a moved offset or a resized viewport re-measures.
+    static func atBottom(previous: Bool, old: Probe, new: Probe) -> Bool {
+        if new.offsetY == old.offsetY && new.containerHeight == old.containerHeight {
+            return previous
+        }
+        return new.visibleMaxY >= new.contentHeight - atBottomThreshold
+    }
+}

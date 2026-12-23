@@ -22,6 +22,12 @@ struct ChatView: View {
     /// the same pass, and only coalescing to a single, later-evaluated scroll makes the pending
     /// search-reveal target reliably win regardless of which handler happened to run first.
     @State private var scrollPassScheduled = false
+    /// Whether this pass's scroll goes to the bottom (#1882): set when any of its triggers says so.
+    @State private var scrollPassFollows = false
+    /// Whether the person is at the bottom of the transcript (#1882), from `TranscriptFollow.atBottom`.
+    @State private var transcriptAtBottom = true
+    /// Set by a send, so the update that appends it scrolls as the person's own (#1882).
+    @State private var ownSendPending = false
     /// Toggled by the toolbar "cpu" badge; drives `ActivityStripView`'s collapsed/expanded state.
     /// Replaces the old `SubagentPopoverView` popover (#217 + #19). Not persisted. Starts `true`:
     /// fix round 1's ruling is that the strip defaults to expanded whenever a subagent/evaluator
@@ -391,6 +397,13 @@ struct ChatView: View {
                         }
                         .listStyle(.plain)
                         .defaultScrollAnchor(.bottom)
+                        .onScrollGeometryChange(for: TranscriptFollow.Probe.self) { geo in
+                            TranscriptFollow.Probe(offsetY: geo.contentOffset.y, visibleMaxY: geo.visibleRect.maxY,
+                                                   contentHeight: geo.contentSize.height,
+                                                   containerHeight: geo.containerSize.height)
+                        } action: { old, new in
+                            transcriptAtBottom = TranscriptFollow.atBottom(previous: transcriptAtBottom, old: old, new: new)
+                        }
                         .overlay {
                             if conv.messages.isEmpty || DebugForceAnimation.isOn(.welcome) {
                                 IrisWelcomeView()
@@ -432,19 +445,20 @@ struct ChatView: View {
                         .onChange(of: conv.messages.count) { _, _ in
                             selectedMessageIDs = MessageSelection.apply(.messagesChanged(groupedMessages(for: conv)),
                                                                         to: selectedMessageIDs)
-                            scrollAfterUpdate(proxy)
+                            scrollAfterUpdate(proxy, ownSendPending ? .ownSend : .messagesChanged)
                         }
                         .onChange(of: conv.messages.last?.content) { _, _ in
-                            scrollAfterUpdate(proxy)
+                            scrollAfterUpdate(proxy, .streamTick)
                         }
                         // A streamed reply's tokens no longer change `conversations` (#541): they
                         // arrive here, by subject, so the transcript follows without the root
                         // re-evaluating per token.
                         .onReceive(state.streamTicks) { id in
-                            if id == conv.id { scrollAfterUpdate(proxy) }
+                            if id == conv.id { scrollAfterUpdate(proxy, .streamTick) }
                         }
                         .onChange(of: state.isThinking(in: conv.id)) { _, isThinking in
-                            if isThinking {
+                            if isThinking,
+                               TranscriptFollow.shouldScrollToBottom(trigger: .thinkingStarted, atBottom: transcriptAtBottom) {
                                 DispatchQueue.main.async {
                                     proxy.scrollTo("thinkingIndicator", anchor: .bottom)
                                 }
@@ -461,18 +475,18 @@ struct ChatView: View {
                         // evaluation), and that cleared the selection under the person.
                         .onChange(of: state.selectedConversationId) { _, _ in
                             selectedMessageIDs = MessageSelection.apply(.conversationSwitched, to: selectedMessageIDs)
-                            scrollAfterUpdate(proxy)
+                            scrollAfterUpdate(proxy, .conversationSwitched)
                         }
                         // Covers revealing a hit that belongs to the conversation already open,
                         // where `selectedConversationId` never changes and the handler above
                         // never fires.
                         .onChange(of: state.pendingScrollTarget) { _, target in
                             guard target != nil else { return }
-                            scrollAfterUpdate(proxy)
+                            scrollAfterUpdate(proxy, .searchReveal)
                         }
                         .onAppear {
                             selectedMessageIDs.removeAll()
-                            scrollAfterUpdate(proxy)
+                            scrollAfterUpdate(proxy, .appeared)
                         }
                     }
                     
@@ -1205,16 +1219,25 @@ struct ChatView: View {
     /// block that update enqueues, so by the time the one scheduled block actually runs,
     /// `pendingScrollTarget` already reflects the *pass's* outcome — set if any handler in the pass
     /// resulted from a reveal, nil otherwise — independent of handler firing order.
-    private func scrollAfterUpdate(_ proxy: ScrollViewProxy) {
+    ///
+    /// The bottom scroll goes the same way (#1882): each call's trigger asks
+    /// `TranscriptFollow.shouldScrollToBottom`, and the pass scrolls if any of them said yes, so a
+    /// stream tick while scrolled up stays put but a send or a switch in the same pass still moves.
+    private func scrollAfterUpdate(_ proxy: ScrollViewProxy, _ trigger: TranscriptFollow.Trigger) {
+        if TranscriptFollow.shouldScrollToBottom(trigger: trigger, atBottom: transcriptAtBottom) {
+            scrollPassFollows = true
+        }
         guard !scrollPassScheduled else { return }
         scrollPassScheduled = true
         DispatchQueue.main.async {
             if let target = state.pendingScrollTarget {
                 proxy.scrollTo(target, anchor: .center)
                 state.pendingScrollTarget = nil
-            } else {
+            } else if scrollPassFollows {
                 proxy.scrollTo("bottomAnchor", anchor: .bottom)
             }
+            scrollPassFollows = false
+            ownSendPending = false
             scrollPassScheduled = false
         }
     }
@@ -1331,7 +1354,10 @@ struct ChatView: View {
         draft.text = result.newInput
         stashedPrompt = result.newStash
         // #1808: an unknown command isn't sent; its attachments stay with its text.
-        if result.sent { draftAttachments = [] }
+        if result.sent {
+            draftAttachments = []
+            ownSendPending = true
+        }
     }
 
     /// Escape behavior shared by the message list (`.onExitCommand`) and the composer:
