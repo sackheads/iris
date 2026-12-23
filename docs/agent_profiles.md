@@ -169,7 +169,7 @@ names it. Settings writes or clears a value and never shows one back. A dev buil
 - **A value printed back is replaced with `[secret NAME]`**, for values of 8 characters or more: as it is, and in its
   base64, hex, percent-encoded and JSON-escaped spellings. That's a convenience, not a boundary: anything the command
   runs can use the value, transform it another way or send it out,
-  with Network on, a cloned repository's build scripts included. Pass only what the profile's work needs, and usually
+  with Network on, a cloned repository's build scripts included. Pass only what the profile's sessions need, and usually
   Network with it, since a registry token is no use without the network.
 - **Profiles only:** a job has no `env:` of its own, and nothing passes a secret by pattern.
 
