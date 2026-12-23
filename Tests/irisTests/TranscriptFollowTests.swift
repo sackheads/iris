@@ -55,4 +55,45 @@ struct TranscriptFollowTests {
         let old = probe(offset: 0, content: 300, container: 500)
         #expect(F.atBottom(previous: false, old: old, new: probe(offset: 0, content: 300, container: 400)))
     }
+
+    @Test("one pass schedules one block, which follows if any of its calls said so")
+    func passCoalesces() {
+        var pass = F.Pass()
+        let first = pass.request(.streamTick, atBottom: false)
+        let second = pass.request(.conversationSwitched, atBottom: false)
+        let follows = pass.drain()
+        #expect(first, "the first call schedules the block")
+        #expect(!second, "later calls in the pass don't")
+        #expect(follows, "the switch's yes wins over the tick's no")
+        let next = pass.request(.streamTick, atBottom: false)
+        let nextFollows = pass.drain()
+        #expect(next, "the drained pass is over; the next one schedules again")
+        #expect(!nextFollows)
+    }
+
+    @Test("a send while scrolled up scrolls even when a pass queued before it drains first (#1887's review)")
+    func queuedPassDoesNotEatTheSend() {
+        var pass = F.Pass()
+        _ = pass.request(.streamTick, atBottom: false)   // a tick's block, queued before the send
+        pass.sent()
+        let queuedFollows = pass.drain()
+        let trigger = pass.messagesChanged()
+        let scheduled = pass.request(trigger, atBottom: false)
+        let follows = pass.drain()
+        let after = pass.messagesChanged()
+        #expect(!queuedFollows, "the queued block runs first and doesn't follow")
+        #expect(trigger == .ownSend, "the send's append is the person's own")
+        #expect(scheduled)
+        #expect(follows, "and that pass follows")
+        #expect(after == .messagesChanged, "the mark was consumed")
+    }
+
+    @Test("a switch drops a pending send's mark")
+    func switchDropsTheMark() {
+        var pass = F.Pass()
+        pass.sent()
+        pass.switched()
+        let trigger = pass.messagesChanged()
+        #expect(trigger == .messagesChanged)
+    }
 }
