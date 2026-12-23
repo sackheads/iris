@@ -85,6 +85,8 @@ struct ExternalHarnessTests {
         #expect(H.Mode.acceptEdits.clamped(to: .auto) == .acceptEdits)
         #expect(H.Mode.plan.clamped(to: .auto) == .plan)
         #expect(H.Mode.auto.clamped(to: .acceptEdits) == .acceptEdits)
+        #expect(H.Mode.defaultCeiling == .acceptEdits)
+        #expect(H.Mode.auto.clamped(to: H.Mode.defaultCeiling) == .acceptEdits)
     }
 
     @Test("the child's environment has the login PATH and no provider API key, so it uses its subscription login")

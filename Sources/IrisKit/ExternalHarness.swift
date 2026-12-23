@@ -21,6 +21,9 @@ enum ExternalHarness: String, CaseIterable, Sendable {
 
         /// `self`, no higher than `ceiling`.
         func clamped(to ceiling: Mode) -> Mode { min(self, ceiling) }
+
+        /// The Settings ceiling before the owner picks one (Brian, I-369): edits allowed, Plan still selectable.
+        static let defaultCeiling: Mode = .acceptEdits
     }
 
     static let efforts: Set<String> = ["low", "medium", "high", "xhigh", "max"]
@@ -77,8 +80,9 @@ enum ExternalHarness: String, CaseIterable, Sendable {
         return args
     }
 
-    /// The warning slice 2's docs and agy's Settings ceiling carry (the planner's ruling): agy has no flag that skips a
-    /// repository's own config, and no clamp here stands in for one; the ceiling, Plan by default, is the owner's consent.
+    /// The warning slice 2's docs and agy's Settings ceiling carry (the planner's ruling), shown once beside the ceiling
+    /// picker and never per run or in a transcript, since the default ceiling is above Plan: agy has no flag that skips a
+    /// repository's own config, and no clamp here stands in for one; the ceiling (`Mode.defaultCeiling`, above Plan) is the owner's consent.
     static let agyWorkspaceConfigWarning = "agy reads the workspace's own .gemini/ config, which can allow its tools without asking; above Plan, only point it at repositories you trust."
 
     /// How much sooner agy's own print timeout ends than Iris's deadline, so it can report rather than be killed.
