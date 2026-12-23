@@ -230,7 +230,10 @@ and the dataset's sha256 in a header row. Each row has its call's place in the r
 the seconds since the arm started. On a cloud arm it also has `tokens_cached`, the prompt tokens the
 provider read from its cache (Gemini's `cachedContentTokenCount`, 0 when Gemini leaves it out;
 Anthropic's cache reads). The arm ends with a `cache-summary` row per context tag: the calls, their
-cached and uncached prompt tokens and the cached share (#1705). `--spacing SECONDS` waits that long
+cached and uncached prompt tokens and the cached share (#1705). A Gemini arm on `--gemini-auth key` sends
+what the product's guard sends there, `cacheControl` OFF (Gemini writes nothing new to its cache), so its
+cached share reads near zero by design; on `adc` (Vertex AI) nothing is opted out. The probe sends the
+field without the product's retry, so an endpoint that refused it would show as errored calls. `--spacing SECONDS` waits that long
 before each call after the first. By default the calls go back to back, inside a provider's
 five-minute implicit cache, which shows the most reuse possible; spaced at the product's real rate,
 it shows what the canary would actually reuse. It spaces every judged call, `--latency`'s included, so time a spaced arm's latency in a run of its own. It adds wall time only, and the estimate says how much. `--joins` adds each benign category joined to 8 and
