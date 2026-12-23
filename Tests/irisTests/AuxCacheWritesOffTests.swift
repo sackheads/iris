@@ -98,3 +98,53 @@ struct AuxCacheWritesOffTests {
         #expect(seen.value?.oneShot == true)
     }
 }
+
+/// #1705 (dev-2's review): an endpoint that refuses `cacheControl` costs the opt-out, never the call.
+@Suite("A refused cache-write opt-out is dropped, never fatal (#1705)")
+struct GeminiCacheControlFallbackTests {
+    private func refusal(_ text: String) -> APIError {
+        APIError.http(provider: "Gemini", statusCode: 400,
+                      body: Data(#"{"error":{"code":400,"message":"\#(text)","status":"INVALID_ARGUMENT"}}"#.utf8))
+    }
+
+    @Test("a 400 naming the field is retried once without it, and the endpoint isn't sent it again")
+    func refusedThenRemembered() async throws {
+        let key = "test|\(UUID().uuidString)"
+        defer { GeminiCacheControlFallback.forgetForTesting(key: key) }
+        let sent = Locked<[Bool]>([])
+        let answer = try await GeminiCacheControlFallback.run(key: key, oneShot: true) { withField in
+            sent.mutate { $0.append(withField) }
+            if withField { throw refusal(#"Invalid JSON payload received. Unknown name \"cacheControl\": Cannot find field."#) }
+            return "ok"
+        }
+        #expect(answer == "ok" && sent.value == [true, false])
+        #expect(GeminiCacheControlFallback.refused(key: key))
+    }
+
+    @Test("any other error is the call's own: a 400 that doesn't name the field, a 429, a 500")
+    func otherErrorsPassThrough() async {
+        for error in [refusal("prompt is too long"), APIError.http(provider: "Gemini", statusCode: 429, body: Data("{}".utf8)),
+                      APIError.http(provider: "Gemini", statusCode: 500, body: Data("{}".utf8))] {
+            let key = "test|\(UUID().uuidString)"
+            let sent = Locked(0)
+            await #expect(throws: APIError.self) {
+                _ = try await GeminiCacheControlFallback.run(key: key, oneShot: true) { _ -> String in
+                    sent.mutate { $0 += 1 }
+                    throw error
+                }
+            }
+            #expect(sent.value == 1, "\(error.message)")
+            #expect(!GeminiCacheControlFallback.refused(key: key))
+        }
+    }
+
+    @Test("a call that isn't one-shot is sent once, without the field")
+    func notOneShot() async throws {
+        let sent = Locked<[Bool]>([])
+        _ = try await GeminiCacheControlFallback.run(key: "test|x", oneShot: false) { withField in
+            sent.mutate { $0.append(withField) }
+            return 0
+        }
+        #expect(sent.value == [false])
+    }
+}

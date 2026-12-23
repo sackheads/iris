@@ -402,27 +402,32 @@ struct LLMClient {
                 let key = GeminiThinkingFallback.endpointKey(authMode: config.geminiAuthMode, baseURL: config.geminiBaseURL, model: modelName)
                 // A guard's cloud call owns its level: `CloudAuxiliaryEngine.sendAsking` (#800) catches the
                 // 400, remembers it and tells the person, so no ladder here may answer it first.
+                // #1705: an endpoint that once refused the cache-write opt-out isn't sent it again this process.
+                if asked.oneShot, GeminiCacheControlFallback.refused(key: key) { asked.oneShot = false }
                 response = try await GeminiThinkingFallback.run(key: key, level: asked.thinkingLevel, includeThoughts: false,
                                                                 laddered: !asked.ignoresTierThinkingLevel) { rung in
                     var attempt = asked
                     attempt.thinkingLevel = rung.level
-                    let urlRequest = try await makeGeminiURLRequest(request: attempt, modelName: modelName, streaming: false)
-                    let (data, urlResponse) = try await providerSession.data(for: urlRequest)
+                    return try await GeminiCacheControlFallback.run(key: key, oneShot: attempt.oneShot) { oneShot in
+                        attempt.oneShot = oneShot
+                        let urlRequest = try await makeGeminiURLRequest(request: attempt, modelName: modelName, streaming: false)
+                        let (data, urlResponse) = try await providerSession.data(for: urlRequest)
 
-                    guard let httpResponse = urlResponse as? HTTPURLResponse else {
-                        throw URLError(.badServerResponse)
+                        guard let httpResponse = urlResponse as? HTTPURLResponse else {
+                            throw URLError(.badServerResponse)
+                        }
+
+                        if httpResponse.statusCode != 200 {
+                            // Full body goes to the console; the chat only ever sees the capped form.
+                            print("API Error (\(httpResponse.statusCode)): \(String(data: data, encoding: .utf8) ?? "<non-utf8 body>")")
+                            throw APIError.http(provider: "Gemini", statusCode: httpResponse.statusCode, body: data,
+                                                headers: httpResponse.allHeaderFields)
+                        }
+
+                        let decoder = JSONDecoder()
+                        decoder.keyDecodingStrategy = .useDefaultKeys
+                        return try decoder.decode(GeminiResponse.self, from: data)
                     }
-
-                    if httpResponse.statusCode != 200 {
-                        // Full body goes to the console; the chat only ever sees the capped form.
-                        print("API Error (\(httpResponse.statusCode)): \(String(data: data, encoding: .utf8) ?? "<non-utf8 body>")")
-                        throw APIError.http(provider: "Gemini", statusCode: httpResponse.statusCode, body: data,
-                                            headers: httpResponse.allHeaderFields)
-                    }
-
-                    let decoder = JSONDecoder()
-                    decoder.keyDecodingStrategy = .useDefaultKeys
-                    return try decoder.decode(GeminiResponse.self, from: data)
                 }
             }
             
