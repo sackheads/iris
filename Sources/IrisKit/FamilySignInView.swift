@@ -28,9 +28,10 @@ struct FamilySignInView: View {
         }
     }
 
-    /// A Providers row shows the sign-in while its switch is on, while the family can't authenticate yet (when the
-    /// switch can't be turned on), or while the person has it open.
-    static func showsInRow(enabled: Bool, configured: Bool, open: Bool) -> Bool { enabled || open || !configured }
+    /// A Providers row shows the sign-in while the family can't authenticate yet (when the switch can't be turned on), or
+    /// while the person has it open. A switched-on family folds too once signed in (#1831): with two or three families on,
+    /// the list was mostly forms.
+    static func showsInRow(configured: Bool, open: Bool) -> Bool { open || !configured }
 
     var body: some View {
         ForEach(Self.controls(family, config: config), id: \.self) { control($0) }
@@ -96,42 +97,46 @@ struct FamilySignInView: View {
     }
 }
 
-/// A Providers row's sign-in (#1824). It opens on its own when the row first shows a family that isn't signed in, and
-/// stays open until the person folds it. Signing in folded it before: the first character of a key, a prefilled Vertex
-/// project or a switch to ADC each makes the family signed in, and the field went away mid-edit (dev-1's review).
+/// A Providers row's sign-in (#1824). It opens on its own when the row first shows a family that isn't signed in, or when
+/// the family stops being signed in (a cleared key), and stays open until the person folds it with Done, whether or not
+/// its switch is on (#1831). Signing in folded it before: the first character of a key, a prefilled Vertex project or a
+/// switch to ADC each makes the family signed in, and the field went away mid-edit (dev-1's review).
 /// Folded, it shows the key's hint and a button that opens it again.
 struct FamilySignInDisclosure: View {
     @Bindable var config: ConfigManager
     let family: LLMProvider
-    let enabled: Bool
     let configured: Bool
     let quotaProject: @Sendable () async -> String?
     /// Set from `configured` when the row first appears; a later change to `configured` leaves it, which is the point.
     @State private var open: Bool
 
-    init(config: ConfigManager, family: LLMProvider, enabled: Bool, configured: Bool, open: Bool? = nil,
+    init(config: ConfigManager, family: LLMProvider, configured: Bool, open: Bool? = nil,
          quotaProject: @escaping @Sendable () async -> String? = { await ADCCredentialManager.shared.getQuotaProject() }) {
         _config = Bindable(config)
         self.family = family
-        self.enabled = enabled
         self.configured = configured
         self.quotaProject = quotaProject
         _open = State(initialValue: open ?? !configured)
     }
 
     var body: some View {
-        if FamilySignInView.showsInRow(enabled: enabled, configured: configured, open: open) {
-            FamilySignInView(config: config, family: family, quotaProject: quotaProject)
-            if !enabled && configured {
-                Button("Done") { open = false }.controlSize(.small)
-            }
-        } else {
-            HStack {
-                if let key = SubagentProvidersSection.builtInKey(family, config: config) {
-                    Text("Key: " + KeyHint.text(key)).font(.caption).foregroundColor(.secondary)
+        Group {
+            if FamilySignInView.showsInRow(configured: configured, open: open) {
+                FamilySignInView(config: config, family: family, quotaProject: quotaProject)
+                if configured {
+                    Button("Done") { open = false }.controlSize(.small)
                 }
-                Button("Change sign-in…") { open = true }.controlSize(.small)
+            } else {
+                HStack {
+                    if let key = SubagentProvidersSection.builtInKey(family, config: config) {
+                        Text("Key: " + KeyHint.text(key)).font(.caption).foregroundColor(.secondary)
+                    }
+                    Button("Change sign-in…") { open = true }.controlSize(.small)
+                }
             }
         }
+        // A cleared key shows the form because the family isn't signed in; held open, so typing the new key's first
+        // character doesn't fold it mid-edit.
+        .onChange(of: configured) { _, now in if !now { open = true } }
     }
 }
