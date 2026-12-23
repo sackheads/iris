@@ -167,17 +167,37 @@ struct FamilySignInTests {
 
     // MARK: #1831: a signed-in row folds whatever its switch says, and a cleared sign-in reopens and stays open
 
+    /// The row in a VStack, not a Form: offscreen, a Form never lays out the rows a folded row grows into (its ink only
+    /// shrank, while the same row in a stack opened), so a fold that opens is measured here.
+    private struct StackRow: View {
+        let config: ConfigManager
+        var body: some View {
+            VStack(alignment: .leading) {
+                FamilySignInDisclosure(config: config, family: .anthropic,
+                                       configured: config.isConfigured(family: .anthropic), quotaProject: { nil })
+            }
+            .frame(width: FamilySignInTests.rowSize.width, height: FamilySignInTests.rowSize.height, alignment: .topLeading)
+        }
+    }
+
+    private func openStackInk(_ config: ConfigManager) -> Int {
+        ViewHost(size: Self.rowSize) {
+            VStack(alignment: .leading) { FamilySignInView(config: config, family: .anthropic, quotaProject: { nil }) }
+                .frame(width: Self.rowSize.width, height: Self.rowSize.height, alignment: .topLeading)
+        }.inkPixels()
+    }
+
     @Test("a folded row whose sign-in is cleared opens, and stays open as the person types the new one")
     func clearedSignInReopens() {
         let (config, _, suite) = harness(); defer { teardown(suite) }
         config.anthropicVertexProject = "p"
-        let host = ViewHost(size: Self.rowSize) { AnthropicRow(config: config) }
-        #expect(host.inkPixels() * 2 < openInk(config), "precondition: folded")
+        let host = ViewHost(size: Self.rowSize) { StackRow(config: config) }
+        #expect(host.inkPixels() * 2 < openStackInk(config), "precondition: folded")
         #expect(host.repaints { config.anthropicVertexProject = "" })
-        #expect(host.inkPixels() * 2 > openInk(config), "not signed in: open")
+        #expect(host.inkPixels() * 2 > openStackInk(config), "not signed in: open")
         host.repaints(within: 1) { config.anthropicVertexProject = "q" }
         #expect(config.isConfigured(family: .anthropic), "precondition: the first character signs it in again")
-        #expect(host.inkPixels() * 2 > openInk(config), "still open, not folded mid-edit")
+        #expect(host.inkPixels() * 2 > openStackInk(config), "still open, not folded mid-edit")
     }
 
     @Test("control: a folded row doesn't redraw for a change that leaves it signed in")
