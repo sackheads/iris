@@ -135,7 +135,7 @@ struct SubagentProvidersSection: View {
             let id = model.trimmingCharacters(in: .whitespacesAndNewlines)
             return "\(name) \(id.isEmpty ? "not set" : id)"
         }
-        return "Tier models: \(tiers.joined(separator: " · ")) (set in the primary block while it's the primary), "
+        return "Tier models: \(tiers.joined(separator: " · ")) (set in the primary block when it's the primary), "
             + "plus any extra models below. Subagents sent here send their whole context to \(family.rawValue)."
     }
 
