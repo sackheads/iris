@@ -161,13 +161,14 @@ names it. Settings writes or clears a value and never shows one back. A dev buil
   its own never gets them: it keeps its fixed environment.
 - **Names are strict:** capital letters, digits and `_`, at most 16 a profile. A name the role sandbox sets or removes
   itself is refused, and the profile doesn't read until it's gone: `PATH`, `HOME`, `TMPDIR`, `SHELL`, `ZDOTDIR`,
-  `BASH_ENV`, `ENV`, and anything starting `GIT_`, `GH_`, `IRIS_`, `XDG_`, `DYLD_` or `LD_`. The GitHub token is the
+  `BASH_ENV`, `ENV`, `SSH_ASKPASS`, and anything starting `GIT_`, `GH_`, `IRIS_`, `XDG_`, `DYLD_` or `LD_`. The GitHub token is the
   GitHub switch's, never a pass-through.
 - **A name with no value set** is left out, and a command that fails names it in one line. On a turn they aren't
   passed on, a failed command says only that the profile's secrets weren't passed, naming none. A command that
   succeeds says nothing.
-- **A value printed back is replaced with `[secret NAME]`** where it appears as it is, for values of 8 characters or
-  more. That's a convenience, not a boundary: anything the command runs can use the value, encode it or send it out,
+- **A value printed back is replaced with `[secret NAME]`**, for values of 8 characters or more: as it is, and in its
+  base64, hex, percent-encoded and JSON-escaped spellings. That's a convenience, not a boundary: anything the command
+  runs can use the value, transform it another way or send it out,
   with Network on, a cloned repository's build scripts included. Pass only what the profile's work needs, and usually
   Network with it, since a registry token is no use without the network.
 - **Profiles only:** a job has no `env:` of its own, and nothing passes a secret by pattern.
