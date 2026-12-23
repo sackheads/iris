@@ -134,4 +134,11 @@ struct TranscriptFollowTests {
         #expect(!scrolls)
         #expect(!pass.atBottom)
     }
+
+    @Test("content shrinking under a still viewport re-measures: /clear while scrolled up is at the bottom again (the minder's point 1)")
+    func shrinkMeasures() {
+        let readingTop = probe(offset: 0, content: 3000)
+        #expect(F.atBottom(previous: false, old: readingTop, new: probe(offset: 0, content: 100)), "short content is at the bottom")
+        #expect(!F.atBottom(previous: false, old: readingTop, new: probe(offset: 0, content: 2000)), "still long, still away")
+    }
 }

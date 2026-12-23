@@ -43,9 +43,10 @@ enum TranscriptFollow {
 
     /// Content growing under a still viewport isn't the person scrolling away: it's the reply
     /// arriving before the follow-scroll, and reading it as "away" would stop the follow for good.
-    /// Only a moved offset or a resized viewport re-measures.
+    /// Everything else re-measures: a moved offset, a resized viewport, and content that shrank
+    /// (`/clear`, a shorter chat), which may now fit (the minder's review).
     static func atBottom(previous: Bool, old: Probe, new: Probe) -> Bool {
-        if new.offsetY == old.offsetY && new.containerHeight == old.containerHeight {
+        if new.offsetY == old.offsetY && new.containerHeight == old.containerHeight && new.contentHeight >= old.contentHeight {
             return previous
         }
         return new.visibleMaxY >= new.contentHeight - atBottomThreshold
