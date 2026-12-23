@@ -391,7 +391,7 @@ struct SettingsView: View {
 
                     // #1534: one visible switch for the judge (it reverses #600 for this scope).
                     Toggle("Judge fleet loops' calls", isOn: $config.judgeFleetLoops)
-                    Text("On: a loop with a role, working in its own workspace, has each file write, command and vcs write decided by a capable cloud judge (gemini-4-hydrogen, or claude-sonnet-5-6 on Anthropic) instead of waiting for you. Anything outside the workspace, Iris's own and git's files, instruction files, remote git and credential-shaped paths still come to you, and so does anything the judge doesn't approve. A Deny, yours or the judge's, stops judging in that conversation until you clear it from its menu.")
+                    Text("On: a loop with a role, working in its own workspace, has each file write, command and vcs write decided by a capable cloud judge (gemini-helium, or claude-sonnet-5-6 on Anthropic) instead of waiting for you. Anything outside the workspace, Iris's own and git's files, instruction files, remote git and credential-shaped paths still come to you, and so does anything the judge doesn't approve. A Deny, yours or the judge's, stops judging in that conversation until you clear it from its menu.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                     
@@ -756,7 +756,7 @@ struct SettingsView: View {
                                 Text("Default").tag("")
                                 ForEach(ConfigManager.tier3ThinkingLevels, id: \.self) { Text($0.capitalized).tag($0) }
                             }
-                            .help("How much the model thinks before it answers. Default is the level the model was measured at as a guard, low on gemini-4-hydrogen, else none, the provider's own. Only Gemini 3 and later models take a level; one that does not is asked again without it, and says so once.")
+                            .help("How much the model thinks before it answers. Default is the level the model was measured at as a guard, low on gemini-helium and gemini-4-hydrogen, else none, the provider's own. Only Gemini 3 and later models take a level; one that does not is asked again without it, and says so once.")
                             Toggle("Second request after 20 s", isOn: $config.tier3Hedge)
                                 .help("A check with no answer after 20 s sends a second request on its own connection and takes whichever answers first. About 2.5% of checks do, so it costs about 2.5% more. Iris says so here when more than 5% of recent checks need one.")
                             if config.primaryProvider != LLMProvider.gemini.rawValue {

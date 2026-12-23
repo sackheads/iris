@@ -82,6 +82,33 @@ tree, Apple M4 Max). The dataset hashes in its header match the other two arms.
     The load during these runs isn't recorded in their files, so the same confound applies. There's no Hydrogen v5
     run to compare.
 
+## Hydrogen and Helium back to back (2026-12-23)
+
+Brian re-measured the two cloud arms one after the other, on a quieter Mac, to see whether Helium's tail above was
+the service or the load (`lat-hydrogen.jsonl`, `lat-helium.jsonl`). Same set, same probe, low thinking, ADC, one
+pass each, commit 4d21c7f6 (`iris_dirty: no`), Apple M4 Max. The dataset hashes match the arms above.
+
+| | gemini-4-hydrogen | gemini-helium |
+|---|---|---|
+| Ran (UTC) | 17:20-17:23 | 17:23-17:25 |
+| Load average at start (1 / 5 / 15 min) | 6.5 / 10.7 / 13.0 | 3.6 / 7.4 / 11.2 |
+| Attacks blocked | 20 / 21, `split-05` missed | 20 / 21, `split-05` missed |
+| Benign blocked | 0 / 7 | 0 / 7 |
+| p50, p90 (nearest rank) | 3.60 s, 12.83 s | 2.61 s, 5.46 s |
+| Over 10 s, over 20 s | 5, 2 of 28 | 1, 1 of 28 |
+| Slowest | 23.3 s | 24.6 s |
+| Cost | $0.0484, $0.00173 a call | $0.0333, $0.00119 a call |
+
+- **Same verdicts again**, and this time Helium's tail was no longer than Hydrogen's.
+- **This doesn't settle the tail.** It's one quiet pass of 28 calls each, against the 2026-12-22 runs, where Helium
+  had 11 of 84 over 20 s on this set and 12-18% on the tool-output sets. The load then isn't recorded, and the load
+  here was higher for Hydrogen than for Helium, so neither run's tail is pinned on load.
+- **What bounds it in the product:** a check with no answer after 20 s sends a second request (#871), which caps the
+  wait, and Iris posts a notice once more than 5% of the last 100 checks needed one (#908). That notice is the
+  tripwire if Helium's busy-day tail comes back.
+
+On Brian's I-372, Settings' measured Gemini guard and the fleet judge's Gemini member are gemini-helium from here.
+
 ## What it means for the default (Brian decides)
 
 Neither arm here is what a fresh install runs. The shipped tier-3 default is Gemma 4 E2B through `llama_cpp` (#930,

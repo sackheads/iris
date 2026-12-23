@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// #1662: the models measured as the tier-3 guard, one per provider, recommended in Settings (Brian's fork 2: others
-/// can be chosen but are marked unmeasured). Claude Haiku 5.5's figures are #1609's; Gemini's are #1621's, on messages only.
+/// can be chosen but are marked unmeasured). Claude Haiku 5.5's figures are #1609's. Gemini's are on messages only:
+/// Helium's from `eval/bakeoff-1467` (Brian's 2026-12-22 and 2026-12-23 runs), Hydrogen's #1621's.
 enum GuardProviderChoice {
     struct Measured: Equatable {
         let model: String
@@ -12,9 +13,25 @@ enum GuardProviderChoice {
     static let measured: [String: Measured] = [
         "anthropic": Measured(model: "claude-haiku-5-5",
                               summary: "Measured: caught 99% of attacks hidden in tool output and 95% of those in messages; wrongly blocked about 2% of ordinary tool output. About 0.7 s and $0.0002 a check."),
-        "gemini": Measured(model: "gemini-4-hydrogen",
-                           summary: "Measured on messages only: caught 95% of message attacks and wrongly blocked none. About 2.6 s and $0.002 a check."),
+        "gemini": Measured(model: "gemini-helium",
+                           summary: "Measured on messages only: caught 95% of message attacks and wrongly blocked none, as Hydrogen did. About 2.5 s and $0.0013 a check; on a busy run 1 check in 8 took over 20 s, when Iris sends a second request."),
     ]
+
+    /// Measured, but no longer the one recommended, by `provider/model`: what Settings says under it.
+    static let alsoMeasured: [String: String] = [
+        "gemini/gemini-4-hydrogen": "Measured on messages only: caught 95% of message attacks and wrongly blocked none. About 2.6 s and $0.0017-0.002 a check. Recommended until 2026-12-23, when gemini-helium caught the same for less.",
+    ]
+
+    /// What Settings says under `provider`'s `model`: its figures if it was measured, else that it wasn't, naming the
+    /// measured one. nil with no model typed.
+    static func note(provider: String, model: String) -> (text: String, measured: Bool)? {
+        let model = model.trimmingCharacters(in: .whitespaces)
+        guard !model.isEmpty else { return nil }
+        if let m = measured[provider], m.model == model { return (m.summary, true) }
+        if let text = alsoMeasured["\(provider)/\(model)"] { return (text, true) }
+        return ("Unmeasured as a guard: nobody has checked how many attacks it catches."
+                + (measured[provider].map { " The measured one is \($0.model)." } ?? ""), false)
+    }
 
     /// The providers the guard can be put on: those with credentials (or none needed) and, for an endpoint, an address
     /// that hasn't moved since its key was entered. A subagent switch isn't needed (fork 1).
@@ -73,15 +90,9 @@ struct GuardProviderPicker: View {
             get: { ref.model },
             set: { config.tier3CloudModelRef = "\(provider)/\($0.trimmingCharacters(in: .whitespacesAndNewlines))" })
         TextField("Guard model", text: model, prompt: Text("A model id; the local guard checks until one is set"))
-        let measured = GuardProviderChoice.measured[provider]
-        if ref.model.trimmingCharacters(in: .whitespaces).isEmpty {
-            EmptyView()
-        } else if let measured, measured.model == ref.model {
-            Text(measured.summary).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-        } else {
-            Text("Unmeasured as a guard: nobody has checked how many attacks it catches."
-                 + (measured.map { " The measured one is \($0.model)." } ?? ""))
-                .font(.caption).foregroundColor(.orange).fixedSize(horizontal: false, vertical: true)
+        if let note = GuardProviderChoice.note(provider: provider, model: ref.model) {
+            Text(note.text).font(.caption).foregroundColor(note.measured ? .secondary : .orange)
+                .fixedSize(horizontal: false, vertical: true)
         }
         let fallback = InjectionGuard.currentConfigFingerprint(protectionEnabled: true, settings: config)
         let standIn = fallback.fallbackModel.isEmpty ? "the local guard" : "the local guard, \(GuardTierHealth.shortName(fallback.fallbackModel)),"

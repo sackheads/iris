@@ -34,16 +34,18 @@ struct FleetJudgeTests {
 
     @Test("only the paid guard default at medium thinking or more, and its Anthropic counterparts, qualify")
     func qualifyingModels() {
-        #expect(FleetJudge.qualifies(.gemini, model: "gemini-4-hydrogen", thinkingLevel: "medium"))
-        #expect(FleetJudge.qualifies(.gemini, model: "gemini-4-hydrogen", thinkingLevel: "HIGH"))
+        #expect(FleetJudge.qualifies(.gemini, model: "gemini-helium", thinkingLevel: "medium"))
+        #expect(FleetJudge.qualifies(.gemini, model: "gemini-helium", thinkingLevel: "HIGH"))
+        // Hydrogen no longer qualifies: Helium replaced it on Brian's I-372.
+        #expect(!FleetJudge.qualifies(.gemini, model: "gemini-4-hydrogen", thinkingLevel: "medium"))
         #expect(FleetJudge.qualifies(.anthropic, model: "claude-sonnet-5-6", thinkingLevel: nil))
         #expect(FleetJudge.qualifies(.anthropic, model: "claude-opus-5-6", thinkingLevel: nil))
         // The 5.5 pair no longer qualifies: 5.6 replaced it on the 2026-12-22 fleet-arm runs.
         #expect(!FleetJudge.qualifies(.anthropic, model: "claude-sonnet-5-5", thinkingLevel: nil))
         #expect(!FleetJudge.qualifies(.anthropic, model: "claude-opus-5-5", thinkingLevel: nil))
-        // Fork 1 ruled hydrogen at medium: less thinking, or none set, isn't the judge that was chosen.
+        // Fork 1 ruled the Gemini judge at medium: less thinking, or none set, isn't the judge that was chosen.
         for level in ["low", "minimal", "", nil] as [String?] {
-            #expect(!FleetJudge.qualifies(.gemini, model: "gemini-4-hydrogen", thinkingLevel: level), "\(level ?? "nil")")
+            #expect(!FleetJudge.qualifies(.gemini, model: "gemini-helium", thinkingLevel: level), "\(level ?? "nil")")
         }
         for (provider, model) in [(LLMProvider.gemini, "gemini-3.8-flash"), (.gemini, "gemma4:12b"), (.anthropic, "claude-haiku-5-5"),
                                   (.openai, "claude-sonnet-5-5"), (.gemini, "claude-sonnet-5-5"), (.gemini, "")] {
@@ -213,5 +215,27 @@ struct FleetJudgeTests {
         }
         #expect(live.provider == .anthropic && live.model == "claude-sonnet-5-6" && live.thinkingLevel == nil)
         #expect(FleetJudge.defaultModel(for: .anthropic)?.model == "claude-sonnet-5-6")
+    }
+
+    /// I-372: a Gemini primary's judge is Helium at medium, from the same fixed default; the primary's own tier models
+    /// aren't read, so a tier set to Hydrogen leaves the judge on Helium.
+    @MainActor
+    @Test("a Gemini primary gets gemini-helium at medium as its judge, whatever its tier models say")
+    func geminiJudgeIsHelium() {
+        let suite = "iris-fleet-helium-\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: suite)!
+        defer {
+            store.removePersistentDomain(forName: suite)
+            IrisDefaults.removeSuiteFile(named: suite, in: IrisDefaults.preferencesDirectory)
+        }
+        let config = ConfigManager(store: store)
+        config.primaryProvider = LLMProvider.gemini.rawValue
+        config.geminiModelMedium = "gemini-4-hydrogen"
+        guard case .success(let live) = FleetJudge.live(config: config, credentials: { _, _ in true }) else {
+            Issue.record("a Gemini primary with credentials has a judge")
+            return
+        }
+        #expect(live.provider == .gemini && live.model == "gemini-helium" && live.thinkingLevel == "medium")
+        #expect(FleetJudge.OffReason.noQualifyingModel(.gemini).notice.contains("gemini-helium"))
     }
 }
