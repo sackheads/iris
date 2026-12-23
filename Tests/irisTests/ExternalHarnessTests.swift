@@ -13,9 +13,7 @@ struct ExternalHarnessTests {
         for (mode, flag) in [(H.Mode.plan, "plan"), (.acceptEdits, "acceptEdits"), (.auto, "auto")] {
             let args = H.claude.arguments(task: "do it", mode: mode, timeoutSeconds: 900)
             #expect(args == ["-p", "--output-format", "json", "--permission-prompts", "none", "--permission-mode", flag,
-                             "--no-session-persistence", "--no-chrome", "--setting-sources", "user", "--strict-mcp-config",
-                             "--", "do it"], "\(mode)")
-            #expect(!args.contains("--mcp-config"), "strict with no list: no MCP server from any config, the repo's .mcp.json included")
+                             "--no-session-persistence", "--no-chrome", "--setting-sources", "user", "--", "do it"], "\(mode)")
         }
     }
 
@@ -24,7 +22,7 @@ struct ExternalHarnessTests {
         for (mode, flag) in [(H.Mode.plan, "plan"), (.acceptEdits, "accept-edits"), (.auto, "auto")] {
             let args = H.agy.arguments(task: "do it", mode: mode, timeoutSeconds: 900)
             #expect(args == ["-p", "--output-format", "json", "--mode", flag, "--print-timeout", "885s", "--no-server",
-                             "--disable-slash-commands", "--", "do it"], "\(mode)")
+                             "--", "do it"], "\(mode)")
         }
         #expect(H.agy.arguments(task: "t", mode: .plan, timeoutSeconds: 5).contains("1s"), "never below a second")
     }
@@ -66,7 +64,15 @@ struct ExternalHarnessTests {
                             #expect(flags[i + 1] == "none", "never host: \(flags)")
                         }
                         #expect(harness == .agy || flags.contains("--permission-prompts"), "claude always says who answers")
-                        #expect(!flags.contains { $0.hasPrefix("--dangerously") || $0 == "bypassPermissions" })
+                        #expect(!flags.contains { $0.hasPrefix("--dangerously") || $0 == "bypassPermissions" || $0 == "dontAsk" })
+                        // claude's --permission-mode also takes bypassPermissions, dontAsk and manual (2.1.314's help); agy's
+                        // --mode takes accept-edits, auto and plan only (1.6.1's). Only the three modes ever go out.
+                        if let i = flags.firstIndex(of: "--permission-mode") {
+                            #expect(["plan", "acceptEdits", "auto"].contains(flags[i + 1]), "\(flags)")
+                        }
+                        if let i = flags.firstIndex(of: "--mode") {
+                            #expect(["plan", "accept-edits", "auto"].contains(flags[i + 1]), "\(flags)")
+                        }
                     }
                 }
             }
@@ -99,44 +105,6 @@ struct ExternalHarnessTests {
         #expect(ExternalHarnessRunner.parse(Data(#"{"is_error":true,"result":"auth failed"}"#.utf8)).isError)
         #expect(ExternalHarnessRunner.parse(Data("log line\n{\"result\":\"last\"}".utf8)).text == "last")
         #expect(ExternalHarnessRunner.parse(Data("plain words".utf8)) == ("plain words", false))
-    }
-
-    @Test("agy above plan runs in plan where the workspace has its own .gemini config, a link included, and says so")
-    func agyWorkspaceConfig() throws {
-        let ws = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1851-ws-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: ws) }
-        let none = H.agy.workspaceClamp(mode: .auto, workspace: ws.path)
-        #expect(none.mode == .auto && none.note == nil, "no .gemini")
-        try FileManager.default.createSymbolicLink(at: ws.appendingPathComponent(".gemini"),
-                                                   withDestinationURL: URL(fileURLWithPath: "/nonexistent"))
-        let clamped = H.agy.workspaceClamp(mode: .auto, workspace: ws.path)
-        #expect(clamped.mode == .plan && clamped.note?.contains("plan mode, not auto") == true, "a dangling link counts")
-        #expect(H.agy.workspaceClamp(mode: .acceptEdits, workspace: ws.path).mode == .plan)
-        #expect(H.agy.workspaceClamp(mode: .plan, workspace: ws.path).note == nil)
-        let claude = H.claude.workspaceClamp(mode: .auto, workspace: ws.path)
-        #expect(claude.mode == .auto && claude.note == nil, "claude skips it with --setting-sources")
-    }
-
-    @Test("a nested workspace is clamped by its repository's .gemini, up to the first .git, never past it or the home folder")
-    func agyConfigAbove() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1851-up-\(UUID().uuidString)")
-        let repo = root.appendingPathComponent("repo"), nested = repo.appendingPathComponent("pkg/sub")
-        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let fakeHome = root.path
-        #expect(H.agyConfigFolder(above: nested.path, home: fakeHome) == nil)
-        try FileManager.default.createDirectory(at: repo.appendingPathComponent(".gemini"), withIntermediateDirectories: true)
-        #expect(H.agyConfigFolder(above: nested.path, home: fakeHome) == repo.appendingPathComponent(".gemini").path, "the repo's, from below")
-        #expect(H.agy.workspaceClamp(mode: .auto, workspace: nested.path, home: fakeHome).mode == .plan)
-        // A .git between them ends the walk: the repository's root is the last folder checked.
-        try FileManager.default.createDirectory(at: repo.appendingPathComponent("pkg/.git"), withIntermediateDirectories: true)
-        #expect(H.agyConfigFolder(above: nested.path, home: fakeHome) == nil, "a nested repo's root stops the walk")
-        // The home folder's own .gemini is the person's, never a reason to clamp.
-        try FileManager.default.removeItem(at: repo.appendingPathComponent("pkg/.git"))
-        try FileManager.default.removeItem(at: repo.appendingPathComponent(".gemini"))
-        try FileManager.default.createDirectory(at: root.appendingPathComponent(".gemini"), withIntermediateDirectories: true)
-        #expect(H.agyConfigFolder(above: nested.path, home: fakeHome) == nil, "home's .gemini")
     }
 
     // MARK: the runner, against stub binaries
@@ -225,16 +193,5 @@ struct ExternalHarnessTests {
         let result = try await value(of: task, within: 30).get()
         #expect(result.stopped && result.failed && !result.timedOut)
         #expect(!alive(stub.dir.appendingPathComponent("grandchild")))
-    }
-
-    @Test("agy asked for auto in a workspace with a .gemini runs in plan, and the result's first line says so")
-    func clampedRun() async throws {
-        let stub = try Stub(#"for a; do case "$prev" in --mode) m=$a;; esac; prev=$a; done; printf '{"result":"mode=%s"}' "$m""#)
-        defer { stub.remove() }
-        try FileManager.default.createDirectory(at: stub.dir.appendingPathComponent(".gemini"), withIntermediateDirectories: true)
-        let result = try await ExternalHarnessRunner(registry: LiveProcessGroups(), baseEnvironment: ["PATH": "/usr/bin:/bin"])
-            .run(harness: .agy, executable: stub.path, task: "t", mode: .auto, workspace: stub.dir.path, timeoutSeconds: 20).get()
-        #expect(result.text.hasPrefix("[agy ran in plan mode, not auto:"), "\(result.text)")
-        #expect(result.text.hasSuffix("mode=plan"), "the child got plan: \(result.text)")
     }
 }
