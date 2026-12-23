@@ -16,9 +16,10 @@ import Foundation
 /// `Authorization`), never the body, and is never sent anywhere. Gemini has no equivalent static
 /// builder — its instance method (`LLMClient.makeGeminiURLRequest`) reads
 /// `ConfigManager.shared.geminiAPIKey` and performs an async ADC handshake before it ever touches
-/// the body — but its wire body is nothing but `LLMClient.encodeGeminiBody(request)`, which both
-/// call; Gemini's streaming and non-streaming bodies are identical, so its own `stream` argument
-/// is unused.
+/// the body — but its wire body is `LLMClient.encodeGeminiBody(request)`, which both call, plus a
+/// one-shot auxiliary call's `cacheControl` on the API-key route (#1705, `geminiWireBody`), which a
+/// dump never has; Gemini's streaming and non-streaming bodies are identical, so its own `stream`
+/// argument is unused.
 enum RequestDump {
     /// Never sent over the network: only ever used locally to build a request whose body we then
     /// discard the transport for and write to disk instead.

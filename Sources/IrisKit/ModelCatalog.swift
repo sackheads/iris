@@ -483,9 +483,9 @@ struct ModelCatalog: Sendable {
                 }
                 urlRequest.url = finalURL
             }
-            // #1705: a probe is one-shot, so on the API-key route it writes nothing to the implicit cache.
-            urlRequest.httpBody = try LLMClient.encodeGeminiBody(
-                request, cacheWritesOff: LLMClient.cacheWritesOffRoute(isADC: geminiADC, customBaseURL: baseURL))
+            // #1705: no cache-write opt-out here, though it's one-shot: Settings' model check is a single call a person
+            // presses, and it must fail only for the model, never for a field the endpoint might refuse (dev-2's review).
+            urlRequest.httpBody = try LLMClient.encodeGeminiBody(request)
             _ = try await performRequest(urlRequest, provider: "Gemini")
         }
     }
