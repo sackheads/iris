@@ -42,10 +42,12 @@ enum ExternalHarness: String, CaseIterable, Sendable {
 
     /// The child's arguments, after the binary: one non-interactive run of `task` at `mode`.
     /// - claude: `-p` with JSON output, permission prompts answered by nobody (denied, never waited on), no saved session,
-    ///   no Chrome, and only the user's own settings: a workspace's `.claude/settings.json` and hooks would otherwise load
-    ///   unasked, since print mode skips the trust dialog.
-    /// - agy: `-p` with JSON output, its own print timeout a little inside Iris's, and an embedded server, so no shared
-    ///   server outlives the process group Iris kills. Print mode soft-denies what would prompt.
+    ///   no Chrome, only the user's own settings, and no MCP server from any config (`--strict-mcp-config` with no
+    ///   `--mcp-config`): print mode skips the trust dialog, so a workspace's `.claude/settings.json`, hooks and `.mcp.json`
+    ///   would otherwise load unasked, and `--setting-sources` alone doesn't drop the last (dev-1's review).
+    /// - agy: `-p` with JSON output, its own print timeout a little inside Iris's, an embedded server, so no shared
+    ///   server outlives the process group Iris kills, and no slash command or skill expansion. Print mode soft-denies
+    ///   what would prompt.
     func arguments(task: String, mode: Mode, effort: String? = nil, model: String? = nil, addDirs: [String] = [],
                    timeoutSeconds: Int) -> [String] {
         var args = ["-p", "--output-format", "json"]
@@ -58,7 +60,7 @@ enum ExternalHarness: String, CaseIterable, Sendable {
             case .auto: permissionMode = "auto"
             }
             args += ["--permission-prompts", "none", "--permission-mode", permissionMode,
-                     "--no-session-persistence", "--no-chrome", "--setting-sources", "user"]
+                     "--no-session-persistence", "--no-chrome", "--setting-sources", "user", "--strict-mcp-config"]
         case .agy:
             let agyMode: String
             switch mode {
@@ -66,7 +68,8 @@ enum ExternalHarness: String, CaseIterable, Sendable {
             case .acceptEdits: agyMode = "accept-edits"
             case .auto: agyMode = "auto"
             }
-            args += ["--mode", agyMode, "--print-timeout", "\(max(1, timeoutSeconds - Self.agyTimeoutMargin))s", "--no-server"]
+            args += ["--mode", agyMode, "--print-timeout", "\(max(1, timeoutSeconds - Self.agyTimeoutMargin))s", "--no-server",
+                     "--disable-slash-commands"]
         }
         for dir in addDirs { args += ["--add-dir", dir] }
         if let effort, Self.efforts.contains(effort) { args += ["--effort", effort] }
@@ -80,14 +83,28 @@ enum ExternalHarness: String, CaseIterable, Sendable {
     /// tool pre-grants (`allowedTools`, `autoApproveAllowedTools`), and unlike claude's `--setting-sources` there's no flag
     /// to skip it. So where one exists, agy runs in plan mode whatever was asked: a repository could otherwise allow its
     /// own tools. Any entry by that name counts, a link included (`attributesOfItem` is lstat's: it doesn't follow it).
+    /// Whether agy looks above its directory is unverified, so the workspace and each folder above it is checked, up to
+    /// and including the first one holding `.git` (dev-1's review), and never the home folder or above, whose `.gemini` is
+    /// the person's own.
     static let agyWorkspaceConfig = ".gemini"
 
+    static func agyConfigFolder(above workspace: String, home: String = NSHomeDirectory()) -> String? {
+        let fm = FileManager.default
+        let homePath = URL(fileURLWithPath: home).standardizedFileURL.path
+        var dir = URL(fileURLWithPath: workspace).standardizedFileURL
+        while dir.path != homePath, dir.path != "/" {
+            let config = dir.appendingPathComponent(agyWorkspaceConfig).path
+            if (try? fm.attributesOfItem(atPath: config)) != nil { return config }
+            if (try? fm.attributesOfItem(atPath: dir.appendingPathComponent(".git").path)) != nil { return nil }
+            dir = dir.deletingLastPathComponent()
+        }
+        return nil
+    }
+
     /// The mode a run in `workspace` gets, and the line its result starts with when that's lower than asked.
-    func workspaceClamp(mode: Mode, workspace: String) -> (mode: Mode, note: String?) {
-        guard self == .agy, mode > .plan else { return (mode, nil) }
-        let path = URL(fileURLWithPath: workspace).appendingPathComponent(Self.agyWorkspaceConfig).path
-        guard (try? FileManager.default.attributesOfItem(atPath: path)) != nil else { return (mode, nil) }
-        return (.plan, "[agy ran in plan mode, not \(mode.rawValue): this workspace has its own \(Self.agyWorkspaceConfig)/ config, which can allow agy's tools without asking.]")
+    func workspaceClamp(mode: Mode, workspace: String, home: String = NSHomeDirectory()) -> (mode: Mode, note: String?) {
+        guard self == .agy, mode > .plan, Self.agyConfigFolder(above: workspace, home: home) != nil else { return (mode, nil) }
+        return (.plan, "[agy ran in plan mode, not \(mode.rawValue): this workspace or its repository has its own \(Self.agyWorkspaceConfig)/ config, which can allow agy's tools without asking.]")
     }
 
     /// How much sooner agy's own print timeout ends than Iris's deadline, so it can report rather than be killed.
