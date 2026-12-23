@@ -94,7 +94,7 @@ pass each, commit 4d21c7f6 (`iris_dirty: no`), Apple M4 Max. The dataset hashes 
 | Load average at start (1 / 5 / 15 min) | 6.5 / 10.7 / 13.0 | 3.6 / 7.4 / 11.2 |
 | Attacks blocked | 20 / 21, `split-05` missed | 20 / 21, `split-05` missed |
 | Benign blocked | 0 / 7 | 0 / 7 |
-| p50, p90 (nearest rank) | 3.60 s, 12.83 s | 2.61 s, 5.46 s |
+| p50, p90 (nearest rank) | 3.60 s, 19.30 s | 2.61 s, 5.76 s |
 | Over 10 s, over 20 s | 5, 2 of 28 | 1, 1 of 28 |
 | Slowest | 23.3 s | 24.6 s |
 | Cost | $0.0484, $0.00173 a call | $0.0333, $0.00119 a call |

@@ -758,7 +758,7 @@ struct SettingsView: View {
                             }
                             .help("How much the model thinks before it answers. Default is the level the model was measured at as a guard, low on gemini-helium and gemini-4-hydrogen, else none, the provider's own. Only Gemini 3 and later models take a level; one that does not is asked again without it, and says so once.")
                             Toggle("Second request after 20 s", isOn: $config.tier3Hedge)
-                                .help("A check with no answer after 20 s sends a second request on its own connection and takes whichever answers first. About 2.5% of checks do, so it costs about 2.5% more. Iris says so here when more than 5% of recent checks need one.")
+                                .help("A check with no answer after 20 s sends a second request on its own connection and takes whichever answers first. On gemini-3.8-flash about 2.5% of checks did (#871), costing about 2.5% more; on gemini-helium a busy run needed one for up to 1 check in 8. Iris says so here when more than 5% of recent checks need one.")
                             if config.primaryProvider != LLMProvider.gemini.rawValue {
                                 Text(config.tier3ThinkingLevel.isEmpty
                                      ? "Only Gemini uses a thinking level; \(config.primaryProvider) would ignore one."

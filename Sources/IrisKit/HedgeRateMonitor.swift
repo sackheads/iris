@@ -67,6 +67,6 @@ final class HedgeRateMonitor: @unchecked Sendable {
 
     static func warning(_ rate: Rate) -> String {
         let percent = Int((rate.share * 100).rounded())
-        return "Tier 3's canary sent a second request on \(rate.hedged) of its last \(rate.calls) checks (\(percent)%). About 2.5% normally need one, so the provider looks slow right now, and each second request is a second paid call that may not be answered sooner. Settings → Security → Tier 3 can turn the second request off."
+        return "Tier 3's canary sent a second request on \(rate.hedged) of its last \(rate.calls) checks (\(percent)%). About 2.5% needed one when the delay was chosen, so the provider looks slow right now, and each second request is a second paid call that may not be answered sooner. Settings → Security → Tier 3 can turn the second request off."
     }
 }
