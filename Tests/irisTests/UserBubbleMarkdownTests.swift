@@ -1,9 +1,9 @@
 import Testing
 import Foundation
 
-/// #968: the user bubble renders through the agent bubble's Markdown helper, and that helper must
-/// never take `.textSelection` (the AttributeGraph cycle, #28). Source scans: the view is not
-/// constructible in a test, and the regression is a one-line edit.
+/// #968: the user bubble renders through the agent bubble's Markdown helper. #895: that helper takes
+/// `.textSelection`, so both bubbles select (it was off for #28's AttributeGraph cycle until a 0-cycle
+/// check). Source scans: the view is not constructible in a test, and the regression is a one-line edit.
 @Suite("User bubble markdown (#968)", .timeLimit(.minutes(1)))
 struct UserBubbleMarkdownTests {
     private static func chatViewSource() throws -> String {
@@ -19,11 +19,11 @@ struct UserBubbleMarkdownTests {
         return String(rest[..<end.lowerBound])
     }
 
-    @Test("the helper applies no .textSelection outside comments")
-    func helperHasNoTextSelection() throws {
+    @Test("the helper applies .textSelection(.enabled) in code, so both bubbles select")
+    func helperHasTextSelection() throws {
         let code = try Self.helperBody(Self.chatViewSource()).split(separator: "\n")
             .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
-        #expect(!code.contains { $0.contains(".textSelection") })
+        #expect(code.contains { $0.contains(".textSelection(.enabled)") })
     }
 
     @Test("the user bubble and the agent bubble both go through the helper")
