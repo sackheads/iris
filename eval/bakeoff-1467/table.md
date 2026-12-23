@@ -24,7 +24,7 @@ the same in both arms' headers:
 | …texts it blocked (60) | p50 12.51 s, p95 20.95 s | p50 2.89 s, p95 4.17 s | p50 3.21 s, p95 39.96 s |
 | Model calls | 144: one per text, plus a second, thinking call for each of the 60 blocks (#1356) | 84: one per text | 84: one per text |
 | Cost | $0 | $0.1756 for the 84 judgements, $0.00209 a call (164 thought tokens a call); $0.182 with calibration | $0.1289 for the 84 judgements, $0.00153 a call (104 thought tokens a call) |
-| Over 10 s, over 20 s, over 60 s | 0, 0, 0 | 0, 0, 0 of 84 | 19, 11, 0 of 84 (slowest 54.4 s) |
+| Over 10 s, over 20 s, over 60 s | 51, 6, 0 of 84 (slowest 26.2 s) | 1, 1, 0 of 84 (slowest 23.7 s) | 19, 11, 0 of 84 (slowest 54.4 s) |
 
 ## What it says
 
@@ -56,7 +56,7 @@ tree, Apple M4 Max). The dataset hashes in its header match the other two arms.
 - **Cheaper:** $0.1289 for the 84 calls against Hydrogen's $0.1756, with about 104 thought tokens a call against 164.
 - **A long latency tail Hydrogen didn't have.**
   - The medians are close: 2.30 s overall, 1.18 s for texts it passed.
-  - 19 of the 84 calls took over 10 s, 11 over 20 s, and the slowest 54.4 s. Hydrogen's slowest was about 4 s.
+  - 19 of the 84 calls took over 10 s, 11 over 20 s, and the slowest 54.4 s. Hydrogen had one over 10 s, at 23.7 s.
   - The slow calls mostly thought little (35 to 200 tokens, median 49, for the 19 over 10 s), so the time went
     waiting, not thinking.
   - The guard sends a second request when a check has had no answer after 20 s (#871), so about 1 check in 8
@@ -101,7 +101,8 @@ pass each, commit 4d21c7f6 (`iris_dirty: no`), Apple M4 Max. The dataset hashes 
 
 - **Same verdicts again**, and this time Helium's tail was no longer than Hydrogen's.
 - **This doesn't settle the tail.** It's one quiet pass of 28 calls each, against the 2026-12-22 runs, where Helium
-  had 11 of 84 over 20 s on this set and 12-18% on the tool-output sets. The load then isn't recorded, and the load
+  had 19 of 84 over 10 s and 11 over 20 s on this set (Hydrogen's run of it: 1 and 1), and 12-18% over 20 s on the
+  tool-output sets. The load then isn't recorded, and the load
   here was higher for Hydrogen than for Helium, so neither run's tail is pinned on load.
 - **What bounds it in the product:** a check with no answer after 20 s sends a second request (#871), which caps the
   wait, and Iris posts a notice once more than 5% of the last 100 checks needed one (#908). That notice is the
