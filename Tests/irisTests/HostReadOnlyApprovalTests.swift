@@ -318,7 +318,7 @@ struct HostReadOnlyApprovalTests {
             try? await Task.sleep(nanoseconds: 5_000_000)
         }
         if let request = state.pendingApprovals.first { state.resolveApproval(id: request.id, .approve) }
-        #expect(try await value(of: task) == .person)
+        #expect(try await value(of: task) ~= .person)
     }
 
     @Test("every conversation's workspace and every grant's read-write mount count as sandbox-writable")

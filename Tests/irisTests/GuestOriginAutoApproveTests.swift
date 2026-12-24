@@ -81,7 +81,7 @@ struct GuestOriginAutoApproveTests {
             let ordinary = try await ask(w, w.ordinary, tool: tool, details: path)
             #expect(ordinary.source == .allowlist(AllowMatch(scope: .irisHome, rule: nil)) && !ordinary.prompted, "\(tool): ordinary")
             let guest = try await ask(w, w.guest, tool: tool, details: path)
-            #expect(guest.source == .person && guest.prompted, "\(tool): a guest-origin turn asks")
+            #expect(guest.source ~= .person && guest.prompted, "\(tool): a guest-origin turn asks")
         }
     }
 
@@ -108,7 +108,7 @@ struct GuestOriginAutoApproveTests {
         }
         #expect(!ordinary.prompted)
         let guest = try await ask(w, w.guest, tool: "run_command", details: "ls -la", vibecop: "APPROVE")
-        #expect(guest.source == .person && guest.prompted)
+        #expect(guest.source ~= .person && guest.prompted)
     }
 
     @Test("Vibecop's APPROVE in the VM runs for an ordinary turn and asks on a guest-origin one")
@@ -118,7 +118,7 @@ struct GuestOriginAutoApproveTests {
         let ordinary = try await ask(w, w.ordinary, tool: "run_command", details: "make", inSandbox: true, vibecop: "APPROVE")
         #expect(ordinary.source == .vibecop(reason: "routine") && !ordinary.prompted)
         let guest = try await ask(w, w.guest, tool: "run_command", details: "make", inSandbox: true, vibecop: "APPROVE")
-        #expect(guest.source == .person && guest.prompted)
+        #expect(guest.source ~= .person && guest.prompted)
     }
 
     @Test("Vibecop can still DENY a guest-origin turn")

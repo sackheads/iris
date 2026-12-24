@@ -517,7 +517,7 @@ struct OutboundJobExemptionTests {
             approvalCount += 1
             lastDetails = details
             lastHumanOnly = humanOnly
-            return resolution ? .person : nil
+            return resolution ? .person(nil) : nil
         }
     }
 

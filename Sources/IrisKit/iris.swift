@@ -6371,7 +6371,7 @@ actor IrisEngine {
                 return await state.enqueueUserApproval(
                     toolName: "run_command", details: details, workspace: nil,
                     conversationId: conversationId, origin: "Gate script", humanOnly: true,
-                    offersAlwaysAllow: false)
+                    offersAlwaysAllow: false, askReason: ApprovalAskReason(gate: .gateScript))
             })
     }
 
