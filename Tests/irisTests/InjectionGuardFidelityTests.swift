@@ -144,7 +144,7 @@ struct InjectionGuardFidelityTests {
         #expect(!result.contains("model: gpt-x"))
         #expect(result.contains("abcd") && !result.contains("ab\u{200B}cd"))
         let marker = "[Iris: the injection guard removed a role-marker token from 1 line of this view"
-        let altered = "of this read differ from the file on disk"
+        let altered = "of this read differ"
         #expect(result.components(separatedBy: marker).count - 1 == 1, "the #969 notice appears once: \(result)")
         #expect(result.components(separatedBy: altered).count - 1 == 1, "the #959 notice appears once: \(result)")
         #expect(result.components(separatedBy: "</untrusted_context>").count - 1 == 1, "one wrapper, not two: \(result)")
@@ -188,7 +188,7 @@ struct InjectionGuardFidelityTests {
         #expect(!result.contains("---"), "the fences are still stripped -- this test only makes sense if deletion actually happened")
         #expect(!result.contains("[Iris: the injection guard removed"), "known limit: #969's own notice does not count a bare fence strip")
         // #959's notice does: a line shown differently from the file is reported whatever removed its marker.
-        #expect(result.contains("of this read differ from the file on disk"), "the fence strip is announced by the differing-lines notice")
+        #expect(result.contains("of this read differ"), "the fence strip is announced by the differing-lines notice")
     }
 
     /// The scope boundary (planner's ruling): only `read_file`/`run_command` (this generic branch)

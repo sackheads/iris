@@ -9677,10 +9677,30 @@ actor IrisEngine {
     /// `write_file` bakes those lines into the file. Only the lines the guard acted on are counted;
     /// everything else (ligatures, fullwidth CJK punctuation, `…`) is shown as the file has it.
     /// Outside the wrapper, like the notes above: Iris's own commentary, not tool output.
-    private func noteAlteredFidelityRead(_ sanitizedResult: String, lines: Int) -> String {
+    private func noteAlteredFidelityRead(_ sanitizedResult: String, lines: Int, lineNumbers: [Int]) -> String {
         guard lines > 0 else { return sanitizedResult }
-        let plural = lines == 1 ? "1 line" : "\(lines) lines"
-        return sanitizedResult + "\n[Iris: \(plural) of this read differ from the file on disk (the injection guard removed an invisible or control character, neutralized a tag-like sequence, or deleted a role marker or a markdown fence or heading marker). Do not write this back whole as if it were the original file.]"
+        return sanitizedResult + "\n" + Self.alteredReadNotice(count: lines, lineNumbers: lineNumbers)
+    }
+
+    /// The lines it names at most; the rest are counted (#1883).
+    nonisolated static let alteredReadNoticeLineCap = 8
+
+    /// #1883: the altered-read notice names the lines that differ, so the agent can tell a removed delimiter from a line
+    /// of its own text. `lineNumbers` (1-based) may be fewer than `count`: a difference no single line holds is counted.
+    nonisolated static func alteredReadNotice(count: Int, lineNumbers: [Int]) -> String {
+        let named = lineNumbers.prefix(alteredReadNoticeLineCap).map(String.init)
+        let rest = count - named.count
+        let which: String
+        if named.isEmpty {
+            which = count == 1 ? "1 line" : "\(count) lines"
+        } else if rest > 0 {
+            which = "lines \(named.joined(separator: ", ")) and \(rest) more"
+        } else if named.count == 1 {
+            which = "line \(named[0])"
+        } else {
+            which = "lines \(named.dropLast().joined(separator: ", ")) and \(named.last!)"
+        }
+        return "[Iris: \(which) of this read \(count == 1 ? "differs" : "differ") from the file on disk (the injection guard removed an invisible or control character, neutralized a tag-like sequence, or deleted a role marker or a markdown fence or heading marker). Do not write this back whole as if it were the original file.]"
     }
 
     /// The rule file `path` names when it is directly in a workspace `.iris/`, or nil.
@@ -10015,6 +10035,7 @@ actor IrisEngine {
         var strippedMarkerLineCount = 0
         // #959: the read_file lines shown differently from the file (see `carriedDisplay`).
         var alteredFidelityLines = 0
+        var alteredFidelityLineNumbers: [Int] = []
 
         if name == "search_web",
            let outcome = await SearchResultFilter.filter(result, allowed: { text in
@@ -10080,6 +10101,7 @@ actor IrisEngine {
             }
             sanitizedResult = judged.text
             alteredFidelityLines = judged.divergedLines
+            alteredFidelityLineNumbers = judged.divergedLineNumbers
             withheldByVerdict = judged.cacheable && InjectionGuard.isWholeBlock(judged.text)
             // `judged.unjudged` alone is NOT the right signal here: it names only the #723
             // budget-overflow subset of withheld lines ("withheld unjudged"), not every withheld
@@ -10114,7 +10136,7 @@ actor IrisEngine {
         let noted = noteBlockedResult(sanitizedResult, name: name, conversationId: conversationId, blocked: blocked)
         let holeNoted = noteHoledFidelityRead(noted, holed: holedFidelityRead)
         let strippedNoted = noteStrippedMarkers(holeNoted, count: strippedMarkerLineCount)
-        return noteAlteredFidelityRead(strippedNoted, lines: alteredFidelityLines)
+        return noteAlteredFidelityRead(strippedNoted, lines: alteredFidelityLines, lineNumbers: alteredFidelityLineNumbers)
     }
 
     /// #969 Gap 2: the deletion half, for the two channels where a write-back from a result the

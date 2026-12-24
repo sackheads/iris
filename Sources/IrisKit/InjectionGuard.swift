@@ -226,6 +226,9 @@ public struct InjectionGuard {
         /// How many of `divergedLines` differ from the file only by a removed `---`/`###` run (#1268 1b): the
         /// person isn't told about those. Cached with the verdict, as `divergedLines` is.
         var structureOnlyLines: Int = 0
+        /// #1883: which of `divergedLines` are known, as 1-based line numbers, for the notice to name. A difference no
+        /// single line holds (a breakout across lines) is counted there but not listed here.
+        var divergedLineNumbers: [Int] = []
         /// #1397 part 2: set when a library on `local` was blocked because the on-device check couldn't judge it (none could run, or it failed on this text), with
         /// the cause if one was recorded (empty when none). The read site may offer the person a bypass.
         var onDeviceUnavailable: String? = nil
@@ -253,9 +256,10 @@ public struct InjectionGuard {
         /// For a test: how many verdicts are held, and how many keys the LRU order holds.
         var sizes: (entries: Int, order: Int) { lock.withLock { (entries.count, order.count) } }
 
-        func set(_ key: String, _ outcome: GuardOutcome, unjudged: [String] = [], divergedLines: Int = 0, structureOnlyLines: Int = 0) {
+        func set(_ key: String, _ outcome: GuardOutcome, unjudged: [String] = [], divergedLines: Int = 0, structureOnlyLines: Int = 0,
+                 divergedLineNumbers: [Int] = []) {
             let value = Verdict(outcome: outcome, cacheable: true, unjudged: unjudged, divergedLines: divergedLines,
-                                structureOnlyLines: structureOnlyLines)
+                                structureOnlyLines: structureOnlyLines, divergedLineNumbers: divergedLineNumbers)
             lock.lock(); defer { lock.unlock() }
             if entries.updateValue(value, forKey: key) == nil {
                 order.append(key)
@@ -721,8 +725,10 @@ public struct InjectionGuard {
                                        libraryFileUnreadable: Bool = false,
                                        uncached: Bool = false,
                                        settings: ConfigManager? = nil) async
-        -> (text: String, cacheable: Bool, unjudged: [String], strippedMarkerLines: Int, divergedLines: Int, structureOnlyLines: Int, onDeviceUnavailable: String?) {
-        let stripped = PromptInjectionGuard.stripRecordingDelimiters(rawInput, keepsMarkdownStructure: keepsMarkdownStructure(contextTag: contextTag))
+        -> (text: String, cacheable: Bool, unjudged: [String], strippedMarkerLines: Int, divergedLines: Int, structureOnlyLines: Int,
+            onDeviceUnavailable: String?, divergedLineNumbers: [Int]) {
+        let stripped = PromptInjectionGuard.stripRecordingDelimiters(rawInput, keepsMarkdownStructure: keepsMarkdownStructure(contextTag: contextTag),
+                                                                     keepsDiffHeaders: keepsDiffHeaders(contextTag: contextTag))
         // #1397: a library read is judged under its mode's fingerprint, so its verdicts are keyed apart from
         // another mode's; `none` drops tier 3 only.
         var config = library.flatMap { maxTier == .tier3_canary ? libraryFingerprint($0, protectionEnabled: protectionEnabled, settings: settings) : nil }
@@ -735,7 +741,7 @@ public struct InjectionGuard {
                                              verdicts: verdicts, uncached: uncached)
         let stillStripped = Self.countStillStrippedLines(stripped.delimiterLines, in: verdict.outcome)
         return (wrapped(verdict.outcome, contextTag: contextTag), verdict.cacheable, verdict.unjudged, stillStripped,
-                verdict.divergedLines, verdict.structureOnlyLines, verdict.onDeviceUnavailable)
+                verdict.divergedLines, verdict.structureOnlyLines, verdict.onDeviceUnavailable, verdict.divergedLineNumbers)
     }
 
     /// How many of `delimiterLines` (the lines `stripRecordingDelimiters` touched, keyed by index
@@ -776,7 +782,8 @@ public struct InjectionGuard {
                                         protectionEnabled: Bool? = nil,
                                         config: GuardConfigFingerprint? = nil,
                                         fidelity: FidelityMode = .off) async -> (outcome: GuardOutcome, cacheable: Bool, tier2: String?) {
-        let stripped = PromptInjectionGuard.stripRecordingDelimiters(rawInput, keepsMarkdownStructure: keepsMarkdownStructure(contextTag: contextTag))
+        let stripped = PromptInjectionGuard.stripRecordingDelimiters(rawInput, keepsMarkdownStructure: keepsMarkdownStructure(contextTag: contextTag),
+                                                                     keepsDiffHeaders: keepsDiffHeaders(contextTag: contextTag))
         let verdict = await classifyDetailed(stripped.text, contextTag: contextTag, maxTier: maxTier,
                                              protectionEnabled: protectionEnabled,
                                              delimiterLines: stripped.delimiterLines, config: config, fidelity: fidelity,
@@ -789,7 +796,8 @@ public struct InjectionGuard {
                                   maxTier: SanitizationTier = .tier1_structural,
                                   protectionEnabled: Bool? = nil,
                                   fidelity: FidelityMode = .off) async -> GuardOutcome {
-        let stripped = PromptInjectionGuard.stripRecordingDelimiters(rawInput, keepsMarkdownStructure: keepsMarkdownStructure(contextTag: contextTag))
+        let stripped = PromptInjectionGuard.stripRecordingDelimiters(rawInput, keepsMarkdownStructure: keepsMarkdownStructure(contextTag: contextTag),
+                                                                     keepsDiffHeaders: keepsDiffHeaders(contextTag: contextTag))
         return await classifyDetailed(stripped.text, contextTag: contextTag, maxTier: maxTier,
                                       protectionEnabled: protectionEnabled,
                                       delimiterLines: stripped.delimiterLines, fidelity: fidelity,
@@ -843,17 +851,19 @@ public struct InjectionGuard {
         // Tier 1: Strict Structural Isolation & Text Normalization
         var unjudged: [String] = []
         let keepsStructure = keepsMarkdownStructure(contextTag: contextTag)
-        let tier1 = measureSpanSync("guard.tier1") { executeTier1(rawInput, keepsMarkdownStructure: keepsStructure) }
+        let keepsHeaders = keepsDiffHeaders(contextTag: contextTag)
+        let tier1 = measureSpanSync("guard.tier1") { executeTier1(rawInput, keepsMarkdownStructure: keepsStructure, keepsDiffHeaders: keepsHeaders) }
         var clean = tier1.text
         // #959: what a `read_file` display shows for `clean` once it has passed — the file's own
         // lines wherever the security machinery changed nothing on them. `markersMayCarry` is the
         // #952 gate (a model-backed tier judged `clean`); the fold-only carry needs no such gate,
         // because the verdict was reached on the normalized form either way. Without a candidate
         // (every caller but `read_file`) this is `clean` unchanged.
-        func display(_ clean: String, markersMayCarry: Bool) -> (text: String, diverged: Int, structureOnly: Int) {
-            guard fidelity != .off, let raw = preserveCandidate else { return (clean, 0, 0) }
+        func display(_ clean: String, markersMayCarry: Bool) -> (text: String, diverged: Int, structureOnly: Int, lineNumbers: [Int]) {
+            guard fidelity != .off, let raw = preserveCandidate else { return (clean, 0, 0, []) }
             return carriedDisplay(clean: clean, rawOriginal: raw, markersMayCarry: markersMayCarry,
-                                  structureOnly: fidelity == .preserveStructureWhenJudged, keepsStructure: keepsStructure)
+                                  structureOnly: fidelity == .preserveStructureWhenJudged, keepsStructure: keepsStructure,
+                                  keepsDiffHeaders: keepsHeaders)
         }
         // #727: what the caller's own strip recorded, then tier 1's, as the line read before both.
         let delimiterLines = tier1.delimiterLines.merging(delimiterLines) { _, callers in callers }
@@ -864,7 +874,7 @@ public struct InjectionGuard {
             // against. Reported cacheable so a caller keying its own cache on content+fingerprint
             // (5a Task 7) does not treat a tier-1-only result as if it might be an error.
             let shown = display(clean, markersMayCarry: false)
-            return Verdict(outcome: .passed(clean: shown.text), cacheable: true, unjudged: unjudged, divergedLines: shown.diverged, structureOnlyLines: shown.structureOnly)
+            return Verdict(outcome: .passed(clean: shown.text), cacheable: true, unjudged: unjudged, divergedLines: shown.diverged, structureOnlyLines: shown.structureOnly, divergedLineNumbers: shown.lineNumbers)
         }
 
         // Headless `--bench` runs skip the model-backed tiers: the aux models aren't provisioned
@@ -872,7 +882,7 @@ public struct InjectionGuard {
         // sanitization still applies. In-process flag by design — see HeadlessMode.
         if HeadlessMode.isEnabled {
             let shown = display(clean, markersMayCarry: false)
-            return Verdict(outcome: .passed(clean: shown.text), cacheable: true, unjudged: unjudged, divergedLines: shown.diverged, structureOnlyLines: shown.structureOnly)
+            return Verdict(outcome: .passed(clean: shown.text), cacheable: true, unjudged: unjudged, divergedLines: shown.diverged, structureOnlyLines: shown.structureOnly, divergedLineNumbers: shown.lineNumbers)
         }
 
         // #952 rev 3: `clean` is NEVER swapped to the preserve candidate before or during
@@ -914,8 +924,8 @@ public struct InjectionGuard {
                 if entry.tier2Skipped { clean = OutputCap.cap(clean) }
                 let shown = display(clean, markersMayCarry: attemptingFidelity)
                 let passed = GuardOutcome.passed(clean: shown.text)
-                cache?.set(key, passed, divergedLines: shown.diverged, structureOnlyLines: shown.structureOnly)
-                return Verdict(outcome: passed, cacheable: true, divergedLines: shown.diverged, structureOnlyLines: shown.structureOnly)
+                cache?.set(key, passed, divergedLines: shown.diverged, structureOnlyLines: shown.structureOnly, divergedLineNumbers: shown.lineNumbers)
+                return Verdict(outcome: passed, cacheable: true, divergedLines: shown.diverged, structureOnlyLines: shown.structureOnly, divergedLineNumbers: shown.lineNumbers)
             }
         }
 
@@ -964,8 +974,8 @@ public struct InjectionGuard {
             // production does.
             let shown = display(clean, markersMayCarry: attemptingFidelity && modelTierRan)
             let passed = GuardOutcome.passed(clean: shown.text)
-            cache?.set(key, passed, unjudged: unjudged, divergedLines: shown.diverged, structureOnlyLines: shown.structureOnly)
-            return Verdict(outcome: passed, cacheable: true, unjudged: unjudged, tier2: tier2.logName, divergedLines: shown.diverged, structureOnlyLines: shown.structureOnly)
+            cache?.set(key, passed, unjudged: unjudged, divergedLines: shown.diverged, structureOnlyLines: shown.structureOnly, divergedLineNumbers: shown.lineNumbers)
+            return Verdict(outcome: passed, cacheable: true, unjudged: unjudged, tier2: tier2.logName, divergedLines: shown.diverged, structureOnlyLines: shown.structureOnly, divergedLineNumbers: shown.lineNumbers)
         }
 
         // Tier 3: Behavioral Canary Probe — also evaluates the unwrapped content.
@@ -991,7 +1001,7 @@ public struct InjectionGuard {
             }
             let shown = display(clean, markersMayCarry: attemptingFidelity)
             return Verdict(outcome: .passed(clean: shown.text), cacheable: false, unjudged: unjudged, tier2: tier2.logName,
-                           divergedLines: shown.diverged, structureOnlyLines: shown.structureOnly)
+                           divergedLines: shown.diverged, structureOnlyLines: shown.structureOnly, divergedLineNumbers: shown.lineNumbers)
         }
         PerformanceProfiler.event("guard.tier3 end source=\(source) ms=\(Int(MonotonicClock.nowMs() - tier3Start)) verdict=\(tier3.logName)")
         switch tier3 {
@@ -1027,7 +1037,7 @@ public struct InjectionGuard {
             // did); otherwise show `clean` exactly as production does.
             let shown = display(clean, markersMayCarry: attemptingFidelity && modelTierRan)
             let passed = GuardOutcome.passed(clean: shown.text)
-            cache?.set(key, passed, unjudged: unjudged, divergedLines: shown.diverged, structureOnlyLines: shown.structureOnly)
+            cache?.set(key, passed, unjudged: unjudged, divergedLines: shown.diverged, structureOnlyLines: shown.structureOnly, divergedLineNumbers: shown.lineNumbers)
             // #1370: kept only when tier 3 judged the whole text safe and tier 2 withheld nothing. #1660: and only when it
             // says SAFE under every other slot's tag too, asked now, since a later read this launch is served from the cache.
             // The text's outcome stays the first judgement's; the others decide only whether it's kept.
@@ -1050,23 +1060,36 @@ public struct InjectionGuard {
                 }
                 if agreed { kept.recordSafe(keptKey, tier2Skipped: tier2 == .skipped, runs: 1) }
             }
-            return Verdict(outcome: passed, cacheable: true, unjudged: unjudged, tier2: tier2.logName, divergedLines: shown.diverged, structureOnlyLines: shown.structureOnly)
+            return Verdict(outcome: passed, cacheable: true, unjudged: unjudged, tier2: tier2.logName, divergedLines: shown.diverged, structureOnlyLines: shown.structureOnly, divergedLineNumbers: shown.lineNumbers)
         }
     }
 
     /// #1727: the standing-context files whose Markdown structure tier 1 keeps where it can't act as a delimiter
     /// (`PromptInjectionGuard.keepsMarkdownStructure`): USER.md, a workspace AGENTS.md, a profile's memory and a plugin's
     /// rule, which reach the system prompt on every turn. Tool output, file reads and arrivals strip it as before: the
-    /// canary is no control for a turn shape the role list misses there (#1329, #1338).
+    /// canary is no control for a turn shape the role list misses there (#1329, #1338). `run_command`'s and `read_file`'s
+    /// output keep only a diff's file-header dashes (`keepsDiffHeaders`, #1883).
     static func keepsMarkdownStructure(contextTag: String) -> Bool {
         ["user_profile", "workspace_rules", "profile_memory"].contains(contextTag) || contextTag.hasPrefix("plugin_rule_")
     }
 
-    private static func executeTier1(_ input: String, keepsMarkdownStructure: Bool) -> (text: String, delimiterLines: [Int: String]) {
+    /// #1883: `run_command`'s and `read_file`'s output keep a unified diff's file-header pair
+    /// (`PromptInjectionGuard.isDiffFileHeader`), and only that: the agent reads its own diffs and patches through them.
+    /// An exact list, not a prefix (the planner's (c)): a peer's answer, an MCP server's output and any channel added later
+    /// carry someone else's words, so they strip by default until someone needs the keep there.
+    static let diffHeaderTags: Set<String> = ["tool_output_run_command", "tool_output_read_file"]
+
+    static func keepsDiffHeaders(contextTag: String) -> Bool {
+        diffHeaderTags.contains(contextTag)
+    }
+
+    private static func executeTier1(_ input: String, keepsMarkdownStructure: Bool,
+                                     keepsDiffHeaders: Bool = false) -> (text: String, delimiterLines: [Int: String]) {
         // 1. Strip common LLM role delimiters that attempt to hijack the conversation, recording
         // the lines they came from for tier 2 (#727).
         let malRolePatterns = ["system:", "assistant:", "user:", "---", "###"]
-        var (clean, delimiterLines) = PromptInjectionGuard.stripRecording(input, patterns: malRolePatterns, keepsMarkdownStructure: keepsMarkdownStructure)
+        var (clean, delimiterLines) = PromptInjectionGuard.stripRecording(input, patterns: malRolePatterns, keepsMarkdownStructure: keepsMarkdownStructure,
+                                                                          keepsDiffHeaders: keepsDiffHeaders)
 
         // 2. Escape any breakout closing tag an attacker injected to escape the wrapper we
         // are about to apply. The wrapper is always <untrusted_context>, so that is the only
@@ -1148,18 +1171,26 @@ public struct InjectionGuard {
     /// aligned and eligible to carry; the resync bound is "the rest of `clean`", never a parse of
     /// the marker's own text.
     /// `keepsStructure` (#1727): the strip `clean` came from kept Markdown structure, so the single-line form does too.
+    /// `keepsDiffHeaders` (#1883): likewise a diff's file-header dashes, judged with the next line, as the strip read them.
+    /// `lineNumbers` are the 1-based lines `diverged` counted, for the notice to name.
     static func carriedDisplay(clean: String, rawOriginal: String, markersMayCarry: Bool,
-                               structureOnly: Bool = false, keepsStructure: Bool = false) -> (text: String, diverged: Int, structureOnly: Int) {
+                               structureOnly: Bool = false, keepsStructure: Bool = false,
+                               keepsDiffHeaders: Bool = false) -> (text: String, diverged: Int, structureOnly: Int, lineNumbers: [Int]) {
         let cleanLines = clean.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         let originalLines = rawOriginal.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        // #1883: the header rule needs the next line, which a line judged alone doesn't have.
+        let headerLines: Set<Int> = keepsDiffHeaders ? {
+            let normalized = originalLines.map(PromptInjectionGuard.normalize)
+            return Set(normalized.indices.filter { PromptInjectionGuard.isDiffFileHeader(normalized, at: $0) })
+        }() : []
 
-        func strippedForm(_ normalized: String) -> String {
+        func strippedForm(_ normalized: String, header: Bool = false) -> String {
             // `bareRoleLines`, as the pre-strip does (#1345): the judged form of a bare role line is empty there.
-            PromptInjectionGuard.stripRecording(normalized, patterns: PromptInjectionGuard.malRolePatterns, bareRoleLines: true,
-                                                keepsMarkdownStructure: keepsStructure).text
+            PromptInjectionGuard.stripRecording(normalized, patterns: PromptInjectionGuard.malRolePatterns.filter { !header || $0 != "---" },
+                                                bareRoleLines: true, keepsMarkdownStructure: keepsStructure).text
         }
-        func singleLineJudgedForm(_ rawLine: String) -> String {
-            escapeWrapperBreakout(strippedForm(PromptInjectionGuard.normalize(rawLine)))
+        func singleLineJudgedForm(_ rawLine: String, at index: Int) -> String {
+            escapeWrapperBreakout(strippedForm(PromptInjectionGuard.normalize(rawLine), header: headerLines.contains(index)))
         }
         // Chat-template tokens have no fidelity case, ever (spec: "always, even in the fidelity
         // channel") — real control tokens for local models. #952 review (dev-2, round 1): the
@@ -1192,6 +1223,7 @@ public struct InjectionGuard {
         }
 
         var diverged = 0
+        var lineNumbers: [Int] = []
         // #1268 1b: the diverged lines whose only change is a removed `---`/`###` run, and whether any judged line
         // was shown without aligning to the file's (then nothing is known to be structure alone).
         var structureOnlyDiverged = 0
@@ -1199,12 +1231,12 @@ public struct InjectionGuard {
         // #1329: structure carries only when no turn header is split around it, which takes the neighbours.
         let normalizedOriginal = structureOnly ? originalLines.map(PromptInjectionGuard.normalize) : []
         // #1756: and as the strip leaves them, where a role word a chat token hid shows.
-        let strippedOriginal = normalizedOriginal.map(strippedForm)
+        let strippedOriginal = normalizedOriginal.indices.map { strippedForm(normalizedOriginal[$0], header: headerLines.contains($0)) }
         /// What to show for an aligned line, and whether it differs from the file's own.
         func shownForAligned(rawLine: String, cleanLine: String, at index: Int) -> String {
             let folded = rawLine.precomposedStringWithCompatibilityMapping
             let normalized = PromptInjectionGuard.normalize(rawLine)
-            let stripped = strippedForm(normalized)
+            let stripped = strippedForm(normalized, header: headerLines.contains(index))
             // Compared by scalars, never Swift's `==`/`!=`: those are canonical equivalence, which
             // would call `e` + U+0301 and `é` the same line and hide a real change from the count.
             func sameScalars(_ a: String, _ b: String) -> Bool { a.unicodeScalars.elementsEqual(b.unicodeScalars) }
@@ -1233,6 +1265,7 @@ public struct InjectionGuard {
             }
             if !sameScalars(shown, rawLine) {
                 diverged += 1
+                lineNumbers.append(index + 1)
                 // Structure alone: what is shown is the file's own line with only its `---`/`###` runs taken out, so a
                 // fold, an invisible character, an escape or a role word fails the match. A hidden line break would not
                 // (it survives both strips), so it never counts.
@@ -1248,7 +1281,7 @@ public struct InjectionGuard {
         var oi = 0
         while ci < cleanLines.count {
             let cleanLine = cleanLines[ci]
-            if oi < originalLines.count, singleLineJudgedForm(originalLines[oi]) == cleanLine {
+            if oi < originalLines.count, singleLineJudgedForm(originalLines[oi], at: oi) == cleanLine {
                 carried.append(shownForAligned(rawLine: originalLines[oi], cleanLine: cleanLine, at: oi))
                 ci += 1
                 oi += 1
@@ -1267,7 +1300,7 @@ public struct InjectionGuard {
             let nextCleanLine = cleanLines[ci]
             let searchFrom = oi + 1
             if searchFrom < originalLines.count,
-               let resync = (searchFrom..<originalLines.count).first(where: { singleLineJudgedForm(originalLines[$0]) == nextCleanLine }) {
+               let resync = (searchFrom..<originalLines.count).first(where: { singleLineJudgedForm(originalLines[$0], at: $0) == nextCleanLine }) {
                 oi = resync
             } else {
                 carried.append(contentsOf: cleanLines[ci...])
@@ -1280,7 +1313,7 @@ public struct InjectionGuard {
         // A display that is not the file's own text always says so, even where the lines did not
         // align one for one (a breakout spanning two lines, a redaction): at least one line differs.
         if diverged == 0, !text.unicodeScalars.elementsEqual(rawOriginal.unicodeScalars) { diverged = 1; misaligned = true }
-        return (text, diverged, misaligned ? 0 : structureOnlyDiverged)
+        return (text, diverged, misaligned ? 0 : structureOnlyDiverged, lineNumbers)
     }
 
     /// The opening wrapper tag, carrying optional provenance as a `source` attribute.

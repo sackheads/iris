@@ -24,10 +24,31 @@ struct PromptInjectionGuard {
     /// document has them); at a line's start before a role word they do.
     /// `keepsMarkdownStructure` (#1727): a standing-context file's Markdown structure is kept (`InjectionGuard
     /// .keepsMarkdownStructure(contextTag:)` says which); every other text strips it as before.
-    static func stripRecordingDelimiters(_ rawInput: String, keepsMarkdownStructure: Bool = false) -> (text: String, delimiterLines: [Int: String]) {
+    /// `keepsDiffHeaders` (#1883): tool output keeps a unified diff's file-header dashes (`isDiffFileHeader`).
+    static func stripRecordingDelimiters(_ rawInput: String, keepsMarkdownStructure: Bool = false,
+                                         keepsDiffHeaders: Bool = false) -> (text: String, delimiterLines: [Int: String]) {
         measureSync(.injectionGuard) {
-            stripRecording(normalize(rawInput), patterns: malRolePatterns, bareRoleLines: true, keepsMarkdownStructure: keepsMarkdownStructure)
+            stripRecording(normalize(rawInput), patterns: malRolePatterns, bareRoleLines: true, keepsMarkdownStructure: keepsMarkdownStructure,
+                           keepsDiffHeaders: keepsDiffHeaders)
         }
+    }
+
+    /// #1883: a unified diff's file headers, exactly as git prints them: `--- a/<path>` or `--- /dev/null`, then
+    /// `+++ b/<path>` or `+++ /dev/null` on the very next line. Neither path may hold a `---` or `###` of its own.
+    private static let diffOldHeader = try! NSRegularExpression(pattern: #"^--- (?:a/.+|/dev/null)$"#)
+    private static let diffNewHeader = try! NSRegularExpression(pattern: #"^\+\+\+ (?:b/.+|/dev/null)$"#)
+
+    /// #1883: whether line `index` of `normalizedLines` is the `---` line of a diff's file-header pair, whose leading
+    /// dashes tool output keeps. Only those dashes: every role pattern still runs on the line, so a role word in a path
+    /// is still stripped and recorded, and a role line the pair frames is stripped by its own rule.
+    static func isDiffFileHeader(_ normalizedLines: [String], at index: Int) -> Bool {
+        guard normalizedLines.indices.contains(index + 1) else { return false }
+        let line = normalizedLines[index], next = normalizedLines[index + 1]
+        func matches(_ regex: NSRegularExpression, _ text: String) -> Bool {
+            regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+        }
+        guard matches(diffOldHeader, line), matches(diffNewHeader, next) else { return false }
+        return ![line.dropFirst(3), next.dropFirst(3)].contains { $0.contains("---") || $0.contains("###") }
     }
 
     /// #1727: Markdown structure that can't act as a delimiter, kept whole rather than stripped of its `---`/`###`.
@@ -431,12 +452,15 @@ struct PromptInjectionGuard {
     /// (`isBareRoleLine`), recording it. The untrusted pre-strip asks for it; tier 1's own list does not.
     /// `keepsMarkdownStructure` (#1727): leave a line `keepsMarkdownStructure(_:at:)` allows exactly as it is. Every
     /// strip of a standing-context file asks for it, so tier 1's second pass doesn't take what the pre-strip kept.
+    /// `keepsDiffHeaders` (#1883): a diff file header's `---` (`isDiffFileHeader`) isn't stripped; every other pattern is.
     static func stripRecording(_ text: String, patterns: [String], bareRoleLines: Bool = false,
-                               keepsMarkdownStructure keepsStructure: Bool = false) -> (text: String, delimiterLines: [Int: String]) {
+                               keepsMarkdownStructure keepsStructure: Bool = false,
+                               keepsDiffHeaders: Bool = false) -> (text: String, delimiterLines: [Int: String]) {
         var recorded: [Int: String] = [:]
         let split = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         let lines = split.enumerated().map { index, original -> String in
             if keepsStructure, keepsMarkdownStructure(split, at: index) { return original }
+            let patterns = keepsDiffHeaders && isDiffFileHeader(split, at: index) ? patterns.filter { $0 != "---" } : patterns
             var line = original
             // Stripping only removes characters, so a line with no table letter never gains one.
             var folds: LineFolds? = hasRoleConfusable(original) ? LineFolds() : nil
