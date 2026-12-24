@@ -6761,7 +6761,8 @@ actor IrisEngine {
     }
 
     /// #1888: `ask_peer`'s dispatch, after the outbound gate let it through. Refused off an attended main turn, an
-    /// unattended loop's tick included (it is never declared there; this is for a forged call), where `/a2a` would be refused (a guest's or a peer's input up
+    /// unattended loop's tick included (it is never declared there; this is for a forged call), and for an approved
+    /// card's run, whose result `executeToolWithHooks` returns before the guard (dev-2's review), where `/a2a` would be refused (a guest's or a peer's input up
     /// the delegation chain, a bound session), and for a peer that isn't configured, all before any request. The
     /// answer goes back through `executeToolWithHooks`' guard as tool output.
     func askPeer(args: [String: JSONValue], conversationId: UUID?, isUnattended: Bool) async -> String {
@@ -9913,7 +9914,8 @@ actor IrisEngine {
         if name == VCSTool.name, let conversationId { vcsCaller = await vcsTurn(conversationId).caller }
         let homeWritable = await homeWritableOptIn(for: conversationId)
         let roots = await additionalRoots(for: conversationId)
-        var result = name == AskPeerTool.name ? await askPeer(args: execArgs, conversationId: conversationId, isUnattended: isUnattended)
+        var result = name == AskPeerTool.name
+            ? await askPeer(args: execArgs, conversationId: conversationId, isUnattended: isUnattended || origin == .approvedCall)
             : await VCSTool.$caller.withValue(vcsCaller) {
             await executor.execute(name: name, args: execArgs, cwd: cwd, conversationId: conversationId, useSandbox: useSandbox, grant: grant, grantedMount: grantedMount,
                                    approvedWorkspaceRoot: approvedWorkspaceRoot, decidedPath: decidedPath, restrictedPath: restrictedPath,
