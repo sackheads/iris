@@ -107,9 +107,10 @@ struct MarkdownStructureKeptTests {
 
     /// Through the untrusted entry every caller uses, so both of tier 1's strips are covered: the pre-strip and the
     /// second pass in `classifyDetailed`.
-    @Test("a standing-context file keeps it through both strips; tool output, a file read and an arrival don't", arguments: [
+    /// I-398: tool output keeps everything (`.marksRoleMarkers`), not only #1727's plain shapes; an arrival still strips.
+    @Test("a standing-context file keeps it through both strips, tool output keeps it all, an arrival doesn't", arguments: [
         ("workspace_rules", true), ("user_profile", true),
-        ("tool_output_run_command", false), ("tool_output_read_file", false), ("system_event_peer_session", false),
+        ("tool_output_run_command", true), ("tool_output_read_file", true), ("system_event_peer_session", false),
     ])
     func throughTheGuard(_ tag: String, _ keeps: Bool) async {
         let outcome = await InjectionGuard.classifyUntrusted(Self.doc, contextTag: tag, protectionEnabled: false)

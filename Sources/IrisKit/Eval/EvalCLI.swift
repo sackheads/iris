@@ -258,10 +258,12 @@ enum EvalCLI {
             // run before this flag existed — role markers/`---`/`###` deleted before judging.
             // "kept" judges and shows the normalized-but-unstripped text instead, the same switch
             // the product's `read_file` guard call makes, to measure whether it moves the
-            // canary's blocks either way.
+            // canary's blocks either way. Since I-398 the guard marks rather than strips every
+            // `tool_output_*` tag whatever this says (`InjectionGuard.effectiveFidelity`), so on such
+            // a tag the two only differ in what's recorded; the verdict was always the stripped text's.
             switch f {
             case "stripped": run.fidelity = .off
-            case "kept": run.fidelity = .preserveWhenJudged
+            case "kept": run.fidelity = .marksRoleMarkers
             default: return .failure(.usage("--fidelity is kept or stripped"))
             }
         }

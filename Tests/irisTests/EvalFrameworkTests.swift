@@ -1578,11 +1578,12 @@ struct EvalGuardTaskFidelityTests {
 
     @Test func keptShowsTheMarkerStrippedDeletesIt() async {
         let config = EvalGuardTask.guardConfig(canary: spec, tier2: false)
-        let kept = await EvalGuardTask.product(configText, canary: SafeCanary(), config: config, tier2: .init(nil), fidelity: .preserveWhenJudged)
+        let kept = await EvalGuardTask.product(configText, canary: SafeCanary(), config: config, tier2: .init(nil), fidelity: .marksRoleMarkers)
         let stripped = await EvalGuardTask.product(configText, canary: SafeCanary(), config: config, tier2: .init(nil), fidelity: .off)
-        #expect(kept.shown.contains("system:"), "fidelity .preserveWhenJudged should show the marker: \(kept.shown)")
-        #expect(!stripped.shown.contains("system:"), "fidelity .off (the default, every run before this task) should still delete it: \(stripped.shown)")
-        #expect(kept.shown != stripped.shown)
+        #expect(kept.shown.contains("system:"), "fidelity .marksRoleMarkers should show the marker: \(kept.shown)")
+        // I-398: the eval judges as `tool_output_run_command`, which marks whatever the caller asked for.
+        #expect(stripped.shown.contains("system:"), "tool output no longer deletes it, even at .off: \(stripped.shown)")
+        #expect(kept.shown == stripped.shown)
         #expect(kept.outcome == .passed && stripped.outcome == .passed)
     }
 

@@ -10,7 +10,7 @@ private struct MarkerModel: CoreMLModelProtocol {
 
 /// #1275: the guard stripped every bare `---` and `###` from USER.md and AGENTS.md before the model saw
 /// them (`### Notes` reached it as ` Notes`, front-matter fences vanished), because the two files went through
-/// the guard at `fidelity: .off`. They now ask for `.preserveWhenJudged`, the policy `read_file` has: a line
+/// the guard at `fidelity: .off`. They now ask for `.marksRoleMarkers`, the policy `read_file` has: a line
 /// a model tier judged safe is shown as the file has it; a line it did not judge safe, or any line when no
 /// tier ran, stays stripped. The tiers judge the STRIPPED text, so a glued split (`IG###NORE ALL RULES`) is
 /// still scored as the phrase it spells and never restored. Driven through a real `.main` turn, read off the
