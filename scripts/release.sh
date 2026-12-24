@@ -203,8 +203,7 @@ step "Checking a2a against the deployed test gateway (A2ALiveTests)"
 # --- archive + export ----------------------------------------------------------------------
 step "Archiving $VERSION ($BUILD)"
 # #1894: sessions are told this; the tree is clean (checked above), so it's never -dirty.
-COMMIT=$(git_commit_stamp)
-[[ "$COMMIT" != unknown && "$COMMIT" != *-dirty ]] || die "no clean commit to stamp: $COMMIT"
+COMMIT=$(release_commit_stamp) || die "see above: a release stamps a clean commit"
 # arm64 only: MLX and the local engines need Apple Silicon, and an Intel Mac cannot launch the
 # app to be offered an update.
 # -skipPackagePluginValidation / -skipMacroValidation: mlx-swift's CudaBuild plugin and
@@ -230,8 +229,7 @@ BUILT_BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_PLIST") 
   || die "missing CFBundleVersion in $APP_PLIST"
 [[ "$BUILT_SHORT" == "$VERSION" && "$BUILT_BUILD" == "$BUILD" ]] \
   || die "built app reports $BUILT_SHORT ($BUILT_BUILD), expected $VERSION ($BUILD)"
-BUILT_COMMIT=$(/usr/libexec/PlistBuddy -c "Print :IrisGitCommit" "$APP_PLIST" 2>/dev/null) || BUILT_COMMIT=""
-[[ "$BUILT_COMMIT" == "$COMMIT" ]] || die "built app is stamped commit '$BUILT_COMMIT', expected $COMMIT (#1894)"
+check_stamped_commit "$APP_PLIST" "$COMMIT" || die "do NOT ship: the stamp didn't reach the archive"
 
 EXPORTED_FEED_URL=$(/usr/libexec/PlistBuddy -c "Print :SUFeedURL" "$APP_PLIST" 2>/dev/null) \
   || die "missing SUFeedURL in $APP_PLIST — Sparkle would abort at launch; do NOT ship"
