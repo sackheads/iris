@@ -75,6 +75,12 @@ final class GitHubSettingsModel {
 
     /// Re-reads both from where they live.
     func refresh() {
+        let token = GitHubProxyClient.token(keychain: keychain)
+        storedTokenPresent = token != nil
+        tokenHint = KeyHint.text(token)
+        // #1861: what the tools' gate reads, so a save here changes them without a restart. Before the identity is read
+        // below, so a check it drops never shows here as the old answer (the minder's review).
+        config.noteGitHubInputs(tokenPresent: storedTokenPresent)
         repos = config.allowedGitHubRepos()
         let blob = config.guardedBlob(.githubAllowedRepos).trimmingCharacters(in: .whitespacesAndNewlines)
         storedListUnreadable = repos.isEmpty && !blob.isEmpty && blob != "[]"
@@ -88,11 +94,6 @@ final class GitHubSettingsModel {
             case .unverified(let why)?: identity = .unverified(why)
             }
         }
-        let token = GitHubProxyClient.token(keychain: keychain)
-        storedTokenPresent = token != nil
-        tokenHint = KeyHint.text(token)
-        // #1861: what the tools' gate reads, so a save here changes them without a restart.
-        config.noteGitHubInputs(tokenPresent: storedTokenPresent)
     }
 
     /// Both are written only over a guarded item that read normally: any other state is protective

@@ -74,6 +74,18 @@ struct GitHubLiveToolsTests {
         #expect(r.config.githubToolsConfigured)
     }
 
+    @Test("one token swapped for another, both present, drops the tools until a check matches the new one")
+    func tokenSwapNeedsRematch() async {
+        let r = rig(); defer { r.teardown() }
+        setUp(r)
+        await check(r, says: "acme-bot")
+        _ = r.model.saveToken("ghp_AnotherToken0987654321fedcba")
+        #expect(r.config.hasGitHubToken, "still a token: the presence didn't change")
+        #expect(!r.config.githubToolsConfigured && r.config.githubIdentity == nil, "the old token's match is gone at once")
+        await check(r, says: "acme-bot")
+        #expect(r.config.githubToolsConfigured)
+    }
+
     @Test("removing the token drops the tools at once, before any check")
     func tokenRemovalDropsAtOnce() async {
         let r = rig(); defer { r.teardown() }
@@ -83,17 +95,39 @@ struct GitHubLiveToolsTests {
         #expect(!r.config.githubToolsConfigured && !r.config.hasGitHubToken)
     }
 
-    @Test("emptying the allowed repos drops them; putting one back needs a fresh check")
-    func reposChangeNeedsRecheck() async {
+    @Test("emptying the allowed repos drops the tools; putting one back offers them again on the same match, which asks only whose token it is")
+    func reposChangeKeepsMatch() async {
         let r = rig(); defer { r.teardown() }
         setUp(r)
         await check(r, says: "acme-bot")
         _ = r.model.removeRepo("sackheads/iris")
-        #expect(!r.config.githubToolsConfigured)
+        #expect(!r.config.githubToolsConfigured, "no repo to act on")
         _ = r.model.addRepo("sackheads/iris")
-        #expect(!r.config.githubToolsConfigured && r.config.githubIdentity == nil, "the inputs changed, so the match is checked again")
+        #expect(r.config.githubToolsConfigured && r.config.githubIdentity == .match)
+    }
+
+    @Test("set up top to bottom, account, token and a check, then the first repo: the tools are on at once (the minder's review)")
+    func firstRepoAfterVerifiedToken() async {
+        let r = rig(); defer { r.teardown() }
+        _ = r.model.saveLogin("acme-bot")
+        _ = r.model.saveToken(Self.token)
         await check(r, says: "acme-bot")
-        #expect(r.config.githubToolsConfigured)
+        #expect(!r.config.githubToolsConfigured, "no repo yet")
+        _ = r.model.addRepo("sackheads/iris")
+        #expect(r.config.githubToolsConfigured, "the first turn after setup has vcs")
+        #expect(r.config.githubToolsOffReason == nil)
+    }
+
+    @Test("a token gone from the Keychain behind the pane: its next re-read shows the check dropped, not the old green (the minder's review)")
+    func paneShowsDroppedCheck() async {
+        let r = rig(); defer { r.teardown() }
+        setUp(r)
+        await check(r, says: "acme-bot")
+        r.model.refresh()
+        #expect(r.model.identity == .match)
+        r.keychain.replaceSecrets([:], service: KeychainManager.githubService)
+        r.model.refresh()
+        #expect(r.config.githubIdentity == nil && r.model.identity == .unchecked, "\(r.model.identity)")
     }
 
     @Test("a change lets the next turn's check start at once, not after the retry interval")

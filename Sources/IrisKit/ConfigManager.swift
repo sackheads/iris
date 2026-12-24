@@ -85,13 +85,18 @@ class ConfigManager: @unchecked Sendable {
     var githubConfigured: Bool { githubInputsLock.withLock { githubInputs.token && githubInputs.repos && githubInputs.login } }
 
     /// Settings saved or re-read the GitHub inputs (#1861): the token's presence as it just read it, and the guarded
-    /// list and login read here. A change drops the identity check, so nothing is declared for the new values until
-    /// `GET /user` matches them, and lets the next turn ask at once rather than after `retryInterval`.
+    /// list and login read here. A token or login appearing or going drops the identity check, so nothing is declared
+    /// for them until `GET /user` matches, and lets the next turn ask at once rather than after `retryInterval`. The
+    /// repos don't: `GET /user` asks only whose token it is, so a match stands across a repo change, and the first repo
+    /// added after a verified token offers the tools at once (the minder's review). A swap of one token or login for
+    /// another goes through `changingGitHubIdentityInputs`, which drops it whatever this sees.
     func noteGitHubInputs(tokenPresent: Bool) {
         let now = (token: tokenPresent, repos: !allowedGitHubRepos().isEmpty, login: githubLogin() != nil)
         // The match goes first: a turn between the two steps sees the old inputs or the new ones, never either with a
         // match that was for something else.
-        if githubInputsLock.withLock({ githubInputs != now }) { invalidateGitHubIdentity(rearm: true) }
+        if githubInputsLock.withLock({ githubInputs.token != now.token || githubInputs.login != now.login }) {
+            invalidateGitHubIdentity(rearm: true)
+        }
         githubInputsLock.withLock { githubInputs = now }
     }
     /// What declares the `github_*` tools (Invariant 6): the three above AND a `GET /user` that named
