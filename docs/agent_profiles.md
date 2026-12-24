@@ -81,6 +81,11 @@ profile (#1837), each a line in the file or a tick in Settings' profile editor:
 - **GitHub** (`github: on`) gives the internet and Iris's GitHub token, so its sessions can clone, fetch, push, read and
   review pull requests and use `gh` on any repository Iris's GitHub account can reach. It turns Network on with it.
 
+A role session whose switches are both off is told so before it runs anything (#1885): one sentence at the end of
+`run_command`'s description says its commands have no network access and git has no ssh, so fetches, clones and installs
+will fail. It follows the profile, not the turn, so it reads the same on every turn of the session. A session with a
+switch on gets no such sentence, even on a turn the switch doesn't open (one that isn't yours, or a guest steered).
+
 A profile that only searches the web needs neither: `search_web` runs outside the sandbox, and so does an MCP fetch
 server. Network is for a command that reaches out itself. On a turn of yours, every host command in that profile's role
 sessions gets (the token only with GitHub):
