@@ -152,8 +152,9 @@ struct AskPeerToolDispatchTests {
 
     @MainActor private final class Flag { var value = false }
 
-    /// Dispatches `call`, denying the first approval it raises; returns the result and that request.
-    private func dispatch(_ call: FunctionCall, _ w: World) async -> (result: String, request: ToolApprovalRequest?) {
+    /// Dispatches `call`, resolving the first approval it raises (denying it by default); returns the result and that request.
+    private func dispatch(_ call: FunctionCall, _ w: World,
+                          resolving resolution: AppState.ApprovalResolution? = nil) async -> (result: String, request: ToolApprovalRequest?) {
         let engine = engine(w)
         let done = Flag()
         let task = Task {
@@ -165,7 +166,7 @@ struct AskPeerToolDispatchTests {
         for _ in 0..<2000 where !done.value {
             if let head = w.state.pendingApprovals.first {
                 seen = head
-                w.state.denyPendingApprovals(for: head.conversationId ?? w.cid)
+                if let resolution { w.state.resolveApproval(id: head.id, resolution) } else { w.state.denyPendingApprovals(for: head.conversationId ?? w.cid) }
                 break
             }
             try? await Task.sleep(nanoseconds: 5_000_000)
@@ -194,6 +195,17 @@ struct AskPeerToolDispatchTests {
         #expect(asked.details.contains("how many todos are open?"), "the card shows what would leave")
         #expect(result == IrisEngine.deniedToolResult)
         #expect(w.gateway.methods.isEmpty)
+    }
+
+    @Test("a tainted send the person approves on #812's card runs, through the guard (fork 1's ask is reachable)")
+    func taintedApprovedRuns() async throws {
+        let w = try world(tainted: true)
+        defer { w.remove() }
+        let (result, request) = await dispatch(ask, w, resolving: .approve)
+        #expect(try #require(request).humanOnly)
+        #expect(result.contains("3 todos open"), Comment(rawValue: result))
+        #expect(result.contains("<untrusted_context source=\"tool_output_\(AskPeerTool.name)\">"), Comment(rawValue: result))
+        #expect(w.gateway.methods.first == "message/send")
     }
 
     @Test("an unattended tainted send is refused, with nobody asked and nothing sent")
