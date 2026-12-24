@@ -377,11 +377,19 @@ struct A2AFullPathTests {
         _ = try? await value(of: Task { await other.stop(signOff: false) }, within: 5)
         // B alone, proved rather than read off its last status: when the second holder's open came last, B still says
         // connected until it reads its close, and an ask then goes to the stopped holder's stream, unacked; the gateway's
-        // unsigned failure is a hint (#1761), so A runs to its bound (#1889). Kill B's flow and wait for a connect of its
-        // own, which comes after every open the second holder made.
-        let before = w.connects
+        // unsigned failure is a hint (#1761), so A runs to its bound (#1889). Kill B's flow, see B leave connected, then
+        // wait for a connect after that: a stream B opened after every open the second holder made. The mark is taken
+        // from the same read that sees B connected, so B's next status is the retry this waits for (dev-2's review).
+        var mark = 0, before = 0
+        try await waitFor("B connected once the second holder stopped", within: w.noticeWithin) {
+            let seen = w.statuses.value
+            mark = seen.count
+            before = seen.filter { if case .connected = $0 { return true } else { return false } }.count
+            if case .connected? = seen.last { return true } else { return false }
+        }
         let links = w.inboxLinks()
         links.forEach { $0.stall() }
+        try await waitFor("B to leave connected after its flow went dead", within: w.noticeWithin) { w.retried(since: mark) }
         try await waitFor("B to reconnect on a flow of its own, holding the inbox alone", within: w.noticeWithin) {
             w.connects > before && w.isConnected
         }
