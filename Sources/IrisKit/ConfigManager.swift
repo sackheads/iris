@@ -66,29 +66,58 @@ class ConfigManager: @unchecked Sendable {
     /// Where the guarded settings (#678) live: the secrets item. Nil only for a test's manager
     /// over its own suite that passes no keychain, which keeps them in that suite as before.
     @ObservationIgnored let guardedKeychain: KeychainManager?
-    /// Whether the GitHub account's PAT is present (#966), read once here rather than on every
-    /// `ToolExecutor.getTools` call: a per-turn Keychain read risked re-triggering the `.dev`
-    /// SecurityAgent prompt every turn (#578), the same reasoning `googleRefreshToken`'s one-shot
-    /// read already follows. Fixed for this launch: a token saved in Settings or by the headless CLI
-    /// setter does not update this in-memory flag, so it takes effect on the app's next launch, not
-    /// live (Settings says so, `GitHubSettingsModel.needsRestart`).
-    @ObservationIgnored let hasGitHubToken: Bool
-    /// Whether the user's allowed-repos list (#966) holds at least one repo, read once at launch
-    /// from the same guarded load as everything else and fixed for this run, like `hasGitHubToken`:
-    /// a list saved in Settings or by `iris --set-github-repos` takes effect on the next launch.
-    @ObservationIgnored let hasGitHubAllowedRepos: Bool
-    /// Whether a valid GitHub account login is set (#1184), read once from the same guarded load and
-    /// fixed for this run, like the two above: it names who the tools act as and sign commits as.
-    @ObservationIgnored let hasGitHubLogin: Bool
-    /// What this launch found configured: a token to act with, a repo to act on and the account's
-    /// login. Fixed for the run. It is what Settings compares the stored values with to say "restart".
-    var githubConfiguredAtLaunch: Bool { hasGitHubToken && hasGitHubAllowedRepos && hasGitHubLogin }
+    /// The three GitHub inputs (#966, #1184), read at launch and again whenever Settings saves one
+    /// (`noteGitHubInputs`, #1861), never per turn: a per-turn Keychain read risked re-triggering the
+    /// `.dev` SecurityAgent prompt every turn (#578). Under `githubInputsLock`: a turn reads them from
+    /// any thread. A value the headless CLI setter writes is another process's: the repos and the login reach this one
+    /// at its next launch (this process caches the item, `secretsSnapshot`), but the token is read from the Keychain on
+    /// each call, so a running Iris acts with a token the setter wrote at once, and its account is checked again only at
+    /// the next launch: a re-read here compares presence, and one token swapped for another is present either way (#1914).
+    @ObservationIgnored private let githubInputsLock = NSLock()
+    @ObservationIgnored private var githubInputs: (token: Bool, repos: Bool, login: Bool)
+    /// Whether the GitHub account's PAT is present.
+    var hasGitHubToken: Bool { githubInputsLock.withLock { githubInputs.token } }
+    /// Whether the allowed-repos list holds at least one repo.
+    var hasGitHubAllowedRepos: Bool { githubInputsLock.withLock { githubInputs.repos } }
+    /// Whether a valid account login is set: who the tools act as and sign commits as.
+    var hasGitHubLogin: Bool { githubInputsLock.withLock { githubInputs.login } }
+    /// A token to act with, a repo to act on and the account's login, as last read.
+    var githubConfigured: Bool { githubInputsLock.withLock { githubInputs.token && githubInputs.repos && githubInputs.login } }
+
+    /// Settings saved or re-read the GitHub inputs (#1861): the token's presence as it just read it, and the guarded
+    /// list and login read here. A change drops the identity check, so nothing is declared for the new values until
+    /// `GET /user` matches them, and lets the next turn ask at once rather than after `retryInterval`.
+    func noteGitHubInputs(tokenPresent: Bool) {
+        let now = (token: tokenPresent, repos: !allowedGitHubRepos().isEmpty, login: githubLogin() != nil)
+        // The match goes first: a turn between the two steps sees the old inputs or the new ones, never either with a
+        // match that was for something else.
+        if githubInputsLock.withLock({ githubInputs != now }) { invalidateGitHubIdentity(rearm: true) }
+        githubInputsLock.withLock { githubInputs = now }
+    }
     /// What declares the `github_*` tools (Invariant 6): the three above AND a `GET /user` that named
     /// the configured login (#1184). With any missing the tools can only refuse, or would act as the
     /// wrong account, so they are not offered. The identity part is not fixed at launch: it starts
     /// unchecked (tools off), is set by `GitHubIdentityMonitor` off the launch path, and is cleared at
     /// once by any change to the token or login.
-    var githubToolsConfigured: Bool { githubConfiguredAtLaunch && githubIdentity == .match }
+    var githubToolsConfigured: Bool { githubConfigured && githubIdentity == .match }
+
+    /// Why the GitHub tools aren't offered on an install that has some of GitHub set up (#1861), in fixed words, or nil
+    /// when they are offered or nothing is set up (Invariant 6: an unconnected install pays nothing). Never the token,
+    /// and never a login the check didn't verify.
+    var githubToolsOffReason: String? {
+        let (token, repos, login) = githubInputsLock.withLock { githubInputs }
+        guard token || repos || login else { return nil }
+        let missing = [(token, "token"), (repos, "allowed repos"), (login, "account login")].filter { !$0.0 }.map(\.1)
+        if !missing.isEmpty { return "GitHub tools are off: \(missing.joined(separator: ", ")) not set." }
+        switch githubIdentity {
+        case .match?: return nil
+        case nil: return "GitHub tools are off: the identity check is pending."
+        case .mismatch?: return "GitHub tools are off: the identity check failed (the token isn't the configured account's)."
+        // One sentence for every `.unverified` (dev-2's review): GitHub refusing the token (a 401), an answer that named no
+        // account, the network and a cancelled check all land here, so no cause is named.
+        case .unverified?: return "GitHub tools are off: the identity check didn't confirm the token (it may be wrong or revoked, or GitHub may be unreachable); it's retried."
+        }
+    }
 
     // MARK: GitHub identity check state (#1184)
 
@@ -113,12 +142,14 @@ class ConfigManager: @unchecked Sendable {
 
     /// Drops what is known and refuses any check already in flight: the token or login it started with
     /// is no longer the stored pair, so its answer would be about something else.
-    func invalidateGitHubIdentity() {
+    /// `rearm`: the inputs changed, so the next check isn't held back by the last attempt's `retryInterval`.
+    func invalidateGitHubIdentity(rearm: Bool = false) {
         identityLock.withLock {
             identityGeneration += 1
             identityState = nil
             identityAccountId = nil
             identityInFlight = false
+            if rearm { identityLastAttempt = nil }
         }
     }
 
@@ -140,8 +171,8 @@ class ConfigManager: @unchecked Sendable {
     /// began in between read the old pair (or the new one half-stored) yet carries the then-current
     /// generation, so without the second drop its answer would be recorded as the new pair's.
     func changingGitHubIdentityInputs<T>(_ write: () throws -> T) rethrows -> T {
-        invalidateGitHubIdentity()
-        defer { invalidateGitHubIdentity() }
+        invalidateGitHubIdentity(rearm: true)
+        defer { invalidateGitHubIdentity(rearm: true) }
         return try write()
     }
 
@@ -817,8 +848,8 @@ class ConfigManager: @unchecked Sendable {
         // also supplies the API keys below so a denied prompt is asked only once.
         let keychain = guardedSecrets ?? (storeOverride == nil ? KeychainManager.shared : nil)
         self.guardedKeychain = keychain
-        self.hasGitHubToken = keychain.map { GitHubProxyClient.hasToken(keychain: $0) } ?? false
-        // #1847 (the planner's review): read once at launch, as the GitHub token is, so `knownSecretValues` holds the role
+        let hasGitHubToken = keychain.map { GitHubProxyClient.hasToken(keychain: $0) } ?? false
+        // #1847 (the planner's review): read once at launch, as the GitHub token first is, so `knownSecretValues` holds the role
         // secrets for the guest-bound scrub before any role command has run in this process.
         _ = keychain?.secrets(service: RoleEnv.keychainService)
         var secretsRead: [String: String]?
@@ -853,10 +884,10 @@ class ConfigManager: @unchecked Sendable {
             guarded.map { $0[key] ?? "" } ?? saved.string(forKey: legacy)
         }
 
-        self.hasGitHubAllowedRepos = !Self.parseGitHubAllowlist(
-            guardedString(.githubAllowedRepos, GuardedKey.githubAllowedRepos.rawValue) ?? "").isEmpty
-        self.hasGitHubLogin = GitHubProxyClient.parseLogin(
-            guardedString(.githubLogin, GuardedKey.githubLogin.rawValue) ?? "") != nil
+        self.githubInputs = (token: hasGitHubToken,
+                             repos: !Self.parseGitHubAllowlist(
+                                guardedString(.githubAllowedRepos, GuardedKey.githubAllowedRepos.rawValue) ?? "").isEmpty,
+                             login: GitHubProxyClient.parseLogin(guardedString(.githubLogin, GuardedKey.githubLogin.rawValue) ?? "") != nil)
 
         let savedProvider = saved.string(forKey: "PRIMARY_PROVIDER") ?? "Gemini"
         self.primaryProvider = savedProvider

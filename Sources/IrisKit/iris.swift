@@ -191,6 +191,8 @@ actor IrisEngine {
     /// Whether a mutating job or watch could run here (a VM to run it in): asked before the person
     /// is, and by the tools that create one, so the two agree (#654). Injected for tests.
     let mutatingJobsAvailable: @Sendable () -> Bool
+    /// #1861: why the GitHub tools are off on an install that has some of GitHub set up, or nil. Injected for tests.
+    let githubOffReason: @Sendable () -> String?
     /// A value-type copy of the shared executor, plus the closure the job tools resolve their
     /// ledger and watcher callback through (`ToolExecutor.jobToolsProvider`). Built on read rather
     /// than stored in `init`, because that closure captures `self` and an actor's nonisolated
@@ -1090,8 +1092,10 @@ actor IrisEngine {
          accessProfileStore: AccessProfileStore? = nil,
          knownSecrets: (@Sendable () async -> Set<String>)? = nil,
          standingUsageSink: (any TurnUsageSink)? = nil,
-         firstPartyRoot: IrisPaths = .default) {
+         firstPartyRoot: IrisPaths = .default,
+         githubOffReason: @escaping @Sendable () -> String? = { ConfigManager.shared.githubToolsOffReason }) {
         self.standingUsageSink = standingUsageSink
+        self.githubOffReason = githubOffReason
         self.firstPartyRoot = firstPartyRoot
         self.githubToolsOverride = githubToolsEnabled
         self.state = state
@@ -4754,6 +4758,13 @@ actor IrisEngine {
                let section = Briefing.section(failures: failures, paused: jobs.filter { $0.pausedReason != nil }, recent: recent) {
                 turnContext.sections.append(section)
             }
+        }
+
+        // #1861: GitHub partly set up, or set up but not yet verified, and so no `vcs` on a turn the owner typed in a
+        // plain session: one fixed line says which piece is missing, so a `gh` that would prompt isn't the model's guess.
+        // Its text changes only when the setup does. Never on a role's session, a tick or someone else's binding.
+        if principal == .main, !isUnattended, source == "UI", ownRole == nil, turnBinding.isOwner, let why = githubOffReason() {
+            turnContext.sections.append(.init(heading: "GitHub", body: why))
         }
 
         // 5c §0.3: the soft-stop turn keeps every declaration — stripping them was a removal flap on

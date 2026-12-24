@@ -10,7 +10,7 @@ struct AgentProfileEditorSheet: View {
     let appState: AppState
     /// Called after a save, or a refusal that re-read the file, so the list re-reads it.
     var onChange: () -> Void
-    /// Whether Iris has a GitHub token, as read at launch: without one the GitHub switch gives the network alone (the minder).
+    /// Whether Iris has a GitHub token, as last read (at launch, or a Settings save, #1861): without one the GitHub switch gives the network alone (the minder).
     var hasGitHubToken = ConfigManager.shared.hasGitHubToken
 
     @Environment(\.dismiss) private var dismiss

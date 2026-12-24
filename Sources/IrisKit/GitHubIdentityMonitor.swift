@@ -34,12 +34,12 @@ enum GitHubIdentityMonitor {
         return result
     }
 
-    /// Starts a check in the background if the tools would be offered but for it: configured at
-    /// launch, and the identity unchecked or unverified. Safe to call every turn; it returns at once.
+    /// Starts a check in the background if the tools would be offered but for it: configured, and the
+    /// identity unchecked or unverified. Safe to call every turn; it returns at once.
     @discardableResult
     static func kickIfNeeded(config: ConfigManager = .shared, keychain: KeychainManager = .shared,
                              transport: GitHubTransport = URLSessionGitHubTransport()) -> Task<Void, Never>? {
-        guard config.githubConfiguredAtLaunch else { return nil }
+        guard config.githubConfigured else { return nil }
         switch config.githubIdentity {
         case .match, .mismatch: return nil
         case .none, .unverified: break

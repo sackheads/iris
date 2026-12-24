@@ -12,8 +12,8 @@ struct GitHubSettingsModelTests {
         let keychain: KeychainManager
         let store: UserDefaults
         let name: String
-        @MainActor func model(offered: Bool = false, transport: GitHubTransport = URLSessionGitHubTransport()) -> GitHubSettingsModel {
-            GitHubSettingsModel(config: config, keychain: keychain, toolsOfferedAtLaunch: offered, transport: transport)
+        @MainActor func model(transport: GitHubTransport = URLSessionGitHubTransport()) -> GitHubSettingsModel {
+            GitHubSettingsModel(config: config, keychain: keychain, transport: transport)
         }
         func teardown() {
             store.removePersistentDomain(forName: name)
@@ -96,7 +96,7 @@ struct GitHubSettingsModelTests {
         let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)")
         keychain.simulateReadFailure(errSecAuthFailed)
         let config = ConfigManager(store: store, guardedSecrets: keychain)
-        let m = GitHubSettingsModel(config: config, keychain: keychain, toolsOfferedAtLaunch: false)
+        let m = GitHubSettingsModel(config: config, keychain: keychain)
         guard case .disabled = m.editState else { Issue.record("expected disabled"); return }
         for result in [m.addRepo("a/b"), m.removeRepo("a/b"), m.saveToken("ghp_x"), m.clearToken()] {
             guard case .disabled? = result else { Issue.record("expected a refusal, got \(result)"); continue }
@@ -114,7 +114,7 @@ struct GitHubSettingsModelTests {
             let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)")
             let config = ConfigManager(store: store, guardedSecrets: keychain, guardedMayChange: mayChange)
             #expect(config.guardedState == expected && keychain.areWritesBlocked == false)
-            let m = GitHubSettingsModel(config: config, keychain: keychain, toolsOfferedAtLaunch: false)
+            let m = GitHubSettingsModel(config: config, keychain: keychain)
             guard case .disabled = m.editState else { Issue.record("\(expected): expected disabled"); continue }
             guard case .disabled? = m.addRepo("a/b") else { Issue.record("\(expected): expected a refusal"); continue }
             #expect(keychain.secrets(service: KeychainManager.legacyService)[GuardedKey.githubAllowedRepos.rawValue] == nil)
@@ -204,26 +204,26 @@ struct GitHubSettingsModelTests {
         #expect(r.keychain.secrets(service: KeychainManager.githubService) == ["other": "kept"])
     }
 
-    // MARK: launch-cached flags
+    // MARK: live, no restart (#1861)
 
-    @Test("it says to restart exactly when what is stored would offer the tools differently from this launch")
-    func needsRestart() {
+    @Test("a save here reaches the tools' gate at once: all three set is configured, and nothing is offered before GET /user matches")
+    func savesAreLive() {
         let r = rig(); defer { r.teardown() }
-        let m = r.model(offered: false)
-        #expect(!m.needsRestart)
-        _ = m.saveToken("ghp_x")
-        #expect(!m.needsRestart, "a token alone offers nothing")
+        let m = r.model()
+        #expect(!r.config.githubConfigured)
+        _ = m.saveToken("ghp_TestToken1234567890abcdef")
+        #expect(r.config.hasGitHubToken && !r.config.githubConfigured, "a token alone offers nothing")
         _ = m.addRepo("a/b")
-        #expect(!m.needsRestart, "a token and a repo but no account: nothing would be offered")
+        #expect(r.config.hasGitHubAllowedRepos && !r.config.githubConfigured, "a token and a repo but no account: nothing")
         _ = m.saveLogin("acme-bot")
-        #expect(m.needsRestart, "token, a repo and an account: the tools appear after a relaunch")
-        let up = r.model(offered: true)
-        #expect(!up.needsRestart)
-        _ = up.removeRepo("a/b")
-        #expect(up.needsRestart, "offered at launch, no longer configured: they go away after a relaunch")
-        _ = up.addRepo("a/b")
-        _ = up.clearLogin()
-        #expect(up.needsRestart, "an account removed: they go away after a relaunch")
+        #expect(r.config.githubConfigured, "all three, without a relaunch")
+        #expect(!r.config.githubToolsConfigured && r.config.githubIdentity == nil, "and still off until the check matches")
+        _ = m.removeRepo("a/b")
+        #expect(!r.config.hasGitHubAllowedRepos && !r.config.githubConfigured)
+        _ = m.clearLogin()
+        #expect(!r.config.hasGitHubLogin)
+        _ = m.clearToken()
+        #expect(!r.config.hasGitHubToken)
     }
 
     // MARK: who writes
@@ -303,7 +303,7 @@ struct GitHubSettingsModelTests {
         let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)")
         let config = ConfigManager(store: store, guardedSecrets: keychain, guardedMayChange: false)
         defer { store.removePersistentDomain(forName: name); IrisDefaults.removeSuiteFile(named: name, in: IrisDefaults.preferencesDirectory) }
-        let m = GitHubSettingsModel(config: config, keychain: keychain, toolsOfferedAtLaunch: false)
+        let m = GitHubSettingsModel(config: config, keychain: keychain)
         #expect(config.guardedState == .deferredToApp)
         #expect(m.saveLogin("acme-bot") != nil, "a deferred item took a login")
         #expect(m.clearLogin() != nil, "a deferred item cleared a login")
@@ -382,7 +382,7 @@ struct GitHubSettingsInFlightTests {
         seed.setGuardedBlob(.githubAllowedRepos, "[\"sackheads/iris\"]")
         seed.setGuardedBlob(.githubLogin, GitHubProxyClient.loginBlob("acme-bot"))
         let config = ConfigManager(store: store, guardedSecrets: keychain)
-        return (config, keychain, GitHubSettingsModel(config: config, keychain: keychain, toolsOfferedAtLaunch: true))
+        return (config, keychain, GitHubSettingsModel(config: config, keychain: keychain))
     }
 
     @Test("a pane opened while a check is running shows that check's answer when it lands, not an empty line")

@@ -41,11 +41,11 @@ struct GitHubToolSurfaceTests {
 
     @Test("the tools are configured only when a token AND at least one allowed repo are both set")
     func configuredNeedsTokenAndRepos() {
-        #expect(config(token: true, repos: "[\"sackheads/iris\"]").githubConfiguredAtLaunch)
-        #expect(!config(token: true, repos: nil).githubConfiguredAtLaunch, "a token alone: the tools could only refuse")
-        #expect(!config(token: true, repos: "[]").githubConfiguredAtLaunch)
-        #expect(!config(token: false, repos: "[\"sackheads/iris\"]").githubConfiguredAtLaunch, "repos alone: nothing to act with")
-        #expect(!config(token: false, repos: nil).githubConfiguredAtLaunch)
+        #expect(config(token: true, repos: "[\"sackheads/iris\"]").githubConfigured)
+        #expect(!config(token: true, repos: nil).githubConfigured, "a token alone: the tools could only refuse")
+        #expect(!config(token: true, repos: "[]").githubConfigured)
+        #expect(!config(token: false, repos: "[\"sackheads/iris\"]").githubConfigured, "repos alone: nothing to act with")
+        #expect(!config(token: false, repos: nil).githubConfigured)
     }
 
     @Test("an unset or unreadable login keeps the tools undeclared, however much else is configured (#1184)",
@@ -60,7 +60,7 @@ struct GitHubToolSurfaceTests {
         seed.setGuardedBlob(.githubAllowedRepos, "[\"sackheads/iris\"]")
         if let blob { seed.setGuardedBlob(.githubLogin, blob) }
         let reloaded = ConfigManager(store: store, guardedSecrets: keychain)
-        #expect(!reloaded.githubConfiguredAtLaunch)
+        #expect(!reloaded.githubConfigured)
         #expect(reloaded.githubLogin() == nil)
     }
 
@@ -71,8 +71,8 @@ struct GitHubToolSurfaceTests {
         #expect(!config(token: true, repos: blob).githubToolsConfigured)
     }
 
-    @Test("both parts are fixed at launch: a list or token written afterwards waits for the next launch")
-    func configuredIsFixedAtLaunch() {
+    @Test("a write that doesn't come through Settings (another process's, the CLI setter's) waits for the next launch; Settings' own re-read takes it at once (#1861)")
+    func writesOutsideSettingsWaitForLaunch() {
         let name = "iris-966t5-\(UUID().uuidString)"
         let store = UserDefaults(suiteName: name)!
         let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
@@ -80,8 +80,10 @@ struct GitHubToolSurfaceTests {
         keychain.replaceSecrets(["token": "ghp_TestToken1234567890abcdef"], service: KeychainManager.githubService)
         live.setGuardedBlob(.githubAllowedRepos, "[\"sackheads/iris\"]")
         live.setGuardedBlob(.githubLogin, GitHubProxyClient.loginBlob("acme-bot"))
-        #expect(!live.githubConfiguredAtLaunch, "the running manager does not change under the user")
-        #expect(ConfigManager(store: store, guardedSecrets: keychain).githubConfiguredAtLaunch, "the next launch picks all three up")
+        #expect(!live.githubConfigured, "no read of the inputs happened: the running manager doesn't change under the user")
+        #expect(ConfigManager(store: store, guardedSecrets: keychain).githubConfigured, "the next launch picks all three up")
+        live.noteGitHubInputs(tokenPresent: true)
+        #expect(live.githubConfigured && !live.githubToolsConfigured, "Settings' re-read takes them now, and the tools wait for the check")
     }
 
     @Test("a plain turn with no token carries none of them")

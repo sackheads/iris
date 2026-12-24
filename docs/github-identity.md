@@ -256,14 +256,20 @@ not retried: fix the token or username (or press Check token).
    All three read from stdin, never argv (argv is visible in `ps`). The repos list is one `owner/name`
    per line; the allowlist is empty — nothing is allowed — until you set it, and the setter
    refuses the whole write if any line is malformed. A username is 1 to 39 letters, digits and single hyphens (GitHub's own rule); empty input clears it.
-   Then **launch Iris once**: all three settings are
-   read at launch and cached for that run, so a value saved while Iris is already open, in the
-   pane or by command, takes effect on the next launch, not live. The pane says so ("Restart Iris
-   for the GitHub tools to change") whenever what is stored differs from what this launch offers.
+   A value saved in the Settings pane takes effect at once, with no restart (#1861): the tools appear
+   once the identity check below confirms the new values, which a turn starts as soon as they change,
+   and they go away the moment one is removed. A value set by command is another process's: a running
+   Iris picks up the repos and the login at its next launch, and uses a new token on its next call
+   but checks its account again only at the next launch (#1914), so relaunch Iris after
+   `--set-github-token`.
 
 **First-time setup needs all three:** the account's username, its token and at least one allowed
 repository. With any missing, Iris behaves as if no token were configured and the tools are not offered. Even with
-all three, they stay off until the check above confirms the token is the account's.
+all three, they stay off until the check above confirms the token is the account's. While they're off on an
+install with any of the three set, a turn you type in a plain session tells the agent which piece is
+missing, in fixed words ("GitHub tools are off: allowed repos not set", "… the identity check is
+pending"), so it doesn't guess at a `gh` that would prompt; it never shows the token or a login the
+check didn't confirm. An install with none set says nothing (#1861).
 
 Once both the GitHub-side and Mac-side setup are done, Iris can already **approve other people's
 routine PRs** (yours, or `sackheads-bot`'s) as the account — that's the main clickhole relief, and

@@ -9,8 +9,9 @@ import Foundation
 ///
 /// **Cross-process.** This runs as its own process invocation and exits; it writes the Keychain
 /// item (or the guarded blob) directly and has no way to reach an already-running app's in-memory
-/// state. `ConfigManager.hasGitHubToken` is cached once at that other process's launch (Task 1), so
-/// a token this setter writes is seen only the next time Iris launches, not live.
+/// state. Its repos and login come from a cached copy of the item, so a change to them reaches it at its next launch.
+/// Its token is read from the Keychain on each call, so a token written here is used at once, and its account is
+/// checked again only at the app's next launch (#1914).
 ///
 /// **Relaunch Iris after `--set-github-repos` / `--set-github-login`.** A running app keeps what it
 /// read at its own launch, so a change made here reaches it at its next launch, not live. It is not
@@ -55,12 +56,12 @@ enum GitHubConfigSetterCLI {
         case .ok(let checked): token = checked
         }
         keychain.updateSecrets(service: KeychainManager.githubService) { $0["token"] = token }
-        return .success("GitHub token saved to the iris.github Keychain item. Iris reads it only at launch, so this takes effect the next time Iris launches.")
+        return .success("GitHub token saved to the iris.github Keychain item. Relaunch a running Iris so it checks the token's account again.")
     }
 
     /// Removes the stored token, leaving anything else in the `iris.github` item. A running app keeps
-    /// offering the tools until it quits (its token flag is read once at launch), but its calls find
-    /// no token and refuse.
+    /// offering the tools until its own reading of the token changes (its next launch, or its Settings pane), but its
+    /// calls find no token and refuse.
     static func clearToken(keychain: KeychainManager) -> Result<String, Failure> {
         do {
             try keychain.updateSecretsOrThrow(service: KeychainManager.githubService) { $0["token"] = nil }

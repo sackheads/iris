@@ -48,10 +48,10 @@ struct GitHubIdentityMonitorTests {
         }
     }
 
-    @Test("configured at launch is not enough: the tools are off until GET /user says the login")
+    @Test("configured is not enough: the tools are off until GET /user says the login")
     func offUntilChecked() async {
         let r = rig()
-        #expect(r.config.githubConfiguredAtLaunch)
+        #expect(r.config.githubConfigured)
         #expect(!r.config.githubToolsConfigured && r.config.githubIdentity == nil)
         let result = await GitHubIdentityMonitor.verify(config: r.config, keychain: r.keychain, transport: user("Acme-Bot"))
         #expect(result == .match && r.config.githubIdentity == .match)
