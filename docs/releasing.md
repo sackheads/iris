@@ -204,7 +204,8 @@ expected `Contents/Frameworks` (`Sparkle.framework`, `llama.framework`, `onnxrun
 with no stray test or dylib artefacts, that every signed piece (the app, its frameworks, Sparkle's
 `Autoupdate`/`Updater.app`/XPC services) is signed by team `RMKGLPG4K4` without the
 `get-task-allow` entitlement, that the built binary's architecture is exactly `arm64`, that
-`CFBundleShortVersionString` and `CFBundleVersion` are the version given and the commit count,
+`CFBundleShortVersionString` and `CFBundleVersion` are the version given and the commit count, that
+`IrisGitCommit` is the commit it archived (#1894),
 that `LSMinimumSystemVersion` is set (the appcast item's `<sparkle:minimumSystemVersion>` comes from
 it), and that `codesign --verify --deep --strict` passes. It also refuses to start when
 `THIRD_PARTY_NOTICES.md` has no section for a `Package.resolved` pin, and asserts the exported app
