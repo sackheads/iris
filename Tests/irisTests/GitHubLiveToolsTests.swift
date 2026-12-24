@@ -28,7 +28,7 @@ struct GitHubLiveToolsTests {
         let store = UserDefaults(suiteName: name)!
         let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
         let config = ConfigManager(store: store, guardedSecrets: keychain)
-        return Rig(config: config, keychain: keychain, model: GitHubSettingsModel(config: config, keychain: keychain), store: store, name: name)
+        return Rig(config: config, keychain: keychain, model: GitHubSettingsModel(config: config, keychain: keychain, transport: NoNetworkTransport()), store: store, name: name)
     }
 
     private struct User: GitHubTransport {
