@@ -11,8 +11,7 @@ struct GitHubSettingsSection: View {
     @State private var message: String?
 
     init(config: ConfigManager = .shared) {
-        _model = State(initialValue: GitHubSettingsModel(
-            config: config, toolsOfferedAtLaunch: config.githubConfiguredAtLaunch))
+        _model = State(initialValue: GitHubSettingsModel(config: config))
     }
 
     private var editable: Bool { model.editState == .editable }
@@ -84,10 +83,6 @@ struct GitHubSettingsSection: View {
 
             if let message {
                 Text(message).font(.caption).foregroundColor(.red)
-            }
-            if model.needsRestart {
-                Text("Restart Iris for the GitHub tools to change: they are read once at launch.")
-                    .font(.caption).foregroundColor(.secondary)
             }
             Text("The GitHub tools are offered only with an account, a token and at least one repository, and act only on the repositories listed here.")
                 .font(.caption).foregroundColor(.secondary)

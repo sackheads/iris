@@ -156,7 +156,7 @@ struct ToolExecutor {
     /// `githubToolsEnabled` defaults to "the GitHub token is present, the account's login is set, the user
     /// has allowed at least one repo and `GET /user` named that login (#1184)" (#966, Invariant 6): with any missing `github_approve` and `vcs` can only
     /// refuse, so their declarations are prompt weight an unconfigured install must not pay. The
-    /// default reads `ConfigManager.githubToolsConfigured`: three parts fixed at launch and the identity check's cached
+    /// default reads `ConfigManager.githubToolsConfigured`: three parts read at launch and on each Settings save (#1861), and the identity check's cached
     /// answer, never the Keychain per turn (#578). A turn that finds it unchecked or unverified starts a
     /// background re-check (`GitHubIdentityMonitor.kickIfNeeded`) and does not wait for it.
     func getTools(workspaceToolsEnabled: Bool = !ConfigManager.shared.googleRefreshToken.isEmpty,

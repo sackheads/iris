@@ -43,9 +43,6 @@ final class GitHubSettingsModel {
 
     @ObservationIgnored private let config: ConfigManager
     @ObservationIgnored private let keychain: KeychainManager
-    /// Whether the `github_*` tools were offered when this process launched: that flag is read once
-    /// (Invariant 6), so a change made here reaches the tools at the next launch.
-    @ObservationIgnored private let toolsOfferedAtLaunch: Bool
     @ObservationIgnored private let transport: GitHubTransport
 
     /// What `GET /user` said about the stored token, for the configured login (#1184).
@@ -68,12 +65,11 @@ final class GitHubSettingsModel {
     private(set) var tokenHint = "not set"
     private var storedTokenPresent = false
 
-    init(config: ConfigManager, keychain: KeychainManager = .shared, toolsOfferedAtLaunch: Bool,
+    init(config: ConfigManager, keychain: KeychainManager = .shared,
          transport: GitHubTransport = URLSessionGitHubTransport()) {
         self.config = config
         self.keychain = keychain
         self.transport = transport
-        self.toolsOfferedAtLaunch = toolsOfferedAtLaunch
         refresh()
     }
 
@@ -95,6 +91,8 @@ final class GitHubSettingsModel {
         let token = GitHubProxyClient.token(keychain: keychain)
         storedTokenPresent = token != nil
         tokenHint = KeyHint.text(token)
+        // #1861: what the tools' gate reads, so a save here changes them without a restart.
+        config.noteGitHubInputs(tokenPresent: storedTokenPresent)
     }
 
     /// Both are written only over a guarded item that read normally: any other state is protective
@@ -108,11 +106,6 @@ final class GitHubSettingsModel {
             return .disabled("Iris's Keychain item could not be read at launch, so nothing can be saved to it.")
         }
         return .editable
-    }
-
-    /// The stored token, list and login would offer the tools, and what this launch offered differs.
-    var needsRestart: Bool {
-        (storedTokenPresent && !repos.isEmpty && login != nil) != toolsOfferedAtLaunch
     }
 
     // MARK: Login
