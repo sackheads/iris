@@ -117,8 +117,7 @@ struct ReadFileFidelityPropertyTests {
         var introduced: [(String, [String])] = []
         for raw in Self.generate(seed: seed, count: modelJudges ? 500 : 1500) {
             let shown = await display(raw, fidelity: .marksRoleMarkers, modelJudges: modelJudges)
-            // A closing tag only: since I-398 a chat-template token in tool output is shown as written, by design.
-            let mine = Self.violations(in: shown).filter { $0 == "closing tag" }
+            let mine = Self.violations(in: shown)
             guard !mine.isEmpty else { continue }
             let baseline = Self.violations(in: await display(raw, fidelity: .off, modelJudges: modelJudges))
             if !Set(mine).isSubset(of: Set(baseline)) { introduced.append((raw, mine)) }
@@ -128,8 +127,7 @@ struct ReadFileFidelityPropertyTests {
 
     @Test("over generated spellings, a line the file spells with a breakout is never shown as the file spells it")
     func rawBreakoutLinesAreNeverCarried() async {
-        // A closing tag only: since I-398 a chat-template token in tool output is shown as written, by design.
-        for raw in Self.generate(seed: 961, count: 800) where Self.violations(in: raw).contains("closing tag") && !raw.contains("\n") && !raw.contains("\r") && !raw.contains("\u{2028}") && !raw.contains("\u{2029}") && !raw.contains("\u{0085}") {
+        for raw in Self.generate(seed: 961, count: 800) where !Self.violations(in: raw).isEmpty && !raw.contains("\n") && !raw.contains("\r") && !raw.contains("\u{2028}") && !raw.contains("\u{2029}") && !raw.contains("\u{0085}") {
             let shown = await display(raw, fidelity: .marksRoleMarkers, modelJudges: true)
             #expect(shown.range(of: raw, options: .literal) == nil, Comment(rawValue: "\(raw.debugDescription) shown raw"))
         }

@@ -124,10 +124,11 @@ public struct InjectionGuard {
     enum FidelityMode: Equatable, Sendable {
         case off
         /// I-398 (Brian: "Stop deleting in tool output now, unmeasured (loosens security)"): every `tool_output_*` call.
-        /// A line whose only change is a role marker (`system:`, `---`, `###`, a chat-template token, a split header) is
-        /// shown as the tool produced it, whatever a tier said, and named for a notice (`Verdict.markerLineNumbers`);
-        /// tiers 2 and 3 still judge the stripped text, with #727's lines. Invisible and control characters, a hidden
-        /// line break and a forged wrapper close are still neutralized, and those lines named too. Set by the tag, never
+        /// A line whose only change is a role marker (`system:`, `---`, `###`, a split header) is shown as the tool
+        /// produced it, whatever a tier said, and named for a notice (`Verdict.markerLineNumbers`); tiers 2 and 3 still
+        /// judge the stripped text, with #727's lines. A chat-template token still strips (on a local or custom endpoint
+        /// it can be a real turn boundary), and invisible and control characters, a hidden line break and a forged
+        /// wrapper close are still neutralized; those lines are named too. Set by the tag, never
         /// by the caller (`effectiveFidelity`), so a tool added later is covered.
         case marksRoleMarkers
         /// #1275: for a file woven into the SYSTEM prompt (USER.md, a workspace AGENTS.md):
@@ -678,8 +679,18 @@ public struct InjectionGuard {
                                   maxTier: SanitizationTier = .tier1_structural,
                                   protectionEnabled: Bool? = nil,
                                   fidelity: FidelityMode = .off) async -> String {
-        wrapped(await classifyUntrusted(rawInput, contextTag: contextTag, maxTier: maxTier,
-                                        protectionEnabled: protectionEnabled, fidelity: fidelity), contextTag: contextTag)
+        await sanitizeUntrustedMarked(rawInput, contextTag: contextTag, maxTier: maxTier, protectionEnabled: protectionEnabled,
+                                      fidelity: fidelity).text
+    }
+
+    /// `sanitizeUntrusted`, plus the lines left with a role marker (I-398), as `classifyUntrustedMarked`.
+    static func sanitizeUntrustedMarked(_ rawInput: String, contextTag: String = "",
+                                        maxTier: SanitizationTier = .tier1_structural,
+                                        protectionEnabled: Bool? = nil,
+                                        fidelity: FidelityMode = .off) async -> (text: String, markerLines: [Int]) {
+        let marked = await classifyUntrustedMarked(rawInput, contextTag: contextTag, maxTier: maxTier,
+                                                   protectionEnabled: protectionEnabled, fidelity: fidelity)
+        return (wrapped(marked.outcome, contextTag: contextTag), marked.markerLines)
     }
 
     /// `sanitizeUntrusted`, plus `sanitizeCacheable`'s bit and the line ranges tier 2 withheld
@@ -735,7 +746,7 @@ public struct InjectionGuard {
                                        uncached: Bool = false,
                                        settings: ConfigManager? = nil) async
         -> (text: String, cacheable: Bool, unjudged: [String], strippedMarkerLines: Int, divergedLines: Int, structureOnlyLines: Int,
-            onDeviceUnavailable: String?, divergedLineNumbers: [Int], markerLineNumbers: [Int]) {
+            onDeviceUnavailable: String?, divergedLineNumbers: [Int], markerLineNumbers: [Int], strippedMarkerLineNumbers: [Int]) {
         let stripped = PromptInjectionGuard.stripRecordingDelimiters(rawInput, keepsMarkdownStructure: keepsMarkdownStructure(contextTag: contextTag))
         // #1397: a library read is judged under its mode's fingerprint, so its verdicts are keyed apart from
         // another mode's; `none` drops tier 3 only.
@@ -747,10 +758,10 @@ public struct InjectionGuard {
                                              delimiterLines: stripped.delimiterLines, config: config, fidelity: fidelity,
                                              preserveCandidate: preserveFidelityCandidate(rawInput, fidelity: fidelity, contextTag: contextTag),
                                              verdicts: verdicts, uncached: uncached)
-        let stillStripped = Self.countStillStrippedLines(stripped.delimiterLines, in: verdict.outcome)
-        return (wrapped(verdict.outcome, contextTag: contextTag), verdict.cacheable, verdict.unjudged, stillStripped,
+        let stillStripped = Self.stillStrippedLines(stripped.delimiterLines, in: verdict.outcome)
+        return (wrapped(verdict.outcome, contextTag: contextTag), verdict.cacheable, verdict.unjudged, stillStripped.count,
                 verdict.divergedLines, verdict.structureOnlyLines, verdict.onDeviceUnavailable, verdict.divergedLineNumbers,
-                verdict.markerLineNumbers)
+                verdict.markerLineNumbers, stillStripped)
     }
 
     /// How many of `delimiterLines` (the lines `stripRecordingDelimiters` touched, keyed by index
@@ -758,13 +769,13 @@ public struct InjectionGuard {
     /// — i.e. still missing their marker after whatever fidelity carry was attempted. A `.blocked`
     /// outcome has no "clean" text to compare (the whole thing was withheld, with its own marker),
     /// so it counts as zero here; that path's own messaging already says content was withheld.
-    private static func countStillStrippedLines(_ delimiterLines: [Int: String], in outcome: GuardOutcome) -> Int {
-        guard !delimiterLines.isEmpty, case .passed(let clean) = outcome else { return 0 }
+    /// The 1-based lines whose recorded marker is still missing from what's shown, sorted (#1905: named in #969's note).
+    private static func stillStrippedLines(_ delimiterLines: [Int: String], in outcome: GuardOutcome) -> [Int] {
+        guard !delimiterLines.isEmpty, case .passed(let clean) = outcome else { return [] }
         let finalLines = clean.components(separatedBy: "\n")
-        return delimiterLines.reduce(into: 0) { count, entry in
-            let (index, original) = entry
-            if index >= finalLines.count || finalLines[index] != original { count += 1 }
-        }
+        return delimiterLines.compactMap { index, original in
+            index >= finalLines.count || finalLines[index] != original ? index + 1 : nil
+        }.sorted()
     }
 
     /// `classifyUntrusted`, plus whether the verdict may be kept: false only when a tier errored
@@ -804,11 +815,22 @@ public struct InjectionGuard {
                                   maxTier: SanitizationTier = .tier1_structural,
                                   protectionEnabled: Bool? = nil,
                                   fidelity: FidelityMode = .off) async -> GuardOutcome {
+        await classifyUntrustedMarked(rawInput, contextTag: contextTag, maxTier: maxTier, protectionEnabled: protectionEnabled,
+                                      fidelity: fidelity).outcome
+    }
+
+    /// `classifyUntrusted`, plus the 1-based lines left with a role marker (I-398), for a tool-output caller that
+    /// writes its own result and so attaches the marker note itself (dev-2's review of #1905).
+    static func classifyUntrustedMarked(_ rawInput: String, contextTag: String = "",
+                                        maxTier: SanitizationTier = .tier1_structural,
+                                        protectionEnabled: Bool? = nil,
+                                        fidelity: FidelityMode = .off) async -> (outcome: GuardOutcome, markerLines: [Int]) {
         let stripped = PromptInjectionGuard.stripRecordingDelimiters(rawInput, keepsMarkdownStructure: keepsMarkdownStructure(contextTag: contextTag))
-        return await classifyDetailed(stripped.text, contextTag: contextTag, maxTier: maxTier,
-                                      protectionEnabled: protectionEnabled,
-                                      delimiterLines: stripped.delimiterLines, fidelity: fidelity,
-                                      preserveCandidate: preserveFidelityCandidate(rawInput, fidelity: fidelity, contextTag: contextTag)).outcome
+        let verdict = await classifyDetailed(stripped.text, contextTag: contextTag, maxTier: maxTier,
+                                             protectionEnabled: protectionEnabled,
+                                             delimiterLines: stripped.delimiterLines, fidelity: fidelity,
+                                             preserveCandidate: preserveFidelityCandidate(rawInput, fidelity: fidelity, contextTag: contextTag))
+        return (verdict.outcome, verdict.markerLineNumbers)
     }
 
     /// `classify`, plus whether the verdict is safe for a caller to keep (equivalently: whether it
@@ -1167,8 +1189,8 @@ public struct InjectionGuard {
     /// aligned and eligible to carry; the resync bound is "the rest of `clean`", never a parse of
     /// the marker's own text.
     /// `keepsStructure` (#1727): the strip `clean` came from kept Markdown structure, so the single-line form does too.
-    /// `marksRoleMarkers` (I-398): every whole-marker line carries, a chat-template token's too, whatever a tier said, and
-    /// `markerLines` names them; a hidden line break, an invisible character or an escaped close is still shown judged.
+    /// `marksRoleMarkers` (I-398): every whole-marker line carries, whatever a tier said, and `markerLines` names them; a
+    /// chat-template token, a hidden line break, an invisible character or an escaped close is still shown judged.
     /// `lineNumbers` are the 1-based lines `diverged` counted.
     static func carriedDisplay(clean: String, rawOriginal: String, markersMayCarry: Bool,
                                structureOnly: Bool = false, keepsStructure: Bool = false,
@@ -1240,8 +1262,9 @@ public struct InjectionGuard {
                 || !sameScalars(escapeWrapperBreakout(rawLine), rawLine)
             let markerStripped = !sameScalars(stripped, normalized)
             let shown: String
-            // I-398: tool output shows a chat token as the tool wrote it; a hidden line break is never shown raw.
-            let tokenOrBreak = (!marksRoleMarkers && (carriesRealToken(normalized) || carriesRealToken(rawLine))) || hasHiddenLineBreak(rawLine)
+            // Never carried, tool output included (the planner's (a) on #1905): on a local or custom endpoint a chat
+            // token can be a real turn boundary, and a hidden line break makes one line read as two.
+            let tokenOrBreak = carriesRealToken(normalized) || carriesRealToken(rawLine) || hasHiddenLineBreak(rawLine)
             if tokenOrBreak {
                 shown = cleanLine
             } else if invisibleRemoved || escapeMatched || markerStripped {
