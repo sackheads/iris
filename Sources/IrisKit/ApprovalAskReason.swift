@@ -39,7 +39,7 @@ struct ApprovalAskReason: Equatable, Sendable {
         case .guestTurn: "A guest steered this turn, so its calls ask you."
         case .vibecopUnsure: "No saved rule allows it, and Vibecop wasn't sure about it."
         case .vibecopApprovedAfterDeny: "Vibecop approved it, but a command was denied or blocked earlier in this conversation, so commands ask you."
-        case .vibecopApprovalNotEnough: "Vibecop approved it, but here its approval counts only for a plain read, so you decide."
+        case .vibecopApprovalNotEnough: "Vibecop approved it, but Iris doesn't let its approval stand in for you on this call, so you decide."
         case .writableRootsDamaged: "Vibecop approved it, but Iris's list of writable folders is damaged, so you decide until it's repaired."
         case .gitTooOld: "Vibecop approved this git read, but this Mac's git is too old to run it the restricted way, so you decide."
         case .noVerdict: "No saved rule allows it, and Vibecop gave no verdict (it's off, or it failed or timed out)."
