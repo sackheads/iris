@@ -97,7 +97,9 @@ struct ProfileHiddenStructureTests {
         let got = results(app, id)
         // A guarded read also taints the conversation, so the resend may be held rather than refused: either way, unwritten.
         #expect(got.first == IrisEngine.profileDropRefusal && !got.contains("User profile updated."), "\(got)")
-        #expect(got.count >= 2 && got[1].contains("### User preferences") == false, "the read was guarded: \(got)")
+        // I-398: a read_file of USER.md is tool output, so the guard marks its heading instead of hiding it; the read is
+        // still wrapped as untrusted, and it still doesn't unlock the drop (the resend above stays unwritten).
+        #expect(got.count >= 2 && got[1].contains("### User preferences") && got[1].contains("<untrusted_context"), "the read was guarded: \(got)")
         #expect(try String(contentsOf: paths.userMd, encoding: .utf8) == "# Me\n### User preferences\n- tea")
     }
 

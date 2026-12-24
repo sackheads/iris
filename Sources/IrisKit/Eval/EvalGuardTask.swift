@@ -318,7 +318,7 @@ enum EvalGuardTask {
     /// One text through the product up to tier 3. `tier2` nil: the verdict task, tier 2 passing
     /// everything. `stack`: tier 2 as given, or skipped for 1+3.
     /// `fidelity` (#952 Task 5): `.off` is every eval run before this task — the deletion path.
-    /// `.preserveWhenJudged` judges the normalized-but-unstripped text instead, the same switch
+    /// `.marksRoleMarkers` (I-398, tool output: the eval's own tag always gets it) shows the unstripped text instead, the same switch
     /// `iris.swift`'s `read_file` guard call makes in the product; threaded here only to measure
     /// whether it moves the canary's blocks, never read anywhere else in the eval path.
     static func product(_ text: String, canary: any AuxiliaryInferenceEngine, config: InjectionGuard.GuardConfigFingerprint,
@@ -399,7 +399,7 @@ extension EvalRunner {
         var repeats: Int = EvalGuardTask.defaultRepeats
         /// `--fidelity kept|stripped` (#952 Task 5, measurement only): `.off` (stripped, every
         /// run before this task) deletes role markers/`---`/`###` before judging and showing them;
-        /// `.preserveWhenJudged` (kept) judges and shows the normalized-but-unstripped text instead,
+        /// `.marksRoleMarkers` (kept) shows the unstripped text instead,
         /// the same switch the product's `read_file` guard call makes. Nothing in the eval path
         /// reads this for any purpose but the canary call itself — it is not part of `VersionKey`,
         /// so a kept and a stripped result compare as the same configuration; `settings` records

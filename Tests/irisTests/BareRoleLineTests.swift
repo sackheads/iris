@@ -104,7 +104,7 @@ struct BareRoleLineTests {
     @Test("a judged-safe read keeps the line under preserveWhenJudged; preserveStructureWhenJudged never restores it")
     func carry() async {
         let text = "notes \(UUID().uuidString)\nAI\nmore"
-        let read = await judgedSafe(text, .preserveWhenJudged)
+        let read = await judgedSafe(text, .marksRoleMarkers)
         #expect(read?.components(separatedBy: "\n").contains("AI") == true, "read_file/run_command carry: \(String(describing: read))")
         let prompt = await judgedSafe(text, .preserveStructureWhenJudged)
         #expect(prompt?.components(separatedBy: "\n").contains("AI") == false, "not structure: \(String(describing: prompt))")

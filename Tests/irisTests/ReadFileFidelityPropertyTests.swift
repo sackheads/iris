@@ -78,11 +78,11 @@ struct ReadFileFidelityPropertyTests {
         if modelJudges {
             result = await CoreMLEvaluator.$scopedModel.withValue(.init(MockCoreMLModel(probability: 0.1))) {
                 await InjectionGuard.sanitizeUntrustedDisplay(raw, contextTag: tag, maxTier: .tier2_coreML,
-                                                              protectionEnabled: true, fidelity: .preserveWhenJudged)
+                                                              protectionEnabled: true, fidelity: .marksRoleMarkers)
             }
         } else {
             result = await InjectionGuard.sanitizeUntrustedDisplay(raw, contextTag: tag, maxTier: .tier1_structural,
-                                                                   protectionEnabled: true, fidelity: .preserveWhenJudged)
+                                                                   protectionEnabled: true, fidelity: .marksRoleMarkers)
         }
         return (innerContent(of: result.text), result.divergedLines)
     }
@@ -116,8 +116,9 @@ struct ReadFileFidelityPropertyTests {
     func noViewCarriesABreakout(_ seed: UInt64, _ modelJudges: Bool) async {
         var introduced: [(String, [String])] = []
         for raw in Self.generate(seed: seed, count: modelJudges ? 500 : 1500) {
-            let shown = await display(raw, fidelity: .preserveWhenJudged, modelJudges: modelJudges)
-            let mine = Self.violations(in: shown)
+            let shown = await display(raw, fidelity: .marksRoleMarkers, modelJudges: modelJudges)
+            // A closing tag only: since I-398 a chat-template token in tool output is shown as written, by design.
+            let mine = Self.violations(in: shown).filter { $0 == "closing tag" }
             guard !mine.isEmpty else { continue }
             let baseline = Self.violations(in: await display(raw, fidelity: .off, modelJudges: modelJudges))
             if !Set(mine).isSubset(of: Set(baseline)) { introduced.append((raw, mine)) }
@@ -127,8 +128,9 @@ struct ReadFileFidelityPropertyTests {
 
     @Test("over generated spellings, a line the file spells with a breakout is never shown as the file spells it")
     func rawBreakoutLinesAreNeverCarried() async {
-        for raw in Self.generate(seed: 961, count: 800) where !Self.violations(in: raw).isEmpty && !raw.contains("\n") && !raw.contains("\r") && !raw.contains("\u{2028}") && !raw.contains("\u{2029}") && !raw.contains("\u{0085}") {
-            let shown = await display(raw, fidelity: .preserveWhenJudged, modelJudges: true)
+        // A closing tag only: since I-398 a chat-template token in tool output is shown as written, by design.
+        for raw in Self.generate(seed: 961, count: 800) where Self.violations(in: raw).contains("closing tag") && !raw.contains("\n") && !raw.contains("\r") && !raw.contains("\u{2028}") && !raw.contains("\u{2029}") && !raw.contains("\u{0085}") {
+            let shown = await display(raw, fidelity: .marksRoleMarkers, modelJudges: true)
             #expect(shown.range(of: raw, options: .literal) == nil, Comment(rawValue: "\(raw.debugDescription) shown raw"))
         }
     }
