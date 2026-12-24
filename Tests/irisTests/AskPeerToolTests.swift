@@ -226,6 +226,15 @@ struct AskPeerToolDispatchTests {
         #expect(w.gateway.methods.isEmpty)
     }
 
+    @Test("an approved card's run is refused: that path returns before the guard (dev-2's review)")
+    func approvedCallRefused() async throws {
+        let w = try world()
+        defer { w.remove() }
+        let result = await engine(w).executeApprovedCall(BlockedCall(toolName: AskPeerTool.name, args: ask.args), conversationId: w.cid)
+        #expect(result.contains("runs only in a conversation the user is in"), Comment(rawValue: result))
+        #expect(w.gateway.methods.isEmpty)
+    }
+
     @Test("an unknown peer is refused before any request goes out")
     func unknownPeerRefused() async throws {
         let w = try world()
