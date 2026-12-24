@@ -2,10 +2,10 @@ import Foundation
 import Testing
 @testable import IrisKit
 
-/// #1885 (Brian: "this seems overly specific"): a role session whose host commands have no network this turn is told so up
-/// front, in `run_command`'s description, rather than after a fetch fails. One sentence, read from the session's switch
-/// alone so the declaration doesn't change between turns; nothing for a switch that's on (Invariant 6) or a non-role session.
-@Suite("A role session without the network is told so up front (#1885)", .timeLimit(.minutes(1)))
+/// #1885 (Brian: "this seems overly specific"): a role session whose profile's network switch is off is told so up front,
+/// in `run_command`'s description, rather than after a fetch fails. One sentence, read from the session's switch alone so
+/// the declaration doesn't change between turns; nothing for a switch that's on (Invariant 6) or a non-role session.
+@Suite("A role session with its network switch off is told so up front (#1885)", .timeLimit(.minutes(1)))
 struct RoleNetworkNoteTests {
     private func executor(role: Bool, mode: AgentProfile.RoleNetwork, owner: Bool = true, guest: Bool = false) -> ToolExecutor {
         var executor = ToolExecutor()
