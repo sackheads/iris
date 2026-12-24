@@ -136,7 +136,7 @@ struct YoloModeTests {
         } else {
             state.resolveApproval(id: state.pendingApprovals[0].id, .approve)
         }
-        #expect(await irisWriteSource == .person)
+        #expect(await irisWriteSource ~= .person)
 
         // Explicit humanOnly (e.g. job creation, outbound tool): still asks under YOLO.
         async let humanOnlySource = state.requestApprovalSource(toolName: "schedule_job", details: "name: test",
@@ -150,7 +150,7 @@ struct YoloModeTests {
         } else {
             state.resolveApproval(id: state.pendingApprovals[0].id, .approve)
         }
-        #expect(await humanOnlySource == .person)
+        #expect(await humanOnlySource ~= .person)
 
         // #1115 rebase-conflict fold: a host command writing an access-policy store (#974 Task
         // 9b F6, policyWrite) is the same class of Brian-reserved approval -- #1221 added it to
@@ -174,7 +174,7 @@ struct YoloModeTests {
         } else {
             state.resolveApproval(id: state.pendingApprovals[0].id, .approve)
         }
-        #expect(await policyWriteSource == .person)
+        #expect(await policyWriteSource ~= .person)
     }
 
     @Test("Background job runs and MCP guests never get YOLO mode")

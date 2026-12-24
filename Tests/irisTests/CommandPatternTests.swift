@@ -238,7 +238,7 @@ struct CommandPatternTests {
                                    details: "git status -sb")
         #expect(got.ordinary == .allowlist(AllowMatch(
             scope: .global, rule: PermissionRule(toolName: "run_command", details: "git status", match: .prefix))))
-        #expect(got.guest == .person)
+        #expect(got.guest ~= .person)
     }
 
     @Test("AppState's approval ladder skips an exact saved rule on a guest-origin turn (#1141)")
@@ -250,7 +250,7 @@ struct CommandPatternTests {
         #expect(rule.count == 1 && !rule[0].isPrefix)
         let got = try await ladder(saving: rule, details: "npm install lodash")
         #expect(got.ordinary == .allowlist(AllowMatch(scope: .global, rule: rule[0])))
-        #expect(got.guest == .person)
+        #expect(got.guest ~= .person)
     }
 
     @Test("a delegate of a guest-origin turn skips saved rules too (#1141)")
@@ -259,10 +259,10 @@ struct CommandPatternTests {
         let rule = PermissionRule.forAlwaysAllow(toolName: "run_command", details: "npm install lodash")
         let exact = try await ladder(saving: rule, details: "npm install lodash", guestDelegate: true)
         #expect(exact.ordinary == .allowlist(AllowMatch(scope: .global, rule: rule[0])))
-        #expect(exact.guest == .person)
+        #expect(exact.guest ~= .person)
         let prefix = try await ladder(saving: PermissionRule.forAlwaysAllow(toolName: "run_command", details: "git status"),
                                       details: "git status -sb", guestDelegate: true)
-        #expect(prefix.guest == .person)
+        #expect(prefix.guest ~= .person)
     }
 
     @Test("a guest-origin turn skips a saved rule for any tool, not only commands (#1141)")
@@ -271,7 +271,7 @@ struct CommandPatternTests {
         let rule = PermissionRule.forAlwaysAllow(toolName: "write_file", details: "/tmp/proj/notes.txt")
         let got = try await ladder(saving: rule, toolName: "write_file", details: "/tmp/proj/notes.txt")
         #expect(got.ordinary == .allowlist(AllowMatch(scope: .global, rule: rule[0])))
-        #expect(got.guest == .person)
+        #expect(got.guest ~= .person)
     }
 
     @Test("PermissionManager.match returns nothing for a guest-origin turn, exact rule or not (#1141)")

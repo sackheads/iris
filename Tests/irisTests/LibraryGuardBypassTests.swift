@@ -95,6 +95,7 @@ struct LibraryGuardBypassTests {
         #expect(first.result.contains(marker), "\(first.result.prefix(400))")
         #expect(first.result.contains("<untrusted_context") && first.tainted)
         let card = try #require(first.asked.first)
+        #expect(card.askReason?.text == "No on-device check could read this library note first.", "#1897")
         let root = try #require(store.root(for: note.path))
         #expect(card.humanOnly && !card.offersAlwaysAllow && card.guardBypass == .library(root: root))
         #expect(card.details.contains("isn't downloaded"), "the card names the cause: \(card.details)")

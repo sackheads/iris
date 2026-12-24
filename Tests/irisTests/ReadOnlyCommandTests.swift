@@ -332,7 +332,7 @@ struct ReadOnlyCommandTests {
     func onlyTheGateRestricts() {
         #expect(IrisEngine.restrictedPath(for: .vibecopRestricted(path: ["/bin"], reason: "r"), tool: "run_command") == ["/bin"])
         let rule = AllowMatch(scope: .global, rule: PermissionRule(toolName: "run_command", details: "ls"))
-        for source: AppState.ApprovalSource in [.person, .allowlist(rule), .autoApprove(vibecop: nil), .grant(mount: nil),
+        for source: AppState.ApprovalSource in [.person(nil), .allowlist(rule), .autoApprove(vibecop: nil), .grant(mount: nil),
                                                 .graderCheck(.check), .vibecop(reason: "r")] {
             #expect(IrisEngine.restrictedPath(for: source, tool: "run_command") == nil, "\(source)")
         }

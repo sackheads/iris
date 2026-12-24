@@ -69,6 +69,7 @@ struct VibecopRefineTests {
         try await waitForCard(w)
         let request = try #require(w.state.pendingApprovals.first, "the write reaches the person")
         #expect(request.humanOnly && !request.offersAlwaysAllow, "the #617 ask: the person's alone, no standing rule")
+        #expect(request.askReason?.text == "Saving Vibecop guidance for a workspace is yours alone to approve.", "#1897")
         #expect(try String(contentsOf: w.file, encoding: .utf8) == existing, "nothing is written before the click")
         #expect(said(w).contains { $0.contains("- Routine here, approved exactly as written: `swift test --filter X` (approved 4×)") },
                 "the proposal is shown first: \(said(w))")
