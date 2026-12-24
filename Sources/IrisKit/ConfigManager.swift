@@ -128,6 +128,7 @@ class ConfigManager: @unchecked Sendable {
     @ObservationIgnored private var identityGeneration = 0
     @ObservationIgnored private var identityInFlight = false
     @ObservationIgnored private var identityLastAttempt: TimeInterval?
+    @ObservationIgnored private var identityRefusals = 0
 
     /// What `GET /user` last said for the current token and login, or nil when it has not been
     /// checked (or the token or login changed since). Only `.match` offers the tools.
@@ -152,6 +153,10 @@ class ConfigManager: @unchecked Sendable {
             if rearm { identityLastAttempt = nil }
         }
     }
+
+    /// How many checks `beginGitHubIdentityCheck` turned away because one was running: an ordering point a test can
+    /// wait on (#1915), read nowhere else.
+    var githubIdentityChecksRefused: Int { identityLock.withLock { identityRefusals } }
 
     /// Whether a check is running now (#1191), for a caller that was turned away by the guard and wants
     /// the answer of the one that is.
@@ -180,7 +185,7 @@ class ConfigManager: @unchecked Sendable {
     /// recent. The generation comes back so `finishGitHubIdentityCheck` can drop a stale answer.
     func beginGitHubIdentityCheck(minInterval: TimeInterval? = nil, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int? {
         identityLock.withLock {
-            guard !identityInFlight else { return nil }
+            guard !identityInFlight else { identityRefusals += 1; return nil }
             if let minInterval, let last = identityLastAttempt, now - last < minInterval { return nil }
             identityInFlight = true
             identityLastAttempt = now

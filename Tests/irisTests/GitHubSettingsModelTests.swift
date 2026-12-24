@@ -12,7 +12,7 @@ struct GitHubSettingsModelTests {
         let keychain: KeychainManager
         let store: UserDefaults
         let name: String
-        @MainActor func model(transport: GitHubTransport = URLSessionGitHubTransport()) -> GitHubSettingsModel {
+        @MainActor func model(transport: GitHubTransport = NoNetworkTransport()) -> GitHubSettingsModel {
             GitHubSettingsModel(config: config, keychain: keychain, transport: transport)
         }
         func teardown() {
@@ -96,7 +96,7 @@ struct GitHubSettingsModelTests {
         let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)")
         keychain.simulateReadFailure(errSecAuthFailed)
         let config = ConfigManager(store: store, guardedSecrets: keychain)
-        let m = GitHubSettingsModel(config: config, keychain: keychain)
+        let m = GitHubSettingsModel(config: config, keychain: keychain, transport: NoNetworkTransport())
         guard case .disabled = m.editState else { Issue.record("expected disabled"); return }
         for result in [m.addRepo("a/b"), m.removeRepo("a/b"), m.saveToken("ghp_x"), m.clearToken()] {
             guard case .disabled? = result else { Issue.record("expected a refusal, got \(result)"); continue }
@@ -114,7 +114,7 @@ struct GitHubSettingsModelTests {
             let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)")
             let config = ConfigManager(store: store, guardedSecrets: keychain, guardedMayChange: mayChange)
             #expect(config.guardedState == expected && keychain.areWritesBlocked == false)
-            let m = GitHubSettingsModel(config: config, keychain: keychain)
+            let m = GitHubSettingsModel(config: config, keychain: keychain, transport: NoNetworkTransport())
             guard case .disabled = m.editState else { Issue.record("\(expected): expected disabled"); continue }
             guard case .disabled? = m.addRepo("a/b") else { Issue.record("\(expected): expected a refusal"); continue }
             #expect(keychain.secrets(service: KeychainManager.legacyService)[GuardedKey.githubAllowedRepos.rawValue] == nil)
@@ -303,7 +303,7 @@ struct GitHubSettingsModelTests {
         let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)")
         let config = ConfigManager(store: store, guardedSecrets: keychain, guardedMayChange: false)
         defer { store.removePersistentDomain(forName: name); IrisDefaults.removeSuiteFile(named: name, in: IrisDefaults.preferencesDirectory) }
-        let m = GitHubSettingsModel(config: config, keychain: keychain)
+        let m = GitHubSettingsModel(config: config, keychain: keychain, transport: NoNetworkTransport())
         #expect(config.guardedState == .deferredToApp)
         #expect(m.saveLogin("acme-bot") != nil, "a deferred item took a login")
         #expect(m.clearLogin() != nil, "a deferred item cleared a login")
@@ -373,7 +373,7 @@ struct GitHubSettingsModelTests {
 @MainActor
 @Suite("GitHub settings pane: a check already running (#1191)", .timeLimit(.minutes(1)))
 struct GitHubSettingsInFlightTests {
-    private func rig() -> (ConfigManager, KeychainManager, GitHubSettingsModel) {
+    private func rig(transport: GitHubTransport = NoNetworkTransport()) -> (ConfigManager, KeychainManager, GitHubSettingsModel) {
         let name = "iris-1191-\(UUID().uuidString)"
         let store = UserDefaults(suiteName: name)!
         let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true)
@@ -382,19 +382,26 @@ struct GitHubSettingsInFlightTests {
         seed.setGuardedBlob(.githubAllowedRepos, "[\"sackheads/iris\"]")
         seed.setGuardedBlob(.githubLogin, GitHubProxyClient.loginBlob("acme-bot"))
         let config = ConfigManager(store: store, guardedSecrets: keychain)
-        return (config, keychain, GitHubSettingsModel(config: config, keychain: keychain))
+        return (config, keychain, GitHubSettingsModel(config: config, keychain: keychain, transport: transport))
     }
 
     @Test("a pane opened while a check is running shows that check's answer when it lands, not an empty line")
     func showsTheRunningChecksAnswer() async throws {
-        let (config, _, model) = rig()
+        let transport = NoNetworkTransport()
+        let (config, _, model) = rig(transport: transport)
         let generation = try #require(config.beginGitHubIdentityCheck())   // the launch check, in flight
+        let refusedBefore = config.githubIdentityChecksRefused
         let pane = Task { @MainActor in await model.verifyIdentity() }
-        try await Task.sleep(nanoseconds: 300_000_000)
+        // #1915: the pane's check must have been turned away by the running one before that one finishes; a sleep
+        // here let a slow pane start a check of its own, over the network.
+        let deadline = TestClock.deadline(20)
+        while config.githubIdentityChecksRefused == refusedBefore, TestClock.now() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+        #expect(config.githubIdentityChecksRefused > refusedBefore, "the pane reached the guard")
         #expect(model.identity == .checking, "waiting on the running check")
         config.finishGitHubIdentityCheck(generation, .mismatch(actual: "someone-else"))
         try await value(of: pane, within: 20)
         #expect(model.identity == .mismatch(actual: "someone-else"))
+        #expect(transport.calls == 0, "the pane asked nothing of its own")
     }
 
     @Test("waiting ends at once when no check is running, and gives up at its limit when one never finishes")
@@ -418,5 +425,36 @@ struct GitHubIdentityLaunchPlacementTests {
         let app = try String(contentsOf: dir.appendingPathComponent("IrisApp.swift"), encoding: .utf8)
         let start = try #require(app.range(of: "static func openStore()"))
         #expect(app[start.upperBound...].contains("GitHubIdentityMonitor.kickIfNeeded()"))
+    }
+}
+
+/// #1915: a stand-in for GitHub that never reaches the network. It counts what it's asked and answers that the token
+/// was refused, so a test that reaches it unexpectedly says so instead of making a real request.
+final class NoNetworkTransport: GitHubTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _calls = 0
+    var calls: Int { lock.withLock { _calls } }
+    func send(_ request: URLRequest, bearer: String) async throws -> (Data, HTTPURLResponse) {
+        lock.withLock { _calls += 1 }
+        return (Data(#"{"message":"no network in tests"}"#.utf8),
+                HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!)
+    }
+}
+
+/// #1915: every settings model these suites build is given a transport, so none can reach api.github.com.
+@Suite("GitHub settings tests never reach the network (#1915)")
+struct GitHubSettingsNoNetworkTests {
+    @Test("every GitHubSettingsModel in these suites names its transport, and none is the real one")
+    func noRealTransport() throws {
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        // Spelled in parts, so this file's own check doesn't match itself.
+        let real = "URLSession" + "GitHubTransport(", built = "GitHubSettingsModel" + "(config:"
+        for file in ["GitHubSettingsModelTests.swift", "GitHubLiveToolsTests.swift"] {
+            let text = try String(contentsOf: dir.appendingPathComponent(file), encoding: .utf8)
+            #expect(!text.contains(real), "\(file)")
+            for line in text.split(separator: "\n") where line.contains(built) {
+                #expect(line.contains("transport:"), "\(file): \(line)")
+            }
+        }
     }
 }
