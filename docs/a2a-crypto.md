@@ -115,12 +115,14 @@ Iris can ask one of your peers something itself, mid-task, with the `ask_peer` t
 data, tools or project. It's the same signed send and verified answer as `/a2a ask`, with these differences:
 
 - **Who gets it.** It's offered only on a conversation you're in, on the main agent's turn, once a gateway URL is set
-  and at least one peer's key is in Settings → Peers. A job, a loop tick, a subagent and a peer's own task never get
-  it, so a peer's task can't ask a peer back. It's refused where `/a2a` is: a conversation with a guest's or a peer's
+  and at least one peer's key is in Settings → Peers. A job, an unattended loop's tick, a subagent and a peer's own task
+  never get it, so a peer's task can't ask a peer back. An attended loop's ticks keep it, since you're there for its
+  card. It's refused where `/a2a` is: a conversation with a guest's or a peer's
   messages (or one delegated from one), and one bound to an access profile.
 - **Approval.** It's an outbound tool, like sending mail or searching the web. A clean conversation sends without
   asking. Once the conversation has read untrusted content, Iris asks you first (only you answer, never the allowlist or
-  Vibecop), and a run nobody is watching is refused. A job can't be exempted for it.
+  Vibecop). A job's run or an unattended loop's tick never has the tool, and a call forged there is refused, so
+  nothing sends with nobody watching; a job can't be exempted for it.
 - **The peer.** Only a configured peer's name is accepted, checked before anything is sent. There's no file argument
   yet.
 - **The answer.** The peer's verified answer comes back to the model as tool output, through the injection guard,
