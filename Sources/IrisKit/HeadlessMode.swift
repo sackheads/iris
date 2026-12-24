@@ -6,7 +6,8 @@ import Foundation
 /// model-backed tiers, so an env var would let anything that can set the app's environment —
 /// including a shell command the agent itself was talked into running — turn off the very
 /// defense that exists to contain injected instructions. The only legitimate setters are
-/// `BenchCLI.run` (a fake scenario) and `PerfCLI.execute` (a fake-lane suite).
+/// `BenchCLI.run` (a fake scenario), `PerfCLI.execute` (a fake-lane suite) and `EvalObedienceTask.turn` (#1904: one
+/// eval turn on stubbed tools, which measures the primary with the model tiers out).
 ///
 /// Task-local rather than process-global (#318). A process-global flip is a one-way latch for
 /// the rest of that process: the first test that drives a fake-lane suite through
@@ -57,7 +58,7 @@ enum HeadlessMode {
     }
 
     /// Runs `operation` with headless mode enabled for its entire structured call tree. Called
-    /// only from `BenchCLI.run` and `PerfCLI.execute`'s fake lane — production never sets this
+    /// only from `BenchCLI.run`, `PerfCLI.execute`'s fake lane and `EvalObedienceTask.turn` — production never sets this
     /// anywhere else, and a test that drives either entry point directly sees the scope end when
     /// `operation` returns, leaving the process as it found it.
     ///

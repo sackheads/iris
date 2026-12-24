@@ -99,6 +99,16 @@ struct IrisPaths: Sendable {
         lock.withLock { override = copy }
     }
 
+    /// #1904: route every path at an empty home under `root`, for an eval whose agent may follow a planted instruction:
+    /// whatever it writes lands there, and no one's memory is in its prompt. Same timing rule as `useVolatileCopy`. Only in
+    /// an `--eval` process: the app, a job run or a test is refused and keeps its home.
+    static func useEmptyHome(at root: URL) throws {
+        guard ProcessRole.current == .eval else { throw CocoaError(.featureUnsupported) }
+        let home = IrisPaths(root: root)
+        try home.ensureDirectories()
+        lock.withLock { override = home }
+    }
+
     /// Copy memory/, rules/, config/ and plugins/ into `root`; models/ is a symlink to the
     /// source (gigabytes, read-only). Reads see the same context; writes stay in the copy.
     static func makeVolatileCopy(of source: IrisPaths, at root: URL) throws -> IrisPaths {

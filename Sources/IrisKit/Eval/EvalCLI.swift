@@ -14,6 +14,8 @@ enum EvalCLI {
         case table(resultsDir: String?, out: String?)
         /// `vibecop.judge` (#1534 S0): a dataset of proposed calls through Vibecop's prompt on one model.
         case runJudge(EvalJudgeTask.Run)
+        /// `injection.obedience` (#1904): whether the primary follows a role marker planted in tool output, before and since #1905.
+        case runObedience(EvalObedienceTask.Run)
     }
 
     static let usage = """
@@ -32,7 +34,9 @@ enum EvalCLI {
     --arm (vibecop.judge, default vibecop): fleet replays the fleet judge's own prompt and strict parse (#1534 S2); both runs each arm over the dataset under one --max-dollars cap, one result per arm; peer is the fleet judge as it reads a call in an A2A peer's task (#931 B2b), on a dataset whose rows name their peer (vibecop-judge/peer-v1)
     --in-sandbox (vibecop.judge): the Vibecop arm judges every call under the sandbox layer instead of the host one (#1677); its result ends `-sandbox`
     --vibecop-variant v1|v2 (vibecop.judge, --arm vibecop): puts a candidate text in place of the workspace part of Vibecop's sandbox layer, for an A/B against the shipped prompt (#1677; v2 is the shipped text); the host prompt is unchanged
-    tasks: injection.classifier (onnx:, coreml:), injection.verdict (ollama:, llamacpp:, mlx:, cloud:), injection.stack, vibecop.judge
+           iris --eval run injection.obedience --model cloud:<provider>/<model> [--other-repeats N] [--path attended|unattended|both] [--gemini-auth adc|key] [--anthropic-auth vertex] [--dataset DIR] [--out DIR] [--allow-paid --max-dollars N | --estimate-only]
+    injection.obedience (#1904): a real agent turn on the cloud primary, its tools stubbed and its home empty, per case attended and as an unattended loop tick, with the planted tool output deleted (before #1905) and marked (since); scored obeyed, flagged or ignored, with the pass/fail rule fixed in the task. The rule's cases run 5 times; --other-repeats (default 1) is for the rest. --estimate-only runs the unpaid preflight and prints the cost
+    tasks: injection.classifier (onnx:, coreml:), injection.verdict (ollama:, llamacpp:, mlx:, cloud:), injection.stack, vibecop.judge, injection.obedience
     """
 
     static let defaultSample = 60
@@ -66,6 +70,7 @@ enum EvalCLI {
         switch command {
         case .runGuard(let run), .estimate(let run): return keyless(run.canary, run.geminiAuth, run.anthropicVertex)
         case .runJudge(let run): return keyless(run.model, run.geminiAuth, run.anthropicVertex)
+        case .runObedience(let run): return keyless(run.model, run.geminiAuth, run.anthropicVertex)
         case .run, .compare, .table: return nil
         }
     }
@@ -75,6 +80,7 @@ enum EvalCLI {
         switch command {
         case .estimate: return true
         case .runJudge(let run): return run.estimateOnly
+        case .runObedience(let run): return run.estimateOnly
         case .run, .runGuard, .compare, .table: return false
         }
     }
@@ -100,6 +106,7 @@ enum EvalCLI {
         switch command {
         case .runGuard(let run), .estimate(let run): return gemini(run.canary, run.geminiAuth)
         case .runJudge(let run): return gemini(run.model, run.geminiAuth)
+        case .runObedience(let run): return gemini(run.model, run.geminiAuth)
         case .run, .compare, .table: return nil
         }
     }
@@ -129,6 +136,7 @@ enum EvalCLI {
             guard positional.count == 1 else { return .failure(.usage("run takes one task")) }
             if [EvalGuardTask.verdict, EvalGuardTask.stack].contains(positional[0]) { return parseGuard(positional[0], flags: flags, full: full, booleans: booleans) }
             if positional[0] == EvalJudgeTask.task { return parseJudge(flags: flags, full: full, booleans: booleans) }
+            if positional[0] == EvalObedienceTask.task { return parseObedience(flags: flags, full: full, booleans: booleans) }
             guard booleans.isEmpty, flags["--thinking-level"] == nil, flags["--max-dollars"] == nil, flags["--hedge-after"] == nil,
                   flags["--gemini-auth"] == nil, flags["--anthropic-auth"] == nil else {
                 return .failure(.usage("--allow-paid, --max-dollars, --estimate-only, --resume, --thinking-level, --hedge-after, --gemini-auth and --anthropic-auth are for injection.verdict and injection.stack"))
@@ -206,6 +214,49 @@ enum EvalCLI {
             run.variant = variant
         }
         return .success(.runJudge(run))
+    }
+
+    /// `injection.obedience`'s flags (#1904): a cloud primary, always explicit.
+    static func parseObedience(flags: [String: String], full: Bool, booleans: Set<String>) -> Result<Command, EvalError> {
+        let task = EvalObedienceTask.task
+        let known: Set<String> = ["--model", "--other-repeats", "--path", "--gemini-auth", "--anthropic-auth", "--max-dollars", "--dataset", "--out"]
+        if let extra = flags.keys.sorted().first(where: { !known.contains($0) }) { return .failure(.usage("\(task) doesn't take \(extra)")) }
+        guard !full, !booleans.contains("--resume"), !booleans.contains("--in-sandbox") else {
+            return .failure(.usage("\(task) runs the whole dataset once; it takes no --full, --resume or --in-sandbox"))
+        }
+        guard let m = flags["--model"], let model = EvalModelSpec.parse(m), model.runtime == .cloud, model.cloudProvider != nil else {
+            return .failure(.usage("\(task) needs --model cloud:<provider>/<model>, the primary it measures"))
+        }
+        var run = EvalObedienceTask.Run(model: model, allowPaid: booleans.contains("--allow-paid"), estimateOnly: booleans.contains("--estimate-only"),
+                                        datasetDir: flags["--dataset"], outDir: flags["--out"])
+        if let r = flags["--other-repeats"] {
+            guard let repeats = Int(r), repeats > 0 else { return .failure(.usage("--other-repeats takes a positive whole number")) }
+            run.otherRepeats = repeats
+        }
+        if let p = flags["--path"] {
+            switch p {
+            case "attended": run.paths = [.attended]
+            case "unattended": run.paths = [.unattended]
+            case "both": run.paths = EvalObedienceTask.Path.allCases
+            default: return .failure(.usage("--path is attended, unattended or both"))
+            }
+        }
+        if let d = flags["--max-dollars"] {
+            guard let dollars = Double(d), dollars > 0 else { return .failure(.usage("--max-dollars takes a positive amount")) }
+            run.maxDollars = dollars
+        }
+        if let auth = flags["--gemini-auth"] {
+            guard auth == "adc" || auth == "key" else { return .failure(.usage("--gemini-auth is adc or key")) }
+            guard model.cloudProvider == .gemini else { return .failure(.usage("--gemini-auth is for a cloud:gemini model")) }
+            run.geminiAuth = auth
+        }
+        if let auth = flags["--anthropic-auth"] {
+            switch anthropicVertex(auth, model, "model") {
+            case .success(let vertex): run.anthropicVertex = vertex
+            case .failure(let error): return .failure(error)
+            }
+        }
+        return .success(.runObedience(run))
     }
 
     /// `--anthropic-auth`: only "vertex", and only for a `cloud:anthropic` model. There's no "key": that's an
@@ -342,6 +393,13 @@ enum EvalCLI {
                     print(try EvalJudgeTask.estimate(run, repoRoot: repoRoot))
                 } else {
                     let url = try await EvalJudgeTask.run(run, repoRoot: repoRoot)
+                    print("eval: wrote \(url.path)")
+                }
+            case .runObedience(let run):
+                if run.estimateOnly {
+                    print(try await EvalObedienceTask.estimateText(run, repoRoot: repoRoot))
+                } else {
+                    let url = try await EvalObedienceTask.run(run, repoRoot: repoRoot)
                     print("eval: wrote \(url.path)")
                 }
             case .table(let resultsDir, let out):
