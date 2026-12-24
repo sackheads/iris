@@ -4775,6 +4775,13 @@ actor IrisEngine {
         default:
             toolsList = await executor.getTools()
         }
+        // #1885: a role session whose profile's network switch is off is told so in `run_command`'s description, before a
+        // command fails on it. A session with the switch on, or no box, gets nothing (Invariant 6). Per session, never per
+        // turn, so the declaration doesn't change mid-conversation.
+        if let note = await executor.roleNetworkNote(for: conversationId),
+           let index = toolsList.firstIndex(where: { $0.name == "run_command" }) {
+            toolsList[index].description += " " + note
+        }
         // No unattended job creation (the agency epic's standing ruling): a background run may
         // not write itself a cadence or a watch, so the two tools that do are not declared to it
         // at all — undeclared costs it nothing, and `executeFunctionCall` refuses the call anyway.

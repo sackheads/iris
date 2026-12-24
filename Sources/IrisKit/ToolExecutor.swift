@@ -1260,6 +1260,22 @@ struct ToolExecutor {
         switchOn && ownerTurn && !guestOrigin
     }
 
+    /// #1885 (Brian: "this seems overly specific", of matching git's error text): what a role session's `run_command`
+    /// description says when its profile's network switch is off, so the agent knows before a fetch fails, whatever tool
+    /// would have failed. git's ssh is the `/usr/bin/false` stub in every box, so it never helps either.
+    static let roleNetworkOffNote = "Host commands in this session have no network access (the agent profile's network "
+        + "switch is off), and git has no ssh, so fetches, clones and installs will fail. Work with what's here, or say the "
+        + "step needs the network."
+
+    /// The sentence for `conversationId`, or nil: not a role session (its commands aren't boxed), or a switch that's on
+    /// (Invariant 6). It reads the session's switch only, never the turn's owner or guest facts, so the declaration stays
+    /// the same on every turn of a session and the provider's prompt cache holds (the Overseer's review). A turn that
+    /// isn't the owner's, in a session whose switch is on, isn't told up front: that's the accepted gap.
+    func roleNetworkNote(for conversationId: UUID) async -> String? {
+        guard let isRoleConversation, await isRoleConversation(conversationId) else { return nil }
+        return await roleNetworkSwitch?(conversationId) ?? .off == .off ? Self.roleNetworkOffNote : nil
+    }
+
     /// #1837: git's https credential for github.com alone, from the command's own `GH_TOKEN`, appended after the emptied
     /// helper list (`HostVCSCommands.withoutCredentials`), so git reads it last. Any other host asks no one.
     static let roleGitHubCredentialHelper: [(key: String, value: String)] = [
