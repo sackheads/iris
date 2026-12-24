@@ -14,7 +14,8 @@ enum UnattendedLoop {
 
     /// What such a turn is never offered, as a job run isn't (`IrisEngine.unattendedNeverDeclared`), but keeping the
     /// session and inbox tools a fleet needs to talk.
-    static let strippedTools: Set<String> = IrisEngine.jobCreationTools.union(["set_workspace"]).union(ToolExecutor.githubProxyTools)
+    /// `ask_peer` too (#1888, dev-1's review): an unattended tick isn't a turn the user is in, and a clean one would send unasked.
+    static let strippedTools: Set<String> = IrisEngine.jobCreationTools.union(["set_workspace", AskPeerTool.name]).union(ToolExecutor.githubProxyTools)
 
     static let turnedOnNotice = "This loop is now unattended: its ticks, and any turn you didn't type here, never stop on an approval dialog. A call that would need you isn't run, and is noted here instead. Your own messages here still ask as usual. `/loop unattended off` turns it back."
     static let turnedOffNotice = "This loop is attended again: its ticks ask you for approvals as usual."

@@ -6760,12 +6760,12 @@ actor IrisEngine {
         return .approved(ToolApproval(source))
     }
 
-    /// #1888: `ask_peer`'s dispatch, after the outbound gate let it through. Refused off an attended main turn (it is
-    /// never declared there; this is for a forged call), where `/a2a` would be refused (a guest's or a peer's input up
+    /// #1888: `ask_peer`'s dispatch, after the outbound gate let it through. Refused off an attended main turn, an
+    /// unattended loop's tick included (it is never declared there; this is for a forged call), where `/a2a` would be refused (a guest's or a peer's input up
     /// the delegation chain, a bound session), and for a peer that isn't configured, all before any request. The
     /// answer goes back through `executeToolWithHooks`' guard as tool output.
     func askPeer(args: [String: JSONValue], conversationId: UUID?, isUnattended: Bool) async -> String {
-        guard principal == .main, !isUnattended, let conversationId, let localState = state else {
+        guard principal == .main, !isUnattended, !UnattendedLoop.turn, let conversationId, let localState = state else {
             return "Not sent: ask_peer runs only in a conversation the user is in."
         }
         let (refusal, peers) = await MainActor.run {

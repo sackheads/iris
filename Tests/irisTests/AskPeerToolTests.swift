@@ -32,6 +32,11 @@ struct AskPeerToolShapeTests {
         }
     }
 
+    @Test("an unattended loop's tick loses it, as it loses job creation (dev-1's review)")
+    func unattendedLoopStrips() {
+        #expect(UnattendedLoop.strippedTools.contains(AskPeerTool.name))
+    }
+
     @Test("an unknown peer is refused, and the wait is clamped to 30…1800 s, 300 by default")
     func parse() throws {
         let peers = ["clomp", "rune"]
@@ -206,6 +211,16 @@ struct AskPeerToolDispatchTests {
         let w = try world(background: true)
         defer { w.remove() }
         let (result, request) = await dispatch(ask, w)
+        #expect(request == nil)
+        #expect(result.contains("runs only in a conversation the user is in"), Comment(rawValue: result))
+        #expect(w.gateway.methods.isEmpty)
+    }
+
+    @Test("a forged call on an unattended loop's tick is refused at dispatch, clean or not (dev-1's review)")
+    func forgedUnattendedLoopRefused() async throws {
+        let w = try world()
+        defer { w.remove() }
+        let (result, request) = await UnattendedLoop.$turn.withValue(true) { await dispatch(ask, w) }
         #expect(request == nil)
         #expect(result.contains("runs only in a conversation the user is in"), Comment(rawValue: result))
         #expect(w.gateway.methods.isEmpty)
