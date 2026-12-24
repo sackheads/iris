@@ -684,7 +684,10 @@ actor IrisEngine {
             let hasCurrentTime = principal != .evaluator && principal != .mcpGuest
                 && (Self.agentToolScope?.allows(Self.currentTimeTool) ?? true)
             let zone = binding.isOwner ? TimeZone.current : TimeZone(identifier: "UTC")!
-            composed.parts[0].text = text + "\n\n" + Self.currentDateLine(now: wallClock(), timeZone: zone, hasCurrentTimeTool: hasCurrentTime)
+            // #1894: which build this is, ahead of the date so the date stays last. The same for the whole process. Not
+            // for a guest or a peer, under this same gate: a version and commit tell an outsider what to aim at.
+            composed.parts[0].text = text + "\n\n" + BuildInfo.promptLine() + "\n\n"
+                + Self.currentDateLine(now: wallClock(), timeZone: zone, hasCurrentTimeTool: hasCurrentTime)
         }
         return composed
     }

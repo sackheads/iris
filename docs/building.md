@@ -74,7 +74,10 @@ worktree, outside `TMPDIR`, which a fleet role's judged commands can write (#153
 derived-data directory remembers absolute paths and must not be shared between trees (pass a
 directory as the second argument to choose another). Each one is about 5.7 GB and nothing removes
 it with the worktree: delete the `derived data:` path the script prints when the worktree goes
-(`AGENTS.md`'s worktree steps give the command). Either way,
+(`AGENTS.md`'s worktree steps give the command). It stamps the checkout's short commit into the app's
+`IrisGitCommit` Info.plist key, with `-dirty` when a tracked file differs from it (`git_commit_stamp` in
+`scripts/lib.sh`), and every session is told it (#1894). An app Xcode builds without the script has the key
+empty, so its sessions are told `commit unknown`. Either way,
 building the app needs the team's Developer ID Application certificate in your keychain —
 `project.yml` signs it manually with that fixed identity, not an Xcode account. See
 `AGENTS.md`'s "Build and test" section for the `Release` config and why not to launch it before

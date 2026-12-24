@@ -209,7 +209,7 @@ step "Archiving $VERSION ($BUILD)"
 build_or_die xcodebuild archive -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
   -destination 'generic/platform=macOS' -derivedDataPath "$DERIVED" -archivePath "$ARCHIVE" \
   -skipPackagePluginValidation -skipMacroValidation -disableAutomaticPackageResolution \
-  ARCHS=arm64 MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" \
+  ARCHS=arm64 MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" IRIS_GIT_COMMIT="$(git_commit_stamp)" \
   CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_IDENTITY="$IDENTITY"
 
 step "Exporting with Developer ID"

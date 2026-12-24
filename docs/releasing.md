@@ -213,7 +213,8 @@ and `scripts/third-party-notices.py generate`, and read any licence that changed
 check).
 
 Versions: the argument becomes `CFBundleShortVersionString`; `CFBundleVersion` (what Sparkle
-compares) is `git rev-list --count HEAD`. No version-bump commit is needed or wanted, but every
+compares) is `git rev-list --count HEAD`. The archive also stamps the short commit into `IrisGitCommit`
+(#1894), which sessions are told; the script refuses a tree with changes, so a release's is never `-dirty`. No version-bump commit is needed or wanted, but every
 release needs at least one new commit on `main` since the last one (the build-number check above).
 
 Release notes are whatever `gh release create --generate-notes` produces from merged PRs; the
