@@ -418,7 +418,7 @@ struct ContainerExecGroupKillTests {
 
     /// The interleaving the order exists for: the wrapper is between noting its group and checking
     /// for a marker when a killer comes and goes. A FIFO as the note holds the wrapper inside its
-    /// write until the test reads it, so the killer finds no note and leaves its marker; the
+    /// write while no reader has it open, so the killer finds no note and leaves its marker; the
     /// wrapper, its note written, must then find the marker. A wrapper that checked first and noted
     /// after has already looked by then, and runs the command after the last kill.
     @Test("a wrapper caught between its note and its check by a killer that found no note still runs nothing")
@@ -436,15 +436,42 @@ struct ContainerExecGroupKillTests {
         // bash to reach its first statement and block opening the FIFO. Starved past that, the
         // killer runs first and both orders pass: never a false red.
         #expect(await RunCommandProcessGroupTests.appears(dir.lastPathComponent, within: 10), "precondition: the wrapper started")
+        let wrapperPid = Self.pids(matching: dir.lastPathComponent).first
         try await Task.sleep(nanoseconds: 500_000_000)
-        #expect(await spawnOffPool("/bin/bash", ["-c", CLIContainerRuntime.groupKiller(pidFile)], timeoutSeconds: 10) == 0,
-                "the killer finds no note in a FIFO and leaves its marker")
-        // Lets the note's write finish. Bounded: a wrapper that never reaches it would hold an
-        // open(2) of the FIFO for good (#574 review).
-        #expect(await spawnOffPool("/bin/cat", [pidFile], timeoutSeconds: 10) == 0)
+        #expect(await spawnOffPool("/bin/bash", ["-c", CLIContainerRuntime.groupKiller(pidFile)], timeoutSeconds: 10) == 0)
+        // Nothing has opened the FIFO for reading yet, so the wrapper is still inside its note's
+        // open: the killer found no note (it left its marker) and the wrapper is not done (it
+        // removes the note on its way out). A reader opened before the killer fails here.
+        #expect(FileManager.default.fileExists(atPath: CLIContainerRuntime.cancelMarker(pidFile)), "the killer found no note and left its marker")
+        #expect(FileManager.default.fileExists(atPath: pidFile), "the wrapper had not finished when the killer looked")
+        // The reader is the test's own, opened without blocking, so the wrapper's write completes
+        // whenever the wrapper gets there; the wait for that is the wrapper's own bound below. A
+        // `cat` rendezvous here was a second process that had to be live in the same 10 s, and a
+        // host stall killed it just after the write landed (#1900).
+        let reader = open(pidFile, O_RDONLY | O_NONBLOCK)
+        #expect(reader >= 0)
+        defer { if reader >= 0 { close(reader) } }
         let result = try await value(of: wrapper)
         #expect((try? result.get().status) == 143)
         #expect(!FileManager.default.fileExists(atPath: ran), "the command never ran")
         #expect(!FileManager.default.fileExists(atPath: CLIContainerRuntime.cancelMarker(pidFile)), "cleaned up")
+        // The wrapper got past its note, so this run reached the case: its note holds its own pid.
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let n = reader >= 0 ? read(reader, &bytes, bytes.count) : -1
+        let note = n > 0 ? String(decoding: bytes[..<n], as: UTF8.self) : ""
+        #expect(wrapperPid != nil && note == wrapperPid.map(String.init), "the wrapper noted its own pid \(String(describing: wrapperPid)): \(note.debugDescription)")
+    }
+
+    private static func pids(matching needle: String) -> [pid_t] {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        p.arguments = ["-f", needle]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return [] }
+        p.waitUntilExit()
+        let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        return out.split(whereSeparator: \.isWhitespace).compactMap { pid_t($0) }
     }
 }
