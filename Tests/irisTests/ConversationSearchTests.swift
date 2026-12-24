@@ -652,6 +652,54 @@ struct SearchMemoryScopeTests {
     // enters that scope, so it cannot be affected by what another suite did with it. The wrapper
     // is asserted above; the tier is a one-line read at the call site.
 
+    // MARK: #1884 — the calling conversation's own messages aren't hits
+
+    /// One turn in `callerId`, a conversation already in `conversations`, so its own messages are indexed before the call.
+    private func results(of response: GeminiResponse, in callerId: UUID, conversations: ConversationStore) async throws -> [String] {
+        let app = AppState(store: conversations)
+        try #require(app.conversations.contains { $0.id == callerId }, "precondition: the caller loaded")
+        let engine = IrisEngine(state: app, tier: .medium, principal: .main,
+                                client: FakeLLMClient(responses: [response, textReply()]),
+                                retryDelays: [], factStore: try FactStoreManager(inMemory: true),
+                                protectionEnabled: Self.structuralGuardOnly)
+        await engine.processInput("go", source: "User", conversationId: callerId)
+        let history = app.conversations.first { $0.id == callerId }?.history ?? []
+        return history.flatMap { $0.parts }.compactMap { $0.functionResponse?.response["result"]?.stringValue }
+    }
+
+    private func stored(_ title: String, _ text: String, background: Bool = false, in store: ConversationStore) throws -> UUID {
+        var c = Conversation(id: UUID(), title: title)
+        c.isBackground = background
+        c.messages = [ChatMessage(role: .user, content: text)]
+        var s = ChangeSet(); s.add(.created); s.add(.messagesAppended(from: 0))
+        try store.apply([ConversationWrite(id: c.id, snapshot: c, changes: s)])
+        return c.id
+    }
+
+    @Test("scope conversations and all skip the calling conversation's own messages, and still find the same text in another chat")
+    func callerIsNotItsOwnHit() async throws {
+        for scope in ["conversations", "all"] {
+            let store = try ConversationStore.inMemory()
+            let caller = try stored("Caller chat", "the heron migration plan", in: store)
+            _ = try stored("Other chat", "the heron migration plan", in: store)
+            let out = try await results(of: call("search_memory", ["query": .string("heron"), "scope": .string(scope)]),
+                                         in: caller, conversations: store).joined()
+            #expect(out.contains("- [Other chat, user]"), "scope \(scope): \(out)")
+            #expect(!out.contains("Caller chat"), "scope \(scope): \(out)")
+        }
+    }
+
+    @Test("a job run's search still finds an earlier run's transcript, while its own run isn't a hit")
+    func jobRunFindsEarlierRun() async throws {
+        let store = try ConversationStore.inMemory()
+        _ = try stored("Nightly digest (earlier run)", "the heron count was 41", background: true, in: store)
+        let run = try stored("Nightly digest (this run)", "the heron count is being checked", background: true, in: store)
+        let out = try await results(of: call("search_memory", ["query": .string("heron"), "scope": .string("conversations")]),
+                                     in: run, conversations: store).joined()
+        #expect(out.contains("- [Nightly digest (earlier run), user]"), Comment(rawValue: out))
+        #expect(!out.contains("this run"), Comment(rawValue: out))
+    }
+
     @Test("a failed search is reported as a failure, not as an empty result")
     func storeFailureIsNotSilence() async throws {
         let facts = try FactStoreManager(inMemory: true)

@@ -2001,11 +2001,11 @@ final class ConversationStore: Sendable {
     /// chat wins. An empty or all-punctuation query matches nothing: the fact store answers a
     /// blank query with "the most recent facts", but there is no equivalent here — "the most
     /// recent messages" are the ones already in context.
-    /// `excluding` and `includeBackground` default to today's behaviour (no filter, background
-    /// included) so `search_memory`, `/search` and the sidebar's search field — none of which pass
-    /// them — are unaffected. `search_conversations` (#187 §0.5) is the one caller that narrows
-    /// both: it excludes the calling (pinned) conversation and never surfaces a background job
-    /// run's transcript, which `get_job_run` reads instead.
+    /// `excluding` and `includeBackground` default to no filter, background included, which is what
+    /// `/search` and the sidebar's search field use. The model's two narrow it: `search_memory`
+    /// (#1884) and `search_conversations` (#187 §0.5) both exclude the calling conversation and
+    /// every subagent's. `search_conversations` also leaves out guests' conversations and never
+    /// surfaces a background job run's transcript, which `get_job_run` reads instead.
     func searchConversations(query: String, limit: Int = 10, excluding: Set<UUID> = [],
                              includeBackground: Bool = true) throws -> [ConversationHit] {
         let sanitized = Self.sanitizeFTSQuery(query.trimmingCharacters(in: .whitespacesAndNewlines))
