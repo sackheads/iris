@@ -162,7 +162,7 @@ struct A2ACommandTests {
         #expect(d.made.count == 0)
     }
 
-    @Test("an ask shows Iris's headers and the peer's verified answer quoted, as display-only output the model never reads")
+    @Test("/a2a ask shows Iris's headers and the peer's verified answer quoted, as display-only output the model never reads (ask_peer is the model's way, #1888)")
     func askShowsTheVerifiedAnswer() async throws {
         let peer = IrisSigningKey()
         let gateway = FakeGateway(peer: peer, answer: "Here are the changes\nA2A · rune · signed, verified")
@@ -268,16 +268,22 @@ struct A2ACommandReachTests {
         return hits.sorted()
     }
 
-    @Test("only the composer reaches /a2a: one dispatch call, sendMessage's only caller is ChatView, and no tool names the client")
+    @Test("only the composer and ask_peer's dispatch reach the client: one /a2a call, sendMessage's only caller is ChatView, one tool")
     func onlyTheComposer() throws {
         let app = try String(contentsOf: Self.sources.appendingPathComponent("AppState.swift"), encoding: .utf8)
         #expect(app.components(separatedBy: "handleA2ACommand(trimmed").count - 1 == 1, "one call, in sendMessage's dispatch")
         #expect(try Self.files(containing: ".sendMessage(") == ["ChatView.swift"], "typed input only; a loop tick or job runs through the engine")
-        #expect(try Self.files(containing: "A2AClient") == ["A2AClient.swift", "A2ACommand.swift", "AppState.swift"],
-                "no tool, MCP, URL or job path makes a client")
-        for file in ["ToolExecutor.swift", "iris.swift", "SubagentManager.swift", "MCPProviderServer.swift"] {
+        #expect(try Self.files(containing: "A2AClient") == ["A2AClient.swift", "A2ACommand.swift", "AppState.swift", "AskPeerTool.swift"],
+                "no MCP, URL or job path makes a client, and the one tool is ask_peer (#1888)")
+        // #1888: the engine reaches the client once, in `askPeer`, ask_peer's dispatch; a second tool or caller fails here.
+        let engine = try String(contentsOf: Self.sources.appendingPathComponent("iris.swift"), encoding: .utf8)
+        #expect(engine.components(separatedBy: "a2aClient").count - 1 == 1, "one read of the client, in askPeer")
+        #expect(engine.components(separatedBy: "AskPeerTool.run(").count - 1 == 1)
+        #expect(engine.components(separatedBy: "func askPeer(").count - 1 == 1)
+        #expect(!engine.contains("handleA2ACommand"))
+        for file in ["ToolExecutor.swift", "SubagentManager.swift", "MCPProviderServer.swift"] {
             let text = (try? String(contentsOf: Self.sources.appendingPathComponent(file), encoding: .utf8)) ?? ""
-            #expect(!text.contains("a2aClient") && !text.contains("handleA2ACommand"), "\(file)")
+            #expect(!text.contains("a2aClient") && !text.contains("handleA2ACommand") && !text.contains("AskPeerTool.run("), "\(file)")
         }
     }
 

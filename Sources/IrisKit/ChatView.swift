@@ -1906,6 +1906,9 @@ struct SystemMessageContent: View {
                     Image(systemName: "wrench.and.screwdriver.fill")
                         .foregroundColor(.blue).font(.caption2)
                     Text(call.name).font(.caption.bold()).foregroundColor(.primary)
+                    // Only a call the dispatcher times has either (`ask_peer`'s wait, #1888); empty otherwise.
+                    Spacer()
+                    timerLabel(startTime: startTime, duration: duration)
                 }
             }
             if let intent = call.intent {

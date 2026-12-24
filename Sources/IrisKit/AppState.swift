@@ -9190,6 +9190,14 @@ class AppState {
     static let yoloRefusedForPeerInput = "Yolo mode stays off here: another session has messaged this conversation, and a session a peer can reach never runs in YOLO."
     static let yoloRefusedForBoundSession = "Yolo mode stays off here: this session is bound to an access profile, and only your own sessions run in YOLO."
 
+    /// #1888: the peers `ask_peer` may name, empty when there's no gateway URL to send through (then it isn't declared).
+    /// Tests inject their own.
+    func a2aPeersForTools() -> [String] {
+        if let a2aPeersOverride { return a2aPeersOverride() }
+        return A2AConfig.baseURL(config: .shared) == nil ? [] : PeerKeyRegistry(paths: a2aPaths).principals()
+    }
+    @ObservationIgnored var a2aPeersOverride: (() -> [String])?
+
     /// #931 A2b: the A2A client this conversation's `/a2a` uses. Tests inject a client on a fake gateway.
     @ObservationIgnored var a2aClient: () throws -> A2AClient = { try A2AClient.live() }
 

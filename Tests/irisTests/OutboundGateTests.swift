@@ -30,7 +30,7 @@ struct OutboundToolsTests {
         ]
         let names = await GoogleWorkspaceManager.shared.getTools().map(\.name)
             + GoogleTasksManager.shared.getTools().map(\.name)
-        #expect(Set(names) == reads.union(OutboundTools.builtIn.subtracting([OutboundTools.searchWeb])),
+        #expect(Set(names) == reads.union(OutboundTools.builtIn.subtracting([OutboundTools.searchWeb, AskPeerTool.name])),
                 "a Google tool must be added to OutboundTools.builtIn or, if it only reads, to this list")
     }
 

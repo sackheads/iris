@@ -2,8 +2,8 @@ import Foundation
 import CryptoKit
 
 /// Iris's outbound A2A client (#931 A2): it asks a peer behind the gateway for its card, sends it a signed message,
-/// and streams back the peer's answer, verifying every frame before a caller sees it. Its only caller is the typed
-/// `/a2a` command (A2b), and files ride on it through `A2AFileTransfer` (A3).
+/// and streams back the peer's answer, verifying every frame before a caller sees it. Its callers are the typed
+/// `/a2a` command (A2b), whose files ride on it through `A2AFileTransfer` (A3), and the model's `ask_peer` (#1888).
 ///
 /// What it trusts and what it doesn't:
 /// - **Sends are always signed.** A message Iris can't sign (no key, a key store that refuses) throws before any

@@ -5034,6 +5034,11 @@ actor IrisEngine {
         // three are refused at dispatch as well, since a forged call never passes this gate.
         // 5a's tool-list experiment declares them with no peers (perf pins the count to 0), still
         // `.main` and attended only; the Active Sessions line above stays absent at count 0.
+        // #1888: the owner's A2A peers, on an attended main turn only; `hardStrip` below holds the same line.
+        let a2aPeers = principal == .main && !isUnattended ? await MainActor.run { localState?.a2aPeersForTools() ?? [] } : []
+        if AskPeerTool.isDeclared(principal: principal, isUnattended: isUnattended, configured: !a2aPeers.isEmpty) {
+            toolsList.append(AskPeerTool.declaration(peers: a2aPeers))
+        }
         if principal == .main, peerCount > 0 || (declareStateGatedTools && !isUnattended) || sticky.contains("send_to_session") {
             toolsList.append(Self.listSessionsDeclaration)
             toolsList.append(FunctionDeclaration(
@@ -5697,7 +5702,7 @@ actor IrisEngine {
                                     // what let the call run (#599). For run_command it also keys the
                                     // UI's elapsed-time display against this exact message.
                                     let pillId = UUID()
-                                    let timingId: UUID? = call.name == "run_command" ? pillId : nil
+                                    let timingId: UUID? = call.name == "run_command" || call.name == AskPeerTool.name ? pillId : nil
                                     if let jsonData = try? JSONSerialization.data(withJSONObject: toolCallDict, options: .prettyPrinted),
                                        let jsonString = String(data: jsonData, encoding: .utf8) {
                                         await self.pushToUI(role: .system, text: "[TOOL_CALL]\n\(jsonString)", conversationId: conversationId, id: pillId)
@@ -6755,6 +6760,36 @@ actor IrisEngine {
         return .approved(ToolApproval(source))
     }
 
+    /// #1888: `ask_peer`'s dispatch, after the outbound gate let it through. Refused off an attended main turn (it is
+    /// never declared there; this is for a forged call), where `/a2a` would be refused (a guest's or a peer's input up
+    /// the delegation chain, a bound session), and for a peer that isn't configured, all before any request. The
+    /// answer goes back through `executeToolWithHooks`' guard as tool output.
+    func askPeer(args: [String: JSONValue], conversationId: UUID?, isUnattended: Bool) async -> String {
+        guard principal == .main, !isUnattended, let conversationId, let localState = state else {
+            return "Not sent: ask_peer runs only in a conversation the user is in."
+        }
+        let (refusal, peers) = await MainActor.run {
+            (localState.a2aRefusal(for: conversationId).map {
+                $0 == AppState.a2aRefusedForBoundSession ? AskPeerTool.refusedForBoundSession : AskPeerTool.refusedForOutsideInput
+            }, localState.a2aPeersForTools())
+        }
+        if let refusal { return refusal }
+        let ask: AskPeerTool.Ask
+        switch AskPeerTool.parse(args, peers: peers) {
+        case .failure(let message): return message.text
+        case .success(let parsed): ask = parsed
+        }
+        do {
+            let client = try await MainActor.run {
+                try AppState.a2aAskClient(localState.a2aClient, stats: localState.a2aStats, peer: ask.peer)
+            }
+            return await AskPeerTool.run(ask, client: client)
+        } catch {
+            let why = (error as? LocalizedError)?.errorDescription ?? A2AError.shown("\(error)")
+            return "Not sent: A2A isn't ready. \(why)"
+        }
+    }
+
     /// #813: sets the conversation's sticky untrusted-output taint, in one main-actor hop. `source` (#1420, #925) says
     /// what it came from; unclassified is `.outside`.
     func markReadUntrusted(_ conversationId: UUID?, source: TaintSource = .outside) async {
@@ -6863,7 +6898,8 @@ actor IrisEngine {
     /// 5c §1: never declared to an unattended turn, whatever a sticky set says.
     nonisolated static let unattendedNeverDeclared: Set<String> =
         jobCreationTools.union(["set_workspace", "list_sessions", "describe_session", "send_to_session",
-                                "set_session_card", "close_request", "inbox_item", resolveInboxItemTool, setAlarmTool])
+                                "set_session_card", "close_request", "inbox_item", resolveInboxItemTool, setAlarmTool,
+                                AskPeerTool.name])
             .union(ToolExecutor.githubProxyTools)
     /// OpenAI's `prompt_cache_key` (5c §0.9). It is a routing hint, so it names the prefix a
     /// request shares with others, not the conversation. An attended chat (Iris included) keeps
@@ -6908,7 +6944,9 @@ actor IrisEngine {
         jobCreationTools.union([scheduleNextTickTool, setAlarmTool, "rename_conversation", "propose_goal_contract",
                                 "amend_goal_contract", "reach_checkpoint", "delegate_milestone",
                                 "waive_criterion", "list_sessions", "describe_session", "send_to_session",
-                                "set_session_card", "close_request", "inbox_item", resolveInboxItemTool, VCSTool.name])
+                                "set_session_card", "close_request", "inbox_item", resolveInboxItemTool, VCSTool.name,
+                                // #1888: also what stops an ask loop, a peer's turn asking a peer back.
+                                AskPeerTool.name])
             .union(ToolExecutor.githubProxyTools)
 
     nonisolated static let listSessionsDeclaration = FunctionDeclaration(
@@ -9567,6 +9605,7 @@ actor IrisEngine {
         "update_memory", "propose_goal_contract", "list_sessions", "describe_session", "send_to_session",
         "set_session_card", "close_request", "amend_goal_contract", "reach_checkpoint", "waive_criterion",
         "invoke_subagent", "delegate_milestone", "inbox_item", resolveInboxItemTool, scheduleNextTickTool, setAlarmTool, currentTimeTool,
+        AskPeerTool.name,
     ]
 
     /// Every tool name the app can ever declare to any conversation (main agent, subagent or
@@ -9874,7 +9913,8 @@ actor IrisEngine {
         if name == VCSTool.name, let conversationId { vcsCaller = await vcsTurn(conversationId).caller }
         let homeWritable = await homeWritableOptIn(for: conversationId)
         let roots = await additionalRoots(for: conversationId)
-        var result = await VCSTool.$caller.withValue(vcsCaller) {
+        var result = name == AskPeerTool.name ? await askPeer(args: execArgs, conversationId: conversationId, isUnattended: isUnattended)
+            : await VCSTool.$caller.withValue(vcsCaller) {
             await executor.execute(name: name, args: execArgs, cwd: cwd, conversationId: conversationId, useSandbox: useSandbox, grant: grant, grantedMount: grantedMount,
                                    approvedWorkspaceRoot: approvedWorkspaceRoot, decidedPath: decidedPath, restrictedPath: restrictedPath,
                                    homeWritableOptIn: homeWritable, additionalRoots: roots, decidedJobProfile: decidedJobProfile,
