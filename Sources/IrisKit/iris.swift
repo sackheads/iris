@@ -8817,12 +8817,18 @@ actor IrisEngine {
                 blocks.append(scope == "all" ? "Conversations:\n\(MemoryBindingGate.refusal)" : MemoryBindingGate.refusal)
             } else if scope != "facts" {
                 // Through AppState's store, not a global: the engine already holds the one the
-                // app is actually persisting to, and tests inject their own.
-                let store = await MainActor.run { localState?.store }
+                // app is actually persisting to, and tests inject their own. The asking conversation's
+                // own messages are already in context, and a subagent's are `read_conversation`'s to
+                // refuse, so both are left out, as `search_conversations` does (#1884). Job transcripts
+                // stay in: a job's run has no `get_job_run`, so this is how it finds its earlier runs.
+                let (store, subagentIds) = await MainActor.run { () -> (ConversationStore?, Set<UUID>) in
+                    (localState?.store, Set(localState?.conversations.filter(\.isSubagent).map(\.id) ?? []))
+                }
                 let body: String
                 if let store {
                     do {
-                        let hits = try store.searchConversations(query: query)
+                        let hits = try store.searchConversations(query: query,
+                                                                 excluding: subagentIds.union([conversationId]))
                         body = hits.isEmpty
                             ? "No matching conversations."
                             : hits.map { "- [\($0.title), \($0.role.rawValue)] \($0.snippet)" }.joined(separator: "\n")
