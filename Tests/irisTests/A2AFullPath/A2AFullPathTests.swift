@@ -375,7 +375,17 @@ struct A2AFullPathTests {
             connects(w.statuses.value) >= 3 && connects(otherStatuses.value) >= 3 && retried(w.statuses.value) && retried(otherStatuses.value)
         }
         _ = try? await value(of: Task { await other.stop(signOff: false) }, within: 5)
-        try await waitFor("B to settle once it holds the inbox alone", within: w.noticeWithin) { w.isConnected }
+        // B alone, proved rather than read off its last status: when the second holder's open came last, B still says
+        // connected until it reads its close, and an ask then goes to the stopped holder's stream, unacked; the gateway's
+        // unsigned failure is a hint (#1761), so A runs to its bound (#1889). Kill B's flow and wait for a connect of its
+        // own, which comes after every open the second holder made.
+        let before = w.connects
+        let links = w.inboxLinks()
+        links.forEach { $0.stall() }
+        try await waitFor("B to reconnect on a flow of its own, holding the inbox alone", within: w.noticeWithin) {
+            w.connects > before && w.isConnected
+        }
+        if w.h2 != nil { links.forEach { $0.release() } }
         let result = try await w.ask("ping")
         await w.close()
         guard case .success(let envelopes) = result else { Issue.record("A's stream failed: \(result)"); return }
