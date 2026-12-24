@@ -1610,7 +1610,7 @@ struct JobToolsTests {
             approvalCount += 1
             lastHumanOnly = humanOnly
             lastDetails = details
-            return resolution ? .person : nil
+            return resolution ? .person(nil) : nil
         }
     }
 

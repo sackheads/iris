@@ -32,11 +32,15 @@ struct ToolApproval: Codable, Equatable, Sendable {
     /// The command or path a BeforeTool hook rewrote the call to, before its approval (#647): what
     /// was approved and what ran, in full.
     var hookRewrite: String?
+    /// For `person`: why it asked them though /yolo, a rule or Vibecop might have let it run (#1897), in Iris's fixed
+    /// words, copied in when it asked. Its own field, never `detail`, which holds what an approving layer said.
+    var asked: String?
 
-    init(layer: Layer, detail: String? = nil, scope: String? = nil) {
+    init(layer: Layer, detail: String? = nil, scope: String? = nil, asked: String? = nil) {
         self.layer = layer
         self.detail = detail
         self.scope = scope
+        self.asked = asked
     }
 
     init(from decoder: Decoder) throws {
@@ -45,14 +49,15 @@ struct ToolApproval: Codable, Equatable, Sendable {
         detail = try c.decodeIfPresent(String.self, forKey: .detail)
         scope = try c.decodeIfPresent(String.self, forKey: .scope)
         hookRewrite = try c.decodeIfPresent(String.self, forKey: .hookRewrite)
+        asked = try c.decodeIfPresent(String.self, forKey: .asked)
     }
 
     static let ungated = ToolApproval(layer: .ungated)
 
     init(_ source: AppState.ApprovalSource) {
         switch source {
-        case .person:
-            self.init(layer: .person)
+        case .person(let asked):
+            self.init(layer: .person, asked: asked?.text)
         case .yolo:
             self.init(layer: .yolo)
         case .autoApprove(let vibecop):
@@ -87,8 +92,8 @@ struct ToolApproval: Codable, Equatable, Sendable {
         return flat.count > Self.reasonLimit ? String(flat.prefix(Self.reasonLimit)) + "…" : flat
     }
 
-    /// What the pill, its tooltip and an export say. nil for a person's approval of a call no hook
-    /// rewrote: the dialog they answered is its record.
+    /// What the pill, its tooltip and an export say. For a person's approval, why it asked them (#1897), or nil when no
+    /// gate was named and no hook rewrote the call: the dialog they answered is its record.
     var line: String? {
         let rewrite = hookRewrite.map { "Your BeforeTool hook changed this call before it was approved; it ran: \($0)" }
         guard let base = layerLine else { return rewrite }
@@ -98,7 +103,7 @@ struct ToolApproval: Codable, Equatable, Sendable {
     private var layerLine: String? {
         switch layer {
         case .person:
-            return nil
+            return asked.map { "Asked you: \($0)" }
         case .yolo:
             return "Approved (YOLO mode)."
         case .ungated:

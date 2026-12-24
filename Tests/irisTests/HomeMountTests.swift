@@ -217,7 +217,7 @@ struct HomeMountTests {
         state.setHomeWritableOptIn(for: cid, path: realHome)
         #expect(state.homeWritable(cid, workspace: realHome))
         #expect(await source("ls -la") == .vibecop(reason: "routine"), "a read still runs in the VM")
-        #expect(await source("rm -f x") == .person, "a write asked the person")
+        #expect(await source("rm -f x") ~= .person, "a write asked the person")
         #expect(ReadOnlyCommand.vibecopGate(toolName: "run_command", details: "rm -f x", inSandbox: true,
                                             homeWritable: true, isOwner: true, lookup: ReadOnlyCommand.HostLookup(
                                                 path: "", cwd: "/tmp", home: "/x", isExecutable: { _ in false })) == .ask)

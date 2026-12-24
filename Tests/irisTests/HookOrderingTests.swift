@@ -120,7 +120,9 @@ struct HookOrderingTests {
         #expect(t.shown == "echo \(token)", "the person was shown what will run")
         #expect(t.result.contains(token), "and that is what ran: \(t.result)")
         #expect(t.pill?.approval?.layer == .person)
-        #expect(t.pill?.approval?.line == "Your BeforeTool hook changed this call before it was approved; it ran: echo \(token)")
+        // #1897: why it asked comes first, then what the hook changed.
+        let line = t.pill?.approval?.line ?? ""
+        #expect(line.hasPrefix("Asked you: ") && line.hasSuffix(" Your BeforeTool hook changed this call before it was approved; it ran: echo \(token)"), "\(line)")
     }
 
     @Test("a denied call still fired its hook, and nothing ran")
