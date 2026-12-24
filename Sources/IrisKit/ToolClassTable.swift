@@ -47,6 +47,8 @@ enum ToolClassTable {
         // The roster, standing jobs, and the one tool that re-points which AGENTS.md reaches the prompt.
         // `set_alarm` schedules a future turn that runs without the guest stamp, carrying the guest's note (#1294's shape, dev-2's review of #1307).
         put(["list_sessions", "describe_session", "schedule_job", "register_directory_watcher", "set_workspace", IrisEngine.setAlarmTool], .ownerOnly)
+        // The owner's own peers, signed as the owner's Iris (#1888).
+        put([AskPeerTool.name], .ownerOnly)
         put(ToolExecutor.memoryTools, .tierGated)
         put(["search_conversations", "read_conversation", IrisEngine.profileMemoryTool], .tierGated)
         put(["search_web", "rename_conversation", "reflect", "goal_complete", "propose_goal_contract",

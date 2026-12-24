@@ -109,6 +109,27 @@ status. Any other scheme with bytes, a peer still on Ed25519 included, ends the 
 Iris verifies only ML-DSA-65 (the peer needs to upgrade)" (#1672), or, when the frame names a signer other than the
 peer, says only that a frame on the peer's answer was signed with that scheme.
 
+## Asking a peer from a conversation (`ask_peer`)
+
+Iris can ask one of your peers something itself, mid-task, with the `ask_peer` tool (#1888): to use another agent's
+data, tools or project. It's the same signed send and verified answer as `/a2a ask`, with these differences:
+
+- **Who gets it.** It's offered only on a conversation you're in, on the main agent's turn, once a gateway URL is set
+  and at least one peer's key is in Settings → Peers. A job, a loop tick, a subagent and a peer's own task never get
+  it, so a peer's task can't ask a peer back. It's refused where `/a2a` is: a conversation with a guest's or a peer's
+  messages (or one delegated from one), and one bound to an access profile.
+- **Approval.** It's an outbound tool, like sending mail or searching the web. A clean conversation sends without
+  asking. Once the conversation has read untrusted content, Iris asks you first (only you answer, never the allowlist or
+  Vibecop), and a run nobody is watching is refused. A job can't be exempted for it.
+- **The peer.** Only a configured peer's name is accepted, checked before anything is sent. There's no file argument
+  yet.
+- **The answer.** The peer's verified answer comes back to the model as tool output, through the injection guard,
+  and marks the conversation as having read untrusted content: a valid signature proves who wrote it, not that it's
+  safe to follow. If the peer asks for more input, the model asks again with a new message; there's no continuing a
+  task. A file in the answer is named, not downloaded.
+- **Waiting.** It waits up to 300 s for the answer (the model can ask for 30 to 1800 s); the pill shows how long it
+  has waited. Stop ends the wait and asks the gateway to cancel the task, so the peer hears of it.
+
 ## Tasks from peers (the inbox)
 
 Settings → Integrations → A2A gateway → **Accept tasks from peers** (#931 B1) is off by default. It's a guarded
@@ -181,7 +202,8 @@ your Inbox is marked stale, so no later answer runs it. Its conversation stays.
   (JSON-RPC over HTTPS with the bearer token, and the gateway's SSE streams) and `A2AConfig.swift` (the gateway URL
   and token). `A2AClient.swift` is the outbound client: it signs every message it sends, and verifies every frame it
   streams back against the call it belongs to. A frame it can't verify (the gateway's own status) is never shown as
-  the answer. Its only caller is the typed `/a2a` command (`A2ACommand.swift`, [slash commands](slash_commands.md)).
+  the answer. Its callers are the typed `/a2a` command (`A2ACommand.swift`, [slash commands](slash_commands.md)) and the
+  model's `ask_peer` tool (`AskPeerTool.swift`, [above](#asking-a-peer-from-a-conversation-ask_peer), #1888).
 - `A2AInbox.swift` (#931 B1): the inbound side, Iris's inbox at the gateway. It verifies each delivery with
   `PeerSignatureVerifier` on the `.inbox` channel, acks it, and hands it to `A2ATaskRunner.swift` (#931 B2b-2), which
   runs it on B2b-1's peer engine (`AppState.startA2ATask`) and posts its signed statuses. It's opened only by the

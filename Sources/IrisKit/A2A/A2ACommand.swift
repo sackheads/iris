@@ -1,9 +1,10 @@
 import Foundation
 
-/// #931 A2b: the owner's typed `/a2a` commands, the only way into the A2A client in Milestone A (F1: no model tool).
+/// #931 A2b: the owner's typed `/a2a` commands.
 /// `/a2a card <peer>` shows a peer's card as the gateway serves it; `/a2a ask <peer> <text>` sends a signed message
 /// and shows the peer's verified answer as it streams. Their output is display-only (`emitCommandOutput`), so no
-/// model reads a peer's words through this conversation's history.
+/// model reads a peer's words through this conversation's history. The model's own way to ask a peer is `ask_peer`
+/// (`AskPeerTool`, #1888), whose answer is guarded tool output.
 enum A2ACommand: Equatable {
     case help
     case card(peer: String)
@@ -173,7 +174,8 @@ enum A2ARender {
             + "Use a token for \(principal), or set the principal to \(owner)."
     }
 
-    private static func text(of parts: [A2APart]) -> String {
+    /// Also `ask_peer`'s envelope-to-text step (#1888).
+    static func text(of parts: [A2APart]) -> String {
         parts.map { part in
             switch part {
             case .text(let text): return text

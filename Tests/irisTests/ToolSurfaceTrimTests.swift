@@ -338,6 +338,9 @@ struct ToolSurfaceTrimTests {
             observed.formUnion(client.requests.first?.tools?.flatMap { $0.functionDeclarations.map(\.name) } ?? [])
         }
 
+        // ask_peer needs a configured A2A peer (#1888).
+        observed.formUnion(await toolNames(prompt: "hello") { app, _ in app.a2aPeersOverride = { ["clomp"] } })
+
         // close_request needs an open request this session sent (#469 §5.3) — unrelated to peer
         // count, so built by hand like the peer-tools state above.
         do {

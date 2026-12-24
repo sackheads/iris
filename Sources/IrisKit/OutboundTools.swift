@@ -2,13 +2,13 @@ import Foundation
 
 /// #812: the tools that send or change something outside the machine (mail, calendar, tasks, and
 /// any MCP tool its server didn't mark read-only), and since #825 `search_web`, whose query goes
-/// to a search provider. Once a conversation has read untrusted output
+/// to a search provider, and since #1888 `ask_peer`, whose message goes to another agent. Once a conversation has read untrusted output
 /// (`Conversation.hasUntrustedToolOutput`), a call to one asks the person when attended and is
 /// refused when unattended, unless the person exempted it: for the conversation from the approval
 /// card, or for a job when they approved creating it (or later with `/jobs exempt`).
 enum OutboundTools {
     /// The built-in outbound tools. The Google tools that only read are not here.
-    static let builtIn: Set<String> = ["gmail_send_email", "google_calendar_create_event", "google_tasks_create_task", searchWeb]
+    static let builtIn: Set<String> = ["gmail_send_email", "google_calendar_create_event", "google_tasks_create_task", searchWeb, AskPeerTool.name]
 
     /// `search_web` is outbound for its query, not for what it changes: it can run in a read-only
     /// job, so such a job may carry its exemption (#825).
@@ -16,7 +16,11 @@ enum OutboundTools {
 
     /// What the tool does outside the Mac, as a clause the refusal and the card complete.
     private static func channel(_ name: String) -> String {
-        name == searchWeb ? "sends a query you wrote to a search provider" : "sends or changes something outside this Mac"
+        switch name {
+        case searchWeb: "sends a query you wrote to a search provider"
+        case AskPeerTool.name: "sends a message you wrote to another agent"
+        default: "sends or changes something outside this Mac"
+        }
     }
 
     /// Whether `name` is outbound. An MCP tool is, unless its server marked it `readOnlyHint: true`:
@@ -36,6 +40,7 @@ enum OutboundTools {
         case "google_calendar_create_event": action = "create calendar events"
         case "google_tasks_create_task": action = "create tasks"
         case searchWeb: action = "search the web, with queries it writes"
+        case AskPeerTool.name: action = "ask other agents, with messages it writes"
         default: action = "call `\(shownName(name))`, which can send or change something outside this Mac,"
         }
         return "This job may \(action) without asking, even after reading untrusted content."
@@ -76,6 +81,10 @@ enum OutboundTools {
     /// isn't outbound is refused too: exempting it would suggest protection that isn't there.
     static func exemptionRefusal(_ names: [String], profile: JobProfile, readOnlyMCPTools: Set<String>) -> ToolMessage? {
         guard !names.isEmpty else { return nil }
+        // A job's run is unattended, and `ask_peer` is never declared there (#1888), so exempting it would promise a reach it hasn't.
+        if names.contains(AskPeerTool.name) {
+            return "Not created: `ask_peer` never runs in a job (only in a conversation you're in), so it can't be exempted."
+        }
         if profile == .readOnly, names.contains(where: { $0 != searchWeb }) {
             return "Not created: a read-only job can't send or change anything outside this Mac, so it can't carry outbound_exemptions. Ask for a mutating job, or leave them out."
         }
