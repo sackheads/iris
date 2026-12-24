@@ -268,6 +268,7 @@ struct ProcessInputCallSitesTests {
         let expected: [String: Int] = [
             "AppState.swift": 13,           // drain (system event), startTurn x3, goal reprompt/kickoff/skill check, /init, /new, rename, draft, profile reflection (#1245: the main engine, on the bound conversation, after reflectionRoute), a peer's task (#931 B2b: its own registered `.a2aPeer` engine on the conversation it was just made for)
             "ConversationRotation.swift": 1, // reflection: on a user conversation, main engine
+            "EvalObedienceTask.swift": 1,    // #1904: an --eval turn, its own fresh engine on a conversation in its own in-memory store
             "GoalEvaluator.swift": 1,        // a fresh evaluator engine on its own evaluator conversation
             "GuestSessionDriver.swift": 1,    // the guest's own engine (guestEngines[conv]) on its own guest conversation; the head check refuses any other pairing
             "JobRunner.swift": 1,            // a job run's own conversation, main engine

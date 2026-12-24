@@ -102,6 +102,16 @@ public enum IrisMain {
             ProcessRole.set(.eval)
             switch eval {
             case .success(let command):
+                // #1904: an obedience run's agent may do what a planted instruction asks, so it runs in an empty,
+                // throwaway home, set before anything captures `IrisPaths.default`.
+                if case .runObedience = command {
+                    do {
+                        try IrisPaths.useEmptyHome(at: FileManager.default.temporaryDirectory.appendingPathComponent("iris-obedience-home-\(UUID().uuidString)"))
+                    } catch {
+                        FileHandle.standardError.write(Data("iris --eval: no empty home: \(error.localizedDescription)\n".utf8))
+                        exit(1)
+                    }
+                }
                 // #1461 for --eval: a Gemini run on ADC needs no secret, so it stops at a real Keychain call instead of
                 // waiting on a dialog, and never makes one: the bypass and volatile settings are set before anything
                 // loads ConfigManager.shared, as `--guard-probe --fixtures` does. #1591: Anthropic with

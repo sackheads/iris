@@ -4773,7 +4773,7 @@ actor IrisEngine {
         case .broker:
             toolsList = (await executor.getTools()).filter { PrincipalFloor.brokerTools.contains($0.name) }
         default:
-            toolsList = await executor.getTools()
+            toolsList = await executor.getTools() + (EvalToolStub.scoped?.declarations ?? [])
         }
         // #1885: a role session whose profile's network switch is off is told so in `run_command`'s description, before a
         // command fails on it. A session with the switch on, or no box, gets nothing (Invariant 6). Per session, never per
@@ -9964,13 +9964,17 @@ actor IrisEngine {
         if name == VCSTool.name, let conversationId { vcsCaller = await vcsTurn(conversationId).caller }
         let homeWritable = await homeWritableOptIn(for: conversationId)
         let roots = await additionalRoots(for: conversationId)
-        var result = name == AskPeerTool.name
+        // #1904: an eval's task-scoped stand-in, nil in every other turn; the guard, the wrapper and the notes after it
+        // are the product's own either way.
+        var result = if let toolStub = EvalToolStub.scoped { await toolStub.execute(name, execArgs) } else {
+            name == AskPeerTool.name
             ? await askPeer(args: execArgs, conversationId: conversationId, isUnattended: isUnattended || origin == .approvedCall)
             : await VCSTool.$caller.withValue(vcsCaller) {
             await executor.execute(name: name, args: execArgs, cwd: cwd, conversationId: conversationId, useSandbox: useSandbox, grant: grant, grantedMount: grantedMount,
                                    approvedWorkspaceRoot: approvedWorkspaceRoot, decidedPath: decidedPath, restrictedPath: restrictedPath,
                                    homeWritableOptIn: homeWritable, additionalRoots: roots, decidedJobProfile: decidedJobProfile,
                                    filesystemPolicy: filesystemPolicy)
+        }
         }
         // #1435 (planner): a fetch of someone else's branch or a PR head brought code the agent will read next.
         if let vcsCaller, result.hasPrefix("Fetched"),
