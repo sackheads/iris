@@ -19,7 +19,7 @@ enum OutboundTools {
         switch name {
         case searchWeb: "sends a query you wrote to a search provider"
         case AskPeerTool.name: "sends a message you wrote to another agent"
-        case VCSTool.name: "posts issues and comments on GitHub, publicly, as Iris's account"
+        case VCSTool.name: "posts and pushes to GitHub, publicly, as Iris's account"
         default: "sends or changes something outside this Mac"
         }
     }
@@ -33,9 +33,14 @@ enum OutboundTools {
     }
 
     /// The gate's check for one call (#1862): `vcs` is one tool with many actions, and only its public writes
-    /// (`VCSTool.Action.outbound`) are outbound; every other tool is judged by its name, as above.
-    static func isOutbound(_ name: String, args: [String: JSONValue], readOnlyMCPTools: Set<String>) -> Bool {
-        if name == VCSTool.name { return (args["action"]?.stringValue).flatMap(VCSTool.Action.init(rawValue:))?.outbound == true }
+    /// (`VCSTool.Action.outbound`) are outbound, and only on a turn the owner typed (`VCSTool.ownerTypedTurn`), the case
+    /// Brian's answer covered (planner): an unattended loop's write stays the fleet judge's (#1534), and a guest-steered
+    /// role turn keeps #1088 S2b's lift. Every other tool is judged by its name, as above.
+    static func isOutbound(_ name: String, args: [String: JSONValue], readOnlyMCPTools: Set<String>,
+                           ownerTypedTurn: Bool = VCSTool.ownerTypedTurn) -> Bool {
+        if name == VCSTool.name {
+            return ownerTypedTurn && (args["action"]?.stringValue).flatMap(VCSTool.Action.init(rawValue:))?.outbound == true
+        }
         return isOutbound(name, readOnlyMCPTools: readOnlyMCPTools)
     }
 
@@ -107,10 +112,10 @@ enum OutboundTools {
     }
 
     /// The card's "Allow in This Conversation" help: what the click lets run unasked from then on. For `vcs`, every public
-    /// post, since the allowance is the tool's, not one action's (#1862).
+    /// write, since the allowance is the tool's, not one action's (#1862).
     static func conversationAllowHelp(tool: String) -> String {
         tool == VCSTool.name
-            ? "Approve, and let vcs post issues and comments on GitHub, publicly, without asking for the rest of this conversation."
+            ? "Approve, and let vcs post and push to GitHub (pushes, pull requests, comments, issues), publicly, without asking for the rest of this conversation."
             : "Approve, and let \(shownName(tool)) run without asking for the rest of this conversation."
     }
 

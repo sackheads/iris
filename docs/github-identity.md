@@ -107,11 +107,12 @@ happens: a repo not on the list sends nothing.
     - the list lives in `~/.iris/config/vcs-policy.json`, a protected file, and an unreadable one
       refuses every `pr_create`.
   - **The taint gate:** on a conversation that has read outside text, `push`, `pr_create`, `pr_comment`, `pr_ready`,
-    `issue_create` and `issue_comment` run only on your own attended turn, where you see the call. On that turn
-    `issue_create` and `issue_comment` also ask you first, as a send after outside text does ([#812's outbound
-    gate](features.md#outbound-send-gate)): no saved rule or Vibecop answers that ask, and "Allow in This Conversation" lets every `vcs`
-    public write in that conversation run unasked after (it allows the tool, `vcs`). With no outside text read, they run
-    unasked. `push`, `pr_create`, `pr_comment` and `pr_ready` don't ask on your own turn yet. On an unattended loop's tick they're held
+    `issue_create` and `issue_comment` run only on your own attended turn, where you see the call. On a turn you typed,
+    each of them also asks you first, once (Brian, #1862: "every public vcs write asks once in a tainted conversation"),
+    as a send after outside text does ([#812's outbound gate](features.md#outbound-send-gate)): no saved rule or Vibecop
+    answers that ask, and "Allow in This Conversation" lets every `vcs` public write in that conversation run unasked
+    after (it allows the tool, `vcs`). With no outside text read, they run unasked. A turn you didn't type is as before:
+    an unattended loop's write is held or judged (below), and a guest's lifted push or draft PR runs. On an unattended loop's tick they're held
     for your Inbox instead (#1520): one item showing every argument (a PR's title and body, a comment's text), which
     runs that exact call once if you choose to and nothing otherwise. There's no Always allow, since no rule covers it.
     With Judge fleet loops' calls on (#1534), a loop with a role asks the fleet judge first, showing it every word

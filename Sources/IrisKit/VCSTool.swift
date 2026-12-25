@@ -35,11 +35,11 @@ enum VCSTool {
             self == .prView || self == .prChecks || self == .prDiff || self == .prList || self == .issueView || self == .issueList
         }
 
-        /// #1862 (planner, after Brian's ask_peer precedent, #1888): the actions that post publicly as Iris's account, and
-        /// so join #812's outbound gate (`OutboundTools.isOutbound(_:args:readOnlyMCPTools:)`): in a conversation that has
-        /// read outside text they ask the person, with no rule or Vibecop standing in. `pr_comment` and `pr_create` are
-        /// Brian's to add.
-        var outbound: Bool { self == .issueCreate || self == .issueComment }
+        /// #1862, Brian: "every public vcs write asks once in a tainted conversation". Every write changes GitHub as Iris's
+        /// account, so each joins #812's outbound gate (`OutboundTools.isOutbound(_:args:readOnlyMCPTools:)`): in a
+        /// conversation that has read outside text it asks the person, with no rule or Vibecop standing in. fetch, resolve
+        /// and the reads stay out.
+        var outbound: Bool { writes }
     }
 
     enum Caller: Equatable, Sendable {
