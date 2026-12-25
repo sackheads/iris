@@ -1,16 +1,16 @@
 import CryptoKit
 import Foundation
 
-/// Owns one long-lived container per conversation. Commands run via `container exec`; disk state
-/// persists within a session. An `actor` so concurrent tool calls serialize; an in-flight create
-/// barrier keyed by conversationId ensures lazy creation happens exactly once even under actor
-/// re-entrancy across the suspending `createDetached`.
 /// A sandboxed command's tool result, and whether it failed (#1903): what `run_command`'s network hint is gated on.
 struct SandboxRun: Sendable, Equatable {
     var output: String
     var failed: Bool
 }
 
+/// Owns one long-lived container per conversation. Commands run via `container exec`; disk state
+/// persists within a session. An `actor` so concurrent tool calls serialize; an in-flight create
+/// barrier keyed by conversationId ensures lazy creation happens exactly once even under actor
+/// re-entrancy across the suspending `createDetached`.
 actor SandboxSessionManager {
     /// This home's container prefix: every container Iris creates is named with it, and the
     /// launch sweeps match only it, so `~/.iris` and `~/.iris-dev` never reap each other's (#492).
