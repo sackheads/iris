@@ -6137,13 +6137,13 @@ class AppState {
         // #1425: an unattended loop's turn asks nobody: what would need the person is recorded, not run.
         let loopUnattended = UnattendedLoop.turn
         // #1897: which hard line asked, for the dialog and the pill. The order only picks the words.
-        let hardLine: ApprovalAskReason.Gate = irisWrite ? .workspaceIrisWrite : policyStoreWrite ? .accessPolicyWrite
+        let hardLine: ApprovalAskReason.Gate = irisWrite ? .workspaceIrisWrite : policyStoreWrite ? .irisOwnStoreWrite
             : codeHostCommand ? .codeHostCommand : IrisEngine.jobCreationTools.contains(toolName) ? .jobCreation
             : offersConversationAllow ? .outsideSend : .reservedForYou
         if irisWrite || policyWrite || (humanOnly && !yoloMayBypass) {
             if loopUnattended { recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace,
                                                            conversationId: conversationId, personOnly: true); return nil }
-            let reason = ApprovalAskReason(gate: hardLine, yoloOn: isYoloMode(conversationId))
+            let reason = ApprovalAskReason(gate: hardLine, yoloOn: isYoloMode(conversationId) && isOwner)
             return await enqueueUserApproval(toolName: toolName, details: details, workspace: workspace,
                                              conversationId: conversationId, origin: origin, humanOnly: true,
                                              offersConversationAllow: offersConversationAllow, askReason: reason) ? .person(reason) : nil
@@ -6240,7 +6240,9 @@ class AppState {
         }
 
         // #1897: what the ask below says, set as Vibecop's verdict is weighed. Fixed text only: never Vibecop's own words.
-        var askGate: ApprovalAskReason.Gate = guestAsks ? .guestTurn : .noVerdict
+        // The same switch `consultVibecop` reads first: off says so; on with no verdict failed or timed out (Iris's review).
+        let vibecopOn = vibecopEnabled ?? vibecopEnabledOverride ?? ConfigManager.shared.enableVibecop
+        var askGate: ApprovalAskReason.Gate = guestAsks ? .guestTurn : vibecopOn ? .noVerdict : .vibecopOff
         if let decision = await consultVibecop(toolName: toolName, details: details, workspace: workspace, inSandbox: inSandbox,
                                                callerRole: callerRole, allowedCommands: allowedCommands, vibecopEnabled: vibecopEnabled,
                                                profileGuidance: agentProfileVibecopGuidance(for: conversationId, guestOrigin: guestAsks),
@@ -7384,7 +7386,7 @@ class AppState {
             + "The structural strip still runs, and the note still counts as outside text."
         return await enqueueUserApproval(toolName: "read_file", details: details, workspace: nil, conversationId: conversationId,
                                          origin: "guard", humanOnly: true, offersAlwaysAllow: false, guardBypass: scope,
-                                         askReason: ApprovalAskReason(gate: .libraryRead))
+                                         askReason: ApprovalAskReason(gate: .libraryRead, yoloOn: isYoloMode(conversationId)))
     }
 
     /// The person is at this turn: a user-facing conversation (and root), not a job's, not started or steered by
@@ -9204,7 +9206,7 @@ class AppState {
             guard await enqueueUserApproval(toolName: "write_file", details: "\(ws)/.iris/vibecop.md",
                                             workspace: ws, conversationId: convId, origin: "Vibecop refine",
                                             humanOnly: true, offersAlwaysAllow: false,
-                                            askReason: ApprovalAskReason(gate: .vibecopRefineWrite)) else {
+                                            askReason: ApprovalAskReason(gate: .vibecopRefineWrite, yoloOn: isYoloMode(convId))) else {
                 emitCommandOutput("Not written: `.iris/vibecop.md` is unchanged.", format: .markdown, to: convId)
                 return
             }
