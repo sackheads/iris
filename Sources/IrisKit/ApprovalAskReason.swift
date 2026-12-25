@@ -6,13 +6,13 @@ import Foundation
 struct ApprovalAskReason: Equatable, Sendable {
     enum Gate: Equatable, Sendable {
         // Hard lines, checked before /yolo.
-        case workspaceIrisWrite, accessPolicyWrite, codeHostCommand, jobCreation, reservedForYou
+        case workspaceIrisWrite, irisOwnStoreWrite, codeHostCommand, jobCreation, reservedForYou
         /// #812: a send out of a conversation that read outside content. /yolo approves it, so it asks only with /yolo off.
         case outsideSend
         // Asks raised outside the ladder.
         case gateScript, libraryRead, vibecopRefineWrite
         // The ladder's end, past the rules and Vibecop.
-        case guestTurn, vibecopUnsure, vibecopApprovedAfterDeny, vibecopApprovalNotEnough, writableRootsDamaged, gitTooOld, noVerdict
+        case guestTurn, vibecopUnsure, vibecopApprovedAfterDeny, vibecopApprovalNotEnough, writableRootsDamaged, gitTooOld, noVerdict, vibecopOff
     }
 
     /// Why /yolo, on for the session, didn't approve a call that went on down the ladder.
@@ -28,12 +28,16 @@ struct ApprovalAskReason: Equatable, Sendable {
     var text: String {
         let base = switch gate {
         case .workspaceIrisWrite: "It writes into a workspace's .iris folder, which only you approve."
-        case .accessPolicyWrite: "It changes an access policy (who may do what), which only you approve."
-        case .codeHostCommand: "Commands that reach GitHub or another code host, or a stored credential, always ask on your Mac."
+        // Every store `PolicyStores.commandNamesStore` names: the access policies, Iris's protected folders and its own
+        // memory, skills and rules (Iris's review).
+        case .irisOwnStoreWrite: "It changes Iris's own settings, access policies, memory, skills or rules, which only you approve."
+        // `HostVCSCommands.needsPerson`: a code host or a credential, and a git run another way (a path, a wrapper, `-c`, a
+        // GIT_ variable), which could reach either.
+        case .codeHostCommand: "Commands that reach GitHub or another code host, read a stored credential, or run git with its own config, environment or path always ask on your Mac."
         case .jobCreation: "Creating a job or a folder watch is yours alone to approve."
         case .reservedForYou: "This is one of the calls only you may approve."
         case .outsideSend: "This conversation has read outside content, and this tool sends data out."
-        case .gateScript: "A job's gate script asked for you, and only you may approve it."
+        case .gateScript: "You review a job's script, or the check that decides when it runs, before the job is created."
         case .libraryRead: "No on-device check could read this library note first."
         case .vibecopRefineWrite: "Saving Vibecop guidance for a workspace is yours alone to approve."
         case .guestTurn: "A guest steered this turn, so its calls ask you."
@@ -41,8 +45,9 @@ struct ApprovalAskReason: Equatable, Sendable {
         case .vibecopApprovedAfterDeny: "Vibecop approved it, but a command was denied or blocked earlier in this conversation, so commands ask you."
         case .vibecopApprovalNotEnough: "Vibecop approved it, but Iris doesn't let its approval stand in for you on this call, so you decide."
         case .writableRootsDamaged: "Vibecop approved it, but Iris's list of writable folders is damaged, so you decide until it's repaired."
-        case .gitTooOld: "Vibecop approved this git read, but this Mac's git is too old to run it the restricted way, so you decide."
-        case .noVerdict: "No saved rule allows it, and Vibecop gave no verdict (it's off, or it failed or timed out)."
+        case .gitTooOld: "Vibecop approved this git read, but Iris couldn't confirm this Mac's git can run it the restricted way, so you decide."
+        case .noVerdict: "No saved rule allows it, and Vibecop gave no verdict (it failed or timed out)."
+        case .vibecopOff: "No saved rule allows it, and Vibecop is off."
         }
         let gap: String? = switch yoloGap {
         case .gitDir: "/yolo doesn't cover a write into a .git folder."
