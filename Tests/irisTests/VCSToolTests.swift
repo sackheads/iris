@@ -59,7 +59,7 @@ struct VCSToolTests {
     func everythingButReadsWrites() {
         // resolve (#1550) contacts only URLs main's Package.resolved already pins, with no credential and nothing the
         // agent wrote in the request, so it sends no words out.
-        let reads: Set<String> = ["pr_view", "pr_checks", "fetch", "resolve", "issue_view", "issue_list"]
+        let reads: Set<String> = ["pr_view", "pr_checks", "fetch", "resolve", "issue_view", "issue_list", "pr_diff", "pr_list"]
         for action in VCSTool.Action.allCases {
             #expect(action.writes == !reads.contains(action.rawValue), "\(action.rawValue)")
         }
@@ -93,11 +93,11 @@ struct VCSToolTests {
         #expect(!FileManager.default.fileExists(atPath: root.path))
     }
 
-    @Test("only pr_view's, pr_checks' and the issue actions' results taint; a write's and fetch's don't")
+    @Test("only the reads of others' words taint (pr_view, pr_checks, pr_diff, pr_list, issue_view, issue_list); a write's and fetch's don't")
     func resultTaint() {
         for action in VCSTool.Action.allCases {
             let taints = IrisEngine.resultCarriesOutsideContent(VCSTool.name, args: ["action": .string(action.rawValue)])
-            #expect(taints == ["pr_view", "pr_checks", "issue_view", "issue_list"].contains(action.rawValue), "\(action)")
+            #expect(taints == ["pr_view", "pr_checks", "pr_diff", "pr_list", "issue_view", "issue_list"].contains(action.rawValue), "\(action)")
         }
         #expect(IrisEngine.resultCarriesOutsideContent(VCSTool.name, args: [:]), "no action: taints, the safe side")
     }
@@ -439,8 +439,10 @@ struct VCSToolDispatchTests {
     /// One turn where the model calls `vcs` with `action`, returning what the dispatcher gave it.
     private func dispatch(_ action: String, _ shape: Shape) async throws -> String {
         let (app, id) = app(shape)
-        var args: [String: JSONValue] = ["action": .string(action), "repo": .string("sackheads/iris"), "pr": .int(5), "body": .string("hi")]
+        var args: [String: JSONValue] = ["action": .string(action), "repo": .string("sackheads/iris"), "pr": .int(5), "issue": .int(5),
+                                         "body": .string("hi")]
         if action == "pr_create" { args["head"] = .string("agent/pilot/x"); args["title"] = .string("t") }
+        if action == "issue_create" { args["title"] = .string("t") }
         if action == "push" { args["branch"] = .string("agent/pilot/x") }
         let call = FunctionCall(name: VCSTool.name, args: args)
         let part = Part(text: nil, functionCall: call, functionResponse: nil, thought_signature: nil, thoughtSignature: nil)
@@ -460,9 +462,10 @@ struct VCSToolDispatchTests {
     /// Got past every gate to the client, which refuses the repo: the test's allowlist is empty.
     private func reachedClient(_ result: String) -> Bool { result.contains("not allowed") }
 
-    @Test("an unattended tainted pr_comment is refused; it says why and who can run it")
-    func unattendedTaintedRefused() async throws {
-        let result = try await dispatch("pr_comment", Shape(role: "pilot", background: true, tainted: true))
+    @Test("an unattended tainted pr_comment is refused; it says why and who can run it (#1862: so are the issue writes)",
+          arguments: ["pr_comment", "issue_create", "issue_comment"])
+    func unattendedTaintedRefused(_ action: String) async throws {
+        let result = try await dispatch(action, Shape(role: "pilot", background: true, tainted: true))
         #expect(refusedForTaint(result) && result.contains("needs the user"), Comment(rawValue: result))
     }
 
@@ -472,20 +475,21 @@ struct VCSToolDispatchTests {
         #expect(!refusedForTaint(result) && reachedClient(result), Comment(rawValue: result))
     }
 
-    @Test("an unattended clean pr_comment runs")
-    func unattendedCleanRuns() async throws {
-        let result = try await dispatch("pr_comment", Shape(role: "pilot", background: true))
+    @Test("an unattended clean pr_comment runs (#1862: so do the issue writes, unasked)", arguments: ["pr_comment", "issue_create", "issue_comment"])
+    func unattendedCleanRuns(_ action: String) async throws {
+        let result = try await dispatch(action, Shape(role: "pilot", background: true))
         #expect(!refusedForTaint(result) && reachedClient(result), Comment(rawValue: result))
     }
 
-    @Test("a peer-started turn in a tainted .main conversation is not the owner's: its pr_comment is refused")
-    func peerStartedTaintedRefused() async throws {
-        let result = try await dispatch("pr_comment", Shape(role: "pilot", tainted: true, peerInput: true))
+    @Test("a peer-started turn in a tainted .main conversation is not the owner's: its pr_comment is refused (#1862: and the issue writes)",
+          arguments: ["pr_comment", "issue_create", "issue_comment"])
+    func peerStartedTaintedRefused(_ action: String) async throws {
+        let result = try await dispatch(action, Shape(role: "pilot", tainted: true, peerInput: true))
         #expect(refusedForTaint(result), Comment(rawValue: result))
     }
 
     @Test("a loop tick, an alarm or an answer in a tainted conversation isn't the owner's turn: its writes are refused, in the owner's own conversation and in a role's (dev-2's and dev-3's reviews)",
-          arguments: [IrisEngine.loopSource, IrisEngine.systemSource, IrisEngine.inboxAnswerSource], ["pr_comment", "pr_create"])
+          arguments: [IrisEngine.loopSource, IrisEngine.systemSource, IrisEngine.inboxAnswerSource], ["pr_comment", "pr_create", "issue_create", "issue_comment"])
     func nonTypedTurnTaintedRefused(_ source: String, _ action: String) async throws {
         let result = try await dispatch(action, Shape(tainted: true, source: source))
         #expect(!reachedClient(result), Comment(rawValue: result))

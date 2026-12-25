@@ -6569,7 +6569,7 @@ actor IrisEngine {
     /// `sanitizeArrival`, which taints then.
     nonisolated static func resultCarriesOutsideContent(_ name: String, args: [String: JSONValue]) -> Bool {
         if resultIsIrisOwnWords.contains(name) { return false }
-        // #1435: only `vcs`'s `pr_view` and `pr_checks` return another person's text (`returnsOthersWords`); an unknown
+        // #1435: only `vcs`'s reads of others' words return another person's text (`returnsOthersWords`); an unknown
         // action taints, the safe side.
         if name == VCSTool.name, (args["action"]?.stringValue).flatMap(VCSTool.Action.init(rawValue:))?.returnsOthersWords == false { return false }
         if name == "read_file" {
@@ -6760,7 +6760,7 @@ actor IrisEngine {
     func outboundGate(_ call: FunctionCall, conversationId: UUID, workspacePath: String?,
                       isUnattended: Bool) async -> OutboundGateDecision {
         let readOnlyMCP = JobProfile.isMCPTool(call.name) ? await MCPManager.shared.readOnlyToolNames() : []
-        guard OutboundTools.isOutbound(call.name, readOnlyMCPTools: readOnlyMCP) else { return .notGated }
+        guard OutboundTools.isOutbound(call.name, args: call.args, readOnlyMCPTools: readOnlyMCP) else { return .notGated }
         let localState = state
         guard let localState else { return isUnattended ? .refused(OutboundTools.unattendedRefusal(tool: call.name)) : .refused(Self.deniedToolResult) }
         let (tainted, exemption) = await MainActor.run { localState.outboundGateState(conversationId, tool: call.name) }

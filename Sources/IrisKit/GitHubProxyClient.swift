@@ -156,7 +156,17 @@ extension GitHubProxyClient {
     /// `POST /repos/{repo}/issues/{pr}/comments`: a PR conversation comment.
     func comment(repo: String, pr: Int, body: String) async -> String {
         guard pr > 0 else { return "Refused: a pull request number must be positive." }
-        switch await post(repo: repo, path: "issues/\(pr)/comments", payload: ["body": body]) {
+        return await postComment(repo: repo, number: pr, body: body)
+    }
+
+    /// #1862: the same endpoint for an issue's comment.
+    func commentIssue(repo: String, issue: Int, body: String) async -> String {
+        guard issue > 0 else { return "Refused: an issue number must be positive." }
+        return await postComment(repo: repo, number: issue, body: body)
+    }
+
+    private func postComment(repo: String, number: Int, body: String) async -> String {
+        switch await post(repo: repo, path: "issues/\(number)/comments", payload: ["body": body]) {
         case .refused(let message): return message
         case .done(let json, _):
             let url = Self.githubURL(json["html_url"])
@@ -365,6 +375,72 @@ extension GitHubProxyClient {
                     + Self.quoted(cut ? String(body.prefix(Self.maxCommentShown)) : body) + (cut ? "\n[comment cut]" : "")
             }
             return text
+        }
+    }
+
+    /// #1862: `POST /issues`: a new issue, as Iris's account.
+    func createIssue(repo: String, title: String, body: String) async -> String {
+        switch await post(repo: repo, path: "issues", payload: ["title": title, "body": body]) {
+        case .refused(let message): return message
+        case .done(let json, _):
+            let number = (json["number"] as? Int).map { " #\($0)" } ?? ""
+            let url = Self.githubURL(json["html_url"])
+            return sanitize("Opened issue\(number)" + (url.map { ": \($0)" } ?? "."), token: Self.token(keychain: keychain))
+        }
+    }
+
+    static let prsListed = 50
+    static let maxDiffShown = 30_000
+    static let diffFilesRead = 100
+
+    /// #1862: `GET /pulls`, one line each: number, title, draft, head and base. At most `limit`, newest first.
+    func listPRs(repo: String, state: String, limit: Int) async -> String {
+        guard ["open", "closed", "all"].contains(state), (1...Self.prsListed).contains(limit) else {
+            return "Refused: not a state and limit pr_list accepts."
+        }
+        switch await perform(method: "GET", repo: repo, path: "pulls", query: "state=\(state)&per_page=\(limit)") {
+        case .refused(let message): return message
+        case .done(let json, let link):
+            let token = Self.token(keychain: keychain)
+            let prs = json[Self.itemsKey] as? [[String: Any]] ?? []
+            guard !prs.isEmpty else { return "No \(state == "all" ? "" : state + " ")pull requests." }
+            let lines = prs.map { pr -> String in
+                let head = ((pr["head"] as? [String: Any])?["ref"] as? String) ?? "?"
+                let base = ((pr["base"] as? [String: Any])?["ref"] as? String) ?? "?"
+                let draft = pr["draft"] as? Bool == true ? " [draft]" : ""
+                return sanitize("#\(pr["number"] as? Int ?? 0) \(pr["title"] as? String ?? "")\(draft) \(head) -> \(base)", token: token)
+            }
+            return lines.joined(separator: "\n") + (Self.hasNextPage(link) ? "\n[more pull requests: this lists the newest \(limit)]" : "")
+        }
+    }
+
+    /// #1862: `GET /pulls/{pr}/files`: each changed file's name, status and counts, then its patch, every patch line
+    /// quoted (`quoted`) so a line in it can't read as another file's header. Others' words: the caller taints. Cut at
+    /// `maxDiffShown` characters, and GitHub lists at most `diffFilesRead` here, so a longer PR says so.
+    /// (`changedFiles` compares two branches of this repository, which a fork's PR head isn't, so it doesn't fit.)
+    func diffPR(repo: String, pr: Int) async -> String {
+        guard pr > 0 else { return "Refused: a pull request number must be positive." }
+        switch await perform(method: "GET", repo: repo, path: "pulls/\(pr)/files", query: "per_page=\(Self.diffFilesRead)") {
+        case .refused(let message): return message
+        case .done(let json, let link):
+            let token = Self.token(keychain: keychain)
+            let files = json[Self.itemsKey] as? [[String: Any]] ?? []
+            guard !files.isEmpty else { return "#\(pr) changes no files." }
+            let more = files.count >= Self.diffFilesRead || Self.hasNextPage(link)
+            var text = "#\(pr): \(files.count)\(more ? "+" : "") files changed"
+            for (index, file) in files.enumerated() {
+                let name = file["filename"] as? String ?? "?"
+                let renamed = (file["previous_filename"] as? String).map { " (from \($0))" } ?? ""
+                let header = sanitize("--- \(name)\(renamed) [\(file["status"] as? String ?? "?"), +\(file["additions"] as? Int ?? 0) -\(file["deletions"] as? Int ?? 0)]", token: token)
+                let patch = (file["patch"] as? String).map { Self.quoted(SecretScrub.scrub($0, token.map { [$0] } ?? [])) }
+                    ?? "[no patch: GitHub shows none for a binary or very large file]"
+                let next = "\n\n" + header + "\n" + patch
+                if text.count + next.count > Self.maxDiffShown {
+                    return text + "\n\n[diff cut: \(files.count - index) more files not shown]"
+                }
+                text += next
+            }
+            return text + (more ? "\n\n[more files: GitHub lists the first \(Self.diffFilesRead) here]" : "")
         }
     }
 

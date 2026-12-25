@@ -94,7 +94,7 @@ struct GuestSteerSpendTests {
         for read in VCSTool.Action.allCases where !read.writes {
             #expect(await w.engine.vcsDispatchRefusal(call(read), conversationId: w.id) == nil, Comment(rawValue: read.rawValue))
         }
-        for write in [VCSTool.Action.prComment, .prReady] {
+        for write in [VCSTool.Action.prComment, .prReady, .issueCreate, .issueComment] {
             let refusal = await w.engine.vcsDispatchRefusal(call(write), conversationId: w.id)
             #expect(refusal == VCSTool.taintRefusal(write, tainted: true, ownerAttended: false), Comment(rawValue: write.rawValue))
         }

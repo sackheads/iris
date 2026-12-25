@@ -2182,7 +2182,7 @@ struct ApprovalBannerView: View {
                     Button(action: { onResolve(.allowInConversation, .proposed) }) {
                         Text("Allow in This Conversation")
                     }
-                    .help("Approve, and let \(request.toolName) run without asking for the rest of this conversation.")
+                    .help(OutboundTools.conversationAllowHelp(tool: request.toolName))
                 }
                 // #1397 part 2: a `local` library read no on-device canary could check. Until restart only, never saved.
                 if let scope = request.guardBypass {

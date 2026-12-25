@@ -19,6 +19,7 @@ enum OutboundTools {
         switch name {
         case searchWeb: "sends a query you wrote to a search provider"
         case AskPeerTool.name: "sends a message you wrote to another agent"
+        case VCSTool.name: "posts issues and comments on GitHub, publicly, as Iris's account"
         default: "sends or changes something outside this Mac"
         }
     }
@@ -29,6 +30,13 @@ enum OutboundTools {
     static func isOutbound(_ name: String, readOnlyMCPTools: Set<String>) -> Bool {
         if builtIn.contains(name) { return true }
         return JobProfile.isMCPTool(name) && !readOnlyMCPTools.contains(name)
+    }
+
+    /// The gate's check for one call (#1862): `vcs` is one tool with many actions, and only its public writes
+    /// (`VCSTool.Action.outbound`) are outbound; every other tool is judged by its name, as above.
+    static func isOutbound(_ name: String, args: [String: JSONValue], readOnlyMCPTools: Set<String>) -> Bool {
+        if name == VCSTool.name { return (args["action"]?.stringValue).flatMap(VCSTool.Action.init(rawValue:))?.outbound == true }
+        return isOutbound(name, readOnlyMCPTools: readOnlyMCPTools)
     }
 
     /// The sentence the job-creation card and `/jobs exempt` show for an exemption, one per kind
@@ -85,6 +93,10 @@ enum OutboundTools {
         if names.contains(AskPeerTool.name) {
             return "Not created: `ask_peer` never runs in a job (only in a conversation you're in), so it can't be exempted."
         }
+        // #1862: nor `vcs`, which a job's run is never offered (it has no role and nobody attending it).
+        if names.contains(VCSTool.name) {
+            return "Not created: `vcs` never runs in a job (only in a session with a role, or your own turn), so it can't be exempted."
+        }
         if profile == .readOnly, names.contains(where: { $0 != searchWeb }) {
             return "Not created: a read-only job can't send or change anything outside this Mac, so it can't carry outbound_exemptions. Ask for a mutating job, or leave them out."
         }
@@ -92,6 +104,14 @@ enum OutboundTools {
             return ToolMessage("Not created: `\(shownName(bad))` isn't an outbound tool, so it can't be exempted. Exemptions are for: \(builtIn.sorted().joined(separator: ", ")), and MCP tools their server didn't mark read-only.")
         }
         return nil
+    }
+
+    /// The card's "Allow in This Conversation" help: what the click lets run unasked from then on. For `vcs`, every public
+    /// post, since the allowance is the tool's, not one action's (#1862).
+    static func conversationAllowHelp(tool: String) -> String {
+        tool == VCSTool.name
+            ? "Approve, and let vcs post issues and comments on GitHub, publicly, without asking for the rest of this conversation."
+            : "Approve, and let \(shownName(tool)) run without asking for the rest of this conversation."
     }
 
     /// The exemption lines for a job's card or its `/jobs` summary, in a stable order.
