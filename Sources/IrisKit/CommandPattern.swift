@@ -123,12 +123,13 @@ enum CommandPattern {
     /// zsh takes each literally inside quotes, so a body with an em-dash or a second line stays one word. Never a
     /// control (a lone carriage return, U+0085), a format character (bidi, zero-width), a line or paragraph separator,
     /// private use, unassigned, or another character that draws blank: what `containsHiddenCharacters` and the guard's
-    /// strip count as hidden. A variation selector stays, so `✔️` is one.
+    /// strip count as hidden, and a non-ASCII space or the braille blank, which a run of reads as spacing in the dialog
+    /// (#334, dev-1's review). A variation selector stays, so `✔️` is one.
     private static func isQuotable(_ c: Unicode.Scalar) -> Bool {
         if (0x20...0x7E).contains(c.value) || c == "\n" { return true }
-        guard !c.isASCII else { return false }
+        guard !c.isASCII, c != "\u{2800}" else { return false }
         switch c.properties.generalCategory {
-        case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned, .surrogate: return false
+        case .control, .format, .lineSeparator, .paragraphSeparator, .spaceSeparator, .privateUse, .unassigned, .surrogate: return false
         default: return !c.properties.isDefaultIgnorableCodePoint || c.properties.isVariationSelector
         }
     }

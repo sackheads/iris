@@ -29,6 +29,9 @@ struct QuotedWordsTests {
               "echo 'a\u{3164}b'", "echo 'a\u{E000}b'", "echo 'a\u{9F}b'",
               // A format character that isn't default-ignorable: U+0600 joins the character after it.
               "echo 'a\u{0600}-b'",
+              // Blank but not hidden: a non-ASCII space and the braille blank read as spacing (dev-1's review).
+              "echo 'a\u{A0}b'", "echo 'a\u{202F}b'", "echo 'a\u{2003}b'", "echo 'a\u{205F}b'", "echo 'a\u{3000}b'",
+              "echo 'a\u{2800}b'",
               // Canonically ASCII: Swift would read these as `K`, `;` and a backtick.
               "echo '\u{212A}'", "echo 'a\u{037E} b'", "echo 'a\u{1FEF}'",
               // Not in canonical form, or a mark on an ASCII character (a `-` hasPrefix wouldn't see).
