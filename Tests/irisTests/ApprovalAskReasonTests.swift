@@ -81,9 +81,9 @@ struct ApprovalAskReasonTests {
     @Test("a remote GitHub command on the host says it always asks, and that /yolo doesn't skip it")
     func codeHostCommand() async throws {
         let w = try world(yolo: true); defer { w.tearDown() }
-        let asked = try await ask(w, "gh issue list")
+        let asked = try await ask(w, "gh pr merge 5")
         #expect(asked.reason == ApprovalAskReason(gate: .codeHostCommand, yoloOn: true))
-        let text = "Commands that reach GitHub or another code host, read a stored credential, or run git with its own config, environment or path always ask on your Mac. /yolo doesn't skip it."
+        let text = "Commands that reach GitHub or another code host beyond gh's everyday verbs, read a stored credential, or run git with its own config, environment or path always ask on your Mac. /yolo doesn't skip it."
         #expect(asked.reason?.text == text)
         #expect(pill(asked) == "Asked you: " + text)
     }
@@ -91,8 +91,16 @@ struct ApprovalAskReasonTests {
     @Test("with /yolo off, a hard line says nothing about /yolo")
     func codeHostCommandYoloOff() async throws {
         let w = try world(); defer { w.tearDown() }
+        let asked = try await ask(w, "gh pr merge 5")
+        #expect(asked.reason?.text == "Commands that reach GitHub or another code host beyond gh's everyday verbs, read a stored credential, or run git with its own config, environment or path always ask on your Mac.")
+    }
+
+    @Test("an everyday gh verb on your own session doesn't take the code-host gate, so its ask never claims it always asks (#1896)")
+    func everydayGhIsNotCodeHost() async throws {
+        let w = try world(); defer { w.tearDown() }
         let asked = try await ask(w, "gh issue list")
-        #expect(asked.reason?.text == "Commands that reach GitHub or another code host, read a stored credential, or run git with its own config, environment or path always ask on your Mac.")
+        #expect(asked.reason?.gate != .codeHostCommand)
+        #expect(asked.reason?.text.contains("always ask") != true)
     }
 
     @Test("a local git run another way asks under the same gate, whose words cover it (Iris's review)", arguments: ["GIT_PAGER=cat git log", "env git status"])
