@@ -262,8 +262,8 @@ struct IrisPaths: Sendable {
     /// True if `rawPath` resolves inside the exchange (#469 §7.6 B): read only through
     /// `iris-artifact://`, which checks the reader's reference and the content's hash.
     func isUnderExchangeDir(_ rawPath: String) -> Bool {
-        let base = Self.realPath(exchangeDir.path).lowercased()
-        let target = Self.realPath(rawPath).lowercased()
+        let base = FilesystemFold.fold(Self.realPath(exchangeDir.path))
+        let target = FilesystemFold.fold(Self.realPath(rawPath))
         return target == base || target.hasPrefix(base + "/")
     }
 
@@ -278,9 +278,9 @@ struct IrisPaths: Sendable {
     /// collapses `..` before following a symlink, and `link/../config` with `link → ~/.iris` is
     /// inside `config` on disk and outside it lexically (#282 §0.9).
     func isUnderProtectedWriteDir(_ rawPath: String) -> Bool {
-        let candidate = Self.realPath(rawPath).lowercased()
+        let candidate = FilesystemFold.fold(Self.realPath(rawPath))
         return protectedWriteDirs.contains { dir in
-            let base = Self.realPath(dir.path).lowercased()
+            let base = FilesystemFold.fold(Self.realPath(dir.path))
             return candidate == base || candidate.hasPrefix(base + "/")
         }
     }
@@ -382,7 +382,7 @@ struct IrisPaths: Sendable {
     /// which lives on the volume of the deepest existing ancestor — the one asked here.
     static func samePath(_ a: String, _ b: String) -> Bool {
         if a == b { return true }
-        guard a.lowercased() == b.lowercased() else { return false }
+        guard FilesystemFold.fold(a) == FilesystemFold.fold(b) else { return false }
         var url = URL(fileURLWithPath: a)
         while !FileManager.default.fileExists(atPath: url.path), url.pathComponents.count > 1 {
             url = url.deletingLastPathComponent()

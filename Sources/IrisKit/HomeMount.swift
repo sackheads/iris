@@ -15,9 +15,9 @@ enum HomeMount {
 
     /// Whether `canonical` is one of `locations` (spelled from `~`), inside one, or holds one.
     static func touches(_ canonical: String, _ locations: [String], home: String) -> Bool {
-        let lowered = canonical.lowercased()
+        let lowered = FilesystemFold.fold(canonical)
         return locations.contains { entry in
-            let place = IrisPaths.canonicalPath(home + entry.dropFirst()).lowercased()
+            let place = FilesystemFold.fold(IrisPaths.canonicalPath(home + entry.dropFirst()))
             return lowered == place || lowered.hasPrefix(place + "/") || place.hasPrefix(lowered + "/")
         }
     }
@@ -25,8 +25,8 @@ enum HomeMount {
     /// Whether `path` is the home folder, `/`, or a folder holding home. Shared with
     /// `JobGrant.resolve`, so a grant never depends on where Iris's own folder happens to be (#649).
     static func isHomeOrAbove(_ path: String, home: String) -> Bool {
-        let p = IrisPaths.canonicalPath(IrisEngine.expandTilde(path)).lowercased()
-        let h = IrisPaths.canonicalPath(home).lowercased()
+        let p = FilesystemFold.fold(IrisPaths.canonicalPath(IrisEngine.expandTilde(path)))
+        let h = FilesystemFold.fold(IrisPaths.canonicalPath(home))
         return p == "/" || p == h || h.hasPrefix(p + "/")
     }
 
@@ -37,7 +37,7 @@ enum HomeMount {
                        release: IrisPaths? = BuildIdentity.current == .dev ? .release : nil,
                        devHome: IrisPaths? = IrisPaths.overriddenDevHome,
                        loginPath: [String]? = nil) -> String? {
-        let p = IrisPaths.canonicalPath(IrisEngine.expandTilde(path)).lowercased()
+        let p = FilesystemFold.fold(IrisPaths.canonicalPath(IrisEngine.expandTilde(path)))
         if isHomeOrAbove(path, home: home) {
             return "it is your home folder or a folder above it, so the sandbox could rewrite your shell's startup files"
         }
@@ -56,7 +56,7 @@ enum HomeMount {
         // #1478: and ~/.iris-dev when this dev build's home is an IRIS_DEV_HOME override.
         let guarded = [paths] + [release, devHome].compactMap { $0 }
         for dir in guarded.flatMap({ [$0.configDir.path, $0.pluginsDir.path] }) {
-            let d = IrisPaths.canonicalPath(dir).lowercased()
+            let d = FilesystemFold.fold(IrisPaths.canonicalPath(dir))
             if p == d || p.hasPrefix(d + "/") || d.hasPrefix(p + "/") {
                 return "it is or holds Iris's own settings, which decide what runs without asking"
             }
@@ -69,7 +69,7 @@ enum HomeMount {
                 + [home.soulMd, home.userMd, home.memoryMd, home.skillsDir, home.rulesDir]
         }
         for dir in context.map(\.path) {
-            let d = IrisPaths.canonicalPath(dir).lowercased()
+            let d = FilesystemFold.fold(IrisPaths.canonicalPath(dir))
             if p == d || p.hasPrefix(d + "/") || d.hasPrefix(p + "/") {
                 return "it is or holds Iris's own memory, skills, rules or stores, which every conversation trusts as Iris's own"
             }

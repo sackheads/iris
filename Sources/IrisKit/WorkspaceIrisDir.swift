@@ -107,14 +107,14 @@ enum WorkspaceIrisDir {
         let resolved = IrisEngine.expandTilde(path)
         if homes.contains(where: { resolved == $0 || resolved.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }) { return false }
         // Case-insensitively: APFS is, so `.IRIS` is the same folder (#625 review).
-        return resolved.split(separator: "/").contains { $0.lowercased() == name }
+        return resolved.split(separator: "/").contains { FilesystemFold.fold($0) == name }
     }
 
     /// Whether a host command names a `.iris` other than Iris's own home, after removing the quotes
     /// and backslashes the shell would. Best effort: a command can reach a path it does not spell
     /// (a glob, a script), which is why the VM's side is a mount and not this.
     static func commandNamesWorkspaceIris(_ command: String) -> Bool {
-        let plain = command.filter { $0 != "'" && $0 != "\"" && $0 != "\\" }.lowercased()
+        let plain = FilesystemFold.fold(command.filter { $0 != "'" && $0 != "\"" && $0 != "\\" })
         var rest = Substring(plain)
         while let range = rest.range(of: name) {
             let before = rest[..<range.lowerBound]

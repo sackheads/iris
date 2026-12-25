@@ -20,9 +20,9 @@ enum HeldOutsideText {
     static func ownerWritten(_ home: IrisPaths) -> [URL] { [home.configDir, home.workspacesDir] }
 
     static func contains(_ path: String, paths: IrisPaths = .default) -> Bool {
-        let target = IrisPaths.realPath(path).lowercased()
+        let target = FilesystemFold.fold(IrisPaths.realPath(path))
         func under(_ dir: URL) -> Bool {
-            let root = IrisPaths.realPath(dir.path).lowercased()
+            let root = FilesystemFold.fold(IrisPaths.realPath(dir.path))
             return target == root || target.hasPrefix(root + "/")
         }
         for home in [paths, IrisPaths.standard, IrisPaths.release] where under(home.root) {

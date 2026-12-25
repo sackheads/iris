@@ -19,7 +19,7 @@ enum PolicyStores {
     /// What the shell would see: quotes and backslashes removed, case folded (APFS is
     /// case-insensitive).
     private static func plain(_ text: String) -> String {
-        text.filter { $0 != "'" && $0 != "\"" && $0 != "\\" }.lowercased()
+        FilesystemFold.fold(text.filter { $0 != "'" && $0 != "\"" && $0 != "\\" })
     }
 
     private static func isNameCharacter(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" || c == "-" || c == "." }
@@ -83,7 +83,7 @@ enum PolicyStores {
             .flatMap { [$0.profilesDir, $0.a2aPeersDir] + $0.protectedWriteDirs }
         for dir in dirs {
             for spelled in Set([dir.path, IrisPaths.realPath(dir.path)]) {
-                let lowered = spelled.lowercased()
+                let lowered = FilesystemFold.fold(spelled)
                 var rest = Substring(plainCommand)
                 while let range = rest.range(of: lowered) {
                     if !(rest[range.upperBound...].first.map(isNameCharacter) ?? false) { return true }
@@ -95,7 +95,7 @@ enum PolicyStores {
             let here = plain(IrisPaths.realPath(workspace))
             for dir in dirs {
                 for spelled in Set([dir.path, IrisPaths.realPath(dir.path)]) {
-                    let lowered = spelled.lowercased()
+                    let lowered = FilesystemFold.fold(spelled)
                     if here == lowered || here.hasPrefix(lowered + "/") { return true }
                 }
             }
@@ -104,7 +104,7 @@ enum PolicyStores {
             // and the workspace a PARENT of the store, not inside it (dev-2's review of #1221).
             for root in [paths, release] {
                 for spelled in Set([root.root.path, IrisPaths.realPath(root.root.path)]) {
-                    let lowered = spelled.lowercased()
+                    let lowered = FilesystemFold.fold(spelled)
                     guard here == lowered || here.hasPrefix(lowered + "/") else { continue }
                     if ["profiles", "a2a-peers"].contains(where: { hasWord($0, in: plainCommand) }) { return true }
                     if homeSpelledNames.contains(where: { hasDirectory($0, in: plainCommand) }) { return true }
@@ -145,7 +145,7 @@ enum PolicyStores {
     }
 
     private static func roots(of homes: [IrisPaths]) -> [String] {
-        Array(Set(homes.flatMap { [$0.root.path, IrisPaths.realPath($0.root.path)] }.map { $0.lowercased() }))
+        Array(Set(homes.flatMap { [$0.root.path, IrisPaths.realPath($0.root.path)] }.map(FilesystemFold.fold)))
     }
 
     /// The first-party path `command` writes, named for the dialog, or nil. `base` is the workspace's path in a home.
