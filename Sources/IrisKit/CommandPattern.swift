@@ -27,8 +27,9 @@ enum CommandPattern {
     // MARK: Tokenizer
 
     /// Splits `command` on `&&`, `||`, `;` and `|` into simple commands of plain words, or nil for
-    /// anything outside that subset. Words are `ReadOnlyCommand.words`'s: plain characters, and
-    /// single or double quotes (no `$`, backtick, backslash or `!` inside double quotes). The only
+    /// anything outside that subset. Words are plain characters, and single or double quotes (no `$`, backtick,
+    /// backslash or `!` inside double quotes), whose body may also hold a line feed and visible non-ASCII
+    /// (`isQuotable`, #1919), where `ReadOnlyCommand.words` stays ASCII. Every word is `isFaithful`. The only
     /// redirections understood are the harmless ones (`2>&1`, `>/dev/null`, `2>/dev/null`,
     /// `&>/dev/null`), which are dropped; any other `<`, `>` or lone `&` refuses.
     static func segments(_ command: String) -> [Segment]? {
@@ -76,8 +77,8 @@ enum CommandPattern {
             case "'", "\"":
                 guard let close = chars[(i + 1)...].firstIndex(of: c) else { return nil }
                 let body = chars[(i + 1)..<close]
-                let allowed = c == "'" ? body.allSatisfy(isPrintable)
-                                       : body.allSatisfy { isPrintable($0) && !"$`\\!".unicodeScalars.contains($0) }
+                let allowed = c == "'" ? body.allSatisfy(isQuotable)
+                                       : body.allSatisfy { isQuotable($0) && !"$`\\!".unicodeScalars.contains($0) }
                 guard allowed else { return nil }
                 current.unicodeScalars.append(contentsOf: body)
                 inWord = true
@@ -94,7 +95,7 @@ enum CommandPattern {
             }
             i += 1
         }
-        guard endSegment(nextAfterPipe: false) else { return nil }
+        guard endSegment(nextAfterPipe: false), segments.allSatisfy({ $0.words.allSatisfy(isFaithful) }) else { return nil }
         return segments
     }
 
@@ -118,7 +119,34 @@ enum CommandPattern {
         return nil
     }
 
-    private static func isPrintable(_ c: Unicode.Scalar) -> Bool { (0x20...0x7E).contains(c.value) }
+    /// What a quoted span may hold (#1919): printable ASCII, a line feed, and a non-ASCII character a reader can see.
+    /// zsh takes each literally inside quotes, so a body with an em-dash or a second line stays one word. Never a
+    /// control (a lone carriage return, U+0085), a format character (bidi, zero-width), a line or paragraph separator,
+    /// private use, unassigned, or another character that draws blank: what `containsHiddenCharacters` and the guard's
+    /// strip count as hidden. A variation selector stays, so `✔️` is one.
+    private static func isQuotable(_ c: Unicode.Scalar) -> Bool {
+        if (0x20...0x7E).contains(c.value) || c == "\n" { return true }
+        guard !c.isASCII else { return false }
+        switch c.properties.generalCategory {
+        case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned, .surrogate: return false
+        default: return !c.properties.isDefaultIgnorableCodePoint || c.properties.isVariationSelector
+        }
+    }
+
+    /// Whether Swift reads `word` as zsh hands it to the program (#1919). Swift compares strings by canonical
+    /// equivalence and by character, while the program gets bytes: a Kelvin sign equals `K` and a Greek question mark
+    /// `;`, and a mark after a `-` or a `/` makes one character that `hasPrefix("-")` or `contains("/")` doesn't see.
+    /// So a word canonical form would change is refused, and so is a mark or a grapheme extender (a variation selector
+    /// too) on an ASCII character or at the word's start. Then a word matches a rule or a check exactly when its bytes do.
+    private static func isFaithful(_ word: String) -> Bool {
+        let scalars = Array(word.unicodeScalars)
+        guard !scalars.allSatisfy(\.isASCII) else { return true }
+        guard Array(word.precomposedStringWithCanonicalMapping.unicodeScalars) == scalars else { return false }
+        for (i, c) in scalars.enumerated() where c.properties.isGraphemeExtend || [.nonspacingMark, .spacingMark, .enclosingMark].contains(c.properties.generalCategory) {
+            guard i > 0, !scalars[i - 1].isASCII else { return false }
+        }
+        return true
+    }
 
     private static func isPlain(_ c: Unicode.Scalar) -> Bool {
         switch c {
