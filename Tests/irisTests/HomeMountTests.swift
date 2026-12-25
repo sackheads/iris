@@ -109,7 +109,7 @@ struct HomeMountTests {
     func mountSiteRefusal() async {
         let calls = Calls()
         var executor = ToolExecutor()
-        executor.sandboxSession = { _, _, _, _, _, _ in calls.hit(); return "Success" }
+        executor.sandboxSession = { _, _, _, _, _, _ in calls.hit(); return SandboxRun(output: "Success", failed: false) }
         let home = NSHomeDirectory()
         func run(_ cwd: String, optIn: String?) async -> String {
             await executor.execute(name: "run_command", args: ["command": .string("true")], cwd: cwd,

@@ -97,6 +97,22 @@ struct SandboxSessionManagerTests {
         SandboxSessionManager(runtime: runtime, image: { "ubuntu:latest" })
     }
 
+    @Test("runReporting says the command failed from its exit status, and counts a timeout as failed (#1903)")
+    func reportsFailure() async {
+        let rt = MockRuntime()
+        let m = mgr(rt)
+        let id = UUID()
+        rt.execResult = ("matched: could not resolve host", "", 0)
+        #expect(await m.runReporting(command: "grep x", conversationId: id, workspace: "/ws")
+                == SandboxRun(output: "matched: could not resolve host", failed: false))
+        rt.execResult = ("curl: (6) Could not resolve host: example.com", "", 6)
+        #expect(await m.runReporting(command: "curl x", conversationId: id, workspace: "/ws").failed)
+        rt.nextExecError = ContainerRuntimeError.timedOut(elapsedSeconds: 1)
+        #expect(await m.runReporting(command: "sleep 9", conversationId: id, workspace: "/ws").failed, "no exit status: failed")
+        rt.execResult = ("ok", "", 0)
+        #expect(await m.run(command: "echo hi", conversationId: id, workspace: "/ws") == "ok", "run is runReporting's output")
+    }
+
     @Test("first command lazily creates exactly one container")
     func lazyCreate() async {
         let rt = MockRuntime()

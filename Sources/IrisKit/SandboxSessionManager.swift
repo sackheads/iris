@@ -5,6 +5,12 @@ import Foundation
 /// persists within a session. An `actor` so concurrent tool calls serialize; an in-flight create
 /// barrier keyed by conversationId ensures lazy creation happens exactly once even under actor
 /// re-entrancy across the suspending `createDetached`.
+/// A sandboxed command's tool result, and whether it failed (#1903): what `run_command`'s network hint is gated on.
+struct SandboxRun: Sendable, Equatable {
+    var output: String
+    var failed: Bool
+}
+
 actor SandboxSessionManager {
     /// This home's container prefix: every container Iris creates is named with it, and the
     /// launch sweeps match only it, so `~/.iris` and `~/.iris-dev` never reap each other's (#492).
@@ -187,6 +193,27 @@ actor SandboxSessionManager {
     func run(command: String, conversationId id: UUID, workspace: ContainerMount?, extraMounts: [String] = [],
              network: NetworkMode = .default, timeoutSeconds: Int? = nil,
              onNote: (@Sendable (String) async -> Void)? = nil) async -> String {
+        await runReporting(command: command, conversationId: id, workspace: workspace, extraMounts: extraMounts,
+                           network: network, timeoutSeconds: timeoutSeconds, onNote: onNote).output
+    }
+
+    /// `run`'s result, and whether the command failed (#1903): only an exit status of 0 is a success. Anything that
+    /// never got one, a refusal, a timeout, a container that couldn't be made, counts as failed.
+    func runReporting(command: String, conversationId id: UUID, workspace: ContainerMount?, extraMounts: [String] = [],
+                      network: NetworkMode = .default, timeoutSeconds: Int? = nil,
+                      onNote: (@Sendable (String) async -> Void)? = nil) async -> SandboxRun {
+        let exit = ExitStatus()
+        let output = await runBody(command: command, conversationId: id, workspace: workspace, extraMounts: extraMounts,
+                                   network: network, timeoutSeconds: timeoutSeconds, onNote: onNote, exit: exit)
+        return SandboxRun(output: output, failed: exit.code.map { $0 != 0 } ?? true)
+    }
+
+    /// Where `runReporting` hears the command's exit status, when it ran to one.
+    private final class ExitStatus: @unchecked Sendable { var code: Int32? }
+
+    private func runBody(command: String, conversationId id: UUID, workspace: ContainerMount?, extraMounts: [String],
+                         network: NetworkMode, timeoutSeconds: Int?, onNote: (@Sendable (String) async -> Void)?,
+                         exit: ExitStatus) async -> String {
         let wasLost = lostSessions.contains(id)
         // #616: every read-write mount is recorded as writable before a container can write it.
         guard WritableRootsRecord(paths: paths).record(Self.readWriteMounts(workspace: workspace, extra: extraMounts).map(\.source)) else {
@@ -300,6 +327,7 @@ actor SandboxSessionManager {
             let r = try await runtime.exec(name: name(for: id), workdir: workdir, command: command,
                                            timeoutSeconds: timeoutSeconds, outputLimit: OutputCap.drainBytes)
             sessions[id]?.lastUsed = Date()
+            exit.code = r.exitCode
             return await noted(decorate(format(r), notice: wasLost && created, switched: replaced, for: id))
         } catch {
             // A deadline is the command's answer, not a dead container. The session is intact and
@@ -334,6 +362,7 @@ actor SandboxSessionManager {
                 let r = try await runtime.exec(name: name(for: id), workdir: workdir, command: command,
                                                timeoutSeconds: timeoutSeconds, outputLimit: OutputCap.drainBytes)
                 sessions[id]?.lastUsed = Date()
+                exit.code = r.exitCode
                 return await noted(decorate(format(r), notice: true, for: id))
             } catch {
                 if case ContainerRuntimeError.timedOut(let elapsed) = error {

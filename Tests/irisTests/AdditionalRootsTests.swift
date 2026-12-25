@@ -121,7 +121,7 @@ struct AdditionalRootsTests {
         }
         app.conversations[idx].additionalRoots = [home + "/.ssh"]
         var executor = ToolExecutor()
-        executor.sandboxSession = { _, _, _, _, _, _ in "Success" }
+        executor.sandboxSession = { _, _, _, _, _, _ in SandboxRun(output: "Success", failed: false) }
         let result = await executor.execute(name: "run_command", args: ["command": .string("true")], cwd: "/tmp/ws",
                                              conversationId: id, useSandbox: true,
                                              additionalRoots: app.conversations[idx].additionalRoots)
@@ -149,7 +149,7 @@ struct AdditionalRootsTests {
         }
         let captured = Captured()
         var executor = ToolExecutor()
-        executor.sandboxSession = { _, _, _, extraMounts, _, _ in captured.set(extraMounts); return "Success" }
+        executor.sandboxSession = { _, _, _, extraMounts, _, _ in captured.set(extraMounts); return SandboxRun(output: "Success", failed: false) }
         // cwd is the symlink (what a workspace linked through one resolves to); the additional
         // root is the REAL, canonical path — exactly what addAdditionalRoot would have stored
         // had it been added while the workspace happened to already be the real directory.

@@ -7,10 +7,11 @@ import Foundation
 /// that isn't a network one get no hint.
 @Suite("a non-owner run's network failure says it's policy (#1635)", .timeLimit(.minutes(1)))
 struct SandboxNetworkHintTests {
-    /// The tool result of a sandboxed `run_command` whose command printed `output`.
-    private func result(_ output: String, isOwner: Bool, grant: JobGrant? = nil) async -> String {
+    /// The tool result of a sandboxed `run_command` whose command printed `output` and failed, or with `failed: false`
+    /// exited 0.
+    private func result(_ output: String, isOwner: Bool, grant: JobGrant? = nil, failed: Bool = true) async -> String {
         var executor = ToolExecutor()
-        executor.sandboxSession = { _, _, _, _, _, _ in output }
+        executor.sandboxSession = { _, _, _, _, _, _ in SandboxRun(output: output, failed: failed) }
         executor.isOwnerTurn = { _ in isOwner }
         return await executor.execute(name: "run_command", args: ["command": .string("curl https://example.com")], cwd: "/ws",
                                       conversationId: UUID(), useSandbox: true, grant: grant)
@@ -44,6 +45,13 @@ struct SandboxNetworkHintTests {
                       "int rc = getaddrinfo(host, port, &hints, &res);"] {
             #expect(await result(other, isOwner: false) == other, "\(other)")
         }
+    }
+
+    @Test("a run that exited 0 gets no hint, whatever it printed: a grep, a log or a test's expected output (#1903)",
+          arguments: failures + ["Sources/IrisKit/ToolExecutor.swift:1452: \"could not resolve host\", \"no such host\","])
+    func successNotHinted(_ output: String) async {
+        #expect(await result(output, isOwner: false, failed: false) == output, "exit 0")
+        #expect(await result(output, isOwner: false, failed: true).hasSuffix(ToolExecutor.networkPolicyHint), "the same text, failed")
     }
 
     @Test("the hint names no setting or file and says to ask the owner")
