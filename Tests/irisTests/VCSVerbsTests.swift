@@ -137,12 +137,15 @@ struct VCSVerbsTests {
 
     // MARK: the outbound gate (#812)
 
-    @Test("only issue_create and issue_comment are outbound; reads aren't, and pr_comment and pr_create wait on Brian")
+    @Test("every write is outbound (Brian: every public vcs write); fetch, resolve and the reads aren't")
     func outboundActions() {
         for action in VCSTool.Action.allCases {
-            let outbound = OutboundTools.isOutbound(VCSTool.name, args: ["action": .string(action.rawValue)], readOnlyMCPTools: [])
-            #expect(outbound == [.issueCreate, .issueComment].contains(action), Comment(rawValue: action.rawValue))
-            #expect(!outbound || action.writes, "an outbound action is a write, so the taint rule covers it too")
+            let outbound = OutboundTools.isOutbound(VCSTool.name, args: ["action": .string(action.rawValue)], readOnlyMCPTools: [],
+                                                    ownerTypedTurn: true)
+            #expect(!OutboundTools.isOutbound(VCSTool.name, args: ["action": .string(action.rawValue)], readOnlyMCPTools: [],
+                                              ownerTypedTurn: false), "\(action): not on a turn the owner didn't type")
+            #expect(outbound == [.push, .prCreate, .prComment, .prReady, .issueCreate, .issueComment].contains(action), Comment(rawValue: action.rawValue))
+            #expect(outbound == action.writes, "the outbound set is the write set, which the taint rule covers too")
         }
         #expect(!OutboundTools.isOutbound(VCSTool.name, args: [:], readOnlyMCPTools: []), "no action: vcs refuses it before any gate")
         #expect(OutboundTools.isOutbound("gmail_send_email", args: [:], readOnlyMCPTools: []), "other tools keep their name rule")
@@ -183,7 +186,7 @@ struct VCSOutboundGateTests {
         // The card's "Allow in This Conversation", clicked earlier: it allows the tool.
         if allowVCS { app.allowOutboundInConversation(VCSTool.name, conversationId: id) }
         let args: [String: JSONValue] = ["action": .string(action), "repo": .string("sackheads/iris"), "issue": .int(5), "pr": .int(9),
-                                         "title": .string("t"), "body": .string("b")]
+                                         "title": .string("t"), "body": .string("b"), "branch": .string("feature-x"), "head": .string("feature-x")]
         // A standing rule for the call, and Vibecop approving: neither may answer the ask. The rule is in this test's own
         // permissions, never the process's (Invariant 7).
         app.permissions = PermissionManager(paths: IrisPaths(root: FileManager.default.temporaryDirectory.appendingPathComponent("iris-1862-p-\(UUID().uuidString)")))
@@ -220,37 +223,46 @@ struct VCSOutboundGateTests {
         return Outcome(asked: asked, sent: recorder.sent, result: responses.compactMap { $0.response["result"]?.stringValue }.joined(separator: "\n"))
     }
 
-    @Test("after outside text, the owner's issue_create and issue_comment ask, person-only with Allow in This Conversation; a rule and Vibecop's APPROVE don't answer", arguments: ["issue_create", "issue_comment"])
+    nonisolated static let publicWrites = ["push", "pr_create", "pr_comment", "pr_ready", "issue_create", "issue_comment"]
+
+    /// The call reached its executor: an HTTP write sent a request; a push (git, through the mirror, no HTTP) got a
+    /// result that isn't the gate's refusal.
+    private func ran(_ outcome: Outcome, _ action: String) -> Bool {
+        action == "push" ? !outcome.result.isEmpty && !outcome.result.contains(IrisEngine.deniedToolResult) : !outcome.sent.isEmpty
+    }
+
+    @Test("Brian: every public vcs write asks once after outside text, person-only with Allow in This Conversation; a rule and Vibecop's APPROVE don't answer",
+          arguments: publicWrites)
     func taintedAsks(_ action: String) async throws {
         let outcome = try await turn(action, tainted: true)
         let asked = try #require(outcome.asked, "\(action) asks: \(outcome.result)")
         #expect(asked.humanOnly && asked.offersConversationAllow && !asked.offersAlwaysAllow)
-        #expect(asked.details.contains("posts issues and comments on GitHub, publicly, as Iris's account"), "\(asked.details)")
-        #expect(outcome.sent.map(\.method) == ["POST"], "approved, it posts")
+        #expect(asked.details.contains("posts and pushes to GitHub, publicly, as Iris's account"), "\(asked.details)")
+        #expect(ran(outcome, action), "approved, it runs: \(outcome.result)")
     }
 
-    @Test("a Deny sends nothing", arguments: ["issue_create", "issue_comment"])
+    @Test("a Deny runs nothing", arguments: publicWrites)
     func taintedDenied(_ action: String) async throws {
         let outcome = try await turn(action, tainted: true, answer: .deny)
         #expect(outcome.asked != nil)
-        #expect(outcome.sent.isEmpty, "\(outcome.result)")
+        #expect(outcome.sent.isEmpty && outcome.result.contains(IrisEngine.deniedToolResult), "\(outcome.result)")
     }
 
-    @Test("with no outside text read, they post unasked", arguments: ["issue_create", "issue_comment"])
+    @Test("with no outside text read, none asks", arguments: publicWrites)
     func cleanDoesntAsk(_ action: String) async throws {
         let outcome = try await turn(action, tainted: false)
         #expect(outcome.asked == nil)
-        #expect(outcome.sent.map(\.method) == ["POST"], "\(outcome.result)")
+        #expect(ran(outcome, action), "\(outcome.result)")
     }
 
-    @Test("Allow in This Conversation is the tool's: after it, both public writes post unasked there, and its help says it covers every public post")
+    @Test("Allow in This Conversation is the tool's: after it, every public write runs unasked there, and its help says it covers them all")
     func conversationAllowCoversBoth() async throws {
-        let outcomes = try await turns(["issue_create", "issue_comment"], tainted: true, allowVCS: true)
-        for outcome in outcomes {
-            #expect(outcome.asked == nil, "\(outcome.result)")
-            #expect(outcome.sent.map(\.method) == ["POST"], "\(outcome.result)")
+        let outcomes = try await turns(Self.publicWrites, tainted: true, allowVCS: true)
+        for (action, outcome) in zip(Self.publicWrites, outcomes) {
+            #expect(outcome.asked == nil, "\(action): \(outcome.result)")
+            #expect(ran(outcome, action), "\(action): \(outcome.result)")
         }
-        #expect(OutboundTools.conversationAllowHelp(tool: VCSTool.name).contains("post issues and comments on GitHub"))
+        #expect(OutboundTools.conversationAllowHelp(tool: VCSTool.name).contains("pushes, pull requests, comments, issues"))
     }
 
     @Test("a job can't exempt vcs: a job's run is never offered it, so the exemption would promise a reach it hasn't")

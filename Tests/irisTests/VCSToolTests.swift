@@ -419,6 +419,8 @@ struct VCSToolDispatchTests {
         var guestOrigin = false
         var principal: Principal = .main
         var source = "UI"
+        /// #1862: "Allow in This Conversation" already clicked for vcs, so a tainted owner-typed write doesn't ask.
+        var allowVCS = false
     }
 
     private func app(_ shape: Shape) -> (AppState, UUID) {
@@ -432,6 +434,7 @@ struct VCSToolDispatchTests {
             app.conversations[idx].hasUntrustedToolOutput = shape.tainted
             app.conversations[idx].hasPeerInput = shape.peerInput
         }
+        if shape.allowVCS { app.allowOutboundInConversation(VCSTool.name, conversationId: id) }
         if shape.guestOrigin { app.markGuestOriginTurn(id) }
         return (app, id)
     }
@@ -469,9 +472,9 @@ struct VCSToolDispatchTests {
         #expect(refusedForTaint(result) && result.contains("needs the user"), Comment(rawValue: result))
     }
 
-    @Test("the owner's own attended tainted pr_comment runs")
+    @Test("the owner's own attended tainted pr_comment passes vcs's taint rule (#1862: it then asks once; allowed here, it runs)")
     func attendedTaintedRuns() async throws {
-        let result = try await dispatch("pr_comment", Shape(tainted: true))
+        let result = try await dispatch("pr_comment", Shape(tainted: true, allowVCS: true))
         #expect(!refusedForTaint(result) && reachedClient(result), Comment(rawValue: result))
     }
 
@@ -513,7 +516,8 @@ struct VCSToolDispatchTests {
         #expect(refusedForTaint(peer), Comment(rawValue: peer))
         let tick = try await dispatch("push", Shape(role: "pilot", tainted: true, source: IrisEngine.loopSource))
         #expect(refusedForTaint(tick), Comment(rawValue: tick))
-        let typed = try await dispatch("push", Shape(tainted: true))
+        // #1862: the typed turn's push then asks once (VCSOutboundGateTests); allowed here, it runs.
+        let typed = try await dispatch("push", Shape(tainted: true, allowVCS: true))
         #expect(!refusedForTaint(typed) && reachedClient(typed), Comment(rawValue: typed))
     }
 

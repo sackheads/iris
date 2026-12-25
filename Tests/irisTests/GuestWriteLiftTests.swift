@@ -156,4 +156,39 @@ struct GuestWriteLiftTests {
         #expect(await w.engine.vcsDispatchRefusal(push("agent/builder/fix"), conversationId: w.id) == taint(.push))
         #expect(await w.engine.vcsDispatchRefusal(prCreate(draft: .bool(true)), conversationId: w.id) == taint(.prCreate))
     }
+
+    /// #1862 (planner): Brian's "every public vcs write asks once in a tainted conversation" covered turns he typed. A
+    /// guest-steered turn isn't one, so S2b's lifted draft pull request still runs unasked, through a whole turn.
+    @Test("a granted guest's draft pull request runs through a whole turn with no dialog: the outbound gate is for turns the owner typed (#1862)")
+    func liftedDraftRunsUnasked() async throws {
+        let w = try world(); defer { w.tearDown() }
+        let call = prCreate(draft: .bool(true))
+        let part = Part(text: nil, functionCall: call, functionResponse: nil, thought_signature: nil, thoughtSignature: nil)
+        let reply = { (parts: [Part]) in GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: parts))], usageMetadata: nil) }
+        let engine = IrisEngine(state: w.app, tier: .medium, principal: .main,
+                                client: FakeLLMClient(responses: [reply([part]), reply([Part(text: "opened")])]), retryDelays: [],
+                                protectionEnabled: false, sessionPeerCount: 1, memory: MemoryManager(paths: IrisPaths(root: w.root)),
+                                githubToolsEnabled: true, accessProfileStore: AccessProfileStore(paths: IrisPaths(root: w.root)))
+        let recorder = VCSVerbsTests.Recorder()
+        let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)")
+        keychain.replaceSecrets(["token": "ghp_TestToken1234567890abcdef"], service: KeychainManager.githubService)
+        let client = GitHubProxyClient(keychain: keychain, isRepoAllowed: { $0 == "o/r" }, transport: recorder)
+        let mirror = VCSMirror(root: w.root.appendingPathComponent("mirror"), remoteURL: { _ in "/nonexistent" }, credentialConfig: [])
+        let app = w.app, id = w.id
+        let turn = Task {
+            await VCSTool.$scoped.withValue(VCSTool.Scoped(client: client, mirror: mirror)) {
+                await engine.processInput("open the draft", source: "MCP guest", conversationId: id)
+            }
+        }
+        var asked = false
+        let deadline = TestClock.deadline(5)
+        while TestClock.now() < deadline {
+            if let request = app.pendingApprovals.first { asked = true; app.resolveApproval(id: request.id, .deny); break }
+            if app.conversations.first(where: { $0.id == id })?.history.contains(where: { $0.parts.contains { $0.functionResponse != nil } }) == true { break }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        try await value(of: turn)
+        #expect(!asked, "the guest's lifted write asks nobody")
+        #expect(!recorder.sent.isEmpty, "it reached GitHub")
+    }
 }
