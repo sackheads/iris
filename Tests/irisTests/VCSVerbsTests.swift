@@ -65,14 +65,28 @@ struct VCSVerbsTests {
         #expect(text.contains("--- assets/logo.png [added, +0 -0]\n[no patch: GitHub shows none for a binary or very large file]"))
     }
 
-    @Test("pr_diff stops at its bound and says how many files it left out")
+    @Test("pr_diff's patches stop at its bound, cut at a line, and every file is still named, the crossing one and those after it (the minder's review)")
     func prDiffCut() async {
         let recorder = Recorder()
         let big = String(repeating: "+x\n", count: 4_000)
         recorder.files = (0..<10).map { ["filename": "f\($0).txt", "status": "added", "additions": 4_000, "deletions": 0, "patch": big] }
         let text = await run(args("pr_diff", ["pr": .int(9)]), recorder)
-        #expect(text.count <= GitHubProxyClient.maxDiffShown + 100, "\(text.count)")
-        #expect(text.contains("more files not shown]"), "\(text.suffix(80))")
+        #expect(text.count <= GitHubProxyClient.maxDiffShown + 10 * 60, "patches stop at the bound; only names follow: \(text.count)")
+        for n in 0..<10 { #expect(text.contains("--- f\(n).txt [added, +4000 -0]"), "f\(n) is named") }
+        #expect(text.contains("[patch cut: the diff stops at"), "\(text.suffix(200))")
+        #expect(text.hasSuffix("--- f9.txt [added, +4000 -0]"), "the last file is a name, with no patch: \(text.suffix(80))")
+        #expect(!text.contains("> +x\n> +x\n--- "), "a patch is cut at a line, never mid-line into a header")
+    }
+
+    @Test("a first file whose patch alone is over the bound is still named, with as much of it as fits")
+    func prDiffFirstFileOverBound() async {
+        let recorder = Recorder()
+        recorder.files = [["filename": "huge.txt", "status": "modified", "additions": 20_000, "deletions": 0,
+                           "patch": String(repeating: "+y\n", count: 20_000)],
+                          ["filename": "small.txt", "status": "modified", "additions": 1, "deletions": 0, "patch": "+z"]]
+        let text = await run(args("pr_diff", ["pr": .int(9)]), recorder)
+        #expect(text.contains("--- huge.txt [modified, +20000 -0]\n> +y"), "\(text.prefix(200))")
+        #expect(text.contains("[patch cut:") && text.hasSuffix("--- small.txt [modified, +1 -0]"), "\(text.suffix(200))")
     }
 
     @Test("pr_list lists by state, newest first, one plain line each, and takes a limit")

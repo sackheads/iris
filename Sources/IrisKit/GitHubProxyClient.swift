@@ -415,8 +415,9 @@ extension GitHubProxyClient {
     }
 
     /// #1862: `GET /pulls/{pr}/files`: each changed file's name, status and counts, then its patch, every patch line
-    /// quoted (`quoted`) so a line in it can't read as another file's header. Others' words: the caller taints. Cut at
-    /// `maxDiffShown` characters, and GitHub lists at most `diffFilesRead` here, so a longer PR says so.
+    /// quoted (`quoted`) so a line in it can't read as another file's header. Others' words: the caller taints. Patches
+    /// stop at `maxDiffShown` characters: the one that crosses it is cut to the room left, and every file after it is
+    /// still named, header only (the minder's review). GitHub lists at most `diffFilesRead` here, so a longer PR says so.
     /// (`changedFiles` compares two branches of this repository, which a fork's PR head isn't, so it doesn't fit.)
     func diffPR(repo: String, pr: Int) async -> String {
         guard pr > 0 else { return "Refused: a pull request number must be positive." }
@@ -428,17 +429,21 @@ extension GitHubProxyClient {
             guard !files.isEmpty else { return "#\(pr) changes no files." }
             let more = files.count >= Self.diffFilesRead || Self.hasNextPage(link)
             var text = "#\(pr): \(files.count)\(more ? "+" : "") files changed"
-            for (index, file) in files.enumerated() {
+            var cut = false
+            for file in files {
                 let name = file["filename"] as? String ?? "?"
                 let renamed = (file["previous_filename"] as? String).map { " (from \($0))" } ?? ""
                 let header = sanitize("--- \(name)\(renamed) [\(file["status"] as? String ?? "?"), +\(file["additions"] as? Int ?? 0) -\(file["deletions"] as? Int ?? 0)]", token: token)
+                if cut { text += "\n" + header; continue }
                 let patch = (file["patch"] as? String).map { Self.quoted(SecretScrub.scrub($0, token.map { [$0] } ?? [])) }
                     ?? "[no patch: GitHub shows none for a binary or very large file]"
                 let next = "\n\n" + header + "\n" + patch
-                if text.count + next.count > Self.maxDiffShown {
-                    return text + "\n\n[diff cut: \(files.count - index) more files not shown]"
-                }
-                text += next
+                guard text.count + next.count > Self.maxDiffShown else { text += next; continue }
+                // The patch that crosses the bound is cut at a line, and the files after it are named without theirs.
+                let room = Self.maxDiffShown - text.count - header.count - 2
+                let kept = patch.prefix(max(0, room)).split(separator: "\n", omittingEmptySubsequences: false).dropLast().joined(separator: "\n")
+                text += "\n\n" + header + (kept.isEmpty ? "" : "\n" + kept) + "\n[patch cut: the diff stops at \(Self.maxDiffShown) characters; the files after this show their names only]\n"
+                cut = true
             }
             return text + (more ? "\n\n[more files: GitHub lists the first \(Self.diffFilesRead) here]" : "")
         }
