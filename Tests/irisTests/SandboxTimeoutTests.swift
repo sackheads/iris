@@ -607,7 +607,7 @@ struct SandboxTimeoutTests {
         var executor = ToolExecutor()
         executor.sandboxSession = { _, _, _, _, _, timeoutSeconds in
             captured.set(timeoutSeconds)
-            return "Success"
+            return SandboxRun(output: "Success", failed: false)
         }
         _ = await executor.execute(name: "run_command", args: args, cwd: "/ws",
                                    conversationId: UUID(), useSandbox: true)
@@ -645,7 +645,7 @@ struct SandboxTimeoutTests {
         let captured = CapturedSession()
         var executor = ToolExecutor()
         executor.sandboxSession = { _, _, workspace, extraMounts, network, _ in
-            captured.set(workspace, extraMounts, network); return "Success"
+            captured.set(workspace, extraMounts, network); return SandboxRun(output: "Success", failed: false)
         }
         // The owner's own turn: since #1088 S3 an unwired seam is not the owner's, and its ungranted run is isolated
         // (`SandboxNetworkDefaultTests` pins that).

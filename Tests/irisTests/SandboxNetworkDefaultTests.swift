@@ -26,7 +26,7 @@ struct SandboxNetworkDefaultTests {
     private func network(isOwner: Bool?, grant: JobGrant? = nil) async -> NetworkMode? {
         let seen = Seen()
         var executor = ToolExecutor()
-        executor.sandboxSession = { _, _, _, _, network, _ in seen.set(network); return "Success" }
+        executor.sandboxSession = { _, _, _, _, network, _ in seen.set(network); return SandboxRun(output: "Success", failed: false) }
         if let isOwner { executor.isOwnerTurn = { _ in isOwner } }
         _ = await executor.execute(name: "run_command", args: ["command": .string("true")], cwd: "/ws",
                                    conversationId: UUID(), useSandbox: true, grant: grant)

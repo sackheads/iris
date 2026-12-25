@@ -84,7 +84,7 @@ struct GuestOnlyTaintTests {
     func probe() async {
         func offline(isOwner: Bool) async -> Bool {
             var executor = ToolExecutor()
-            executor.sandboxSession = { _, _, _, _, _, _ in "Success" }
+            executor.sandboxSession = { _, _, _, _, _, _ in SandboxRun(output: "Success", failed: false) }
             executor.isOwnerTurn = { _ in isOwner }
             let probe = ToolExecutor.CommandNetworkProbe()
             _ = await ToolExecutor.$commandNetworkProbe.withValue(probe) {

@@ -66,7 +66,7 @@ struct ToolExecutor {
     /// the network and the deadline — without a `container` binary, a daemon or a VM. nil, the
     /// case everywhere in the app, means the one `SandboxSessionManager` the process shares.
     var sandboxSession: (@Sendable (_ command: String, _ conversationId: UUID, _ workspace: ContainerMount?,
-                                    _ extraMounts: [String], _ network: NetworkMode, _ timeoutSeconds: Int) async -> String)?
+                                    _ extraMounts: [String], _ network: NetworkMode, _ timeoutSeconds: Int) async -> SandboxRun)?
 
     /// Posts what the sandbox's git sync did into a conversation, for the person (#658): a branch
     /// moved, commits kept aside, a pointer moved aside. nil drops the note; the model still reads
@@ -834,7 +834,7 @@ struct ToolExecutor {
                 return "Error: sandboxing is on but the container runtime isn't installed. Open Iris Settings → Sandboxing to install it, or turn sandboxing off."
             }
             let post = postSandboxNote
-            return Self.withNetworkPolicyHint(await SandboxSessionManager.shared.run(command: command, conversationId: conversationId,
+            return Self.withNetworkPolicyHint(await SandboxSessionManager.shared.runReporting(command: command, conversationId: conversationId,
                                                                                     workspace: workspace, extraMounts: extraMounts,
                                                                                     network: network, timeoutSeconds: deadline,
                                                                                     onNote: { await post?(conversationId, $0) }),
@@ -1453,9 +1453,11 @@ struct ToolExecutor {
         "temporary failure resolving", "unable to resolve host address",
     ]
 
-    /// `output` with `networkPolicyHint` after it, when the network is off by policy and `output` reads as a failed fetch.
-    static func withNetworkPolicyHint(_ output: String, policyOff: Bool) -> String {
-        guard policyOff else { return output }
+    /// `run`'s output with `networkPolicyHint` after it, when the network is off by policy, the command failed, and its output
+    /// reads as a failed fetch. A command that succeeded and printed one of those words (a grep, a log) gets nothing (#1903).
+    static func withNetworkPolicyHint(_ run: SandboxRun, policyOff: Bool) -> String {
+        let output = run.output
+        guard policyOff, run.failed else { return output }
         let lower = output.lowercased()
         guard networkFailureSignatures.contains(where: { lower.contains($0) }) else { return output }
         return output + "\n" + networkPolicyHint

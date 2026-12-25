@@ -223,7 +223,7 @@ struct SandboxClosedSessionTests {
         // The abandoned turn's late call, through the executor's sandboxed branch.
         var executor = ToolExecutor()
         executor.sandboxSession = { command, conversationId, workspace, extra, network, timeout in
-            await sessions.run(command: command, conversationId: conversationId, workspace: workspace,
+            await sessions.runReporting(command: command, conversationId: conversationId, workspace: workspace,
                                extraMounts: extra, network: network, timeoutSeconds: timeout)
         }
         let out = await executor.execute(name: "run_command", args: ["command": .string("ls")], cwd: "/ws",
