@@ -111,7 +111,8 @@ happens: a repo not on the list sends nothing.
     each of them also asks you first, once (Brian, #1862: "every public vcs write asks once in a tainted conversation"),
     as a send after outside text does ([#812's outbound gate](features.md#outbound-send-gate)): no saved rule or Vibecop
     answers that ask, and "Allow in This Conversation" lets every `vcs` public write in that conversation run unasked
-    after (it allows the tool, `vcs`). With no outside text read, they run unasked. A turn you didn't type is as before:
+    after (it allows the tool, `vcs`). Unless `/yolo` is on: as for every send after outside text (#1230), YOLO approves
+    it without asking. With no outside text read, they run unasked. A turn you didn't type is as before:
     an unattended loop's write is held or judged (below), and a guest's lifted push or draft PR runs. On an unattended loop's tick they're held
     for your Inbox instead (#1520): one item showing every argument (a PR's title and body, a comment's text), which
     runs that exact call once if you choose to and nothing otherwise. There's no Always allow, since no rule covers it.
