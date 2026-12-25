@@ -60,12 +60,13 @@ struct GuestWriteLiftTests {
         #expect(await w.engine.vcsDispatchRefusal(prCreate(), conversationId: w.id) == nil, "vcs's draft default is true")
     }
 
-    @Test("a comment and a ready stay refused by the taint rule")
+    @Test("a comment, a ready and the issue writes stay refused by the taint rule (#1862: as pr_comment)")
     func commentAndReadyRefused() async throws {
         let w = try world(); defer { w.tearDown() }
-        let pr: [String: JSONValue] = ["pr": .int(7), "body": .string("lgtm")]
-        #expect(await w.engine.vcsDispatchRefusal(call(.prComment, pr), conversationId: w.id) == taint(.prComment))
-        #expect(await w.engine.vcsDispatchRefusal(call(.prReady, pr), conversationId: w.id) == taint(.prReady))
+        let pr: [String: JSONValue] = ["pr": .int(7), "issue": .int(7), "title": .string("t"), "body": .string("lgtm")]
+        for write in [VCSTool.Action.prComment, .prReady, .issueCreate, .issueComment] {
+            #expect(await w.engine.vcsDispatchRefusal(call(write, pr), conversationId: w.id) == taint(write), Comment(rawValue: write.rawValue))
+        }
     }
 
     @Test("github_approve stays refused on the granted turn")

@@ -1040,7 +1040,7 @@ Once a conversation has read text someone else may have written (a mail, a web p
 didn't write, an MCP result: the flag `hasUntrustedToolOutput`), a call that sends or changes
 something outside the Mac asks the person when they are there and is refused in a run, where nobody
 is (#812). The gated tools are `gmail_send_email`, `google_calendar_create_event`,
-`google_tasks_create_task`, `search_web` (its query goes to a search provider, #825), and every MCP tool whose server didn't mark it `readOnlyHint: true`.
+`google_tasks_create_task`, `search_web` (its query goes to a search provider, #825), every MCP tool whose server didn't mark it `readOnlyHint: true`, and `vcs`'s `issue_create` and `issue_comment`, which post publicly as Iris's GitHub account (#1862; `vcs` never runs in a job, so it has no exemption).
 Iris trusts an MCP server's own read-only marking; a server you don't trust shouldn't be installed.
 A conversation that has read nothing untrusted is not gated.
 

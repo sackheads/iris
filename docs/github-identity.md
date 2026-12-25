@@ -57,6 +57,12 @@ happens: a repo not on the list sends nothing.
     - `issue_view`: an issue's title, state, labels, description and its latest ten comments (#1420).
     - `issue_list`: issues by `state` (open by default, closed or all) and an optional `label`, one line each, at
       most 50, pull requests left out.
+    - `pr_diff` (#1862): a PR's changes, file by file (name, status, counts, then the patch), cut at 30,000
+      characters, and GitHub lists at most the first 100 files. A fork's PR works too.
+    - `pr_list` (#1862): PRs by `state` (open by default, closed or all), newest first, one line each (number,
+      title, draft, head and base), up to `limit` (1 to 50, default 50).
+    - `issue_create` and `issue_comment` (#1862): open an issue, or comment on one. Like `pr_comment`, they post
+      publicly as Iris's account.
   - **Who gets it:**
     - A `.main` session with a `/role`, attended or not. It opens PRs only from branches starting
       `agent/<role>/`.
@@ -100,8 +106,12 @@ happens: a repo not on the list sends nothing.
       way (host git, while it still holds the credential) isn't checked;
     - the list lives in `~/.iris/config/vcs-policy.json`, a protected file, and an unreadable one
       refuses every `pr_create`.
-  - **The taint gate:** on a conversation that has read outside text, `push`, `pr_create`, `pr_comment` and
-    `pr_ready` run only on your own attended turn, where you see the call. On an unattended loop's tick they're held
+  - **The taint gate:** on a conversation that has read outside text, `push`, `pr_create`, `pr_comment`, `pr_ready`,
+    `issue_create` and `issue_comment` run only on your own attended turn, where you see the call. On that turn
+    `issue_create` and `issue_comment` also ask you first, as a send after outside text does ([#812's outbound
+    gate](features.md#outbound-send-gate)): no saved rule or Vibecop answers that ask, and "Allow in This Conversation" lets every `vcs`
+    public write in that conversation run unasked after (it allows the tool, `vcs`). With no outside text read, they run
+    unasked. `push`, `pr_create`, `pr_comment` and `pr_ready` don't ask on your own turn yet. On an unattended loop's tick they're held
     for your Inbox instead (#1520): one item showing every argument (a PR's title and body, a comment's text), which
     runs that exact call once if you choose to and nothing otherwise. There's no Always allow, since no rule covers it.
     With Judge fleet loops' calls on (#1534), a loop with a role asks the fleet judge first, showing it every word
@@ -109,8 +119,9 @@ happens: a repo not on the list sends nothing.
     as here, with its reason.
     In a job run, or on a turn a peer started in a conversation that isn't an unattended loop, they're refused and the
     result says it needs you. The one exception is a role turn a guest steered under a grant of Iris's GitHub account,
-    which may push its own branches and open a draft pull request (above, #1088 S2b). `fetch`, `resolve`, `pr_view`, `pr_checks`, `issue_view`
-    and `issue_list` are reads and always run. What `pr_view`, `pr_checks` and the issue actions return taints the conversation, and so does a `fetch` of
+    which may push its own branches and open a draft pull request (above, #1088 S2b). `fetch`, `resolve`, `pr_view`, `pr_checks`, `pr_diff`,
+    `pr_list`, `issue_view` and `issue_list` are reads and always run. What `pr_view`, `pr_checks`, `pr_diff`, `pr_list` and
+    the issue reads return taints the conversation, and so does a `fetch` of
     someone else's code (above).
   - **Fleet code (#1420):** on a repository marked collaborators-only, another fleet role's work is a milder
     taint. That covers a `fetch` of its `agent/<role>/` branch, or of a PR whose head is one in the same repository
