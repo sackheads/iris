@@ -133,7 +133,7 @@ struct VibecopOffApprovalTests {
             if state.pendingApprovals.contains(where: { $0.origin == "Gate script" }) { queued = true; break }
             try? await Task.sleep(nanoseconds: 5_000_000)
         }
-        #expect(state.pendingApprovals.first?.askReason?.text == "A job's gate script asked for you, and only you may approve it.",
+        #expect(state.pendingApprovals.first?.askReason?.text == "You review a job's script, or the check that decides when it runs, before the job is created.",
                 "#1897: the dialog says the gate script asked")
         if queued { state.resolveApproval(id: state.pendingApprovals[0].id, .deny) } else { state.denyPendingApprovals(for: cid) }
         let result = try await value(of: outcome)

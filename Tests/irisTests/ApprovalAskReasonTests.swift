@@ -11,10 +11,15 @@ struct ApprovalAskReasonTests {
 
     private final class Vibecop: AuxiliaryInferenceEngine, @unchecked Sendable {
         let reply: String
-        init(_ decision: String, _ reason: String) { reply = #"{"decision":"\#(decision)","reason":"\#(reason)"}"# }
+        let failing: Bool
+        init(_ decision: String, _ reason: String) { reply = #"{"decision":"\#(decision)","reason":"\#(reason)"}"#; failing = false }
+        init(failing: Bool) { reply = ""; self.failing = failing }
         func loadModel(config: AuxiliaryModelConfig) async throws {}
         func unloadModel() async {}
-        func generate(prompt: String, jsonSchema: String?) async throws -> String { reply }
+        func generate(prompt: String, jsonSchema: String?) async throws -> String {
+            if failing { throw CocoaError(.fileReadUnknown) }
+            return reply
+        }
     }
 
     private struct World {
@@ -78,7 +83,7 @@ struct ApprovalAskReasonTests {
         let w = try world(yolo: true); defer { w.tearDown() }
         let asked = try await ask(w, "gh issue list")
         #expect(asked.reason == ApprovalAskReason(gate: .codeHostCommand, yoloOn: true))
-        let text = "Commands that reach GitHub or another code host, or a stored credential, always ask on your Mac. /yolo doesn't skip it."
+        let text = "Commands that reach GitHub or another code host, read a stored credential, or run git with its own config, environment or path always ask on your Mac. /yolo doesn't skip it."
         #expect(asked.reason?.text == text)
         #expect(pill(asked) == "Asked you: " + text)
     }
@@ -87,7 +92,15 @@ struct ApprovalAskReasonTests {
     func codeHostCommandYoloOff() async throws {
         let w = try world(); defer { w.tearDown() }
         let asked = try await ask(w, "gh issue list")
-        #expect(asked.reason?.text == "Commands that reach GitHub or another code host, or a stored credential, always ask on your Mac.")
+        #expect(asked.reason?.text == "Commands that reach GitHub or another code host, read a stored credential, or run git with its own config, environment or path always ask on your Mac.")
+    }
+
+    @Test("a local git run another way asks under the same gate, whose words cover it (Iris's review)", arguments: ["GIT_PAGER=cat git log", "env git status"])
+    func codeHostCommandLocalGit(_ command: String) async throws {
+        let w = try world(); defer { w.tearDown() }
+        let asked = try await ask(w, command)
+        #expect(asked.reason?.gate == .codeHostCommand)
+        #expect(asked.reason?.text.contains("run git with its own config, environment or path") == true)
     }
 
     @Test("a write into a workspace's .iris folder says only you approve it")
@@ -98,13 +111,14 @@ struct ApprovalAskReasonTests {
         #expect(asked.reason?.text == "It writes into a workspace's .iris folder, which only you approve. /yolo doesn't skip it.")
     }
 
-    @Test("a host command writing an access policy says so")
-    func accessPolicyWrite() async throws {
+    @Test("a host command writing Iris's own stores says so, the same words for an access policy, a setting and memory (Iris's review)",
+          arguments: ["profiles/evil.json", "config/settings.json", "memory/SOUL.md"])
+    func irisOwnStoreWrite(_ file: String) async throws {
         let w = try world(yolo: true); defer { w.tearDown() }
-        let profile = w.root.appendingPathComponent("iris-home/profiles/evil.json").path
-        let asked = try await ask(w, "echo x > \(profile)")
-        #expect(asked.reason?.gate == .accessPolicyWrite)
-        #expect(asked.reason?.text == "It changes an access policy (who may do what), which only you approve. /yolo doesn't skip it.")
+        let path = w.root.appendingPathComponent("iris-home/" + file).path
+        let asked = try await ask(w, "echo x >> \(path)")
+        #expect(asked.reason?.gate == .irisOwnStoreWrite, "\(file)")
+        #expect(asked.reason?.text == "It changes Iris's own settings, access policies, memory, skills or rules, which only you approve. /yolo doesn't skip it.")
     }
 
     @Test("creating a job says it's yours alone to approve")
@@ -136,9 +150,8 @@ struct ApprovalAskReasonTests {
     func yoloGapGitDir() async throws {
         let w = try world(yolo: true); defer { w.tearDown() }
         let asked = try await ask(w, tool: "write_file", w.root.appendingPathComponent("repo/.git/config").path)
-        #expect(asked.reason == ApprovalAskReason(gate: .noVerdict, yoloGap: .gitDir))
-        #expect(asked.reason?.text == "/yolo doesn't cover a write into a .git folder. "
-                + "No saved rule allows it, and Vibecop gave no verdict (it's off, or it failed or timed out).")
+        #expect(asked.reason == ApprovalAskReason(gate: .vibecopOff, yoloGap: .gitDir))
+        #expect(asked.reason?.text == "/yolo doesn't cover a write into a .git folder. No saved rule allows it, and Vibecop is off.")
     }
 
     @Test("/yolo on, a file a Mac program runs later: says /yolo doesn't cover it")
@@ -167,12 +180,20 @@ struct ApprovalAskReasonTests {
 
     // MARK: past the rules, at Vibecop
 
-    @Test("no rule and no Vibecop verdict says so")
-    func noVerdict() async throws {
+    @Test("no rule, and Vibecop off, says Vibecop is off")
+    func vibecopOff() async throws {
         let w = try world(); defer { w.tearDown() }
         let asked = try await ask(w, "touch x")
+        #expect(asked.reason == ApprovalAskReason(gate: .vibecopOff))
+        #expect(pill(asked) == "Asked you: No saved rule allows it, and Vibecop is off.")
+    }
+
+    @Test("no rule, and Vibecop on but with no verdict, says it failed or timed out, not that it's off (Iris's review)")
+    func noVerdict() async throws {
+        let w = try world(); defer { w.tearDown() }
+        let asked = try await ask(w, "touch x", vibecop: Vibecop(failing: true))
         #expect(asked.reason == ApprovalAskReason(gate: .noVerdict))
-        #expect(pill(asked) == "Asked you: No saved rule allows it, and Vibecop gave no verdict (it's off, or it failed or timed out).")
+        #expect(pill(asked) == "Asked you: No saved rule allows it, and Vibecop gave no verdict (it failed or timed out).")
     }
 
     @Test("a Vibecop ESCALATE says Vibecop wasn't sure, in Iris's words: an instruction-shaped reason reaches neither the dialog nor the pill")
@@ -223,12 +244,26 @@ struct ApprovalAskReasonTests {
         #expect(asked.reason?.text == "A guest steered this turn, so its calls ask you.")
     }
 
+    @Test("under /yolo, a gate script's review says /yolo doesn't skip it, as every other hard line does (Iris's review)")
+    func gateScriptUnderYolo() async throws {
+        let w = try world(yolo: true); defer { w.tearDown() }
+        let review = IrisEngine.gateScriptReview(state: w.state, conversationId: w.cid, vibecopEnabled: false)
+        let outcome = Task { @MainActor in await review.review(script: "test -f /in/ready", mounts: [], timeoutSeconds: 30) }
+        let deadline = TestClock.deadline(5)
+        while w.state.pendingApprovals.isEmpty, TestClock.now() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+        let request = try #require(w.state.pendingApprovals.first)
+        w.state.resolveApproval(id: request.id, .deny)
+        _ = try await value(of: outcome)
+        #expect(request.askReason == ApprovalAskReason(gate: .gateScript, yoloOn: true))
+        #expect(request.askReason?.text.hasSuffix("before the job is created. /yolo doesn't skip it.") == true)
+    }
+
     @Test("the gates that need a broken host say so, in fixed words")
     func brokenHostWords() {
         #expect(ApprovalAskReason(gate: .writableRootsDamaged).text
                 == "Vibecop approved it, but Iris's list of writable folders is damaged, so you decide until it's repaired.")
         #expect(ApprovalAskReason(gate: .gitTooOld).text
-                == "Vibecop approved this git read, but this Mac's git is too old to run it the restricted way, so you decide.")
+                == "Vibecop approved this git read, but Iris couldn't confirm this Mac's git can run it the restricted way, so you decide.")
     }
 
     // MARK: the record
