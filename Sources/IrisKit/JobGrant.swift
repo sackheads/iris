@@ -94,18 +94,18 @@ extension JobGrant {
     /// would otherwise refuse every mount under it. `restrictedPath` already drops a writable
     /// folder from a silent read's PATH; this keeps a sandbox from being able to write one at all.
     static func loginPathEntry(touching canonical: String, loginPath: [String]) -> String? {
-        let lowered = IrisPaths.canonicalPath(canonical).lowercased()
+        let lowered = FilesystemFold.fold(IrisPaths.canonicalPath(canonical))
         for entry in loginPath where entry.hasPrefix("/") {
-            let place = IrisPaths.canonicalPath(entry).lowercased()
+            let place = FilesystemFold.fold(IrisPaths.canonicalPath(entry))
             if lowered == place || place.hasPrefix(lowered + "/") { return entry }
         }
         return nil
     }
 
     static func isCredentialStore(_ canonicalSource: String, home: String) -> Bool {
-        let lowered = canonicalSource.lowercased()
+        let lowered = FilesystemFold.fold(canonicalSource)
         return credentialStores.contains { entry in
-            let store = IrisPaths.canonicalPath(home + entry.dropFirst()).lowercased()
+            let store = FilesystemFold.fold(IrisPaths.canonicalPath(home + entry.dropFirst()))
             return lowered == store || lowered.hasPrefix(store + "/") || store.hasPrefix(lowered + "/")
         }
     }
@@ -304,7 +304,11 @@ extension JobGrant {
     private func relativeComponents(spelled rawSpelled: String, under mount: ContainerMount) -> [String]? {
         let spelled = Self.storedSpelling(rawSpelled)
         let source = mount.source.count > 1 && mount.source.hasSuffix("/") ? String(mount.source.dropLast()) : mount.source
-        guard spelled.lowercased() == source.lowercased() || spelled.lowercased().hasPrefix(source.lowercased() + "/") else { return nil }
+        // The allow side: the mount's own spelling, case aside, compared and sliced at exactly its length, so the cut always
+        // falls at the mount's own boundary. Not `FilesystemFold`: a variant here fails closed, which is the safe side for an allow.
+        let head = spelled.prefix(source.count)
+        guard head.lowercased() == source.lowercased(), head.count == source.count, // allow-side: exact on purpose
+              spelled.count == source.count || spelled.dropFirst(source.count).first == "/" else { return nil }
         let components = spelled.dropFirst(source.count).split(separator: "/", omittingEmptySubsequences: true)
             .map(String.init).filter { $0 != "." }
         guard !components.contains("..") else { return nil }

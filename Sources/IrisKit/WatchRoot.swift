@@ -137,23 +137,23 @@ enum WatchRoot {
         // the path actually has, because on a case-sensitive volume the lower-cased spelling is a
         // path that does not exist and the question would fail for the wrong reason.
         let canonicalRoot = IrisPaths.canonicalPath(canonical)
-        let root = canonicalRoot.lowercased()
-        let broad = (tooBroad + [home]).map { IrisPaths.canonicalPath($0).lowercased() }
+        let root = FilesystemFold.fold(canonicalRoot)
+        let broad = (tooBroad + [home]).map { FilesystemFold.fold(IrisPaths.canonicalPath($0)) }
         if broad.contains(root) { return .tooBroad }
         let components = URL(fileURLWithPath: root).pathComponents
         if components.count == 3, components[1] == "volumes" { return .tooBroad }
         if (try? isVolume(canonicalRoot)) ?? true { return .tooBroad }
-        let iris = IrisPaths.canonicalPath(paths.root.path).lowercased()
+        let iris = FilesystemFold.fold(IrisPaths.canonicalPath(paths.root.path))
         if root == iris || root.hasPrefix(iris + "/") || iris.hasPrefix(root + "/") {
             return .protectedIris
         }
         if identity == .dev {
-            let releaseIris = IrisPaths.canonicalPath(release.root.path).lowercased()
+            let releaseIris = FilesystemFold.fold(IrisPaths.canonicalPath(release.root.path))
             if root == releaseIris || root.hasPrefix(releaseIris + "/") || releaseIris.hasPrefix(root + "/") {
                 return .protectedRelease
             }
             if let devHome {
-                let devIris = IrisPaths.canonicalPath(devHome.root.path).lowercased()
+                let devIris = FilesystemFold.fold(IrisPaths.canonicalPath(devHome.root.path))
                 if root == devIris || root.hasPrefix(devIris + "/") || devIris.hasPrefix(root + "/") {
                     return .protectedDevHome
                 }

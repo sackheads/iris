@@ -664,8 +664,8 @@ enum GateEvaluator {
     /// Whether `source` is `iris` or a directory above it, compared canonically and case-insensitively
     /// as `WatchRoot.breadthProblem` does.
     static func isOrContains(_ source: String, _ iris: String) -> Bool {
-        let root = IrisPaths.canonicalPath(source).lowercased()
-        let home = IrisPaths.canonicalPath(iris).lowercased()
+        let root = FilesystemFold.fold(IrisPaths.canonicalPath(source))
+        let home = FilesystemFold.fold(IrisPaths.canonicalPath(iris))
         return root == home || root.hasPrefix(home + "/") || home.hasPrefix(root + "/")
     }
 

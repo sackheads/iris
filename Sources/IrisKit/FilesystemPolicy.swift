@@ -42,9 +42,9 @@ enum FilesystemPolicy: Equatable, Sendable {
     static func deniesNonOwnerHostRead(_ path: String, cwd: String? = nil, home: String = NSHomeDirectory()) -> Bool {
         let resolved = IrisPaths.canonicalPath(ToolExecutor.resolvePath(path, cwd: cwd))
         if JobGrant.isCredentialStore(resolved, home: home) { return true }
-        let loweredResolved = resolved.lowercased()
+        let loweredResolved = FilesystemFold.fold(resolved)
         return nonOwnerDeniedHostReads.contains { suffix in
-            let denied = IrisPaths.canonicalPath(home + suffix).lowercased()
+            let denied = FilesystemFold.fold(IrisPaths.canonicalPath(home + suffix))
             return loweredResolved == denied || loweredResolved.hasPrefix(denied + "/")
         }
     }

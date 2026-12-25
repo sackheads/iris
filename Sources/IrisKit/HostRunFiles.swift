@@ -13,7 +13,7 @@ enum HostRunFiles {
     /// Whether `path` names one of the files, or a directory that holds them (`.git/hooks`, `.ssh`),
     /// by its components: `.zshrc.bak` and `.github/` are not.
     static func isRunFile(_ path: String) -> Bool {
-        let parts = path.lowercased().split(separator: "/").map(String.init)
+        let parts = FilesystemFold.fold(path).split(separator: "/").map(String.init)
         for (i, part) in parts.enumerated() {
             let rest = parts[(i + 1)...]
             // A git dir: `.git`, or a bare `name.git`, then hooks/ anywhere below (a submodule's
@@ -64,7 +64,7 @@ enum HostRunFiles {
     /// `man crontab` and `echo meet at 5` are not one.
     static func plantsJob(_ segment: [String]) -> Bool {
         guard let i = commandIndex(segment) else { return false }
-        let program = (segment[i] as NSString).lastPathComponent
+        let program = FilesystemFold.fold((segment[i] as NSString).lastPathComponent)
         var args = Array(segment[(i + 1)...])
         switch program {
         case "crontab":
@@ -103,7 +103,7 @@ enum HostRunFiles {
         while i < segment.count {
             let word = segment[i]
             if word.contains("=") && !word.hasPrefix("-") { i += 1; continue }
-            let wrapper = (word as NSString).lastPathComponent
+            let wrapper = FilesystemFold.fold((word as NSString).lastPathComponent)
             guard let takesValue = wrapperValueOptions[wrapper] else { return i }
             i += 1
             while i < segment.count, segment[i].hasPrefix("-") {
@@ -172,7 +172,8 @@ enum HostRunFiles {
     static func setsGitConfig(_ words: [String]) -> Bool {
         var i = 0
         while i < words.count {
-            guard words[i] == "git" || words[i].hasSuffix("/git") else { i += 1; continue }
+            let program = FilesystemFold.fold(words[i])
+            guard program == "git" || program.hasSuffix("/git") else { i += 1; continue }
             var j = i + 1
             // git's own options before the subcommand: `-C dir`, `-c k=v` (split at `=` above), `--git-dir x`.
             while j < words.count, words[j].hasPrefix("-") {

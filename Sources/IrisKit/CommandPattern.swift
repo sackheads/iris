@@ -362,6 +362,9 @@ enum CommandPattern {
         var words = segment.words
         let program = words[0]
         guard isRuleWord(program), !program.hasPrefix("-") else { return nil }
+        // A rule names a program as the filesystem finds it, so only its folded spelling gets one (`FilesystemFold`): the
+        // checks below (`neverGeneralized`, git's refusals) compare it exactly, and another spelling would step around them.
+        guard FilesystemFold.fold(program) == program else { return nil }
         if program.contains("/") {
             // #1428: a script in the workspace, by its path there. Matched only from the workspace's root (a `cd`
             // would make the same spelling another file) and only when that path is the file itself, not a link out.

@@ -6470,11 +6470,11 @@ class AppState {
                                           permissions: PermissionManager, home: String = NSHomeDirectory()) -> String? {
         guard toolName == "read_file" || toolName == "write_file" else { return nil }
         let target = ToolExecutor.resolvePath(details, cwd: cwd)
-        let real = IrisPaths.realPath(target).lowercased()
+        let real = FilesystemFold.fold(IrisPaths.realPath(target))
         // The same validated mounts the executor confines a non-owner's file tools to, so the two never disagree.
         let root = FilesystemPolicy.grant(fromFsRoots: Set(roots)).mounts.compactMap { mount -> String? in
             let base = IrisPaths.realPath(mount.source)
-            let lowered = base.lowercased()
+            let lowered = FilesystemFold.fold(base)
             guard real == lowered || real.hasPrefix(lowered + "/") else { return nil }
             return toolName == "write_file" && mount.readOnly ? nil : base
         }.max { $0.count < $1.count }

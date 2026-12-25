@@ -15,7 +15,7 @@ enum WorkspaceGitDir {
         let spelled = ToolExecutor.resolvePath(path, cwd: cwd)
         let real = IrisPaths.realPath(spelled)
         return [spelled, real].contains { candidate in
-            candidate.split(separator: "/").contains { $0.lowercased() == name }
+            candidate.split(separator: "/").contains { FilesystemFold.fold($0) == name }
         } || insideGitDirByStructure(real) || completesGitDir(real)
     }
 
@@ -46,7 +46,7 @@ enum WorkspaceGitDir {
         var dir = (realPath as NSString).deletingLastPathComponent
         while dir != "/" && !dir.isEmpty {
             // Case-insensitive, as APFS is: `CONFIG` is the file git reads as `config`.
-            let rel = String(realPath.dropFirst(dir.count + 1)).lowercased()
+            let rel = FilesystemFold.fold(String(realPath.dropFirst(dir.count + 1)))
             let top = rel.split(separator: "/").first.map(String.init) ?? rel
             let isCore = coreFiles.contains(rel) || coreFolders.contains { rel.hasPrefix($0 + "/") }
             // `$0 != top`: a write's own marker doesn't count against it, so a second file into an `objects/` that is the

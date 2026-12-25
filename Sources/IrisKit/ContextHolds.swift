@@ -120,7 +120,7 @@ enum ContextHolds {
         }
         return [paths.skillsDir, paths.rulesDir, irisPaths.skillsDir, irisPaths.rulesDir].contains { dir in
             let root = IrisPaths.realPath(dir.path)
-            return target.lowercased().hasPrefix(root.lowercased() + "/")
+            return FilesystemFold.fold(target).hasPrefix(FilesystemFold.fold(root) + "/")
         }
     }
 

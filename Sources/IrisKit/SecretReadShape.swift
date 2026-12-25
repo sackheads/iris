@@ -18,7 +18,7 @@ enum SecretReadShape {
         if credentialName(resolved) { return true }
         let homeReal = IrisPaths.canonicalPath(home)
         guard let below = components(of: resolved, under: homeReal) else { return false }
-        if below.first?.lowercased() == "library" { return true }
+        if below.first == "library" { return true }
         // The workspace's own dot-paths stay approvable, but only for a workspace strictly below home: one that is home,
         // or above it, would make every home dotfile its own (dev-3's #1451 review).
         if let workspace, let ws = ownWorkspace(workspace, home: home), components(of: resolved, under: ws) != nil { return false }
@@ -98,16 +98,16 @@ enum SecretReadShape {
         if roots.isEmpty || program == "rg" || program == "grep" || program == "ag" || program == "ack" {
             roots.append(cwd ?? FileManager.default.currentDirectoryPath)
         }
-        let homeReal = IrisPaths.canonicalPath(home).lowercased()
+        let homeReal = FilesystemFold.fold(IrisPaths.canonicalPath(home))
         return roots.contains { root in
             let resolved = resolve(root, cwd: cwd, home: home)
-            let lowered = resolved.lowercased()
+            let lowered = FilesystemFold.fold(resolved)
             if lowered == homeReal || lowered == "/" || homeReal.hasPrefix(lowered + "/") { return true }
             if asks(path: root, cwd: cwd, workspace: workspace, home: home) { return true }
             if readsHiddenContent {
                 // Outside the workspace: asks. Inside it: asks when the workspace holds a credential-shaped file.
                 guard let workspace, let ws = ownWorkspace(workspace, home: home),
-                      lowered == ws.lowercased() || lowered.hasPrefix(ws.lowercased() + "/") else { return true }
+                      lowered == FilesystemFold.fold(ws) || lowered.hasPrefix(FilesystemFold.fold(ws) + "/") else { return true }
                 if holdsCredentialFile(resolved) { return true }
             }
             // A symlink-following walk asks wherever it starts (dev-3's #1451 review, round 3): a link the repository
@@ -151,10 +151,11 @@ enum SecretReadShape {
         return IrisPaths.canonicalPath(ToolExecutor.resolvePath(path, cwd: cwd))
     }
 
+    /// `path`'s components below `root`, folded as the filesystem compares them (`FilesystemFold`).
     private static func components(of path: String, under root: String) -> [String]? {
-        let p = path.lowercased(), r = root.lowercased()
+        let p = FilesystemFold.fold(path), r = FilesystemFold.fold(root)
         guard p.hasPrefix(r + "/") else { return nil }
-        return path.dropFirst(root.count + 1).split(separator: "/").map(String.init)
+        return p.dropFirst(r.count + 1).split(separator: "/").map(String.init)
     }
 
     /// `?` and `[` can match a leading dot in some shells' settings; `*` can't in zsh's default, but a pattern that
@@ -165,7 +166,7 @@ enum SecretReadShape {
     }
 
     static func credentialName(_ path: String) -> Bool {
-        guard let name = path.split(separator: "/").last.map({ String($0).lowercased() }) else { return false }
+        guard let name = path.split(separator: "/").last.map({ FilesystemFold.fold($0) }) else { return false }
         // `.env.*` and `id_*` beyond the key names `DirectoryReadRule` lists, then its credential shapes. Not its substring
         // fragments (`token`, `history`, `private`): tuned for a folder rule's one click, they'd make Vibecop ask on
         // `history.md` or `token.swift` in every project.

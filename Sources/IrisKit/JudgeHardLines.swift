@@ -47,8 +47,8 @@ extension PermissionManager {
         guard let workspace, workspace.hasPrefix("/") else { return .outsideWorkspace }
         let root = IrisPaths.realPath(workspace)
         func inside(_ path: String) -> Bool {
-            let real = IrisPaths.realPath(ToolExecutor.resolvePath(path, cwd: workspace)).lowercased()
-            let base = root.lowercased()
+            let real = FilesystemFold.fold(IrisPaths.realPath(ToolExecutor.resolvePath(path, cwd: workspace)))
+            let base = FilesystemFold.fold(root)
             return real == base || real.hasPrefix(base + "/")
         }
         if toolName == "write_file" {
@@ -81,7 +81,7 @@ extension PermissionManager {
             return .secretShaped
         }
         let programs = segments.compactMap { $0.words.first }.filter { $0.contains("/") }
-        if (programs + words).contains(where: { $0.lowercased().contains(".git/") || $0.lowercased().hasSuffix(".git") }) { return .gitDir }
+        if (programs + words).contains(where: { FilesystemFold.fold($0).contains(".git/") || FilesystemFold.fold($0).hasSuffix(".git") }) { return .gitDir }
         // Every non-option word, resolved and followed through links (a bare word resolves under the workspace, so it
         // costs nothing), and a program spelled as a path: `~/Downloads/x.sh` or `../other/build.sh` runs a file
         // outside it, and `cat linkdir/id_rsa` reads one through a link (dev-1's review). A program by name is PATH's.
@@ -95,7 +95,7 @@ extension PermissionManager {
     /// Whether `path` names an instruction file or folder as a whole component, anywhere in it.
     static func namesInstructionFile(_ path: String) -> Bool {
         path.split(separator: "/").contains { component in
-            let name = component.lowercased()
+            let name = FilesystemFold.fold(component)
             return instructionFileNames.contains(name) || instructionFolderNames.contains(name)
         }
     }

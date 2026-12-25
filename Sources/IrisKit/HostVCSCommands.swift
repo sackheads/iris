@@ -96,7 +96,7 @@ enum HostVCSCommands {
     static func ghPosts(_ command: String) -> Bool {
         guard let segments = CommandPattern.segments(command) else { return false }
         return segments.contains { segment in
-            guard let program = segment.words.first, program == "gh" else { return false }
+            guard let program = segment.words.first, FilesystemFold.fold(program) == "gh" else { return false }
             let args = segment.words.dropFirst()
             guard ghAllowed(args), let command = args.first, command != "api", !ghBare.contains(command) else { return false }
             return ghReads[command]?.contains(args.dropFirst().first ?? "") != true
@@ -156,7 +156,7 @@ enum HostVCSCommands {
         }
         if name.hasPrefix("git-") { return true }
         if name == "security" {
-            return words[(i + 1)...].first { !$0.hasPrefix("-") }.map(securitySecretSubcommands.contains) ?? false
+            return words[(i + 1)...].first { !$0.hasPrefix("-") }.map { securitySecretSubcommands.contains(FilesystemFold.fold($0)) } ?? false
         }
         guard name == "git" else { return false }
         if wrapped || program.contains("/") { return true }
@@ -172,15 +172,16 @@ enum HostVCSCommands {
         if subcommand == "credential" || subcommand.hasPrefix("credential-") { return true }
         // `git config` that sets an alias, a credential setting or an include: each can bring the credential back later.
         if subcommand == "config", words[(j + 1)...].contains(where: { word in
-            let key = word.lowercased()
+            let key = FilesystemFold.fold(word)
             return key.hasPrefix("alias.") || key.hasPrefix("credential") || key.hasPrefix("include") || key.hasPrefix("core.sshcommand")
                 || key.hasPrefix("core.askpass") || key.hasPrefix("http.") || key.hasPrefix("url.")
         }) { return true }
         return transportSubcommands.contains(subcommand)
     }
 
+    /// A program's name as the filesystem finds it: folded, so every spelling of one name reads the same (`FilesystemFold`).
     private static func basename(_ word: String) -> String {
-        String(word.split(separator: "/", omittingEmptySubsequences: true).last ?? Substring(word))
+        FilesystemFold.fold(word.split(separator: "/", omittingEmptySubsequences: true).last ?? Substring(word))
     }
 
     private static func textNeedsPerson(_ command: String) -> Bool {
@@ -188,10 +189,13 @@ enum HostVCSCommands {
                         #"/git([^A-Za-z0-9_.-]|$)"#,
                         #"(^|[^A-Za-z0-9_.-])git\s+(-c|--config-env|--exec-path|--git-dir|--work-tree)"#,
                         #"(^|[^A-Za-z0-9_.-])git(-|\s+)credential"#,
-                        #"GIT_[A-Z_]+"#,
                         #"(^|[^A-Za-z0-9_.-])security\s+(\S+\s+)*?(find-internet-password|find-generic-password|find-key|dump-keychain|export)"#,
                         #"(^|[^A-Za-z0-9_.-])git\s+(\S+\s+)*?(push|fetch|pull|clone|ls-remote|remote|submodule|send-email|archive)([^A-Za-z0-9_.-]|$)"#]
-        return patterns.contains { command.range(of: $0, options: .regularExpression) != nil }
+        // The names as the filesystem finds them (`FilesystemFold`); a git variable's name is matched as written, since the
+        // environment's names are case-sensitive.
+        let folded = FilesystemFold.fold(command)
+        if command.range(of: #"GIT_[A-Z_]+"#, options: .regularExpression) != nil { return true }
+        return patterns.contains { folded.range(of: $0, options: .regularExpression) != nil }
     }
 
     /// The environment a host command's git runs with: no credential helper from any config (an empty value at command
