@@ -3230,6 +3230,16 @@ class AppState {
     /// text after its own delegate spawned counts too.
     /// #1630: the VM's network is decided as the executor decides it (`NetworkMode.forRun`), so a run that isn't the
     /// owner's, which has the isolated network without a grant since #1088 S3, approves as a VM with its network off does.
+    /// #1896: whether `conversationId` is a role's session, or a delegate of one. Unknown reads as one, the strict side.
+    func inRoleSession(_ conversationId: UUID?) -> Bool {
+        guard let conversationId else { return true }
+        for id in [conversationId, delegationRoot(of: conversationId)] {
+            guard let conversation = conversations.first(where: { $0.id == id }) else { return true }
+            if conversation.role != nil { return true }
+        }
+        return false
+    }
+
     func outsideInputAsks(_ conversationId: UUID?, isOwner: Bool) -> Bool {
         guard let conversationId else { return true }
         var outside = false
@@ -6035,7 +6045,17 @@ class AppState {
                                                         inSandbox: inSandbox)
             // #1435 slice 3 (F5): a host command that reaches a code host or a credential is a person's alone. (Other git
             // config that runs programs, `core.hooksPath` and the like, keeps `HostRunFiles`' YOLO-off ladder.)
-            || (toolName == "run_command" && !inSandbox && HostVCSCommands.needsPerson(details))
+            // #1896: the owner's own plain sessions get `gh`'s list. Not a session with a role, or one delegated from it:
+            // `vcs` is its path, with its own branch and ready rules (#1435 F4), which a host `gh` would step around
+            // (dev-2's review).
+            || (toolName == "run_command" && !inSandbox
+                && HostVCSCommands.needsPerson(details, ownerAllowlist: isOwner && !inRoleSession(conversationId)))
+            // #1896: attended, outside text doesn't change a listed `gh` (Brian: "gh posts never ask (even after untrusted
+            // content)"). Unattended (a job or a loop's tick), one that posts after outside text is the person's, as #812's
+            // outbound gate holds it: a job refuses it, a tick holds it for the person.
+            || (toolName == "run_command" && !inSandbox && HostVCSCommands.ghPosts(details)
+                && (UnattendedLoop.turn || conversationId.flatMap { id in conversations.first { $0.id == id } }?.isBackground == true)
+                && (conversationId.map(readUntrustedThroughDelegation) ?? true))
         // #931 B2b: a peer's task asks nobody and takes no rule, YOLO, Vibecop or allowlist: the judge decides first,
         // and whatever it doesn't approve waits in the Inbox for the person, except a call its provider refused to read
         // as unsafe, which is refused (#1582).
