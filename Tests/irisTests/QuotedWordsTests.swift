@@ -32,13 +32,24 @@ struct QuotedWordsTests {
               // Blank but not hidden: a non-ASCII space and the braille blank read as spacing (dev-1's review).
               "echo 'a\u{A0}b'", "echo 'a\u{202F}b'", "echo 'a\u{2003}b'", "echo 'a\u{205F}b'", "echo 'a\u{3000}b'",
               "echo 'a\u{2800}b'",
-              // Canonically ASCII: Swift would read these as `K`, `;` and a backtick.
-              "echo '\u{212A}'", "echo 'a\u{037E} b'", "echo 'a\u{1FEF}'",
-              // Not in canonical form, or a mark on an ASCII character (a `-` hasPrefix wouldn't see).
-              "echo 'e\u{0301}'", "git log '-\u{0301}-output=x'", "ls '-\u{FE0F}la'", "cat '/\u{20DD}etc/passwd'", "echo x'\u{0301}'",
+              // Not in canonical form (a singleton canonical form replaces), or a mark on an ASCII character (a `-`
+              // hasPrefix wouldn't see).
+              "echo '\u{212B}'", "echo 'e\u{0301}'", "git log '-\u{0301}-output=x'", "ls '-\u{FE0F}la'", "cat '/\u{20DD}etc/passwd'", "echo x'\u{0301}'",
           ])
     func refused(_ command: String) {
         #expect(CommandPattern.segments(command) == nil, Comment(rawValue: command.debugDescription))
+    }
+
+    @Test("a quoted character the filesystem folds onto ASCII is refused, wherever it sits in the word")
+    func foldsOntoASCII() {
+        let derived = FilesystemFoldTests.derived
+        #expect(!derived.isEmpty)
+        for (scalar, _) in derived {
+            let c = String(Character(scalar))
+            for command in ["echo '\(c)'", "echo 'caf\u{E9} \(c)'", "git log '\(c)-output=x'"] {
+                #expect(CommandPattern.segments(command) == nil, "scalar \(scalar.value)")
+            }
+        }
     }
 
     @Test("a saved prefix still names only the program and its verb, and matches the new forms only past it")
