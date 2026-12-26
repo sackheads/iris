@@ -135,13 +135,16 @@ enum CommandPattern {
     }
 
     /// Whether Swift reads `word` as zsh hands it to the program (#1919). Swift compares strings by canonical
-    /// equivalence and by character, while the program gets bytes: a Kelvin sign equals `K` and a Greek question mark
-    /// `;`, and a mark after a `-` or a `/` makes one character that `hasPrefix("-")` or `contains("/")` doesn't see.
-    /// So a word canonical form would change is refused, and so is a mark or a grapheme extender (a variation selector
-    /// too) on an ASCII character or at the word's start. Then a word matches a rule or a check exactly when its bytes do.
+    /// equivalence and by character, while the program gets bytes, and the filesystem folds names
+    /// (`FilesystemFold.foldsOntoASCII`): a non-ASCII character can equal or open an ASCII one, and a mark after a `-`
+    /// or a `/` makes one character that `hasPrefix("-")` or `contains("/")` doesn't see. So a word canonical form would
+    /// change, or holding a character that folds onto ASCII, is refused, and so is a mark or a grapheme extender (a
+    /// variation selector too) on an ASCII character or at the word's start. Then a word matches a rule or a check
+    /// exactly when its bytes do.
     private static func isFaithful(_ word: String) -> Bool {
         let scalars = Array(word.unicodeScalars)
         guard !scalars.allSatisfy(\.isASCII) else { return true }
+        guard !scalars.contains(where: FilesystemFold.foldsOntoASCII) else { return false }
         guard Array(word.precomposedStringWithCanonicalMapping.unicodeScalars) == scalars else { return false }
         for (i, c) in scalars.enumerated() where c.properties.isGraphemeExtend || [.nonspacingMark, .spacingMark, .enclosingMark].contains(c.properties.generalCategory) {
             guard i > 0, !scalars[i - 1].isASCII else { return false }
