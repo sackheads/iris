@@ -83,7 +83,7 @@ struct ApprovalAskReasonTests {
         let w = try world(yolo: true); defer { w.tearDown() }
         let asked = try await ask(w, "gh pr merge 5")
         #expect(asked.reason == ApprovalAskReason(gate: .codeHostCommand, yoloOn: true))
-        let text = "Commands that reach GitHub or another code host, read a stored credential, or run git with its own config, environment or path ask on your Mac. On your own plain sessions gh's everyday verbs don't, unless one posts on an unattended turn after outside content; a session with a role keeps them. /yolo doesn't skip it."
+        let text = "This command reaches GitHub or another code host, reads a stored credential, or runs git with its own config, environment or path, so it asks on your Mac. /yolo doesn't skip it."
         #expect(asked.reason?.text == text)
         #expect(pill(asked) == "Asked you: " + text)
     }
@@ -92,7 +92,7 @@ struct ApprovalAskReasonTests {
     func codeHostCommandYoloOff() async throws {
         let w = try world(); defer { w.tearDown() }
         let asked = try await ask(w, "gh pr merge 5")
-        #expect(asked.reason?.text == "Commands that reach GitHub or another code host, read a stored credential, or run git with its own config, environment or path ask on your Mac. On your own plain sessions gh's everyday verbs don't, unless one posts on an unattended turn after outside content; a session with a role keeps them.")
+        #expect(asked.reason?.text == "This command reaches GitHub or another code host, reads a stored credential, or runs git with its own config, environment or path, so it asks on your Mac.")
     }
 
     @Test("an everyday gh verb on your own session doesn't take the code-host gate (#1896)")
@@ -102,14 +102,13 @@ struct ApprovalAskReasonTests {
         #expect(asked.reason?.gate != .codeHostCommand)
     }
 
-    @Test("in a session with a role an everyday gh verb takes the code-host gate, and its words don't say it wouldn't (dev-1's review)")
+    @Test("in a session with a role an everyday gh verb takes the code-host gate, whose words make no always-claim (dev-1's review)")
     func everydayGhInRoleSession() async throws {
         let w = try world(); defer { w.tearDown() }
         w.state.conversations[try #require(w.state.conversations.firstIndex { $0.id == w.cid })].role = "developer"
         let asked = try await ask(w, "gh issue list")
         #expect(asked.reason?.gate == .codeHostCommand)
         let text = try #require(asked.reason?.text)
-        #expect(text.contains("On your own plain sessions") && text.contains("a session with a role keeps them"), "the everyday-verb exception is scoped")
         #expect(!text.contains("always"))
     }
 
@@ -118,7 +117,7 @@ struct ApprovalAskReasonTests {
         let w = try world(); defer { w.tearDown() }
         let asked = try await ask(w, command)
         #expect(asked.reason?.gate == .codeHostCommand)
-        #expect(asked.reason?.text.contains("run git with its own config, environment or path") == true)
+        #expect(asked.reason?.text.contains("runs git with its own config, environment or path") == true)
     }
 
     @Test("a write into a workspace's .iris folder says only you approve it")
