@@ -265,7 +265,7 @@ struct OutsideInputFlagTests {
         state.markConversationReadUntrusted(cid, source: .outside)
         #expect(await source("ls -la") == .vibecop(reason: "routine"), "a read still runs")
         asked = false
-        #expect(await source("rm -f x") == .person)
+        #expect(await source("rm -f x") ~= .person)
         #expect(asked, "the person was asked")
         state.setOutsideInputOptOut(for: cid, true)
         #expect(await source("rm -f x") == .vibecop(reason: "routine"), "F3: the owner's opt-out")

@@ -113,7 +113,7 @@ struct UnattendedLoopTests {
         for _ in 0..<80 where state.pendingApprovals.isEmpty { try? await Task.sleep(nanoseconds: 25_000_000) }
         #expect(state.pendingApprovals.count == 1, "the dialog appears")
         if let request = state.pendingApprovals.first { state.resolveApproval(id: request.id, .approve) }
-        #expect(await source == .person)
+        #expect(await source ~= .person)
         #expect(state.unattendedLoopDenials[id] == nil)
     }
 

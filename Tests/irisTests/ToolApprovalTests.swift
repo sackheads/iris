@@ -128,7 +128,7 @@ struct ToolApprovalTests {
 
     // MARK: on the pill, through a real turn
 
-    @Test("an allowlisted write's pill names the rule; a person's approval adds no line")
+    @Test("an allowlisted write's pill names the rule; a person's approval says why it asked (#1897)")
     func pillThroughATurn() async throws {
         let root = try home(); defer { try? FileManager.default.removeItem(at: root) }
         let workspace = root.appendingPathComponent("ws")
@@ -148,7 +148,8 @@ struct ToolApprovalTests {
         let (_, askedPill) = try await turn(asked, call("write_file", ["path": .string(other), "content": .string("x")]),
                                             workspace: workspace, answer: .approve)
         #expect(askedPill?.approval?.layer == .person)
-        #expect(askedPill?.approval?.line == nil, "the dialog is a person's record")
+        #expect(askedPill?.approval?.line?.hasPrefix("Asked you: No saved rule allows it") == true,
+                "the pill says which gate asked: \(askedPill?.approval?.line ?? "nil")")
     }
 
     @Test("a tool with no approval step says nobody was asked")
@@ -180,7 +181,7 @@ struct ToolApprovalTests {
         let cid = state.createNewConversation(isBackground: false, select: false)
         let pill = UUID()
         state.appendMessage(role: .system, content: "[TOOL_CALL]\n{\"name\":\"register_directory_watcher\"}", id: pill, to: cid)
-        state.setToolApproval(messageId: pill, in: cid, ToolApproval(.person))
+        state.setToolApproval(messageId: pill, in: cid, ToolApproval(.person(nil)))
         #expect(state.pendingChangeSet(for: cid)?.updatedMessageIds.contains(pill) == true,
                 "queued as an in-place update, so the store's UPDATE path writes it")
         state.setToolApproval(messageId: pill, in: cid, .ungated)

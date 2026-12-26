@@ -6368,10 +6368,11 @@ actor IrisEngine {
                 // No Always Allow (#648): its rule would match the composed gate text as a host
                 // command, where the person is approving it for the sandbox. Human-only (#687):
                 // Vibecop has already given its view, and nothing may stand in for this click.
+                let yolo = await MainActor.run { state.isYoloMode(conversationId) }
                 return await state.enqueueUserApproval(
                     toolName: "run_command", details: details, workspace: nil,
                     conversationId: conversationId, origin: "Gate script", humanOnly: true,
-                    offersAlwaysAllow: false)
+                    offersAlwaysAllow: false, askReason: ApprovalAskReason(gate: .gateScript, yoloOn: yolo))
             })
     }
 

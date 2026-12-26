@@ -778,6 +778,8 @@ struct ToolApprovalRequest: Identifiable {
     /// #1397 part 2: set on the ask to read a `local` library's note with no on-device check, naming what
     /// "until Iris restarts" covers. Its card offers that button, and `resolveApproval` records it.
     let guardBypass: GuardBypassScope?
+    /// #1897: which gate made this call ask, in fixed words, when /yolo, a rule or Vibecop might have let it run.
+    let askReason: ApprovalAskReason?
     let continuation: CheckedContinuation<Bool, Never>
     /// When the ask was raised, so `list_sessions` can say how long a peer has waited (#418).
     let requestedAt: Date
@@ -786,10 +788,11 @@ struct ToolApprovalRequest: Identifiable {
 
     init(id: UUID, toolName: String, details: String, workspace: String?, conversationId: UUID?, origin: String,
          humanOnly: Bool = false, offersAlwaysAllow: Bool = true, offersConversationAllow: Bool = false,
-         guardBypass: GuardBypassScope? = nil, guestAskNote: OwnerCardText? = nil, requestedAt: Date = Date(),
-         continuation: CheckedContinuation<Bool, Never>) {
+         guardBypass: GuardBypassScope? = nil, guestAskNote: OwnerCardText? = nil, askReason: ApprovalAskReason? = nil,
+         requestedAt: Date = Date(), continuation: CheckedContinuation<Bool, Never>) {
         self.id = id
         self.guardBypass = guardBypass
+        self.askReason = askReason
         self.guestAskNote = guestAskNote
         self.requestedAt = requestedAt
         self.toolName = toolName
@@ -5820,7 +5823,8 @@ class AppState {
     /// `.vibecopRestricted` changes how the call runs; every other source runs it as usual.
     /// Each carries why, for the call's pill (#599, `ToolApproval`).
     enum ApprovalSource: Equatable, Sendable {
-        case person
+        /// The person approved it in the dialog; `asked` is why it asked them (#1897), nil for an ask raised elsewhere.
+        case person(_ asked: ApprovalAskReason?)
         /// #1099: `/yolo on` is active for this session.
         case yolo
         /// `vibecop` is the verdict `vibecopUnderAutoApprove` asked for and did not use.
@@ -6041,21 +6045,22 @@ class AppState {
         // Unattended only: an attended turn keeps its approval flow.
         let gitWrite = permissions.writesGitDir(toolName: toolName, details: details, workspace: workspace)
         // #974 Task 9b (F6 / Invariant 6): and a host command that writes an access-policy store.
-        let policyWrite = permissions.writesPolicyStore(toolName: toolName, details: details, workspace: workspace,
-                                                        inSandbox: inSandbox)
-            // #1435 slice 3 (F5): a host command that reaches a code host or a credential is a person's alone. (Other git
-            // config that runs programs, `core.hooksPath` and the like, keeps `HostRunFiles`' YOLO-off ladder.)
-            // #1896: the owner's own plain sessions get `gh`'s list. Not a session with a role, or one delegated from it:
-            // `vcs` is its path, with its own branch and ready rules (#1435 F4), which a host `gh` would step around
-            // (dev-2's review).
-            || (toolName == "run_command" && !inSandbox
-                && HostVCSCommands.needsPerson(details, ownerAllowlist: isOwner && !inRoleSession(conversationId)))
-            // #1896: attended, outside text doesn't change a listed `gh` (Brian: "gh posts never ask (even after untrusted
-            // content)"). Unattended (a job or a loop's tick), one that posts after outside text is the person's, as #812's
-            // outbound gate holds it: a job refuses it, a tick holds it for the person.
-            || (toolName == "run_command" && !inSandbox && HostVCSCommands.ghPosts(details)
-                && (UnattendedLoop.turn || conversationId.flatMap { id in conversations.first { $0.id == id } }?.isBackground == true)
-                && (conversationId.map(readUntrustedThroughDelegation) ?? true))
+        let policyStoreWrite = permissions.writesPolicyStore(toolName: toolName, details: details, workspace: workspace,
+                                                             inSandbox: inSandbox)
+        // #1435 slice 3 (F5): a host command that reaches a code host or a credential is a person's alone. (Other git
+        // config that runs programs, `core.hooksPath` and the like, keeps `HostRunFiles`' YOLO-off ladder.)
+        // #1896: the owner's own plain sessions get `gh`'s list. Not a session with a role, or one delegated from it:
+        // `vcs` is its path, with its own branch and ready rules (#1435 F4), which a host `gh` would step around
+        // (dev-2's review).
+        let codeHostCommand = toolName == "run_command" && !inSandbox
+            && (HostVCSCommands.needsPerson(details, ownerAllowlist: isOwner && !inRoleSession(conversationId))
+                // #1896: attended, outside text doesn't change a listed `gh` (Brian: "gh posts never ask (even after untrusted
+                // content)"). Unattended (a job or a loop's tick), one that posts after outside text is the person's, as #812's
+                // outbound gate holds it: a job refuses it, a tick holds it for the person.
+                || (HostVCSCommands.ghPosts(details)
+                    && (UnattendedLoop.turn || conversationId.flatMap { id in conversations.first { $0.id == id } }?.isBackground == true)
+                    && (conversationId.map(readUntrustedThroughDelegation) ?? true)))
+        let policyWrite = policyStoreWrite || codeHostCommand
         // #931 B2b: a peer's task asks nobody and takes no rule, YOLO, Vibecop or allowlist: the judge decides first,
         // and whatever it doesn't approve waits in the Inbox for the person, except a call its provider refused to read
         // as unsafe, which is refused (#1582).
@@ -6131,12 +6136,17 @@ class AppState {
         let yoloMayBypass = humanOnly && offersConversationAllow
         // #1425: an unattended loop's turn asks nobody: what would need the person is recorded, not run.
         let loopUnattended = UnattendedLoop.turn
+        // #1897: which hard line asked, for the dialog and the pill. The order only picks the words.
+        let hardLine: ApprovalAskReason.Gate = irisWrite ? .workspaceIrisWrite : policyStoreWrite ? .irisOwnStoreWrite
+            : codeHostCommand ? .codeHostCommand : IrisEngine.jobCreationTools.contains(toolName) ? .jobCreation
+            : offersConversationAllow ? .outsideSend : .reservedForYou
         if irisWrite || policyWrite || (humanOnly && !yoloMayBypass) {
             if loopUnattended { recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace,
                                                            conversationId: conversationId, personOnly: true); return nil }
+            let reason = ApprovalAskReason(gate: hardLine, yoloOn: isYoloMode(conversationId) && isOwner)
             return await enqueueUserApproval(toolName: toolName, details: details, workspace: workspace,
                                              conversationId: conversationId, origin: origin, humanOnly: true,
-                                             offersConversationAllow: offersConversationAllow) ? .person : nil
+                                             offersConversationAllow: offersConversationAllow, askReason: reason) ? .person(reason) : nil
         }
         // #1099: YOLO mode approves every other attended call (including a tainted outbound send,
         // which may reach here per the exception above) in this session and its delegates,
@@ -6155,6 +6165,9 @@ class AppState {
         if !loopUnattended, isYoloMode(conversationId), isOwner, !grantsPermission {
             return .yolo
         }
+        // #1897: /yolo is on but didn't cover this call, which goes on down the ladder; the ask below says why.
+        let yoloGap: ApprovalAskReason.YoloGap? = loopUnattended || !isYoloMode(conversationId) ? nil
+            : !isOwner ? .notYourTurn : gitWrite ? .gitDir : plantsRunFile ? .runFile : .irisSettings
         // #907 (planner): on an unattended loop's tick, a write into a git dir, or one that could become one, is the
         // person's alone, before any rule: an exact rule for `x.git/config` would otherwise run it unasked.
         if gitWrite, loopUnattended {
@@ -6182,9 +6195,10 @@ class AppState {
         if humanOnly || irisWrite {
             if loopUnattended { recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace,
                                                            conversationId: conversationId, personOnly: true); return nil }
+            let reason = ApprovalAskReason(gate: hardLine, yoloGap: yoloGap)
             return await enqueueUserApproval(toolName: toolName, details: details, workspace: workspace,
                                              conversationId: conversationId, origin: origin, humanOnly: true,
-                                             offersConversationAllow: offersConversationAllow) ? .person : nil
+                                             offersConversationAllow: offersConversationAllow, askReason: reason) ? .person(reason) : nil
         }
         // Fast path: deterministic permissions.
         let guestOrigin = conversationId.map { isGuestOriginTurn($0) || isGuestOriginTurn(delegationRoot(of: $0)) } ?? false
@@ -6225,10 +6239,16 @@ class AppState {
             }
         }
 
+        // #1897: what the ask below says, set as Vibecop's verdict is weighed. Fixed text only: never Vibecop's own words.
+        // The same switch `consultVibecop` reads first: off says so; on with no verdict failed or timed out (Iris's review).
+        let vibecopOn = vibecopEnabled ?? vibecopEnabledOverride ?? ConfigManager.shared.enableVibecop
+        var askGate: ApprovalAskReason.Gate = guestAsks ? .guestTurn : vibecopOn ? .noVerdict : .vibecopOff
         if let decision = await consultVibecop(toolName: toolName, details: details, workspace: workspace, inSandbox: inSandbox,
                                                callerRole: callerRole, allowedCommands: allowedCommands, vibecopEnabled: vibecopEnabled,
                                                profileGuidance: agentProfileVibecopGuidance(for: conversationId, guestOrigin: guestAsks),
                                                conversationGuidance: vibecopGuidance(for: conversationId, guestOrigin: guestAsks)) {
+            askGate = guestAsks ? .guestTurn : decision.decision != "APPROVE" ? .vibecopUnsure
+                : toolName == "run_command" && commandDenied(in: conversationId) ? .vibecopApprovedAfterDeny : .vibecopApprovalNotEnough
             // On the host, an APPROVE stands in for the person only on a read (#600), and not at all
             // for a command once the person has denied one in this conversation.
             // #1151: and never on a guest-origin turn: Vibecop may still DENY there, but a read-only
@@ -6249,10 +6269,12 @@ class AppState {
                 case .runRestricted(let path):
                     // #616: a damaged record may have lost a root, so a silent restricted read can't
                     // be vouched for; the person is asked until it's repaired.
-                    if writableRootsDamaged() { break }
+                    if writableRootsDamaged() { askGate = .writableRootsDamaged; break }
                     // #607: a git read needs a git with `--attr-source` (2.40+), asked once per binary.
                     if GitRead.argv(details) != nil {
-                        guard let git = GitRead.executable(on: path), await GitRead.versionSupported(executable: git) else { break }
+                        guard let git = GitRead.executable(on: path), await GitRead.versionSupported(executable: git) else {
+                            askGate = .gitTooOld; break
+                        }
                     }
                     return .vibecopRestricted(path: path, reason: decision.reason)
                 case .ask: break
@@ -6265,13 +6287,14 @@ class AppState {
 
         if loopUnattended { recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace,
                                                        conversationId: conversationId, personOnly: false); return nil }
+        let reason = ApprovalAskReason(gate: askGate, yoloGap: yoloGap)
         return await enqueueUserApproval(toolName: toolName, details: details, workspace: workspace,
                                          conversationId: conversationId, origin: origin,
                                          offersAlwaysAllow: offersAlwaysAllow,
                                          guestAskNote: guestMiss.map { miss in
                                              OwnerCardText([miss.cardNote, guestSandboxFix(miss, workspace: workspace, conversationId: conversationId,
                                                                              isOwner: isOwner)].compactMap { $0 }.joined(separator: " "))
-                                         }) ? .person : nil
+                                         }, askReason: reason) ? .person(reason) : nil
     }
 
     /// #1425: the calls an unattended loop's turns couldn't run, once each, per conversation and for the loop's life
@@ -6817,7 +6840,8 @@ class AppState {
     func enqueueUserApproval(toolName: String, details: String, workspace: String?,
                              conversationId: UUID?, origin: String, humanOnly: Bool = false,
                              offersAlwaysAllow: Bool = true, offersConversationAllow: Bool = false,
-                             guardBypass: GuardBypassScope? = nil, guestAskNote: OwnerCardText? = nil) async -> Bool {
+                             guardBypass: GuardBypassScope? = nil, guestAskNote: OwnerCardText? = nil,
+                             askReason: ApprovalAskReason? = nil) async -> Bool {
         // If our task was already cancelled (e.g. a subagent torn down while we were suspended
         // in the Vibecop/timeout window), do NOT enqueue a request nobody will resolve — the
         // teardown's denyPendingApprovals already ran and would miss a late append.
@@ -6839,7 +6863,7 @@ class AppState {
                     id: requestId, toolName: toolName, details: details, workspace: workspace,
                     conversationId: conversationId, origin: origin, humanOnly: humanOnly,
                     offersAlwaysAllow: offersAlwaysAllow, offersConversationAllow: offersConversationAllow,
-                    guardBypass: guardBypass, guestAskNote: guestAskNote, continuation: continuation))
+                    guardBypass: guardBypass, guestAskNote: guestAskNote, askReason: askReason, continuation: continuation))
             }
         } onCancel: {
             Task { @MainActor [weak self] in self?.denyApproval(id: requestId) }
@@ -7361,7 +7385,8 @@ class AppState {
         let details = "\(path)\n\(what), and the on-device check couldn't judge it\(because). Read it without the Tier 3 check? "
             + "The structural strip still runs, and the note still counts as outside text."
         return await enqueueUserApproval(toolName: "read_file", details: details, workspace: nil, conversationId: conversationId,
-                                         origin: "guard", humanOnly: true, offersAlwaysAllow: false, guardBypass: scope)
+                                         origin: "guard", humanOnly: true, offersAlwaysAllow: false, guardBypass: scope,
+                                         askReason: ApprovalAskReason(gate: .libraryRead, yoloOn: isYoloMode(conversationId)))
     }
 
     /// The person is at this turn: a user-facing conversation (and root), not a job's, not started or steered by
@@ -9180,7 +9205,8 @@ class AppState {
         Task { @MainActor [self] in
             guard await enqueueUserApproval(toolName: "write_file", details: "\(ws)/.iris/vibecop.md",
                                             workspace: ws, conversationId: convId, origin: "Vibecop refine",
-                                            humanOnly: true, offersAlwaysAllow: false) else {
+                                            humanOnly: true, offersAlwaysAllow: false,
+                                            askReason: ApprovalAskReason(gate: .vibecopRefineWrite, yoloOn: isYoloMode(convId))) else {
                 emitCommandOutput("Not written: `.iris/vibecop.md` is unchanged.", format: .markdown, to: convId)
                 return
             }

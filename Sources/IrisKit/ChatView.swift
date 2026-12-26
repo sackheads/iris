@@ -2133,6 +2133,14 @@ struct ApprovalBannerView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            // #1897: which gate made this ask, when /yolo, a rule or Vibecop might have let it run. A guest's own note below
+            // says it in full, so the bare guest line isn't shown twice (Iris's review); the pill keeps it.
+            if let reason = request.askReason, !(reason.gate == .guestTurn && reason.yoloGap == nil && request.guestAskNote != nil) {
+                Label("Why it asks: \(reason.text)", systemImage: "questionmark.circle")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             // #1140: why there is no Always Allow button this time.
             if let note = request.secretDetectedNote {
                 Label(note, systemImage: "key.fill")
