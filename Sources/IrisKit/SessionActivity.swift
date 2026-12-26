@@ -117,6 +117,12 @@ enum SessionActivity {
             return truncate(stringArg(args, "query"))
         case "invoke_subagent", "delegate_milestone":
             return truncate(stringArg(args, "role"))
+        case DelegateExternalTool.name:
+            // #1851: which CLI and the mode asked for (the ceiling may lower it), each only as one of its known names, and
+            // never the task text.
+            guard let harness = stringArg(args, "harness").flatMap(ExternalHarness.init(rawValue:)) else { return nil }
+            let mode = stringArg(args, "mode").flatMap(ExternalHarness.Mode.init(rawValue:)) ?? .plan
+            return "\(harness.rawValue) · \(mode.rawValue)"
         default:
             return truncate(firstAllowlistedArg(args))
         }

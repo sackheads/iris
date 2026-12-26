@@ -20,6 +20,7 @@ enum OutboundTools {
         case searchWeb: "sends a query you wrote to a search provider"
         case AskPeerTool.name: "sends a message you wrote to another agent"
         case VCSTool.name: "posts and pushes to GitHub, publicly, as Iris's account"
+        case DelegateExternalTool.name: "hands a task the model wrote to a local agent CLI, which runs on this Mac with its own tools and your login"
         default: "sends or changes something outside this Mac"
         }
     }
@@ -137,7 +138,9 @@ enum OutboundTools {
     /// (the card scrolls). A string as it is; anything else as JSON.
     static func approvalDetails(tool: String, args: [String: JSONValue]) -> String {
         let argLines = args.keys.sorted().map { key in "\(key): \(fullText(args[key] ?? .null))" }
-        return (["This conversation has read untrusted content, and this call \(channel(tool))."] + argLines)
+        // #1851: that tool asks on outside input only (`AppState.outboundGateState`), so the card names what it read.
+        let read = tool == DelegateExternalTool.name ? "content from outside this Mac" : "untrusted content"
+        return (["This conversation has read \(read), and this call \(channel(tool))."] + argLines)
             .joined(separator: "\n")
     }
 }

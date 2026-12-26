@@ -154,6 +154,10 @@ With a goal contract active, Iris cannot simply declare itself finished. `goal_c
 
 Delegating work to a subagent with a definition of done, graded by an independent evaluator: see [docs/delegation.md](delegation.md).
 
+### External Helpers
+
+Handing a task to a coding agent CLI on this Mac (`claude`, `agy`) from one of your own conversations, with a switch and a mode ceiling for each in Settings: see [docs/external-helpers.md](external-helpers.md).
+
 ### Checkpoint Delegation
 
 When a goal has a checkpoint ladder, Iris can hand the current milestone to a subagent that works it in its own context. The milestone's criteria come straight from the locked contract — the agent cannot restate what it is about to be measured against — and when the subagent finishes, the checkpoint is reached and graded automatically: a clean grade advances without pausing you, exactly as it would for work done directly, and anything contested still stops the ladder for your review. The grade spans every milestone so far, so work that quietly breaks an earlier milestone is still caught.

@@ -3240,6 +3240,19 @@ class AppState {
         return false
     }
 
+    /// #1851: whether outside input (`taintHasOutsideInput`) reached this conversation or any up its delegation chain. A
+    /// conversation that can't be found reads as tainted.
+    func outsideInputThroughDelegation(_ conversationId: UUID) -> Bool {
+        var current: UUID? = conversationId
+        for _ in 0..<16 {
+            guard let id = current else { return false }
+            guard let conversation = conversations.first(where: { $0.id == id }) else { return true }
+            if conversation.taintHasOutsideInput { return true }
+            current = delegationParent[id]
+        }
+        return true
+    }
+
     func outsideInputAsks(_ conversationId: UUID?, isOwner: Bool) -> Bool {
         guard let conversationId else { return true }
         var outside = false
@@ -4919,8 +4932,10 @@ class AppState {
     /// "Allow in This Conversation" only, never an ancestor's, or by a job's exemptions on it or on
     /// any ancestor (a job run's delegates inherit those).
     func outboundGateState(_ conversationId: UUID, tool: String) -> (tainted: Bool, exemption: OutboundExemption?) {
-        // Taint as #813's context holds read it, so the two gates never disagree on a chain.
-        let tainted = readUntrustedThroughDelegation(conversationId)
+        // Taint as #813's context holds read it, so the two gates never disagree on a chain. `delegate_external` asks on
+        // outside input only (#1851 ruling 3): a local file or command's output doesn't, or every coding conversation would.
+        let tainted = tool == DelegateExternalTool.name ? outsideInputThroughDelegation(conversationId)
+            : readUntrustedThroughDelegation(conversationId)
         var exemption: OutboundExemption?
         var current: UUID? = conversationId
         for _ in 0..<16 {

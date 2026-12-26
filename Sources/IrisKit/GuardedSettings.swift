@@ -63,8 +63,17 @@ enum GuardedKey: String, CaseIterable, Sendable {
     /// #1534: a capable judge decides a fleet loop's calls in its own workspace, in place of a click. It reverses #600
     /// for that scope, so off is protective: an unreadable item, or a `"true"` written outside the app, keeps today's holds.
     case judgeFleetLoops = "JUDGE_FLEET_LOOPS"
+    /// #1851: lets `delegate_external` run that local agent CLI on the owner's attended turn, with the owner's own login.
+    /// Off is protective, as for `mcpProviderEnabled`: an unreadable item, or a `"true"` written outside the app, must not
+    /// start handing tasks to a CLI.
+    case externalClaudeEnabled = "EXTERNAL_CLAUDE_ENABLED"
+    case externalAgyEnabled = "EXTERNAL_AGY_ENABLED"
+    /// #1851: the highest mode a call may ask that CLI for (`ExternalHarness.Mode`). Guarded because a higher one lets the
+    /// child edit or act without asking; Plan is protective.
+    case externalClaudeCeiling = "EXTERNAL_CLAUDE_CEILING"
+    case externalAgyCeiling = "EXTERNAL_AGY_CEILING"
 
-    enum Kind { case url, cap(Int), flag(protectiveOn: Bool), sandboxPref, blob }
+    enum Kind { case url, cap(Int), flag(protectiveOn: Bool), sandboxPref, harnessMode, blob }
 
     var kind: Kind {
         switch self {
@@ -83,8 +92,10 @@ enum GuardedKey: String, CaseIterable, Sendable {
         case .loopTickCap: .cap(ConfigManager.defaultLoopTickCap)
         case .vibecopTimeoutSeconds: .cap(5)
         case .enableSandboxing, .enableVibecop, .enablePromptInjectionProtection: .flag(protectiveOn: true)
-        case .mcpProviderEnabled, .mcpGuestSessionsEnabled, .a2aAcceptInbound, .judgeFleetLoops: .flag(protectiveOn: false)
+        case .mcpProviderEnabled, .mcpGuestSessionsEnabled, .a2aAcceptInbound, .judgeFleetLoops,
+             .externalClaudeEnabled, .externalAgyEnabled: .flag(protectiveOn: false)
         case .mainAgentSandboxDefault: .sandboxPref
+        case .externalClaudeCeiling, .externalAgyCeiling: .harnessMode
         case .subagentProviders, .subagentBuiltIns, .subagentRates, .githubAllowedRepos, .githubLogin: .blob
         }
     }
@@ -95,6 +106,7 @@ enum GuardedKey: String, CaseIterable, Sendable {
         case .url, .blob: ""
         case .cap(let n): String(n)
         case .sandboxPref: SandboxPref.host.rawValue
+        case .harnessMode: ExternalHarness.Mode.defaultCeiling.rawValue
         case .flag: self == .enablePromptInjectionProtection ? "true" : "false"
         }
     }
@@ -107,6 +119,7 @@ enum GuardedKey: String, CaseIterable, Sendable {
         case .url, .cap, .blob: builtIn
         case .flag(let protectiveOn): protectiveOn ? "true" : "false"
         case .sandboxPref: SandboxPref.sandboxed.rawValue
+        case .harnessMode: ExternalHarness.Mode.plan.rawValue
         }
     }
 
@@ -118,6 +131,7 @@ enum GuardedKey: String, CaseIterable, Sendable {
         case .cap: Int(value).map { $0 >= 0 } ?? false
         case .flag: value == "true" || value == "false"
         case .sandboxPref: SandboxPref(rawValue: value) != nil
+        case .harnessMode: ExternalHarness.Mode(rawValue: value) != nil
         }
     }
 
@@ -135,6 +149,7 @@ enum GuardedKey: String, CaseIterable, Sendable {
         case .url, .blob: return value.isEmpty
         case .cap(let builtIn): return (Int(value) ?? 0) <= builtIn
         case .sandboxPref: return true
+        case .harnessMode: return ExternalHarness.Mode(rawValue: value).map { $0 <= ExternalHarness.Mode.defaultCeiling } ?? false
         case .flag(let protectiveOn):
             guard protectiveOn else { return value == "false" }
             return self == .enablePromptInjectionProtection ? value == "true" : true
@@ -366,6 +381,10 @@ extension ConfigManager {
         case .mcpGuestSessionsEnabled: mcpGuestSessionsEnabled ? "true" : "false"
         case .a2aAcceptInbound: a2aAcceptInbound ? "true" : "false"
         case .judgeFleetLoops: judgeFleetLoops ? "true" : "false"
+        case .externalClaudeEnabled: externalClaudeEnabled ? "true" : "false"
+        case .externalAgyEnabled: externalAgyEnabled ? "true" : "false"
+        case .externalClaudeCeiling: externalClaudeCeiling.rawValue
+        case .externalAgyCeiling: externalAgyCeiling.rawValue
         case .subagentProviders, .subagentBuiltIns, .subagentRates, .githubAllowedRepos, .githubLogin: guardedBlob(key)
         }
     }

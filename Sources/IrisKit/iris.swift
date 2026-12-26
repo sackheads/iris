@@ -951,6 +951,8 @@ actor IrisEngine {
     /// #1417: whether a guest turn is offered `inbox_item` (guest sessions on). Injectable so a test reads no
     /// process-global setting.
     let guestSessionsEnabled: @MainActor @Sendable () -> Bool
+    /// #1851: the local agent CLIs `delegate_external` may name (switched on and found); a test passes its own.
+    let externalHarnesses: @MainActor @Sendable () -> [DelegateExternalTool.Available]
     /// #1417: files Brian's answer to a guest-raised item in the guest's mailbox. Injectable for tests.
     private(set) var guestInboxDeliver: GuestInboxDeliver = IrisEngine.realGuestInboxDeliver
     func setGuestInboxDeliver(_ deliver: @escaping GuestInboxDeliver) { guestInboxDeliver = deliver }
@@ -1093,8 +1095,12 @@ actor IrisEngine {
          knownSecrets: (@Sendable () async -> Set<String>)? = nil,
          standingUsageSink: (any TurnUsageSink)? = nil,
          firstPartyRoot: IrisPaths = .default,
-         githubOffReason: @escaping @Sendable () -> String? = { ConfigManager.shared.githubToolsOffReason }) {
+         githubOffReason: @escaping @Sendable () -> String? = { ConfigManager.shared.githubToolsOffReason },
+         externalHarnesses: @escaping @MainActor @Sendable () -> [DelegateExternalTool.Available] = {
+             DelegateExternalTool.available(config: .shared)
+         }) {
         self.standingUsageSink = standingUsageSink
+        self.externalHarnesses = externalHarnesses
         self.githubOffReason = githubOffReason
         self.firstPartyRoot = firstPartyRoot
         self.githubToolsOverride = githubToolsEnabled
@@ -5060,6 +5066,19 @@ actor IrisEngine {
         if AskPeerTool.isDeclared(principal: principal, isUnattended: isUnattended, configured: !a2aPeers.isEmpty) {
             toolsList.append(AskPeerTool.declaration(peers: a2aPeers))
         }
+        // #1851: the CLIs switched on and found, on an attended main turn outside a role session and the container
+        // sandbox; `delegateExternal` refuses the same cases for a forged call, and `hardStrip` holds the first line.
+        if principal == .main, !isUnattended {
+            let harnesses = await MainActor.run { externalHarnesses() }
+            if !harnesses.isEmpty {
+                let roleSession = await MainActor.run { localState?.inRoleSession(conversationId) ?? true }
+                let sandboxed = await isSandboxed(conversationId: conversationId, workspacePath: workspacePath)
+                if DelegateExternalTool.isDeclared(principal: principal, isUnattended: isUnattended, roleSession: roleSession,
+                                                   sandboxed: sandboxed, available: harnesses) {
+                    toolsList.append(DelegateExternalTool.declaration(harnesses))
+                }
+            }
+        }
         if principal == .main, peerCount > 0 || (declareStateGatedTools && !isUnattended) || sticky.contains("send_to_session") {
             toolsList.append(Self.listSessionsDeclaration)
             toolsList.append(FunctionDeclaration(
@@ -5723,7 +5742,8 @@ actor IrisEngine {
                                     // what let the call run (#599). For run_command it also keys the
                                     // UI's elapsed-time display against this exact message.
                                     let pillId = UUID()
-                                    let timingId: UUID? = call.name == "run_command" || call.name == AskPeerTool.name ? pillId : nil
+                                    let timingId: UUID? = call.name == "run_command" || call.name == AskPeerTool.name
+                                        || call.name == DelegateExternalTool.name ? pillId : nil
                                     if let jsonData = try? JSONSerialization.data(withJSONObject: toolCallDict, options: .prettyPrinted),
                                        let jsonString = String(data: jsonData, encoding: .utf8) {
                                         await self.pushToUI(role: .system, text: "[TOOL_CALL]\n\(jsonString)", conversationId: conversationId, id: pillId)
@@ -6760,7 +6780,9 @@ actor IrisEngine {
     func outboundGate(_ call: FunctionCall, conversationId: UUID, workspacePath: String?,
                       isUnattended: Bool) async -> OutboundGateDecision {
         let readOnlyMCP = JobProfile.isMCPTool(call.name) ? await MCPManager.shared.readOnlyToolNames() : []
-        guard OutboundTools.isOutbound(call.name, args: call.args, readOnlyMCPTools: readOnlyMCP) else { return .notGated }
+        // #1851 (planner): `delegate_external` meets this gate too, on outside input only (`outboundGateState`).
+        guard OutboundTools.isOutbound(call.name, args: call.args, readOnlyMCPTools: readOnlyMCP)
+                || call.name == DelegateExternalTool.name else { return .notGated }
         let localState = state
         guard let localState else { return isUnattended ? .refused(OutboundTools.unattendedRefusal(tool: call.name)) : .refused(Self.deniedToolResult) }
         let (tainted, exemption) = await MainActor.run { localState.outboundGateState(conversationId, tool: call.name) }
@@ -6809,6 +6831,45 @@ actor IrisEngine {
         } catch {
             let why = (error as? LocalizedError)?.errorDescription ?? A2AError.shown("\(error)")
             return "Not sent: A2A isn't ready. \(why)"
+        }
+    }
+
+    /// #1851: `delegate_external`'s dispatch, after the outbound gate asked on outside input. Refused off an attended main
+    /// turn (an approved card's run included, whose result would skip the guard, as for `ask_peer`), in a role session,
+    /// in a container-sandboxed conversation, with no workspace, and while the conversation has a run already, all before
+    /// anything starts. The output goes back through `executeToolWithHooks`' guard and taints as outside text.
+    func delegateExternal(args: [String: JSONValue], conversationId: UUID?, isUnattended: Bool, addDirs: [String],
+                          runner: ExternalHarnessRunner = ExternalHarnessRunner(),
+                          inFlight: DelegateExternalTool.InFlight = .shared) async -> String {
+        guard let conversationId, let localState = state else { return DelegateExternalTool.refusedOffAttendedMain }
+        let (roleSession, workspace, harnesses) = await MainActor.run {
+            (localState.inRoleSession(conversationId),
+             localState.conversations.first(where: { $0.id == conversationId })?.workspacePath, externalHarnesses())
+        }
+        let sandboxed = await isSandboxed(conversationId: conversationId, workspacePath: workspace)
+        if let refusal = DelegateExternalTool.refusal(principal: principal, isUnattended: isUnattended || UnattendedLoop.turn,
+                                                      roleSession: roleSession, sandboxed: sandboxed) {
+            return refusal
+        }
+        let request: DelegateExternalTool.Request
+        switch DelegateExternalTool.parse(args, available: harnesses) {
+        case .failure(let message): return message.text
+        case .success(let parsed): request = parsed
+        }
+        var isDir: ObjCBool = false
+        guard let workspace, !workspace.isEmpty,
+              FileManager.default.fileExists(atPath: Self.expandTilde(workspace), isDirectory: &isDir), isDir.boolValue else {
+            return DelegateExternalTool.refusedNoWorkspace
+        }
+        guard inFlight.begin(conversationId) else { return DelegateExternalTool.refusedBusy }
+        defer { inFlight.end(conversationId) }
+        let outcome = await runner.run(harness: request.available.harness, executable: request.available.executable,
+                                       task: request.task, mode: request.mode, effort: request.effort, model: request.model,
+                                       workspace: Self.expandTilde(workspace), addDirs: addDirs,
+                                       timeoutSeconds: DelegateExternalTool.timeoutSeconds)
+        switch outcome {
+        case .success(let result): return DelegateExternalTool.resultText(result, request: request)
+        case .failure(let error): return "Not run: \(request.available.harness.rawValue) couldn't start (\(error.localizedDescription))."
         }
     }
 
@@ -6921,7 +6982,7 @@ actor IrisEngine {
     nonisolated static let unattendedNeverDeclared: Set<String> =
         jobCreationTools.union(["set_workspace", "list_sessions", "describe_session", "send_to_session",
                                 "set_session_card", "close_request", "inbox_item", resolveInboxItemTool, setAlarmTool,
-                                AskPeerTool.name])
+                                AskPeerTool.name, DelegateExternalTool.name])
             .union(ToolExecutor.githubProxyTools)
     /// OpenAI's `prompt_cache_key` (5c §0.9). It is a routing hint, so it names the prefix a
     /// request shares with others, not the conversation. An attended chat (Iris included) keeps
@@ -6968,7 +7029,7 @@ actor IrisEngine {
                                 "waive_criterion", "list_sessions", "describe_session", "send_to_session",
                                 "set_session_card", "close_request", "inbox_item", resolveInboxItemTool, VCSTool.name,
                                 // #1888: also what stops an ask loop, a peer's turn asking a peer back.
-                                AskPeerTool.name])
+                                AskPeerTool.name, DelegateExternalTool.name])
             .union(ToolExecutor.githubProxyTools)
 
     nonisolated static let listSessionsDeclaration = FunctionDeclaration(
@@ -9636,7 +9697,7 @@ actor IrisEngine {
         "update_memory", "propose_goal_contract", "list_sessions", "describe_session", "send_to_session",
         "set_session_card", "close_request", "amend_goal_contract", "reach_checkpoint", "waive_criterion",
         "invoke_subagent", "delegate_milestone", "inbox_item", resolveInboxItemTool, scheduleNextTickTool, setAlarmTool, currentTimeTool,
-        AskPeerTool.name,
+        AskPeerTool.name, DelegateExternalTool.name,
     ]
 
     /// Every tool name the app can ever declare to any conversation (main agent, subagent or
@@ -9983,6 +10044,9 @@ actor IrisEngine {
         var result = if let toolStub = EvalToolStub.scoped { await toolStub.execute(name, execArgs) } else {
             name == AskPeerTool.name
             ? await askPeer(args: execArgs, conversationId: conversationId, isUnattended: isUnattended || origin == .approvedCall)
+            : name == DelegateExternalTool.name
+            ? await delegateExternal(args: execArgs, conversationId: conversationId,
+                                     isUnattended: isUnattended || origin == .approvedCall, addDirs: roots)
             : await VCSTool.$caller.withValue(vcsCaller) {
             await executor.execute(name: name, args: execArgs, cwd: cwd, conversationId: conversationId, useSandbox: useSandbox, grant: grant, grantedMount: grantedMount,
                                    approvedWorkspaceRoot: approvedWorkspaceRoot, decidedPath: decidedPath, restrictedPath: restrictedPath,
