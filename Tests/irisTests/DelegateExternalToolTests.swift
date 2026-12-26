@@ -11,29 +11,33 @@ struct DelegateExternalToolShapeTests {
     @Test("declared only on an attended main turn with a CLI on, outside a role session and the container sandbox")
     func declaredOnlyWhereItMayRun() {
         let on = [Self.claude]
-        #expect(DelegateExternalTool.isDeclared(principal: .main, isUnattended: false, roleSession: false, sandboxed: false, available: on))
-        #expect(!DelegateExternalTool.isDeclared(principal: .main, isUnattended: false, roleSession: false, sandboxed: false, available: []),
+        #expect(DelegateExternalTool.isDeclared(principal: .main, isUnattended: false, ownerTyped: true, roleSession: false, sandboxed: false, available: on))
+        #expect(!DelegateExternalTool.isDeclared(principal: .main, isUnattended: false, ownerTyped: true, roleSession: false, sandboxed: false, available: []),
                 "no CLI on and found, no declaration (Invariant 6)")
-        #expect(!DelegateExternalTool.isDeclared(principal: .main, isUnattended: true, roleSession: false, sandboxed: false, available: on))
-        #expect(!DelegateExternalTool.isDeclared(principal: .main, isUnattended: false, roleSession: true, sandboxed: false, available: on))
-        #expect(!DelegateExternalTool.isDeclared(principal: .main, isUnattended: false, roleSession: false, sandboxed: true, available: on))
+        #expect(!DelegateExternalTool.isDeclared(principal: .main, isUnattended: true, ownerTyped: true, roleSession: false, sandboxed: false, available: on))
+        #expect(!DelegateExternalTool.isDeclared(principal: .main, isUnattended: false, ownerTyped: true, roleSession: true, sandboxed: false, available: on))
+        #expect(!DelegateExternalTool.isDeclared(principal: .main, isUnattended: false, ownerTyped: false, roleSession: false, sandboxed: false, available: on),
+                "a turn the owner didn't type (#1851 ruling 1)")
+        #expect(!DelegateExternalTool.isDeclared(principal: .main, isUnattended: false, ownerTyped: true, roleSession: false, sandboxed: true, available: on))
         for principal in [Principal.subagent, .evaluator, .mcpGuest, .broker, .a2aPeer] {
-            #expect(!DelegateExternalTool.isDeclared(principal: principal, isUnattended: false, roleSession: false, sandboxed: false,
+            #expect(!DelegateExternalTool.isDeclared(principal: principal, isUnattended: false, ownerTyped: true, roleSession: false, sandboxed: false,
                                                      available: on), "\(principal)")
         }
     }
 
     @Test("each refusal says why: off an attended main turn, in a role session, in the container sandbox")
     func refusals() {
-        #expect(DelegateExternalTool.refusal(principal: .subagent, isUnattended: false, roleSession: false, sandboxed: false)
+        #expect(DelegateExternalTool.refusal(principal: .subagent, isUnattended: false, ownerTyped: true, roleSession: false, sandboxed: false)
                 == DelegateExternalTool.refusedOffAttendedMain)
-        #expect(DelegateExternalTool.refusal(principal: .main, isUnattended: true, roleSession: false, sandboxed: false)
+        #expect(DelegateExternalTool.refusal(principal: .main, isUnattended: true, ownerTyped: true, roleSession: false, sandboxed: false)
                 == DelegateExternalTool.refusedOffAttendedMain)
-        #expect(DelegateExternalTool.refusal(principal: .main, isUnattended: false, roleSession: true, sandboxed: false)
+        #expect(DelegateExternalTool.refusal(principal: .main, isUnattended: false, ownerTyped: true, roleSession: true, sandboxed: false)
                 == DelegateExternalTool.refusedInRoleSession)
-        #expect(DelegateExternalTool.refusal(principal: .main, isUnattended: false, roleSession: false, sandboxed: true)
+        #expect(DelegateExternalTool.refusal(principal: .main, isUnattended: false, ownerTyped: false, roleSession: false, sandboxed: false)
+                == DelegateExternalTool.refusedNotOwnerTyped)
+        #expect(DelegateExternalTool.refusal(principal: .main, isUnattended: false, ownerTyped: true, roleSession: false, sandboxed: true)
                 == DelegateExternalTool.refusedInSandbox)
-        #expect(DelegateExternalTool.refusal(principal: .main, isUnattended: false, roleSession: false, sandboxed: false) == nil)
+        #expect(DelegateExternalTool.refusal(principal: .main, isUnattended: false, ownerTyped: true, roleSession: false, sandboxed: false) == nil)
     }
 
     @Test("hardStrip and the loop's strip take it, it isn't sticky, it's owner-only, and it isn't an outbound tool")
@@ -60,6 +64,8 @@ struct DelegateExternalToolShapeTests {
         #expect(text.contains("claude up to accept_edits, agy up to plan"))
         #expect(text.contains("pass accept_edits when the task needs files changed"))
         #expect(text.contains("untrusted text"))
+        #expect(text.contains("unless they turned on /yolo"), "the planner's F9: /yolo skips the ask, and the model is told so")
+        #expect(text.contains("or another session's message"))
         #expect(declaration.parameters?.required == ["harness", "task"])
     }
 
@@ -193,6 +199,11 @@ struct DelegateExternalSettingsTests {
         #expect(ExternalHarness.Mode.allCases.map(ExternalHelpersSection.modeLabel) == ["Plan (read only)", "Accept edits", "Auto"])
         #expect(ExternalHelpersSection.intro.contains("outside Iris's sandbox"))
         #expect(ExternalHarness.agyWorkspaceConfigWarning.contains(".gemini/"))
+        // dev-3's question: above Plan the child's own approvals decide writes Iris's own tools always ask about.
+        for name in [".git/config", "git hooks", ".envrc", ".vscode/tasks.json", ".claude/", ".iris/"] {
+            #expect(ExternalHelpersSection.ceilingNote.contains(name), "\(name)")
+        }
+        #expect(ExternalHelpersSection.intro.contains("unless /yolo is on"))
     }
 }
 
@@ -256,12 +267,16 @@ struct DelegateExternalDispatchTests {
     @MainActor private final class Flag { var value = false }
 
     /// Dispatches `call`, resolving the first approval it raises (denying it by default); returns the result and that request.
+    /// `ownerTyped`: the turn's `VCSTool.ownerTypedTurn`, which `processInput` sets from its source on a real turn.
     private func dispatch(_ w: World, call: FunctionCall = DelegateExternalDispatchTests.call(), ceiling: ExternalHarness.Mode = .acceptEdits,
+                          ownerTyped: Bool = true,
                           resolving resolution: AppState.ApprovalResolution? = nil) async -> (result: String, request: ToolApprovalRequest?) {
         let engine = engine(w, ceiling: ceiling)
         let done = Flag()
         let task = Task {
-            let result = await engine.dispatchForTesting(call, conversationId: w.cid, offered: [call.name])
+            let result = await VCSTool.$ownerTypedTurn.withValue(ownerTyped) {
+                await engine.dispatchForTesting(call, conversationId: w.cid, offered: [call.name])
+            }
             done.value = true
             return result
         }
@@ -317,6 +332,33 @@ struct DelegateExternalDispatchTests {
         #expect(w.ran.isEmpty)
     }
 
+    @Test("under /yolo, outside input doesn't ask, as for a send after outside content (the planner's F9), and it runs")
+    func yoloSkipsTheAsk() async throws {
+        let w = try world(taint: .outside)
+        defer { w.remove() }
+        w.state.setYoloMode(true, for: w.cid)
+        let (result, request) = await dispatch(w)
+        #expect(request == nil, Comment(rawValue: result))
+        #expect(result.contains("claude ran in plan and finished."), Comment(rawValue: result))
+        #expect(w.ran.count == 1)
+    }
+
+    @Test("an owner-typed turn after another session's message asks once, and the conversation allow ends it (the planner)")
+    func peerInputAsksOnce() async throws {
+        let w = try world()
+        defer { w.remove() }
+        w.state.notePeerInput(w.cid)
+        #expect(w.state.conversations.first { $0.id == w.cid }?.hasUntrustedToolOutput == false, "the peer had read nothing outside")
+        let (first, request) = await dispatch(w, resolving: .allowInConversation)
+        let asked = try #require(request, Comment(rawValue: first))
+        #expect(asked.humanOnly && asked.details.contains("another session's message"), "\(asked.details)")
+        #expect(first.contains("and finished."), Comment(rawValue: first))
+        let (second, again) = await dispatch(w)
+        #expect(again == nil, "Allow in This Conversation ends it")
+        #expect(second.contains("and finished."), Comment(rawValue: second))
+        #expect(w.ran.count == 2)
+    }
+
     @Test("after outside input, an approval on the card runs it")
     func outsideTaintApprovedRuns() async throws {
         let w = try world(taint: .outside)
@@ -357,6 +399,19 @@ struct DelegateExternalDispatchTests {
         #expect(w.ran.isEmpty)
     }
 
+    @Test("a turn the owner didn't type, and a guest-steered one, are refused, with nothing run (#1851 ruling 1)")
+    func notOwnerTypedRefused() async throws {
+        let w = try world()
+        defer { w.remove() }
+        let (peerStarted, _) = await dispatch(w, ownerTyped: false)
+        #expect(peerStarted.contains(DelegateExternalTool.refusedNotOwnerTyped), Comment(rawValue: peerStarted))
+        w.state.markGuestSteeredBinding(AccessBinding(profile: AccessProfile(fsRoots: [w.workspace.path]), principal: .main,
+                                                      isOwner: false), for: w.cid)
+        let (guestSteered, _) = await dispatch(w)
+        #expect(guestSteered.contains("Not run"), Comment(rawValue: guestSteered))
+        #expect(w.ran.isEmpty)
+    }
+
     @Test("a role session and a conversation with no workspace are refused, with nothing run")
     func roleAndNoWorkspaceRefused() async throws {
         let role = try world(role: "builder")
@@ -377,8 +432,12 @@ struct DelegateExternalDispatchTests {
         let w = try world(sleep: 1)
         defer { w.remove() }
         let engine = engine(w)
-        async let first = engine.dispatchForTesting(Self.call(), conversationId: w.cid, offered: [DelegateExternalTool.name])
-        async let second = engine.dispatchForTesting(Self.call(), conversationId: w.cid, offered: [DelegateExternalTool.name])
+        async let first = VCSTool.$ownerTypedTurn.withValue(true) {
+            await engine.dispatchForTesting(Self.call(), conversationId: w.cid, offered: [DelegateExternalTool.name])
+        }
+        async let second = VCSTool.$ownerTypedTurn.withValue(true) {
+            await engine.dispatchForTesting(Self.call(), conversationId: w.cid, offered: [DelegateExternalTool.name])
+        }
         let results = await [first, second]
         #expect(results.filter { $0.contains(DelegateExternalTool.refusedBusy) }.count == 1, "\(results)")
         #expect(results.filter { $0.contains("claude ran in plan and finished.") }.count == 1, "\(results)")
@@ -386,5 +445,30 @@ struct DelegateExternalDispatchTests {
         // And the claim is released: a later call runs.
         let (again, _) = await dispatch(w)
         #expect(again.contains("and finished."), Comment(rawValue: again))
+    }
+}
+
+/// #1851 ruling 1, through a real turn: offered on a turn the owner typed, not on one another session started.
+@MainActor
+@Suite("delegate_external: offered only on a turn the owner typed (#1851)", .timeLimit(.minutes(1)))
+struct DelegateExternalOfferTests {
+    private func offered(_ app: AppState, _ id: UUID, source: String) async -> Bool {
+        let client = CapturingLLMClient(reply: "ok")
+        let engine = IrisEngine(state: app, tier: .medium, principal: .main, client: client, retryDelays: [], sessionPeerCount: 0,
+                                externalHarnesses: { [.init(harness: .claude, executable: "/usr/bin/true", ceiling: .plan)] })
+        await engine.processInput("hello", source: source, conversationId: id)
+        let names = client.requests.first?.tools?.flatMap { $0.functionDeclarations.map(\.name) } ?? []
+        return names.contains(DelegateExternalTool.name)
+    }
+
+    @Test("a peer-started turn in a clean conversation isn't offered it; the owner's next typed turn there is")
+    func peerStartedThenOwnerTyped() async {
+        let app = AppState()
+        let id = UUID()
+        app.createNewConversation(id: id)
+        app.notePeerInput(id)
+        #expect(app.conversations.first { $0.id == id }?.hasUntrustedToolOutput == false, "clean: the peer had read nothing outside")
+        #expect(await !offered(app, id, source: "System"), "another session's message starts a turn the owner didn't type")
+        #expect(await offered(app, id, source: "UI"), "the owner's own typed turn after it is")
     }
 }

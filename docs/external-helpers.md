@@ -1,10 +1,16 @@
 # External helpers
 
 Iris can hand one self-contained task to a coding agent CLI installed on this Mac, `claude` (Claude Code) or `agy`, and
-use its answer (#1851). The model does it with the `delegate_external` tool, in one of your own conversations, while you're
-in it. The CLI works in the conversation's workspace with its own tools, its own approvals and your own login, on this
+use its answer (#1851). The model does it with the `delegate_external` tool, in one of your own conversations, on a turn
+you typed. The CLI works in the conversation's workspace with its own tools, its own approvals and your own login, on this
 Mac and outside Iris's sandbox. Iris doesn't judge or sandbox what it does there: that's the CLI's own approval model,
 under the ceiling you set.
+
+**Above Plan, the CLI can write anything its own tools allow in the workspace, including files Iris's own tools always
+ask about, even under `/yolo`:** `.git/config` (whose `core.fsmonitor` or `core.hooksPath` runs a program on the next git
+command, Iris's own included), git hooks, `.envrc`, `.vscode/tasks.json` and the workspace's `.claude/`. A change to a file
+in the workspace's `.iris/` makes Iris treat that file as untrusted until you review it again (#625). The ceiling you pick
+is your consent to that; Settings says so beside each picker.
 
 ## Turning one on
 
@@ -20,8 +26,9 @@ off, with Plan as the ceiling.
 
 ## When it runs
 
-- **Only in a conversation you're in**: never from a background job, a `/loop` tick, a subagent, an MCP guest or an A2A
-  peer. Not in a role session either, or in a conversation that runs its commands in the container sandbox: the CLI runs
+- **Only on a turn you type**: never on one another of your sessions, a guest, an Inbox answer, an alarm or an event
+  started, even in your own conversation, and never from a background job, a `/loop` tick, a subagent, an MCP guest or
+  an A2A peer. Not in a role session either, or in a conversation that runs its commands in the container sandbox: the CLI runs
   on this Mac, so it would step outside a boundary you chose.
 - **In the conversation's workspace**, with its extra folders passed as `--add-dir`. With no workspace bound it isn't run.
 - **One at a time per conversation, in the foreground, for up to 15 minutes.** Stop (or Esc, or `/stop`) ends it and
@@ -30,13 +37,22 @@ off, with Plan as the ceiling.
 
 ## What it asks, and what comes back
 
-- **Iris asks you before it starts once the conversation has read content from outside this Mac** (the web, an MCP tool,
-  someone else's words in a pull request, a peer): a model that read someone else's text shouldn't start an agent on your
-  Mac unasked. Reading your own files or a command's output doesn't count. The card's **Allow in This Conversation** stops
-  it asking there again.
+- **Iris asks you before it starts once the conversation, or the one it was delegated from, has read content from outside
+  this Mac or another session's message**: a model that read someone else's text shouldn't start an agent on your Mac unasked. What counts is every
+  tool's output except the ones below, so: a web search, an MCP tool, a Google tool, `vcs` reading someone else's pull
+  request, issue or comments, `ask_peer`'s answer, a shared `iris-artifact://` file, a subagent that read any of these, a
+  guest's message, and an Inbox item whose sender had itself read outside content. **A message from another of your
+  sessions makes it ask too**, whatever that session read: its words are still in the context on your next turn and
+  could steer it. The card's **Allow in This Conversation** stops it asking there again.
+- **What doesn't count: a command's output and your own files.** Anything `run_command` prints is treated as this Mac's
+  own, including a host `gh` read such as `gh pr view --comments` or `gh issue view`, `curl`, and a cloned repository's
+  history, so a stranger's words that arrive that way don't make it ask. Nor does a file you read (outside the parts of
+  Iris's folder that hold others' text), or what Iris's own tools return. This is the same line the sandbox's
+  outside-text ask draws ([vibecop.md](vibecop.md), #925).
+- **`/yolo` skips that ask**, as it does a send after outside content.
 - **Its answer is outside text.** It goes through the injection guard like any tool output, and the conversation counts
   as having read outside content from then on, since the CLI may have browsed and Iris can't tell. So after a delegation,
-  a second delegation, a public `vcs` write or a send in that conversation asks you once.
+  a second delegation, a public `vcs` write or a send in that conversation asks you once (unless `/yolo` is on).
 - **A failure** shows the exit status and the end of the CLI's error output. A login problem looks like any other failure:
   the result says to run `claude auth login` or `agy login` in Terminal if that's the cause.
 
