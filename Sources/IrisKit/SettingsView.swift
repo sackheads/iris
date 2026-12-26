@@ -1005,6 +1005,8 @@ struct SettingsView: View {
                 A2AIdentitySection(config: config)
                 // #1013 part 2: the peers whose keys this Iris verifies, changed only here.
                 A2APeersSection(spend: state.a2aSpend)
+                // #1851: the local agent CLIs delegate_external may run, each with a switch and a ceiling.
+                ExternalHelpersSection(config: config)
                 // #931 A1: the gateway the A2A client calls, and its bearer token.
                 A2AGatewaySection(config: config, inboxStatus: state.a2aInboxStatus, unroutable: state.a2aInboxUnroutable, stats: state.a2aStats,
                                   onInboundChange: { state.syncA2AInbox() })

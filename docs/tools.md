@@ -12,6 +12,7 @@ Iris provides some native primitives to the LLM:
 7.  `goal_complete`: Escapes an active autonomous `/goal` loop.
 8.  `set_alarm`: A wait that does not hold the session. Iris sets a one-shot alarm (`delay_seconds`, 15 to 3600, and a `note`) and ends its turn; after the delay the conversation gets a new turn carrying the note. It replaces a `sleep` in `run_command`, which blocks the whole session. It uses the conversation's one [loop](loops.md) slot, so it is refused while the user's `/loop` runs, and a pending alarm does not survive a relaunch.
 9.  `current_time`: Returns the current UTC timestamp (ISO 8601) and local time with time zone from the Mac's clock (#1093), replacing a `date` call in `run_command` (and without marking the conversation as having read outside content).
+10. `delegate_external`: Hands one self-contained task to a coding agent CLI on this Mac (`claude` or `agy`) that you switched on in Settings → Integrations, in the conversation's workspace, and returns its answer as untrusted text. Only in your own attended conversations, one at a time, up to 15 minutes ([External helpers](external-helpers.md)).
 
 ## Output size
 

@@ -341,6 +341,19 @@ struct ToolSurfaceTrimTests {
         // ask_peer needs a configured A2A peer (#1888).
         observed.formUnion(await toolNames(prompt: "hello") { app, _ in app.a2aPeersOverride = { ["clomp"] } })
 
+        // delegate_external needs a local agent CLI switched on and found (#1851).
+        do {
+            let app = AppState()
+            let id = UUID()
+            app.createNewConversation(id: id)
+            let client = CapturingLLMClient(reply: "ok")
+            let engine = IrisEngine(state: app, tier: .medium, principal: .main, client: client, retryDelays: [],
+                                    factStore: try FactStoreManager(inMemory: true), sessionPeerCount: 0,
+                                    externalHarnesses: { [.init(harness: .claude, executable: "/usr/bin/true", ceiling: .plan)] })
+            await engine.processInput("hello", source: "UI", conversationId: id)
+            observed.formUnion(client.requests.first?.tools?.flatMap { $0.functionDeclarations.map(\.name) } ?? [])
+        }
+
         // close_request needs an open request this session sent (#469 §5.3) — unrelated to peer
         // count, so built by hand like the peer-tools state above.
         do {

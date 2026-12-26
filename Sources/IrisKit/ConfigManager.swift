@@ -561,6 +561,35 @@ class ConfigManager: @unchecked Sendable {
         didSet { persistGuarded(.judgeFleetLoops) { $0.set(judgeFleetLoops, forKey: "JUDGE_FLEET_LOOPS") } }
     }
 
+    /// #1851: Settings' switches for the local agent CLIs `delegate_external` may run. Off is the protective default.
+    var externalClaudeEnabled: Bool {
+        didSet { persistGuarded(.externalClaudeEnabled) { $0.set(externalClaudeEnabled, forKey: "EXTERNAL_CLAUDE_ENABLED") } }
+    }
+    var externalAgyEnabled: Bool {
+        didSet { persistGuarded(.externalAgyEnabled) { $0.set(externalAgyEnabled, forKey: "EXTERNAL_AGY_ENABLED") } }
+    }
+    /// #1851: the highest mode each CLI runs in; a call asking for more is clamped to it (Brian, I-369: Accept edits).
+    var externalClaudeCeiling: ExternalHarness.Mode {
+        didSet { persistGuarded(.externalClaudeCeiling) { $0.set(externalClaudeCeiling.rawValue, forKey: "EXTERNAL_CLAUDE_CEILING") } }
+    }
+    var externalAgyCeiling: ExternalHarness.Mode {
+        didSet { persistGuarded(.externalAgyCeiling) { $0.set(externalAgyCeiling.rawValue, forKey: "EXTERNAL_AGY_CEILING") } }
+    }
+
+    func externalHarnessEnabled(_ harness: ExternalHarness) -> Bool {
+        switch harness {
+        case .claude: externalClaudeEnabled
+        case .agy: externalAgyEnabled
+        }
+    }
+
+    func externalHarnessCeiling(_ harness: ExternalHarness) -> ExternalHarness.Mode {
+        switch harness {
+        case .claude: externalClaudeCeiling
+        case .agy: externalAgyCeiling
+        }
+    }
+
     /// The MCP provider's loopback bind port (#1067). A bind port, not a spend or safety
     /// control, so it is plain `ConfigManager` state, not a `GuardedKey`. Dev and release builds
     /// can both have the provider enabled on the same machine at once, so they default to
@@ -1050,6 +1079,13 @@ class ConfigManager: @unchecked Sendable {
         self.mcpGuestSessionsEnabled = guardedBool(.mcpGuestSessionsEnabled, "MCP_GUEST_SESSIONS_ENABLED")
         self.a2aAcceptInbound = guardedBool(.a2aAcceptInbound, "A2A_ACCEPT_INBOUND")
         self.judgeFleetLoops = guardedBool(.judgeFleetLoops, "JUDGE_FLEET_LOOPS")
+        self.externalClaudeEnabled = guardedBool(.externalClaudeEnabled, "EXTERNAL_CLAUDE_ENABLED")
+        self.externalAgyEnabled = guardedBool(.externalAgyEnabled, "EXTERNAL_AGY_ENABLED")
+        // A missing or unknown value is the built-in ceiling; an unreadable item already reads as Plan (`protective`).
+        self.externalClaudeCeiling = ExternalHarness.Mode(rawValue: guardedString(.externalClaudeCeiling, "EXTERNAL_CLAUDE_CEILING") ?? "")
+            ?? .defaultCeiling
+        self.externalAgyCeiling = ExternalHarness.Mode(rawValue: guardedString(.externalAgyCeiling, "EXTERNAL_AGY_CEILING") ?? "")
+            ?? .defaultCeiling
         let savedMCPProviderPort = saved.integer(forKey: "MCP_PROVIDER_PORT")
         self.mcpProviderPort = Self.validMCPProviderPortRange.contains(savedMCPProviderPort)
             ? savedMCPProviderPort : Self.defaultMCPProviderPort
