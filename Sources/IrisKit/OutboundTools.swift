@@ -139,7 +139,7 @@ enum OutboundTools {
     static func approvalDetails(tool: String, args: [String: JSONValue]) -> String {
         let argLines = args.keys.sorted().map { key in "\(key): \(fullText(args[key] ?? .null))" }
         // #1851: that tool asks on outside input only (`AppState.outboundGateState`), so the card names what it read.
-        let read = tool == DelegateExternalTool.name ? "content from outside this Mac" : "untrusted content"
+        let read = tool == DelegateExternalTool.name ? "content from outside this Mac or another session's message" : "untrusted content"
         return (["This conversation has read \(read), and this call \(channel(tool))."] + argLines)
             .joined(separator: "\n")
     }

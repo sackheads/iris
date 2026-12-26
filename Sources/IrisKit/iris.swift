@@ -5073,8 +5073,9 @@ actor IrisEngine {
             if !harnesses.isEmpty {
                 let roleSession = await MainActor.run { localState?.inRoleSession(conversationId) ?? true }
                 let sandboxed = await isSandboxed(conversationId: conversationId, workspacePath: workspacePath)
-                if DelegateExternalTool.isDeclared(principal: principal, isUnattended: isUnattended, roleSession: roleSession,
-                                                   sandboxed: sandboxed, available: harnesses) {
+                let ownerTyped = await delegateOwnerTyped(conversationId)
+                if DelegateExternalTool.isDeclared(principal: principal, isUnattended: isUnattended, ownerTyped: ownerTyped,
+                                                   roleSession: roleSession, sandboxed: sandboxed, available: harnesses) {
                     toolsList.append(DelegateExternalTool.declaration(harnesses))
                 }
             }
@@ -6847,8 +6848,9 @@ actor IrisEngine {
              localState.conversations.first(where: { $0.id == conversationId })?.workspacePath, externalHarnesses())
         }
         let sandboxed = await isSandboxed(conversationId: conversationId, workspacePath: workspace)
+        let ownerTyped = await delegateOwnerTyped(conversationId)
         if let refusal = DelegateExternalTool.refusal(principal: principal, isUnattended: isUnattended || UnattendedLoop.turn,
-                                                      roleSession: roleSession, sandboxed: sandboxed) {
+                                                      ownerTyped: ownerTyped, roleSession: roleSession, sandboxed: sandboxed) {
             return refusal
         }
         let request: DelegateExternalTool.Request
@@ -6871,6 +6873,17 @@ actor IrisEngine {
         case .success(let result): return DelegateExternalTool.resultText(result, request: request)
         case .failure(let error): return "Not run: \(request.available.harness.rawValue) couldn't start (\(error.localizedDescription))."
         }
+    }
+
+    /// #1851 ruling 1: the owner typed this turn (`VCSTool.ownerTypedTurn`, source `UI`), in a conversation that isn't a
+    /// background run, under the owner's own binding (a guest-steered turn has another). Not `AppState.isOwnerAttended`,
+    /// whose sticky `hasPeerInput` would refuse the owner's own later turns in a conversation a peer once messaged.
+    func delegateOwnerTyped(_ conversationId: UUID) async -> Bool {
+        guard VCSTool.ownerTypedTurn else { return false }
+        let localState = state
+        let background = await MainActor.run { localState?.conversations.first(where: { $0.id == conversationId })?.isBackground ?? true }
+        guard !background else { return false }
+        return await callIsOwner(conversationId)
     }
 
     /// #813: sets the conversation's sticky untrusted-output taint, in one main-actor hop. `source` (#1420, #925) says

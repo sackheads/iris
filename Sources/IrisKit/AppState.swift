@@ -3253,6 +3253,15 @@ class AppState {
         return true
     }
 
+    /// #1851: whether `delegate_external` asks first: outside input, or another session's message on this conversation or
+    /// its delegation root (the planner): a peer's words still in the context could steer the owner's next typed turn.
+    func delegationAsks(_ conversationId: UUID) -> Bool {
+        if outsideInputThroughDelegation(conversationId) { return true }
+        return [conversationId, delegationRoot(of: conversationId)].contains { id in
+            conversations.first { $0.id == id }?.hasPeerInput ?? true
+        }
+    }
+
     func outsideInputAsks(_ conversationId: UUID?, isOwner: Bool) -> Bool {
         guard let conversationId else { return true }
         var outside = false
@@ -4933,8 +4942,9 @@ class AppState {
     /// any ancestor (a job run's delegates inherit those).
     func outboundGateState(_ conversationId: UUID, tool: String) -> (tainted: Bool, exemption: OutboundExemption?) {
         // Taint as #813's context holds read it, so the two gates never disagree on a chain. `delegate_external` asks on
-        // outside input only (#1851 ruling 3): a local file or command's output doesn't, or every coding conversation would.
-        let tainted = tool == DelegateExternalTool.name ? outsideInputThroughDelegation(conversationId)
+        // outside input or a peer's message only (#1851 ruling 3, `delegationAsks`): a local file or command's output
+        // doesn't, or every coding conversation would.
+        let tainted = tool == DelegateExternalTool.name ? delegationAsks(conversationId)
             : readUntrustedThroughDelegation(conversationId)
         var exemption: OutboundExemption?
         var current: UUID? = conversationId
