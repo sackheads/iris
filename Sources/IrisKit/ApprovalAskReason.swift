@@ -33,7 +33,7 @@ struct ApprovalAskReason: Equatable, Sendable {
         case .irisOwnStoreWrite: "It changes Iris's own settings, access policies, memory, skills or rules, which only you approve."
         // `HostVCSCommands.needsPerson`: a code host or a credential, and a git run another way (a path, a wrapper, `-c`, a
         // GIT_ variable), which could reach either.
-        case .codeHostCommand: "Commands that reach GitHub or another code host beyond gh's everyday verbs, read a stored credential, or run git with its own config, environment or path always ask on your Mac."
+        case .codeHostCommand: "Commands that reach GitHub or another code host, read a stored credential, or run git with its own config, environment or path ask on your Mac. On your own plain sessions gh's everyday verbs don't, unless one posts on an unattended turn after outside content; a session with a role keeps them."
         case .jobCreation: "Creating a job or a folder watch is yours alone to approve."
         case .reservedForYou: "This is one of the calls only you may approve."
         case .outsideSend: "This conversation has read outside content, and this tool sends data out."
