@@ -191,7 +191,7 @@ struct VCSOutboundGateTests {
     }
 
     private func turn(_ action: String, tainted: Bool, answer: AppState.ApprovalResolution = .approve,
-                      allowVCS: Bool = false) async throws -> Outcome {
+                      allowVCS: Bool = false, yolo: Bool = false) async throws -> Outcome {
         let app = AppState()
         app.conversations.removeAll()
         let id = UUID()
@@ -199,6 +199,7 @@ struct VCSOutboundGateTests {
         if let idx = app.conversations.firstIndex(where: { $0.id == id }) { app.conversations[idx].hasUntrustedToolOutput = tainted }
         // The card's "Allow in This Conversation", clicked earlier: it allows the tool.
         if allowVCS { app.allowOutboundInConversation(VCSTool.name, conversationId: id) }
+        if yolo { app.setYoloMode(true, for: id); #expect(app.isYoloMode(id)) }
         let args: [String: JSONValue] = ["action": .string(action), "repo": .string("sackheads/iris"), "issue": .int(5), "pr": .int(9),
                                          "title": .string("t"), "body": .string("b"), "branch": .string("feature-x"), "head": .string("feature-x")]
         // A standing rule for the call, and Vibecop approving: neither may answer the ask. The rule is in this test's own
@@ -285,10 +286,22 @@ struct VCSOutboundGateTests {
         #expect(refusal?.text.contains("`vcs` never runs in a job") == true, "\(refusal?.text ?? "nil")")
     }
 
-    @Test("reads never ask, after outside text too", arguments: ["pr_diff", "pr_list"])
-    func readsDontAsk(_ action: String) async throws {
-        let outcome = try await turn(action, tainted: true)
+    @Test("reads never ask, after outside text too, with /yolo on or off", arguments: ["pr_diff", "pr_list"], [false, true])
+    func readsDontAsk(_ action: String, yolo: Bool) async throws {
+        let outcome = try await turn(action, tainted: true, yolo: yolo)
         #expect(outcome.asked == nil)
         #expect(outcome.sent.map(\.method) == ["GET"], "\(outcome.result)")
+    }
+
+    @Test("Brian (I-416): /yolo skips the public-write ask after outside text, as for email; with it off, the same call asks",
+          arguments: publicWrites)
+    func yoloSkipsTheAsk(_ action: String) async throws {
+        let on = try await turn(action, tainted: true, yolo: true)
+        #expect(on.asked == nil, "\(action) under /yolo: \(on.result)")
+        #expect(ran(on, action), "\(action) runs under /yolo: \(on.result)")
+        let off = try await turn(action, tainted: true, answer: .deny)
+        let asked = try #require(off.asked, "\(action) with /yolo off asks: \(off.result)")
+        #expect(asked.humanOnly && asked.offersConversationAllow)
+        #expect(!ran(off, action), "denied, it doesn't run: \(off.result)")
     }
 }
