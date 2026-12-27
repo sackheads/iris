@@ -6164,7 +6164,7 @@ class AppState {
         // #1897: which hard line asked, for the dialog and the pill. The order only picks the words.
         let hardLine: ApprovalAskReason.Gate = irisWrite ? .workspaceIrisWrite : policyStoreWrite ? .irisOwnStoreWrite
             : codeHostCommand ? .codeHostCommand : IrisEngine.jobCreationTools.contains(toolName) ? .jobCreation
-            : offersConversationAllow ? .outsideSend : .reservedForYou
+            : offersConversationAllow ? (toolName == DelegateExternalTool.name ? .externalDelegate : .outsideSend) : .reservedForYou
         if irisWrite || policyWrite || (humanOnly && !yoloMayBypass) {
             if loopUnattended { recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace,
                                                            conversationId: conversationId, personOnly: true); return nil }
@@ -6191,8 +6191,14 @@ class AppState {
             return .yolo
         }
         // #1897: /yolo is on but didn't cover this call, which goes on down the ladder; the ask below says why.
-        let yoloGap: ApprovalAskReason.YoloGap? = loopUnattended || !isYoloMode(conversationId) ? nil
-            : !isOwner ? .notYourTurn : gitWrite ? .gitDir : plantsRunFile ? .runFile : .irisSettings
+        // Read from whether /yolo was switched on, not `isYoloMode`, which a guest's turn or a peer's message turns off unsaid.
+        let guestTurn = conversationId.map { isGuestOriginTurn($0) || isGuestOriginTurn(delegationRoot(of: $0)) } ?? false
+        let peerMessaged = conversationId.map { id in
+            [id, delegationRoot(of: id)].contains { root in conversations.first { $0.id == root }?.hasPeerInput == true }
+        } ?? false
+        let yoloGap: ApprovalAskReason.YoloGap? = loopUnattended || !isYoloRequested(conversationId) ? nil
+            : guestTurn || !isOwner ? .notYourTurn : peerMessaged ? .peerMessaged
+            : gitWrite ? .gitDir : plantsRunFile ? .runFile : .irisSettings
         // #907 (planner): on an unattended loop's tick, a write into a git dir, or one that could become one, is the
         // person's alone, before any rule: an exact rule for `x.git/config` would otherwise run it unasked.
         if gitWrite, loopUnattended {
@@ -9033,6 +9039,16 @@ class AppState {
               rootConv.isUserFacing else {
             return false
         }
+        return yoloConversations.contains(root)
+    }
+
+    /// #1897: whether the person switched /yolo on for this conversation's root, whatever has since ended it there
+    /// (a guest's turn, a peer's message). For the ask's words only: `isYoloMode` decides.
+    func isYoloRequested(_ conversationId: UUID?) -> Bool {
+        guard let conversationId,
+              let conv = conversations.first(where: { $0.id == conversationId }), !conv.isBackground, !conv.isGuest else { return false }
+        let root = delegationRoot(of: conversationId)
+        guard conversations.first(where: { $0.id == root })?.isUserFacing == true else { return false }
         return yoloConversations.contains(root)
     }
 
