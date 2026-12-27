@@ -161,6 +161,14 @@ struct ApprovalAskReasonTests {
         #expect(asked.reason?.text == "This conversation has read outside content, and this tool sends data out.")
     }
 
+    @Test("delegate_external at the same gate says it hands a task to a local agent CLI, not that it sends data out (Iris's review)")
+    func externalDelegate() async throws {
+        let w = try world(); defer { w.tearDown() }
+        let asked = try await ask(w, tool: DelegateExternalTool.name, "task", humanOnly: true, offersConversationAllow: true)
+        #expect(asked.reason?.gate == .externalDelegate)
+        #expect(asked.reason?.text == "This conversation has read outside content or another session's message, and this tool hands a task to an agent CLI on your Mac.")
+    }
+
     // MARK: /yolo on, but not for this call
 
     @Test("/yolo on, a write into a .git folder: says /yolo doesn't cover it, then what the ladder found")
@@ -187,12 +195,24 @@ struct ApprovalAskReasonTests {
         #expect(asked.reason?.text.hasPrefix("/yolo doesn't cover a change to Iris's own settings or permissions. ") == true)
     }
 
-    @Test("/yolo on, a turn that isn't the owner's: says /yolo covers only their own turns")
+    @Test("/yolo on, a turn a guest started: says /yolo covers only their own turns (Iris's review)")
     func yoloGapNotYourTurn() async throws {
         let w = try world(yolo: true); defer { w.tearDown() }
-        let asked = try await ask(w, "touch x", isOwner: false)
+        w.state.markGuestOriginTurn(w.cid)
+        #expect(!w.state.isYoloMode(w.cid))
+        let asked = try await ask(w, "touch x")
         #expect(asked.reason?.yoloGap == .notYourTurn)
         #expect(asked.reason?.text.hasPrefix("/yolo covers only your own turns. ") == true)
+    }
+
+    @Test("/yolo on, then another session messaged this one: says that ended /yolo here (Iris's review)")
+    func yoloGapPeerMessaged() async throws {
+        let w = try world(yolo: true); defer { w.tearDown() }
+        w.state.notePeerInput(w.cid)
+        #expect(!w.state.isYoloMode(w.cid), "the cutoff itself is unchanged")
+        let asked = try await ask(w, "touch x")
+        #expect(asked.reason == ApprovalAskReason(gate: .vibecopOff, yoloGap: .peerMessaged))
+        #expect(asked.reason?.text == "/yolo ended here when another session messaged this conversation. No saved rule allows it, and Vibecop is off.")
     }
 
     // MARK: past the rules, at Vibecop
