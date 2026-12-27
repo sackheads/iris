@@ -319,6 +319,20 @@ struct JudgedSandboxTests {
         #expect(overwrite.status != 0, "a run can't rewrite its own shim")
     }
 
+    @Test("a role's box can't read or list the approval log (#1897): the IRISHOME deny covers logs/")
+    func approvalLogIsShut() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let logs = fixture.irisHome.appendingPathComponent("logs")
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        try "{}\n".write(to: logs.appendingPathComponent("approvals.jsonl"), atomically: true, encoding: .utf8)
+        for command in ["cat \(logs.path)/approvals.jsonl", "ls \(logs.path)", "print x >> \(logs.path)/approvals.jsonl"] {
+            let output = try await fixture.run(command)
+            #expect(output.status != 0, "\(command) ran")
+        }
+        #expect(try String(contentsOf: logs.appendingPathComponent("approvals.jsonl"), encoding: .utf8) == "{}\n")
+    }
+
     @Test("an Iris home that doesn't exist yet still builds a profile, and a write there is refused once it does (dev-2)")
     func missingIrisHomeIsDeniedBySpelling() async throws {
         let fixture = try Fixture()
