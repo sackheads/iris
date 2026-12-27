@@ -4,7 +4,8 @@ import Foundation
 /// call's pill. Fixed text, picked by the branch of the approval ladder that asked: never a model's words, Vibecop's reason
 /// included. The dialog is where the owner decides, and a model reading injected text could argue its case there.
 struct ApprovalAskReason: Equatable, Sendable {
-    enum Gate: Equatable, Sendable {
+    /// The raw values are `logs/approvals.jsonl`'s `reason` (#1897): renaming a case renames it there.
+    enum Gate: String, Equatable, Sendable {
         // Hard lines, checked before /yolo.
         case workspaceIrisWrite, irisOwnStoreWrite, codeHostCommand, jobCreation, reservedForYou
         /// #812: a send out of a conversation that read outside content. /yolo approves it, so it asks only with /yolo off.
@@ -18,7 +19,7 @@ struct ApprovalAskReason: Equatable, Sendable {
     }
 
     /// Why /yolo, on for the session, didn't approve a call that went on down the ladder.
-    enum YoloGap: Equatable, Sendable {
+    enum YoloGap: String, Equatable, Sendable {
         case gitDir, runFile, irisSettings, notYourTurn, peerMessaged
     }
 

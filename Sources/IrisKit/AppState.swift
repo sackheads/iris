@@ -780,6 +780,8 @@ struct ToolApprovalRequest: Identifiable {
     let guardBypass: GuardBypassScope?
     /// #1897: which gate made this call ask, in fixed words, when /yolo, a rule or Vibecop might have let it run.
     let askReason: ApprovalAskReason?
+    /// #1897: the asking call's probe, told how the ask ended (`ApprovalRecord.Outcome`).
+    let probe: LoopApprovalProbe?
     let continuation: CheckedContinuation<Bool, Never>
     /// When the ask was raised, so `list_sessions` can say how long a peer has waited (#418).
     let requestedAt: Date
@@ -789,8 +791,9 @@ struct ToolApprovalRequest: Identifiable {
     init(id: UUID, toolName: String, details: String, workspace: String?, conversationId: UUID?, origin: String,
          humanOnly: Bool = false, offersAlwaysAllow: Bool = true, offersConversationAllow: Bool = false,
          guardBypass: GuardBypassScope? = nil, guestAskNote: OwnerCardText? = nil, askReason: ApprovalAskReason? = nil,
-         requestedAt: Date = Date(), continuation: CheckedContinuation<Bool, Never>) {
+         probe: LoopApprovalProbe? = nil, requestedAt: Date = Date(), continuation: CheckedContinuation<Bool, Never>) {
         self.id = id
+        self.probe = probe
         self.guardBypass = guardBypass
         self.askReason = askReason
         self.guestAskNote = guestAskNote
@@ -5907,18 +5910,53 @@ class AppState {
                                             offersConversationAllow: offersConversationAllow,
                                             beforeToolFired: beforeToolFired, isOwner: isOwner)
         }
-        // #1425 step 0: a call in a looping, user-facing conversation is recorded; nothing else is, and nothing reads it.
-        guard let id = conversationId, let c = conversations.first(where: { $0.id == id }), !c.isBackground,
-              let loop = c.loop else { return await decide() }
+        // #1425 step 0: a call in a looping, user-facing conversation is recorded in logs/loop-approvals.jsonl. #1897: every
+        // call in a conversation whose root is user-facing is recorded in logs/approvals.jsonl. Nothing reads either.
+        guard let id = conversationId, let c = conversations.first(where: { $0.id == id }), !c.isBackground else { return await decide() }
+        let root = delegationRoot(of: id)
+        let logged = conversations.first { $0.id == root }?.isUserFacing == true
+        guard logged || c.loop != nil else { return await decide() }
         let tainted = c.hasUntrustedToolOutput
         let probe = LoopApprovalProbe()
         let outer = LoopApprovalProbe.current
-        let source = await LoopApprovalProbe.$current.withValue(probe) { await decide() }
-        // The caller's probe reads the judge's class too: a quiet refusal's result says why (#1582).
-        if let judge = probe.judge { outer?.noteJudge(judge) }
-        recordLoopApproval(c, loop: loop, toolName: toolName, details: details, args: args, isOwner: isOwner, tainted: tainted,
-                           source: source, probe: probe)
+        let source = await ApprovalRecord.$recording.withValue(true) {
+            await LoopApprovalProbe.$current.withValue(probe) { await decide() }
+        }
+        if let loop = c.loop {
+            // The caller's probe reads the judge's class too: a quiet refusal's result says why (#1582).
+            if let judge = probe.judge { outer?.noteJudge(judge) }
+            recordLoopApproval(c, loop: loop, toolName: toolName, details: details, args: args, isOwner: isOwner, tainted: tainted,
+                               source: source, probe: probe)
+        } else if let outer {
+            // Before #1897 no probe stood between these calls and the caller's, which saw every note.
+            probe.forward(to: outer)
+        }
+        if logged { recordApproval(conversationId: id, root: root, toolName: toolName, details: details, args: args,
+                                   isOwner: isOwner, source: source, probe: probe, vibecop: vibecopEnabled) }
         return source
+    }
+
+    /// #1897: one line of `logs/approvals.jsonl` for a gated call in a user-facing conversation or its delegate.
+    func recordApproval(conversationId id: UUID, root: UUID, toolName: String, details: String, args: [String: JSONValue],
+                        isOwner: Bool, source: ApprovalSource?, probe: LoopApprovalProbe, vibecop: Bool? = nil) {
+        let reason = probe.askReason
+        approvalSink(ApprovalRecord(
+            at: Date(), conversationId: root, delegateId: id == root ? nil : id, tool: toolName,
+            shape: LoopApprovalRecord.shape(tool: toolName, details: details, action: args["action"]?.stringValue),
+            layer: ApprovalRecord.layer(source, probe: probe), outcome: ApprovalRecord.outcome(source, probe: probe),
+            reason: reason?.gate.rawValue, yoloGap: reason?.yoloGap?.rawValue, yolo: isYoloRequested(id),
+            vibecop: vibecop ?? vibecopEnabledOverride ?? ConfigManager.shared.enableVibecop, ownerTurn: isOwner,
+            role: conversations.first { $0.id == root }?.role, judge: probe.judge, waitSeconds: probe.waitSeconds))
+    }
+
+    /// #1897: an ask raised outside the ladder (a gate script, a library read, Vibecop refine's write), recorded by
+    /// `enqueueUserApproval` itself; the ladder's own asks are `requestApprovalSource`'s.
+    private func recordDirectAsk(toolName: String, details: String, conversationId: UUID?, approved: Bool, probe: LoopApprovalProbe) {
+        guard let id = conversationId, let c = conversations.first(where: { $0.id == id }), !c.isBackground else { return }
+        let root = delegationRoot(of: id)
+        guard conversations.first(where: { $0.id == root })?.isUserFacing == true else { return }
+        recordApproval(conversationId: id, root: root, toolName: toolName, details: details, args: [:], isOwner: isOwnerAttended(id),
+                       source: approved ? .person(probe.askReason) : nil, probe: probe)
     }
 
     /// One line of `logs/loop-approvals.jsonl` for a gated call in a looping conversation: the ladder's, and (#1534) the
@@ -5936,15 +5974,23 @@ class AppState {
     /// #1534: the vcs path's record (it decides outside `requestApprovalSource`), for a looping, user-facing conversation.
     func recordLoopVCSCall(conversationId: UUID?, details: String, args: [String: JSONValue], isOwner: Bool,
                            source: ApprovalSource?, probe: LoopApprovalProbe) {
-        guard let id = conversationId, let c = conversations.first(where: { $0.id == id }), !c.isBackground,
-              let loop = c.loop else { return }
-        recordLoopApproval(c, loop: loop, toolName: VCSTool.name, details: details, args: args, isOwner: isOwner,
-                           tainted: c.hasUntrustedToolOutput, source: source, probe: probe)
+        guard let id = conversationId, let c = conversations.first(where: { $0.id == id }), !c.isBackground else { return }
+        if let loop = c.loop {
+            recordLoopApproval(c, loop: loop, toolName: VCSTool.name, details: details, args: args, isOwner: isOwner,
+                               tainted: c.hasUntrustedToolOutput, source: source, probe: probe)
+        }
+        let root = delegationRoot(of: id)
+        if conversations.first(where: { $0.id == root })?.isUserFacing == true {
+            recordApproval(conversationId: id, root: root, toolName: VCSTool.name, details: details, args: args, isOwner: isOwner,
+                           source: source, probe: probe)
+        }
     }
 
     /// #1425 step 0: where each `loopApprovalRecord` goes; a test hands its own.
     @ObservationIgnored var loopApprovalSink: @MainActor (LoopApprovalRecord) -> Void = { LoopApprovalProbe.appendToLog($0) }
     @ObservationIgnored var loopTickSink: @MainActor (LoopTickRecord) -> Void = { LoopApprovalProbe.appendToLog($0) }
+    /// #1897: where each `ApprovalRecord` goes; a test hands its own.
+    @ObservationIgnored var approvalSink: @MainActor (ApprovalRecord) -> Void = { LoopApprovalProbe.appendToLog($0, file: "approvals") }
 
     /// #1425 step 0: records what a loop tick spent, from the conversation's counters before it (`before`) and now.
     func recordLoopTick(conversationId: UUID, loopId: UUID, before: TokenUsage?, seconds: Double) {
@@ -6166,9 +6212,9 @@ class AppState {
             : codeHostCommand ? .codeHostCommand : IrisEngine.jobCreationTools.contains(toolName) ? .jobCreation
             : offersConversationAllow ? (toolName == DelegateExternalTool.name ? .externalDelegate : .outsideSend) : .reservedForYou
         if irisWrite || policyWrite || (humanOnly && !yoloMayBypass) {
-            if loopUnattended { recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace,
-                                                           conversationId: conversationId, personOnly: true); return nil }
             let reason = ApprovalAskReason(gate: hardLine, yoloOn: isYoloMode(conversationId) && isOwner)
+            if loopUnattended { recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace,
+                                                           conversationId: conversationId, personOnly: true, askReason: reason); return nil }
             return await enqueueUserApproval(toolName: toolName, details: details, workspace: workspace,
                                              conversationId: conversationId, origin: origin, humanOnly: true,
                                              offersConversationAllow: offersConversationAllow, askReason: reason) ? .person(reason) : nil
@@ -6224,9 +6270,9 @@ class AppState {
         // reachable here: it is folded into the pre-YOLO check above (#1115/#1221), so a
         // policy-store write never even reaches the YOLO check.
         if humanOnly || irisWrite {
-            if loopUnattended { recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace,
-                                                           conversationId: conversationId, personOnly: true); return nil }
             let reason = ApprovalAskReason(gate: hardLine, yoloGap: yoloGap)
+            if loopUnattended { recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace,
+                                                           conversationId: conversationId, personOnly: true, askReason: reason); return nil }
             return await enqueueUserApproval(toolName: toolName, details: details, workspace: workspace,
                                              conversationId: conversationId, origin: origin, humanOnly: true,
                                              offersConversationAllow: offersConversationAllow, askReason: reason) ? .person(reason) : nil
@@ -6311,14 +6357,14 @@ class AppState {
                 case .ask: break
                 }
             }
-            if decision.decision == "DENY" { return nil }
+            if decision.decision == "DENY" { LoopApprovalProbe.current?.noteVibecopDenied(); return nil }
             // ESCALATE → fall through to the user prompt.
         }
         // nil — Vibecop off, failed or timed out — decides nothing: the user prompt does (#334).
 
-        if loopUnattended { recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace,
-                                                       conversationId: conversationId, personOnly: false); return nil }
         let reason = ApprovalAskReason(gate: askGate, yoloGap: yoloGap)
+        if loopUnattended { recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace,
+                                                       conversationId: conversationId, personOnly: false, askReason: reason); return nil }
         return await enqueueUserApproval(toolName: toolName, details: details, workspace: workspace,
                                          conversationId: conversationId, origin: origin,
                                          offersAlwaysAllow: offersAlwaysAllow,
@@ -6335,8 +6381,10 @@ class AppState {
     /// Records a call an unattended loop's turn may not run, and notes it in the transcript the first time.
     /// `reason` replaces the item's stock reason, for a call held by a gate that isn't the approval ladder (#1520).
     func recordUnattendedLoopDenial(toolName: String, details: String, args: [String: JSONValue], workspace: String?,
-                                    conversationId: UUID?, personOnly: Bool = false, reason: String? = nil) {
+                                    conversationId: UUID?, personOnly: Bool = false, reason: String? = nil,
+                                    askReason: ApprovalAskReason? = nil) {
         LoopApprovalProbe.current?.noteHeld()
+        LoopApprovalProbe.current?.noteAskReason(askReason)
         // A delegate's call is held on the loop of the conversation it works for, where the person sees it.
         guard let child = conversationId else { return }
         let id = delegationRoot(of: child)
@@ -6887,32 +6935,47 @@ class AppState {
         let requestId = UUID()
         // #1425 step 0: how long a loop's call waits here (a measurement, so sleep counts: the loop was stuck).
         let asked = ContinuousClock.now
+        // #1897: an ask outside the ladder has no probe of `requestApprovalSource`'s, so it gets one here and records itself.
+        let direct = !ApprovalRecord.recording
+        let probe = direct ? LoopApprovalProbe() : LoopApprovalProbe.current
+        probe?.noteAskReason(askReason)
         defer { LoopApprovalProbe.current?.noteAsked(waited: ContinuousClock.now - asked) }
-        return await withTaskCancellationHandler {
+        let approved = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 pendingApprovals.append(ToolApprovalRequest(
                     id: requestId, toolName: toolName, details: details, workspace: workspace,
                     conversationId: conversationId, origin: origin, humanOnly: humanOnly,
                     offersAlwaysAllow: offersAlwaysAllow, offersConversationAllow: offersConversationAllow,
-                    guardBypass: guardBypass, guestAskNote: guestAskNote, askReason: askReason, continuation: continuation))
+                    guardBypass: guardBypass, guestAskNote: guestAskNote, askReason: askReason, probe: probe,
+                    continuation: continuation))
             }
         } onCancel: {
             Task { @MainActor [weak self] in self?.denyApproval(id: requestId) }
         }
+        if direct, let probe {
+            probe.noteAsked(waited: ContinuousClock.now - asked)
+            recordDirectAsk(toolName: toolName, details: details, conversationId: conversationId, approved: approved, probe: probe)
+        }
+        return approved
     }
 
-    /// Resolves-false and removes one queued request, if it is still queued.
+    /// Resolves-false and removes one queued request, if it is still queued: the asking task was cancelled (Stop).
     private func denyApproval(id: UUID) {
         guard let index = pendingApprovals.firstIndex(where: { $0.id == id }) else { return }
-        pendingApprovals.remove(at: index).continuation.resume(returning: false)
+        let pending = pendingApprovals.remove(at: index)
+        pending.probe?.noteAskOutcome(.stopped)
+        pending.continuation.resume(returning: false)
     }
 
     /// Resolves-false and removes every queued request for a conversation. Used to unstick a
     /// subagent blocked on approval when it is cancelled/timed-out.
-    func denyPendingApprovals(for conversationId: UUID) {
+    func denyPendingApprovals(for conversationId: UUID, outcome: ApprovalRecord.Outcome = .stopped) {
         let matching = pendingApprovals.filter { $0.conversationId == conversationId }
         pendingApprovals.removeAll { $0.conversationId == conversationId }
-        for req in matching { req.continuation.resume(returning: false) }
+        for req in matching {
+            req.probe?.noteAskOutcome(outcome)
+            req.continuation.resume(returning: false)
+        }
     }
 
     /// The `.system` transcript line `requestApproval` appends for a background conversation's
@@ -7331,6 +7394,7 @@ class AppState {
             approved = true
         case .deny:
             approved = false
+            pending.probe?.noteAskOutcome(.denied)
             if pending.toolName == "run_command" { commandDeniedRoots.insert(pending.conversationId.map(delegationRoot(of:))) }
         case .alwaysAllowGlobal:
             // Review #340, item 3 (defense in depth): `ChatView`'s banner already hides the

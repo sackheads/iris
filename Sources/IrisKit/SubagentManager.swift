@@ -352,7 +352,7 @@ final class SubagentManager: @unchecked Sendable {
         // `stop`, harmless twice) and unstick any pending approval.
         if timedOut || wasStopped {
             engineTask.cancel()
-            await MainActor.run { appState.denyPendingApprovals(for: subagentId) }
+            await MainActor.run { appState.denyPendingApprovals(for: subagentId, outcome: wasStopped ? .stopped : .timedOut) }
         }
         // Stop the loop on every way out — a reprompt in flight is a task of its own that cancelling
         // `engineTask` does not reach — and clear the goal of anything that did not complete. A

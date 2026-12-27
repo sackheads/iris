@@ -134,6 +134,28 @@ final class LoopApprovalProbe: @unchecked Sendable {
     var judge: String? { lock.withLock { judgeClass } }
     func noteJudge(_ judge: String) { lock.withLock { judgeClass = judge } }
     var waitSeconds: Double? { lock.withLock { askedWait } }
+    /// #1897: the gate that asked (or, on an unattended turn, held) this call, and how the ask ended, for `ApprovalRecord`.
+    private var reason: ApprovalAskReason?
+    var askReason: ApprovalAskReason? { lock.withLock { reason } }
+    func noteAskReason(_ asked: ApprovalAskReason?) { lock.withLock { reason = asked ?? reason } }
+    private var ended: ApprovalRecord.Outcome?
+    var askOutcome: ApprovalRecord.Outcome? { lock.withLock { ended } }
+    func noteAskOutcome(_ outcome: ApprovalRecord.Outcome) { lock.withLock { ended = ended ?? outcome } }
+    /// #1897: Vibecop's DENY, which refuses without asking anyone.
+    private var vibecopDenied = false
+    var deniedByVibecop: Bool { lock.withLock { vibecopDenied } }
+    func noteVibecopDenied() { lock.withLock { vibecopDenied = true } }
+    /// #1897: hands everything this probe saw to `outer`, as if the notes had gone there: a probe installed only to write
+    /// `logs/approvals.jsonl` must not hide a hold or an ask from the caller's own probe (a peer's call reads `held`).
+    func forward(to outer: LoopApprovalProbe) {
+        let (wait, wasHeld, judged, asked, outcome, denied) = lock.withLock { (askedWait, heldFlag, judgeClass, reason, ended, vibecopDenied) }
+        if let wait { outer.noteAsked(waited: .seconds(wait)) }
+        if wasHeld { outer.noteHeld() }
+        if let judged { outer.noteJudge(judged) }
+        outer.noteAskReason(asked)
+        if let outcome { outer.noteAskOutcome(outcome) }
+        if denied { outer.noteVibecopDenied() }
+    }
     func noteAsked(waited: Duration) {
         let seconds = Double(waited.components.seconds) + Double(waited.components.attoseconds) / 1e18
         lock.withLock { askedWait = (askedWait ?? 0) + seconds }
@@ -143,12 +165,14 @@ final class LoopApprovalProbe: @unchecked Sendable {
     /// so a loop that runs for weeks holds at most about twice this (planner, #1425).
     static let maxLogBytes = 5 * 1024 * 1024
 
-    /// Appends one record (an approval's or a tick's) as a JSON line to `logs/loop-approvals.jsonl` in this build's home.
-    static func appendToLog<Record: Encodable>(_ record: Record, paths: IrisPaths = .default, maxBytes: Int = maxLogBytes) {
+    /// Appends one record (an approval's or a tick's) as a JSON line to `logs/<file>.jsonl` in this build's home:
+    /// `loop-approvals`, or (#1897) `approvals`, `ApprovalRecord`'s.
+    static func appendToLog<Record: Encodable>(_ record: Record, file: String = "loop-approvals", paths: IrisPaths = .default,
+                                               maxBytes: Int = maxLogBytes) {
         let dir = paths.root.appendingPathComponent("logs")
-        let url = dir.appendingPathComponent("loop-approvals.jsonl")
+        let url = dir.appendingPathComponent("\(file).jsonl")
         if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int, size >= maxBytes {
-            let old = dir.appendingPathComponent("loop-approvals.1.jsonl")
+            let old = dir.appendingPathComponent("\(file).1.jsonl")
             try? FileManager.default.removeItem(at: old)
             try? FileManager.default.moveItem(at: url, to: old)
         }
