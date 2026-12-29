@@ -191,7 +191,7 @@ struct VCSOutboundGateTests {
     }
 
     private func turn(_ action: String, tainted: Bool, answer: AppState.ApprovalResolution = .approve,
-                      allowVCS: Bool = false, yolo: Bool = false) async throws -> Outcome {
+                      allowVCS: Bool = false, yolo: Bool = false, peerInput: Bool = false) async throws -> Outcome {
         let app = AppState()
         app.conversations.removeAll()
         let id = UUID()
@@ -200,6 +200,11 @@ struct VCSOutboundGateTests {
         // The card's "Allow in This Conversation", clicked earlier: it allows the tool.
         if allowVCS { app.allowOutboundInConversation(VCSTool.name, conversationId: id) }
         if yolo { app.setYoloMode(true, for: id); #expect(app.isYoloMode(id)) }
+        // A peer's message reached the conversation earlier (#1929): it latches for good, and turns /yolo off.
+        if peerInput, let idx = app.conversations.firstIndex(where: { $0.id == id }) {
+            app.conversations[idx].hasPeerInput = true
+            #expect(!app.isYoloMode(id))
+        }
         let args: [String: JSONValue] = ["action": .string(action), "repo": .string("sackheads/iris"), "issue": .int(5), "pr": .int(9),
                                          "title": .string("t"), "body": .string("b"), "branch": .string("feature-x"), "head": .string("feature-x")]
         // A standing rule for the call, and Vibecop approving: neither may answer the ask. The rule is in this test's own
@@ -303,5 +308,70 @@ struct VCSOutboundGateTests {
         let asked = try #require(off.asked, "\(action) with /yolo off asks: \(off.result)")
         #expect(asked.humanOnly && asked.offersConversationAllow)
         #expect(!ran(off, action), "denied, it doesn't run: \(off.result)")
+    }
+
+    @Test("#1929: after a peer's message, the owner's own typed turn asks once, isn't refused, and runs when approved; /yolo stays off",
+          arguments: publicWrites)
+    func ownerTypedAfterPeerInputAsks(_ action: String) async throws {
+        let verb = try #require(VCSTool.Action(rawValue: action))
+        let refused = try #require(VCSTool.taintRefusal(verb, tainted: true, ownerAttended: false))
+        let approved = try await turn(action, tainted: true, peerInput: true)
+        let asked = try #require(approved.asked, "\(action) asks: \(approved.result)")
+        #expect(asked.humanOnly && asked.offersConversationAllow)
+        #expect(!approved.result.contains(refused), "\(action) isn't refused as unattended: \(approved.result)")
+        #expect(ran(approved, action), "approved, it runs: \(approved.result)")
+        let underYolo = try await turn(action, tainted: true, answer: .deny, yolo: true, peerInput: true)
+        #expect(underYolo.asked != nil, "/yolo was on, but the peer's message turned it off: \(underYolo.result)")
+        #expect(!ran(underYolo, action), "denied, it doesn't run: \(underYolo.result)")
+    }
+}
+
+/// #1929: whose turn `vcsTurn` says is the owner's attended one, after a peer's message reached the conversation.
+@MainActor
+@Suite("vcs: a peer's message doesn't make the owner's own typed turn unattended (#1929)", .timeLimit(.minutes(1)))
+struct VCSOwnerTurnAfterPeerTests {
+    private func world(_ shape: (inout Conversation) -> Void = { _ in }) -> (IrisEngine, UUID) {
+        let app = AppState()
+        app.conversations.removeAll()
+        let id = UUID()
+        app.createNewConversation(id: id)
+        let idx = app.conversations.firstIndex { $0.id == id }!
+        app.conversations[idx].hasUntrustedToolOutput = true
+        app.conversations[idx].hasPeerInput = true
+        shape(&app.conversations[idx])
+        let engine = IrisEngine(state: app, tier: .medium, principal: .main, client: FakeLLMClient(responses: []), retryDelays: [],
+                                protectionEnabled: false, sessionPeerCount: 0, githubToolsEnabled: true)
+        return (engine, id)
+    }
+
+    private func refusal(_ engine: IrisEngine, _ id: UUID, ownerTyped: Bool) async -> String? {
+        let call = FunctionCall(name: VCSTool.name, args: ["action": .string("pr_comment"), "repo": .string("sackheads/iris"),
+                                                           "pr": .int(9), "body": .string("b")])
+        return await VCSTool.$ownerTypedTurn.withValue(ownerTyped) { await engine.vcsDispatchRefusal(call, conversationId: id) }
+    }
+
+    @Test("the owner's typed turn is attended, so its tainted write isn't refused here (outboundGate asks it)")
+    func ownerTyped() async {
+        let (engine, id) = world()
+        let turn = await VCSTool.$ownerTypedTurn.withValue(true) { await engine.vcsTurn(id) }
+        #expect(turn.ownerAttended && turn.caller == .owner && turn.tainted)
+        #expect(await refusal(engine, id, ownerTyped: true) == nil)
+    }
+
+    @Test("a turn the owner didn't type (a peer's, a tick, an alarm) is still refused")
+    func notOwnerTyped() async {
+        let (engine, id) = world()
+        #expect(await refusal(engine, id, ownerTyped: false) == VCSTool.noCallerRefusal)
+        let (roleEngine, roleId) = world { $0.role = "dev" }
+        let refused = await refusal(roleEngine, roleId, ownerTyped: false)
+        #expect(refused?.contains("With nobody watching") == true, "\(refused ?? "nil")")
+    }
+
+    @Test("a background run's conversation and a guest's are still refused, typed or not", arguments: ["background", "guest"])
+    func backgroundAndGuest(_ kind: String) async {
+        let (engine, id) = world { kind == "background" ? ($0.isBackground = true) : ($0.isGuest = true) }
+        let turn = await VCSTool.$ownerTypedTurn.withValue(true) { await engine.vcsTurn(id) }
+        #expect(!turn.ownerAttended)
+        #expect(await refusal(engine, id, ownerTyped: true) != nil)
     }
 }

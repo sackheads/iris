@@ -7440,8 +7440,10 @@ actor IrisEngine {
 
     /// #1435: whose `vcs` policy a call on this conversation's current turn acts under, whether the conversation has
     /// read outside text, and whether the owner is attending the turn: one they typed (`VCSTool.ownerTypedTurn`, so
-    /// never a loop tick, an alarm or an event), in a conversation `AppState.isOwnerAttended` says is theirs (never
-    /// peer- or guest-started, never a background run).
+    /// never a loop tick, an alarm or an event), in a conversation `AppState.isOwnersConversation` says is theirs
+    /// (never guest-started or steered, never a background run). Not `isOwnerAttended` (#1929): its sticky
+    /// `hasPeerInput` hard-refused the owner's own typed turns after a peer once wrote; such a turn's tainted write now
+    /// reaches `outboundGate`'s ask, and YOLO, which does read peer input, stays off there.
     func vcsTurn(_ conversationId: UUID) async -> (caller: VCSTool.Caller?, tainted: Bool, ownerAttended: Bool, guestOnlyTaint: Bool) {
         let guestOrigin = await isGuestOriginConversation(conversationId)
         let localState = state
@@ -7450,7 +7452,7 @@ actor IrisEngine {
         return await MainActor.run {
             let conversation = localState?.conversations.first { $0.id == conversationId }
             let ownerAttended = ownerTypedTurn && conversation?.isBackground == false
-                && localState?.isOwnerAttended(conversationId) == true
+                && localState?.isOwnersConversation(conversationId) == true
             let caller = VCSTool.caller(principal: principal, guestOrigin: guestOrigin, role: conversation?.role,
                                         ownerAttended: ownerAttended)
             let tainted = conversation?.hasUntrustedToolOutput == true

@@ -68,8 +68,8 @@ enum VCSTool {
     static func branchPrefix(role: String) -> String { "agent/\(role)/" }
 
     /// The caller for a turn, or nil when this turn may not use `vcs` at all. `role` is the conversation's own
-    /// (`/role`, user-assigned), and `ownerAttended` is `AppState.isOwnerAttended` on an attended turn: a peer- or
-    /// guest-started turn is never the owner's.
+    /// (`/role`, user-assigned), and `ownerAttended` is a turn the owner typed in `AppState.isOwnersConversation`: a
+    /// peer- or guest-started turn is never the owner's.
     static func caller(principal: Principal, guestOrigin: Bool, role: String?, ownerAttended: Bool) -> Caller? {
         guard principal == .main else { return nil }
         if let role = role.flatMap(SessionRoles.normalizedName) { return .role(role) }

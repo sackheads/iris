@@ -487,7 +487,8 @@ struct VCSToolDispatchTests {
     @Test("a peer-started turn in a tainted .main conversation is not the owner's: its pr_comment is refused (#1862: and the issue writes)",
           arguments: ["pr_comment", "issue_create", "issue_comment"])
     func peerStartedTaintedRefused(_ action: String) async throws {
-        let result = try await dispatch(action, Shape(role: "pilot", tainted: true, peerInput: true))
+        // #1929: a peer starts its turn with its own source; a turn the owner types after a peer's message is theirs.
+        let result = try await dispatch(action, Shape(role: "pilot", tainted: true, peerInput: true, source: IrisEngine.peerSource))
         #expect(refusedForTaint(result), Comment(rawValue: result))
     }
 
@@ -512,7 +513,7 @@ struct VCSToolDispatchTests {
     func pushUnderTaintGate() async throws {
         let unattended = try await dispatch("push", Shape(role: "pilot", background: true, tainted: true))
         #expect(refusedForTaint(unattended), Comment(rawValue: unattended))
-        let peer = try await dispatch("push", Shape(role: "pilot", tainted: true, peerInput: true))
+        let peer = try await dispatch("push", Shape(role: "pilot", tainted: true, peerInput: true, source: IrisEngine.peerSource))
         #expect(refusedForTaint(peer), Comment(rawValue: peer))
         let tick = try await dispatch("push", Shape(role: "pilot", tainted: true, source: IrisEngine.loopSource))
         #expect(refusedForTaint(tick), Comment(rawValue: tick))
@@ -548,8 +549,9 @@ struct VCSToolDispatchTests {
         #expect(await offered(Shape(role: "pilot", background: true)).contains(VCSTool.name))
         #expect(await offered(Shape(role: "pilot")).contains(VCSTool.name))
         #expect(await offered(Shape()).contains(VCSTool.name))
+        #expect(await offered(Shape(peerInput: true)).contains(VCSTool.name), "#1929: the owner's typed turn after a peer's message")
         for (label, shape) in [("background, no role", Shape(background: true)), ("guest-origin", Shape(role: "pilot", guestOrigin: true)),
-                               ("peer-started, no role", Shape(peerInput: true)), ("subagent", Shape(role: "pilot", principal: .subagent))] {
+                               ("peer-started, no role", Shape(peerInput: true, source: IrisEngine.peerSource)), ("subagent", Shape(role: "pilot", principal: .subagent))] {
             let names = await offered(shape)
             #expect(!names.contains(VCSTool.name), "\(label)")
             #expect(names.contains("run_command"), "\(label): the turn did declare tools")
