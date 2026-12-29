@@ -69,10 +69,15 @@ struct TranscriptFocusAnchor: NSViewRepresentable {
                 pin.disarm(); return
             }
             let frame = convert(bounds, to: nil)
-            guard let table = Self.table(containing: NSPoint(x: frame.midX, y: frame.midY), in: root) else { return }
-            if event.type == .leftMouseDown ? frame.contains(event.locationInWindow)
-                                            : event.type == .keyDown && window.firstResponder === table {
-                pin.arm(table)
+            let mid = NSPoint(x: frame.midX, y: frame.midY)
+            // The cheap test first, so a key in the composer or a click elsewhere never walks the tree.
+            switch event.type {
+            case .leftMouseDown where frame.contains(event.locationInWindow):
+                if let table = Self.table(containing: mid, in: root) { pin.arm(table) }
+            case .keyDown:
+                if let table = window.firstResponder as? NSTableView, let scroll = table.enclosingScrollView,
+                   scroll.convert(scroll.bounds, to: nil).contains(mid) { pin.arm(table) }
+            default: break
             }
         }
 
@@ -125,39 +130,54 @@ struct TranscriptFocusAnchor: NSViewRepresentable {
     /// (#1891). On the first selection after a scroll, SwiftUI's List removes and re-inserts its rows;
     /// the off-screen ones fall back to their estimated height, the table shrinks under a fixed scroll
     /// origin, and the view jumps. The pin re-places that row in the table's own frame change, before
-    /// anything is drawn. It is never armed at the bottom, where the transcript follows new messages,
-    /// and it lasts half a second or until the next scroll.
+    /// anything is drawn. It is never armed in `TranscriptFollow`'s bottom band, where the transcript
+    /// follows new messages, and it lasts half a second, until the next scroll, or until anything else
+    /// moves the view (a key's own scroll, a follow): only a frame change under an unmoved origin is
+    /// the churn it undoes.
     @MainActor final class ScrollPin {
         private(set) var row = -1
         private var offset: CGFloat = 0
+        private var origin: CGFloat = 0
+        private var generation = 0
         private var observer: NSObjectProtocol?
 
         func arm(_ table: NSTableView) {
             disarm()
             guard let clip = table.enclosingScrollView?.contentView,
-                  clip.bounds.maxY < table.frame.height - 1 else { return }
+                  clip.bounds.maxY < table.frame.height - TranscriptFollow.atBottomThreshold else { return }
             let top = table.rows(in: clip.bounds).location
             guard top < table.numberOfRows else { return }
             row = top
-            offset = clip.bounds.minY - table.rect(ofRow: top).minY
+            origin = clip.bounds.minY
+            offset = origin - table.rect(ofRow: top).minY
             table.postsFrameChangedNotifications = true
             observer = NotificationCenter.default.addObserver(
                 forName: NSView.frameDidChangeNotification, object: table, queue: nil) { [weak self, weak table] _ in
                 MainActor.assumeIsolated { if let table { self?.restore(table) } }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.disarm() }
+            let armed = generation
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                if self?.generation == armed { self?.disarm() }
+            }
         }
 
         func disarm() {
             if let observer { NotificationCenter.default.removeObserver(observer) }
             observer = nil
             row = -1
+            generation += 1
         }
 
         func restore(_ table: NSTableView) {
             guard row >= 0, row < table.numberOfRows, let scroll = table.enclosingScrollView else { return }
             let clip = scroll.contentView
-            let y = min(max(0, table.rect(ofRow: row).minY + offset), max(0, table.frame.height - clip.bounds.height))
+            let bottom = max(0, table.frame.height - clip.bounds.height)
+            // Where the shrink alone leaves the origin: unmoved, or clamped to the new bottom.
+            guard abs(clip.bounds.minY - origin) <= 0.5 || abs(clip.bounds.minY - min(origin, bottom)) <= 0.5 else {
+                disarm(); return
+            }
+            let y = min(max(0, table.rect(ofRow: row).minY + offset), bottom)
+            origin = y
             guard abs(y - clip.bounds.minY) > 0.5 else { return }
             clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
             scroll.reflectScrolledClipView(clip)
