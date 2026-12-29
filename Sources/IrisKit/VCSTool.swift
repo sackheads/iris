@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// #1435: `vcs`, the one tool that acts on GitHub for an agent, as Iris's own account, with the policy
 /// enforced here rather than by an approval prompt. `fetch` and `push` go through a broker-owned mirror
@@ -242,6 +243,20 @@ enum VCSTool {
 
     /// Set where every turn starts (`IrisEngine.processInput`): whether the owner typed this one (source `UI`).
     @TaskLocal static var ownerTypedTurn = false
+
+    /// #1929 (#1926's addendum, the planner's ruling): marked when the owner's own steer from the composer is read into
+    /// a running turn (`IrisEngine.drainPendingInput`), such as a `/loop` tick or an alarm's turn, so `vcs` treats the
+    /// rest of that turn as theirs. A peer's or a guest's message mid-turn never marks it. A fresh one per turn.
+    final class OwnerSteer: Sendable {
+        private let flag = OSAllocatedUnfairLock(initialState: false)
+        func mark() { flag.withLock { $0 = true } }
+        var marked: Bool { flag.withLock { $0 } }
+    }
+    @TaskLocal static var ownerSteer: OwnerSteer?
+
+    /// What `vcs` reads for "the owner is at this turn": they typed it, or steered it from the composer since.
+    /// `delegate_external` reads `ownerTypedTurn` alone.
+    static var ownerAtTurn: Bool { ownerTypedTurn || ownerSteer?.marked == true }
 
     /// #1420: what one `vcs` call found about the code or text it brought: `fleetCode` when all of it came from another
     /// fleet role's `agent/<role>/` branch, in this repository (not a fork), on a repository only collaborators can

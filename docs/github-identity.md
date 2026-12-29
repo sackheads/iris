@@ -51,7 +51,7 @@ happens: a repo not on the list sends nothing.
       may ready only another session's PR, one whose branch is under a different `agent/<other>/…` in this repository:
       never its own, never a branch that isn't an agent's, and never a fork's, whatever its branch is called (#1559).
       That's rule 25, told by the head branch and the repository it lives in, since every agent's PR is the same
-      account's. Your own typed turn may ready any.
+      account's. Your own typed (or steered) turn may ready any.
     - `pr_view`: state, branches and description.
     - `pr_checks`: the CI checks on the head.
     - `issue_view`: an issue's title, state, labels, description and its latest ten comments (#1420).
@@ -107,12 +107,16 @@ happens: a repo not on the list sends nothing.
     - the list lives in `~/.iris/config/vcs-policy.json`, a protected file, and an unreadable one
       refuses every `pr_create`.
   - **The taint gate:** on a conversation that has read outside text, `push`, `pr_create`, `pr_comment`, `pr_ready`,
-    `issue_create` and `issue_comment` run only on your own attended turn, where you see the call. On a turn you typed,
+    `issue_create` and `issue_comment` run only on your own attended turn, where you see the call. A peer's message
+    that once reached the conversation doesn't change that; it only turns `/yolo` off there, so the write asks (#1929).
+    A turn you steer from the composer while it runs, a `/loop` tick's or an alarm's included, is yours from then on,
+    so you no longer wait for it to end and type the request again (#1929). A peer's or a guest's message mid-turn
+    doesn't do that. On a turn you typed or steered,
     each of them also asks you first, once (Brian, #1862: "every public vcs write asks once in a tainted conversation"),
     as a send after outside text does ([#812's outbound gate](features.md#outbound-send-gate)): no saved rule or Vibecop
     answers that ask, and "Allow in This Conversation" lets every `vcs` public write in that conversation run unasked
     after (it allows the tool, `vcs`). Unless `/yolo` is on: as for every send after outside text (#1230), YOLO approves
-    it without asking. With no outside text read, they run unasked. A turn you didn't type is as before:
+    it without asking. With no outside text read, they run unasked. A turn you didn't type or steer is as before:
     an unattended loop's write is held or judged (below), and a guest's lifted push or draft PR runs. On an unattended loop's tick they're held
     for your Inbox instead (#1520): one item showing every argument (a PR's title and body, a comment's text), which
     runs that exact call once if you choose to and nothing otherwise. There's no Always allow, since no rule covers it.
