@@ -143,6 +143,7 @@ struct TranscriptScrollPinTests {
     private func shrink(_ table: NSTableView) {
         table.rowHeight = 10
         table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<100))
+        table.tile()   // headless, the frame is set lazily; the app's layout pass sets it before drawing
     }
 
     @Test("armed mid-transcript, the top row and its offset are where they were after the rows shrink")
@@ -200,15 +201,36 @@ struct TranscriptScrollPinTests {
         #expect(window.makeFirstResponder(table))
         anchor.pinBeforeSelecting(try key())
         #expect(anchor.pin.row == 26, "an arrow key with the transcript focused")
-        anchor.pin.disarm()
+        let source = CGEventSource(stateID: .hidSystemState)
+        let wheel = try #require(CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1,
+                                         wheel1: -10, wheel2: 0, wheel3: 0))
+        anchor.pinBeforeSelecting(try #require(NSEvent(cgEvent: wheel)))
+        #expect(anchor.pin.row == -1, "a scroll means the person is moving the view")
     }
 
-    @Test("at the bottom, where the transcript follows new messages, it isn't armed")
-    func notAtBottom() {
-        let (table, clip) = transcript(scrolledTo: 1800)
-        #expect(clip.bounds.maxY == table.frame.height)
+    @Test("a view moved after arming, by a key's own scroll or anything else, isn't pulled back to the armed row")
+    func movedAfterArming() {
+        let (table, clip) = transcript(scrolledTo: 530)
         let pin = TranscriptFocusAnchor.ScrollPin()
         pin.arm(table)
+        clip.scroll(to: NSPoint(x: 0, y: 730))
+        shrink(table)
+        #expect(clip.bounds.minY == 730)
         #expect(pin.row == -1)
+    }
+
+    @Test("in the bottom band, where the transcript follows new messages, it isn't armed")
+    func notAtBottom() {
+        let pin = TranscriptFocusAnchor.ScrollPin()
+        for y: CGFloat in [1800, 1800 - TranscriptFollow.atBottomThreshold + 1] {
+            let (table, clip) = transcript(scrolledTo: y)
+            #expect(clip.bounds.minY == y)
+            pin.arm(table)
+            #expect(pin.row == -1, "\(2000 - clip.bounds.maxY) pt from the bottom, inside the follow band")
+        }
+        let (table, _) = transcript(scrolledTo: 1800 - TranscriptFollow.atBottomThreshold - 1)
+        pin.arm(table)
+        #expect(pin.row >= 0, "just above the band, it is")
+        pin.disarm()
     }
 }
