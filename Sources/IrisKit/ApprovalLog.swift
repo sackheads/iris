@@ -44,17 +44,30 @@ struct ApprovalRecord: Codable, Equatable, Sendable {
     /// Seconds the call waited on the dialog.
     var waitSeconds: Double?
 
-    static func outcome(_ source: AppState.ApprovalSource?, probe: LoopApprovalProbe) -> Outcome {
+    /// `cancelled`: the call's task was cancelled (Stop, or its subagent torn down) before anything approved it.
+    static func outcome(_ source: AppState.ApprovalSource?, probe: LoopApprovalProbe, cancelled: Bool = false) -> Outcome {
         if source != nil { return .approved }
         if probe.held { return .held }
         // Every resolver says how the ask ended; one that didn't took it off the queue unanswered.
         if probe.asked { return probe.askOutcome ?? .stopped }
+        // #1930: a Stop while Vibecop was still deciding ends the call before any ask; nothing refused it.
+        if cancelled, !probe.deniedByVibecop { return .stopped }
         return .refused
     }
 
-    static func layer(_ source: AppState.ApprovalSource?, probe: LoopApprovalProbe) -> String {
-        source == nil && !probe.asked && !probe.held && probe.deniedByVibecop
-            ? "vibecop-denied" : LoopApprovalRecord.layer(source, asked: probe.asked, held: probe.held)
+    /// The loop log's word, except where it can't tell a Stop or a timeout from a Deny (#1930): `LoopApprovalRecord`
+    /// keeps `person-denied` for every unanswered ask, which `scripts/pilot-tally.sh` reads.
+    static func layer(_ source: AppState.ApprovalSource?, probe: LoopApprovalProbe, cancelled: Bool = false) -> String {
+        guard source == nil, !probe.held else { return LoopApprovalRecord.layer(source, asked: probe.asked, held: probe.held) }
+        if probe.asked {
+            switch probe.askOutcome ?? .stopped {
+            case .stopped: return "stopped"
+            case .timedOut: return "timed-out"
+            default: return "person-denied"
+            }
+        }
+        if probe.deniedByVibecop { return "vibecop-denied" }
+        return cancelled ? "stopped-before-ask" : "denied"
     }
 
     /// Set while `requestApprovalSource` records the call, so an ask raised inside it isn't recorded a second time by

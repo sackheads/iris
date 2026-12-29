@@ -5938,12 +5938,15 @@ class AppState {
 
     /// #1897: one line of `logs/approvals.jsonl` for a gated call in a user-facing conversation or its delegate.
     func recordApproval(conversationId id: UUID, root: UUID, toolName: String, details: String, args: [String: JSONValue],
-                        isOwner: Bool, source: ApprovalSource?, probe: LoopApprovalProbe, vibecop: Bool? = nil) {
+                        isOwner: Bool, source: ApprovalSource?, probe: LoopApprovalProbe, vibecop: Bool? = nil,
+                        layer: String? = nil) {
         let reason = probe.askReason
+        let cancelled = Task.isCancelled
         approvalSink(ApprovalRecord(
             at: Date(), conversationId: root, delegateId: id == root ? nil : id, tool: toolName,
             shape: LoopApprovalRecord.shape(tool: toolName, details: details, action: args["action"]?.stringValue),
-            layer: ApprovalRecord.layer(source, probe: probe), outcome: ApprovalRecord.outcome(source, probe: probe),
+            layer: layer ?? ApprovalRecord.layer(source, probe: probe, cancelled: cancelled),
+            outcome: layer != nil ? .approved : ApprovalRecord.outcome(source, probe: probe, cancelled: cancelled),
             reason: reason?.gate.rawValue, yoloGap: reason?.yoloGap?.rawValue, yolo: isYoloRequested(id),
             vibecop: vibecop ?? vibecopEnabledOverride ?? ConfigManager.shared.enableVibecop, ownerTurn: isOwner,
             role: conversations.first { $0.id == root }?.role, judge: probe.judge, waitSeconds: probe.waitSeconds))
@@ -5957,6 +5960,16 @@ class AppState {
         guard conversations.first(where: { $0.id == root })?.isUserFacing == true else { return }
         recordApproval(conversationId: id, root: root, toolName: toolName, details: details, args: [:], isOwner: isOwnerAttended(id),
                        source: approved ? .person(probe.askReason) : nil, probe: probe)
+    }
+
+    /// #1930: an outbound call "Allow in This Conversation" (or a job's exemption) let run without reaching the ladder.
+    func recordOutboundExemption(toolName: String, details: String, args: [String: JSONValue], conversationId id: UUID,
+                                 isOwner: Bool) {
+        guard let c = conversations.first(where: { $0.id == id }), !c.isBackground else { return }
+        let root = delegationRoot(of: id)
+        guard conversations.first(where: { $0.id == root })?.isUserFacing == true else { return }
+        recordApproval(conversationId: id, root: root, toolName: toolName, details: details, args: args, isOwner: isOwner,
+                       source: nil, probe: LoopApprovalProbe(), layer: "exemption")
     }
 
     /// One line of `logs/loop-approvals.jsonl` for a gated call in a looping conversation: the ladder's, and (#1534) the

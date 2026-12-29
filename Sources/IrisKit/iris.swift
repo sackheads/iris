@@ -6790,6 +6790,11 @@ actor IrisEngine {
         let (tainted, exemption) = await MainActor.run { localState.outboundGateState(conversationId, tool: call.name) }
         guard tainted else { return .notGated }
         if let exemption {
+            let isOwner = await callIsOwner(conversationId)
+            await MainActor.run {
+                localState.recordOutboundExemption(toolName: call.name, details: OutboundTools.approvalDetails(tool: call.name, args: call.args),
+                                                   args: call.args, conversationId: conversationId, isOwner: isOwner)
+            }
             return .approved(ToolApproval(layer: .exemption, detail: exemption.rawValue))
         }
         if isUnattended {

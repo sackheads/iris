@@ -21,6 +21,20 @@ struct ApprovalLogTests {
         func generate(prompt: String, jsonSchema: String?) async throws -> String { reply }
     }
 
+    /// A Vibecop still deciding: it says it started, then waits for the call's cancellation.
+    private final class SlowVibecop: AuxiliaryInferenceEngine, @unchecked Sendable {
+        private let lock = NSLock()
+        private var began = false
+        var started: Bool { lock.withLock { began } }
+        func loadModel(config: AuxiliaryModelConfig) async throws {}
+        func unloadModel() async {}
+        func generate(prompt: String, jsonSchema: String?) async throws -> String {
+            lock.withLock { began = true }
+            try await Task.sleep(nanoseconds: 30_000_000_000)
+            return #"{"decision":"APPROVE","reason":"late"}"#
+        }
+    }
+
     private struct World {
         let state: AppState
         let sink: Sink
@@ -127,6 +141,7 @@ struct ApprovalLogTests {
         #expect(try await value(of: task) == nil)
         let r = try #require(w.sink.records.first)
         #expect(w.sink.records.count == 1 && r.outcome == .stopped && r.reason == "vibecopOff")
+        #expect(r.layer == "stopped", "nobody clicked Deny (#1930)")
     }
 
     @Test("a subagent's timeout with its call on the dialog is one line under the root: timed out")
@@ -143,8 +158,46 @@ struct ApprovalLogTests {
         state.denyPendingApprovals(for: child, outcome: .timedOut)
         #expect(try await value(of: task) == nil)
         let r = try #require(w.sink.records.first)
-        #expect(w.sink.records.count == 1 && r.outcome == .timedOut)
+        #expect(w.sink.records.count == 1 && r.outcome == .timedOut && r.layer == "timed-out")
         #expect(r.conversationId == w.cid && r.delegateId == child, "a delegate's call is logged under its root")
+    }
+
+    @Test("a Stop while Vibecop is still deciding is one line: stopped before the ask, not refused (#1930)")
+    func stoppedBeforeAsk() async throws {
+        let w = try world(); defer { w.tearDown() }
+        let state = w.state, cid = w.cid, root = w.root, vibecop = SlowVibecop()
+        let task = Task { @MainActor in
+            await AuxiliaryModelManager.$scopedEngines.withValue(["vibecop": vibecop]) {
+                await state.requestApprovalSource(toolName: "run_command", details: "touch notes.txt", workspace: root.path,
+                                                  conversationId: cid, vibecopEnabled: true, isOwner: true)
+            }
+        }
+        let deadline = TestClock.deadline(5)
+        while !vibecop.started, TestClock.now() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
+        try #require(vibecop.started)
+        task.cancel()
+        #expect(try await value(of: task) == nil)
+        #expect(state.pendingApprovals.isEmpty, "nothing was asked")
+        let r = try #require(w.sink.records.first)
+        #expect(w.sink.records.count == 1)
+        #expect(r.outcome == .stopped && r.layer == "stopped-before-ask" && r.waitSeconds == nil)
+    }
+
+    @Test("a send that Allow in This Conversation lets run is one line: approved, by the exemption (#1930)")
+    func exemptionSend() async throws {
+        let w = try world(); defer { w.tearDown() }
+        let send = "testsrv___post_message", args: [String: JSONValue] = ["to": .string("someone@example.com"), "body": .string("hi")]
+        w.state.markConversationReadUntrusted(w.cid)
+        w.state.allowOutboundInConversation(send, conversationId: w.cid)
+        let engine = IrisEngine(state: w.state, tier: .medium, client: FakeLLMClient(responses: []), retryDelays: [],
+                                protectionEnabled: false, sessionPeerCount: 1)
+        let gate = await engine.outboundGate(FunctionCall(name: send, args: args), conversationId: w.cid, workspacePath: nil,
+                                             isUnattended: false)
+        #expect(gate == .approved(ToolApproval(layer: .exemption, detail: "conversation")))
+        let r = try #require(w.sink.records.first)
+        #expect(w.sink.records.count == 1)
+        #expect(r.outcome == .approved && r.layer == "exemption" && r.tool == send && r.shape == send && r.reason == nil)
+        #expect(!String(decoding: try JSONEncoder().encode(r), as: UTF8.self).contains("someone@"))
     }
 
     @Test("Vibecop's DENY is one line: refused, with no ask and none of Vibecop's words")
