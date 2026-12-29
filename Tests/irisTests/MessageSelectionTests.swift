@@ -113,3 +113,102 @@ struct TranscriptFocusAnchorTests {
         #expect(window.firstResponder === field, "a row's own control isn't robbed of focus")
     }
 }
+
+/// #1891: a selection after a scroll shrinks the rows above the view; the pin keeps the top row put.
+@MainActor
+@Suite("The transcript's scroll pin keeps the top row where it was (#1891)")
+struct TranscriptScrollPinTests {
+    private final class Rows: NSObject, NSTableViewDataSource {
+        func numberOfRows(in tableView: NSTableView) -> Int { 100 }
+    }
+    private let rows = Rows()
+
+    /// 100 rows of 20 pt in a 200 pt view, scrolled to `y`.
+    private func transcript(scrolledTo y: CGFloat) -> (NSTableView, NSClipView) {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        let table = NSTableView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        table.addTableColumn(NSTableColumn(identifier: .init("c")))
+        table.intercellSpacing = .zero
+        table.headerView = nil
+        table.style = .plain   // no inset padding: row n starts at n × its height
+        table.rowHeight = 20
+        table.dataSource = rows
+        scroll.documentView = table
+        table.noteNumberOfRowsChanged()
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+        return (table, scroll.contentView)
+    }
+
+    /// What a re-insert does to the rows: every one back at a smaller estimate.
+    private func shrink(_ table: NSTableView) {
+        table.rowHeight = 10
+        table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<100))
+    }
+
+    @Test("armed mid-transcript, the top row and its offset are where they were after the rows shrink")
+    func repins() {
+        let (table, clip) = transcript(scrolledTo: 530)
+        #expect(table.frame.height == 2000)
+        let pin = TranscriptFocusAnchor.ScrollPin()
+        pin.arm(table)
+        #expect(pin.row == 26)
+        shrink(table)
+        #expect(table.frame.height == 1000)
+        #expect(clip.bounds.minY == 270, "row 26 at 260, 10 pt scrolled past its top as before")
+        pin.disarm()
+    }
+
+    @Test("unarmed or disarmed, the origin stays put and the view jumps: the control")
+    func control() {
+        let (table, clip) = transcript(scrolledTo: 530)
+        let pin = TranscriptFocusAnchor.ScrollPin()
+        pin.arm(table)
+        pin.disarm()
+        shrink(table)
+        #expect(clip.bounds.minY == 530)
+    }
+
+    @Test("a click in the transcript arms it, and so does a key while its table has focus; a key in the composer doesn't")
+    func armedBySelectingEvents() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 300), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
+        window.contentView = root
+        let (table, clip) = transcript(scrolledTo: 530)
+        let scroll = try #require(table.enclosingScrollView)
+        scroll.setFrameOrigin(NSPoint(x: 0, y: 100))
+        root.addSubview(scroll)
+        clip.scroll(to: NSPoint(x: 0, y: 530))
+        let anchor = TranscriptFocusAnchor.AnchorView(frame: scroll.frame)
+        root.addSubview(anchor)
+        let composer = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 80))
+        root.addSubview(composer)
+        func key() throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                          windowNumber: window.windowNumber, context: nil, characters: "\u{F701}",
+                                          charactersIgnoringModifiers: "\u{F701}", isARepeat: false, keyCode: 125))
+        }
+        #expect(window.makeFirstResponder(composer))
+        anchor.pinBeforeSelecting(try key())
+        #expect(anchor.pin.row == -1, "typing in the composer")
+        let click = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: 150, y: 200),
+                                                    modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        anchor.pinBeforeSelecting(click)
+        #expect(anchor.pin.row == 26)
+        anchor.pin.disarm()
+        #expect(window.makeFirstResponder(table))
+        anchor.pinBeforeSelecting(try key())
+        #expect(anchor.pin.row == 26, "an arrow key with the transcript focused")
+        anchor.pin.disarm()
+    }
+
+    @Test("at the bottom, where the transcript follows new messages, it isn't armed")
+    func notAtBottom() {
+        let (table, clip) = transcript(scrolledTo: 1800)
+        #expect(clip.bounds.maxY == table.frame.height)
+        let pin = TranscriptFocusAnchor.ScrollPin()
+        pin.arm(table)
+        #expect(pin.row == -1)
+    }
+}

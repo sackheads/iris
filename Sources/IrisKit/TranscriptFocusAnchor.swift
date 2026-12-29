@@ -41,8 +41,12 @@ struct TranscriptFocusAnchor: NSViewRepresentable {
             guard window != nil else { return }
             // Acted on after AppKit has handled the event: a row's button, link or menu has
             // finished its own click by then, and the event itself always goes on unchanged.
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
-                if let self, event.window === self.window {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .keyDown, .scrollWheel]) { [weak self] event in
+                guard let self, event.window === self.window else { return event }
+                // The pin is armed here, before AppKit handles the event, so it holds the rows as
+                // they were before the selection the event makes (#1891).
+                MainActor.assumeIsolated { self.pinBeforeSelecting(event) }
+                if event.type == .leftMouseDown || event.type == .leftMouseUp {
                     let point = event.locationInWindow
                     let isDown = event.type == .leftMouseDown
                     // Recorded here, synchronously, at the physical event: the plan's own point
@@ -53,6 +57,22 @@ struct TranscriptFocusAnchor: NSViewRepresentable {
                     DispatchQueue.main.async { isDown ? self.mouseWentDown(at: point) : self.focusTable(clickedAt: point) }
                 }
                 return event
+            }
+        }
+
+        let pin = ScrollPin()
+
+        /// A click in the transcript, or a key while its table has focus, can change the selection;
+        /// a scroll means the person is moving the view themselves.
+        func pinBeforeSelecting(_ event: NSEvent) {
+            guard enabled, event.type != .scrollWheel, let window, let root = window.contentView else {
+                pin.disarm(); return
+            }
+            let frame = convert(bounds, to: nil)
+            guard let table = Self.table(containing: NSPoint(x: frame.midX, y: frame.midY), in: root) else { return }
+            if event.type == .leftMouseDown ? frame.contains(event.locationInWindow)
+                                            : event.type == .keyDown && window.firstResponder === table {
+                pin.arm(table)
             }
         }
 
@@ -98,6 +118,49 @@ struct TranscriptFocusAnchor: NSViewRepresentable {
                 if let found = table(containing: point, in: sub) { return found }
             }
             return nil
+        }
+    }
+
+    /// Keeps the transcript's top visible row where it was across the update a selection sets off
+    /// (#1891). On the first selection after a scroll, SwiftUI's List removes and re-inserts its rows;
+    /// the off-screen ones fall back to their estimated height, the table shrinks under a fixed scroll
+    /// origin, and the view jumps. The pin re-places that row in the table's own frame change, before
+    /// anything is drawn. It is never armed at the bottom, where the transcript follows new messages,
+    /// and it lasts half a second or until the next scroll.
+    @MainActor final class ScrollPin {
+        private(set) var row = -1
+        private var offset: CGFloat = 0
+        private var observer: NSObjectProtocol?
+
+        func arm(_ table: NSTableView) {
+            disarm()
+            guard let clip = table.enclosingScrollView?.contentView,
+                  clip.bounds.maxY < table.frame.height - 1 else { return }
+            let top = table.rows(in: clip.bounds).location
+            guard top < table.numberOfRows else { return }
+            row = top
+            offset = clip.bounds.minY - table.rect(ofRow: top).minY
+            table.postsFrameChangedNotifications = true
+            observer = NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification, object: table, queue: nil) { [weak self, weak table] _ in
+                MainActor.assumeIsolated { if let table { self?.restore(table) } }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.disarm() }
+        }
+
+        func disarm() {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            row = -1
+        }
+
+        func restore(_ table: NSTableView) {
+            guard row >= 0, row < table.numberOfRows, let scroll = table.enclosingScrollView else { return }
+            let clip = scroll.contentView
+            let y = min(max(0, table.rect(ofRow: row).minY + offset), max(0, table.frame.height - clip.bounds.height))
+            guard abs(y - clip.bounds.minY) > 0.5 else { return }
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
+            scroll.reflectScrolledClipView(clip)
         }
     }
 }
