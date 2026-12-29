@@ -7501,8 +7501,16 @@ class AppState {
     /// a guest, and no peer's message ever reached it or its root. The same reading YOLO uses (`isYoloMode`).
     func isOwnerAttended(_ conversationId: UUID) -> Bool {
         let root = delegationRoot(of: conversationId)
-        if isGuestOriginTurn(conversationId) || isGuestOriginTurn(root) { return false }
         if [conversationId, root].contains(where: { id in conversations.first { $0.id == id }?.hasPeerInput == true }) { return false }
+        return isOwnersConversation(conversationId)
+    }
+
+    /// `isOwnerAttended` without its peer-input clause: a user-facing conversation (and root), not a job's, not
+    /// started or steered by a guest. #1929: `vcs`'s attended check reads this, so a peer's message that once reached
+    /// the conversation doesn't make the owner's own later typed turn unattended; it still turns YOLO off there.
+    func isOwnersConversation(_ conversationId: UUID) -> Bool {
+        let root = delegationRoot(of: conversationId)
+        if isGuestOriginTurn(conversationId) || isGuestOriginTurn(root) { return false }
         guard let conv = conversations.first(where: { $0.id == conversationId }), !conv.isBackground, !conv.isGuest,
               let rootConv = conversations.first(where: { $0.id == root }), rootConv.isUserFacing else { return false }
         return true
