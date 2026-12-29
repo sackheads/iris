@@ -3834,6 +3834,8 @@ actor IrisEngine {
             let content = Content(role: "user", parts: [Part(text: line)])
             await MainActor.run { localState?.appendContentToHistory(for: conversationId, content: content) }
             added = true
+            // #1929: the owner's own composer text, read into this turn, makes the rest of it theirs for `vcs`.
+            if steer.origin == .user, !steer.isGuestOrigin { VCSTool.ownerSteer?.mark() }
             // #187 §0.5 structural ruling: no per-turn marking needed here — a peer steer can only
             // reach this loop via `queuePeerArrival`'s busy path, which already marked the
             // conversation's sticky taint at enqueue time, before this drain ever ran.
@@ -4311,11 +4313,13 @@ actor IrisEngine {
                         // #1435 (dev-2's review): only a turn the owner typed is the owner's; a tick, an alarm,
                         // an event or an answer in their own conversation isn't.
                         await VCSTool.$ownerTypedTurn.withValue(source == "UI") {
+                        await VCSTool.$ownerSteer.withValue(VCSTool.OwnerSteer()) {
                             if let refusal, let profileModel {
                                 await refuseProfileRoutedTurn(refusal, model: profileModel, source: source, conversationId: conversationId)
                             } else {
                                 await processInputBody(input, source: source, conversationId: conversationId, inlineParts: inlineParts, restrictToGoalComplete: restrictToGoalComplete, turnBudget: turnBudget, usageSink: usageSink, goalFacts: goalFacts, agentProfile: agentProfile)
                             }
+                        }
                         }
                     }
                 }
@@ -7439,8 +7443,8 @@ actor IrisEngine {
     }
 
     /// #1435: whose `vcs` policy a call on this conversation's current turn acts under, whether the conversation has
-    /// read outside text, and whether the owner is attending the turn: one they typed (`VCSTool.ownerTypedTurn`, so
-    /// never a loop tick, an alarm or an event), in a conversation `AppState.isOwnersConversation` says is theirs
+    /// read outside text, and whether the owner is attending the turn: one they typed, or steered from the composer
+    /// since (`VCSTool.ownerAtTurn`, so never a loop tick, an alarm or an event on its own), in a conversation `AppState.isOwnersConversation` says is theirs
     /// (never guest-started or steered, never a background run). Not `isOwnerAttended` (#1929): its sticky
     /// `hasPeerInput` hard-refused the owner's own typed turns after a peer once wrote; such a turn's tainted write now
     /// reaches `outboundGate`'s ask, and YOLO, which does read peer input, stays off there.
@@ -7448,7 +7452,7 @@ actor IrisEngine {
         let guestOrigin = await isGuestOriginConversation(conversationId)
         let localState = state
         let principal = self.principal
-        let ownerTypedTurn = VCSTool.ownerTypedTurn
+        let ownerTypedTurn = VCSTool.ownerAtTurn
         return await MainActor.run {
             let conversation = localState?.conversations.first { $0.id == conversationId }
             let ownerAttended = ownerTypedTurn && conversation?.isBackground == false

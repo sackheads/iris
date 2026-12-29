@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import os
 @testable import IrisKit
 
 /// #1862 (Brian's I-407, "more verbs"): `vcs`'s `pr_diff`, `pr_list`, `issue_create` and `issue_comment`. The reads go
@@ -373,5 +374,102 @@ struct VCSOwnerTurnAfterPeerTests {
         let turn = await VCSTool.$ownerTypedTurn.withValue(true) { await engine.vcsTurn(id) }
         #expect(!turn.ownerAttended)
         #expect(await refusal(engine, id, ownerTyped: true) != nil)
+    }
+}
+
+/// #1929 (#1926's addendum): Brian typed a steer into a running /loop tick, and its vcs write was refused, so he had to wait
+/// for the loop to go idle and type it again. The owner's own composer steer now makes the rest of that turn theirs for vcs.
+@MainActor
+@Suite("vcs: the owner's steer into a running tick makes the rest of that turn theirs (#1929)", .timeLimit(.minutes(1)))
+struct VCSOwnerSteerTests {
+    struct Outcome { var asked: ToolApprovalRequest?; var sent: Int; var result: String }
+
+    /// One `/loop` tick (source `Loop`) in a role session that has read outside text, calling `vcs pr_comment`. `steer`
+    /// is queued while the tick runs, before its first model round reads it.
+    private func tick(steer: AppState.PendingUserMessage.Origin?, app: AppState? = nil, id: UUID? = nil) async throws -> (Outcome, AppState, UUID) {
+        let app = app ?? AppState()
+        let id = id ?? UUID()
+        if app.conversations.first(where: { $0.id == id }) == nil {
+            app.conversations.removeAll()
+            app.createNewConversation(id: id)
+        }
+        let idx = try #require(app.conversations.firstIndex { $0.id == id })
+        app.conversations[idx].hasUntrustedToolOutput = true
+        app.conversations[idx].role = "dogfood"   // Brian's was a role session; a tick is offered vcs only there
+        let args: [String: JSONValue] = ["action": .string("pr_comment"), "repo": .string("sackheads/iris"), "pr": .int(9), "body": .string("b")]
+        let part = Part(text: nil, functionCall: FunctionCall(name: VCSTool.name, args: args), functionResponse: nil,
+                        thought_signature: nil, thoughtSignature: nil)
+        let model = FakeLLMClient(responses: [
+            GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [part]))], usageMetadata: nil),
+            GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [Part(text: "done")]))], usageMetadata: nil),
+        ])
+        let queued = OSAllocatedUnfairLock(initialState: false)
+        let engine = IrisEngine(state: app, tier: .medium, principal: .main, client: model, retryDelays: [],
+                                protectionEnabled: false, sessionPeerCount: 0,
+                                roundStartHook: { _ in
+            guard let steer, !queued.withLock({ let was = $0; $0 = true; return was }) else { return }
+            await MainActor.run {
+                app.enqueuePendingUserMessage(text: "post it", attachments: [], for: id, isPeer: steer == .peer)
+            }
+        }, githubToolsEnabled: true)
+        let recorder = VCSVerbsTests.Recorder()
+        let mirror = VCSMirror(root: FileManager.default.temporaryDirectory.appendingPathComponent("iris-1929-\(UUID().uuidString)"),
+                               remoteURL: { _ in "/nonexistent" }, credentialConfig: [])
+        let scoped = VCSTool.Scoped(client: VCSVerbsTests.client(recorder), mirror: mirror)
+        let before = app.conversations[idx].history.count
+        let task = Task { await VCSTool.$scoped.withValue(scoped) { await engine.processInput("tick", source: IrisEngine.loopSource, conversationId: id) } }
+        var asked: ToolApprovalRequest?
+        let deadline = TestClock.deadline(5)
+        while TestClock.now() < deadline {
+            if let request = app.pendingApprovals.first { asked = request; app.resolveApproval(id: request.id, .approve); break }
+            try await Task.sleep(nanoseconds: 5_000_000)
+            let history = app.conversations.first(where: { $0.id == id })?.history ?? []
+            if history.dropFirst(before).contains(where: { $0.parts.contains { $0.functionResponse != nil } }) { break }
+        }
+        try await value(of: task)
+        let history = app.conversations.first(where: { $0.id == id })?.history ?? []
+        let result = history.dropFirst(before).flatMap(\.parts).compactMap { $0.functionResponse?.response["result"]?.stringValue }.joined(separator: "\n")
+        return (Outcome(asked: asked, sent: recorder.sent.count, result: result), app, id)
+    }
+
+    @Test("Brian's case: a composer steer into a running tick, then a tainted vcs write in that same turn, asks and isn't refused")
+    func ownerSteerAsks() async throws {
+        let (outcome, _, _) = try await tick(steer: .user)
+        let asked = try #require(outcome.asked, "the write asks: \(outcome.result)")
+        #expect(asked.humanOnly)
+        #expect(!outcome.result.contains(VCSTool.noCallerRefusal) && !outcome.result.contains("With nobody watching"), "\(outcome.result)")
+        #expect(outcome.sent == 1, "approved, it posts: \(outcome.result)")
+    }
+
+    @Test("a peer's message into the same tick doesn't make it the owner's: refused, no ask")
+    func peerSteerRefused() async throws {
+        let (outcome, _, _) = try await tick(steer: .peer)
+        #expect(outcome.asked == nil && outcome.sent == 0)
+        #expect(outcome.result.contains("With nobody watching"), "\(outcome.result)")
+    }
+
+    @Test("the next tick, with no steer, starts as nobody's again")
+    func nextTickStartsFalse() async throws {
+        let (first, app, id) = try await tick(steer: .user)
+        #expect(first.sent == 1)
+        let (second, _, _) = try await tick(steer: nil, app: app, id: id)
+        #expect(second.asked == nil && second.sent == 0)
+        #expect(second.result.contains("With nobody watching"), "\(second.result)")
+    }
+
+    @Test("delegate_external doesn't read the steer: only a turn the owner typed may delegate")
+    func delegateUnchanged() async {
+        let app = AppState()
+        app.conversations.removeAll()
+        let id = UUID()
+        app.createNewConversation(id: id)
+        let engine = IrisEngine(state: app, tier: .medium, principal: .main, client: FakeLLMClient(responses: []), retryDelays: [],
+                                protectionEnabled: false, sessionPeerCount: 0, githubToolsEnabled: true)
+        let steer = VCSTool.OwnerSteer()
+        steer.mark()
+        await VCSTool.$ownerSteer.withValue(steer) {
+            #expect(VCSTool.ownerAtTurn)
+            #expect(await engine.delegateOwnerTyped(id) == false)
+        }
     }
 }
