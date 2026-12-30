@@ -182,6 +182,30 @@ elif kill -0 "$(cat "$tmp/grandchild2")" 2>/dev/null; then
     echo "FAIL an interrupted run's background job outlived it"; kill "$(cat "$tmp/grandchild2")"; fail=1
 else echo "ok   an interrupt ends the run and everything it started (exit $got)"; fi
 
+# #1858: start times are read in UTC, so a time zone change mid-run can't make a recorded start stop matching. On a
+# host whose own zone is UTC the comparison can't tell, so the second line checks the reading isn't the far zone's.
+if python3 -I - "$here/a2a-live-bounded.py" <<'PY'
+import importlib.util, os, subprocess, sys
+spec = importlib.util.spec_from_file_location("bounded", sys.argv[1]); m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+def lstart(tz):
+    return subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(os.getpid())], capture_output=True, text=True,
+                          env={"LC_ALL": "C", "PATH": "/usr/bin:/bin", "TZ": tz}).stdout.strip()
+got = m.snapshot()[os.getpid()][1]
+assert got == lstart("UTC0"), (got, lstart("UTC0"))
+assert got != lstart("Pacific/Kiritimati"), "UTC+14 reads differently, so the check above can tell"
+PY
+then echo "ok   start times are recorded in UTC, whatever the Mac's time zone"
+else echo "FAIL the recorded start times follow the local time zone"; fail=1; fi
+
+# #1858: a stdout closed early doesn't turn a finished run's status into a failure; the log still has everything.
+"$here/a2a-live-bounded.py" 20 "$tmp/closed.log" /bin/sh -c 'i=0; while [ $i -lt 2000 ]; do echo "line $i of the run"; i=$((i+1)); done' \
+    2>"$tmp/closed.err" | head -c 1 >/dev/null
+got=${PIPESTATUS[0]}
+if [ "$got" -ne 0 ]; then echo "FAIL a run whose stdout closed early exited $got: $(head -c 300 "$tmp/closed.err")"; fail=1
+elif ! grep -q "line 1999 of the run" "$tmp/closed.log"; then echo "FAIL the log lost output after stdout closed"; fail=1
+else echo "ok   a closed stdout keeps a finished run's status (0), and the log has every line"; fi
+
 # #1841: a cut reads only the documented config; a leftover IRIS_A2A_LIVE_CONFIG never reaches the check. release.sh
 # can't run here (it signs and notarizes), so this pins the line both its calls go through.
 if grep -qF 'LIVE_CHECK=(env -u A2A_LIVE_CHECK_TEST_FILTER -u A2A_LIVE_CHECK_TIMEOUT_SECONDS -u IRIS_A2A_LIVE_CONFIG' \
