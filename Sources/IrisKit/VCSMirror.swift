@@ -32,14 +32,19 @@ actor VCSMirror {
     /// A test's hook, run in `resolve` after `.build/repositories` is checked and before anything is written there, to
     /// swap a link in at the worst moment.
     private let beforeResolveWrite: (@Sendable () -> Void)?
+    /// #1914: the SHA-256 of the token the identity check ran with, handed to the credential helper, which answers only
+    /// for that token: a token another process swapped in since isn't sent.
+    private let tokenFingerprint: @Sendable () -> Data?
 
     /// `remoteURL` and `credentialConfig` are injectable so a test's "GitHub" is a local bare repository with no
     /// credential; production is `https://github.com/<repo>.git` through Iris's own credential helper.
     init(root: URL = IrisPaths.default.vcsDir,
          remoteURL: @escaping @Sendable (String) -> String = { "https://github.com/\($0).git" },
          credentialConfig: [(key: String, value: String)]? = nil, limits: Limits = Limits(), git: String? = nil,
-         packageURL: @escaping @Sendable (String) -> String = { $0 }, beforeResolveWrite: (@Sendable () -> Void)? = nil) {
+         packageURL: @escaping @Sendable (String) -> String = { $0 }, beforeResolveWrite: (@Sendable () -> Void)? = nil,
+         tokenFingerprint: @escaping @Sendable () -> Data? = { ConfigManager.shared.gitHubCheckedTokenFingerprint }) {
         self.root = root
+        self.tokenFingerprint = tokenFingerprint
         self.remoteURL = remoteURL
         self.credentialConfig = credentialConfig ?? Self.helperConfig()
         self.limits = limits
@@ -99,6 +104,9 @@ actor VCSMirror {
             "GIT_PAGER": "cat", "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1",
             "GIT_CONFIG_COUNT": String(pairs.count),
         ]
+        if network && credentials, let fingerprint = tokenFingerprint() {
+            env[GitCredentialHelperCLI.fingerprintEnvironmentName] = GitCredentialHelperCLI.hex(fingerprint)
+        }
         for (i, pair) in pairs.enumerated() {
             env["GIT_CONFIG_KEY_\(i)"] = pair.key
             env["GIT_CONFIG_VALUE_\(i)"] = pair.value
