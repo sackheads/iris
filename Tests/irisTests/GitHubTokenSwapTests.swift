@@ -146,8 +146,8 @@ struct GitHubTokenSwapTests {
         #expect(GitHubProxyClient.checkedToken(keychain: rig.keychain, config: rig.config) == Self.second)
     }
 
-    @Test("vcs push and fetch go to git only with the checked token (Brian's review): a swap gets the refusal and the re-check, not git's own auth failure",
-          arguments: [["action": "push", "branch": "agent/dev/x"], ["action": "fetch", "branch": "agent/dev/x"], ["action": "fetch"]])
+    @Test("vcs push, fetch and resolve go to git only with the checked token (Brian's and dev-2's reviews): a swap gets the refusal and the re-check, not git's own auth failure",
+          arguments: [["action": "push", "branch": "agent/dev/x"], ["action": "fetch", "branch": "agent/dev/x"], ["action": "fetch"], ["action": "resolve"]])
     func mirrorChecksFirst(_ call: [String: String]) async throws {
         let rig = await checked()
         let kicks = armKick(rig)
