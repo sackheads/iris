@@ -966,6 +966,10 @@ class AppState {
     @ObservationIgnored var buildIdentity: BuildIdentity = .current
     /// The pause between `/fake-thinking`'s fragments; a test sets it.
     @ObservationIgnored var fakeThinkingPace: Duration = FakeThinking.pace
+    /// Called with each fragment's index once it is in the bubble; a test steps the play with it.
+    @ObservationIgnored var fakeThinkingStep: (@MainActor (Int) -> Void)?
+    /// The last play's task, for a test to await.
+    @ObservationIgnored private(set) var fakeThinkingTask: Task<Void, Never>?
     /// The manager `createNewConversation` fires SessionStart through; a test injects its own.
     @ObservationIgnored var sessionStartHooks = HookManager.shared
     /// What each profiled conversation's file read last time, so a change of state is said once,
@@ -4632,7 +4636,7 @@ class AppState {
         } else if trimmed == "/yolo" || trimmed.hasPrefix("/yolo ") {
             handleYoloCommand(trimmed, convId: convId)
             return true
-        } else if trimmed == FakeThinking.command, buildIdentity == .dev {
+        } else if trimmed == FakeThinking.command || trimmed.hasPrefix(FakeThinking.command + " "), buildIdentity == .dev {
             playFakeThinking(in: convId)
             return true
         } else if trimmed == "/a2a" || trimmed.hasPrefix("/a2a ") {
@@ -9757,10 +9761,13 @@ class AppState {
     private func playFakeThinking(in convId: UUID) {
         emitCommandOutput(FakeThinking.notice, format: .system, to: convId)
         let pace = fakeThinkingPace
-        runThinkingTask(conversationId: convId) { [self] in
-            for fragment in FakeThinking.fragments {
-                do { try await Task.sleep(for: pace) } catch { break }
+        fakeThinkingTask = runThinkingTask(conversationId: convId) { [self] in
+            for (index, fragment) in FakeThinking.fragments.enumerated() {
+                if pace > .zero {
+                    do { try await Task.sleep(for: pace) } catch { break }
+                } else if Task.isCancelled { break }
                 thinkingNotes.append(fragment, to: convId)
+                fakeThinkingStep?(index)
             }
             thinkingNotes.clear(convId)
         }
