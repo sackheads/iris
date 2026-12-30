@@ -28,6 +28,7 @@ struct HookManager {
 
     /// Environment variables scrubbed before spawning any hook process so that
     /// provider API keys and Google OAuth secrets never leak into hook scripts.
+    /// Narrower than a role command's strip on purpose (#1844, Brian's I-460): a hook is the owner's own script.
     static let sensitiveEnvKeys: [String] = [
         "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",
@@ -250,12 +251,17 @@ struct HookManager {
     /// stdout and stderr drain, so neither side can fill a pipe and stall; on timeout or cancel
     /// the whole group gets SIGTERM, then SIGKILL; and a background job the hook left holding its
     /// pipes cannot keep the turn waiting. Secrets are scrubbed and the login-shell PATH applied.
+    /// What a hook inherits from `base`: all of it but `sensitiveEnvKeys`. Its other tokens and a URL's credentials stay,
+    /// since an owner's hook may need them (#1844, I-460); a role command and `delegate_external` get the wide strip.
+    static func hookEnvironment(_ base: [String: String]) -> [String: String] {
+        base.filter { !sensitiveEnvKeys.contains($0.key) }
+    }
+
+    /// `base`: the environment the hook inherits from, Iris's own; a test passes its own (dev-3's #1945 review).
     static func runHookProcess(executable: String, arguments: [String], payload: Data?, timeoutSeconds: Double,
-                               onKilled: (@Sendable () -> Void)? = nil) async -> Result<ProcessGroupRunner.Output, Error> {
-        var env = ProcessInfo.processInfo.environment
-        for key in sensitiveEnvKeys {
-            env.removeValue(forKey: key)
-        }
+                               onKilled: (@Sendable () -> Void)? = nil,
+                               base: [String: String] = ProcessInfo.processInfo.environment) async -> Result<ProcessGroupRunner.Output, Error> {
+        var env = hookEnvironment(base)
         env["GEMINI_CWD"] = FileManager.default.currentDirectoryPath
         env = BinaryResolver.commandEnvironment(base: env)
         return await ProcessGroupRunner.capture(executable: executable, arguments: arguments, environment: env,

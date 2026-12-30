@@ -103,8 +103,9 @@ sessions gets (the token only with GitHub):
   clone's own `.git` is the session's to change, so don't run git there yourself without checking its `.git/hooks` and
   `.git/config` first. A role command otherwise gets
   the environment Iris itself was started with, less anything named like a secret (`*_TOKEN`, `*_API_KEY`,
-  `*_SECRET`, `*_PASSWORD`, `AWS_*` and the like; see [Loops](loops.md)), so a terminal's own `GH_TOKEN` never
-  arrives, switch or no switch, but a secret under an ordinary name would. A secret its profile names arrives on
+  `*_SECRET`, `*_PASSWORD`, `AWS_*` and the like; see [Loops](loops.md)) and the credentials in any URL it keeps
+  (#1844), so a terminal's own `GH_TOKEN` never arrives, switch or no switch, but a secret under an ordinary name,
+  outside a URL's userinfo, would. A secret its profile names arrives on
   purpose ([Secrets](#secrets)).
 
 **Reviewing a pull request needs no clone.** `gh pr view`, `gh pr diff` and `gh pr checks` (with `-R owner/repo` for
@@ -133,8 +134,9 @@ code with the token. Text from an outside repository or page can carry instructi
 - **A command that prints the token puts it in the conversation**, and from there in what the model is sent. Iris
   replaces the token in a command's output where it appears as it is, which catches an accidental `env`, but that's a
   convenience, not a boundary: an encoded or split print, or one the command sends somewhere, gets past it.
-- **Iris's own environment reaches the session's commands, less anything named like a secret.** A secret kept under an
-  ordinary name in the environment Iris was started with has the internet too. With either switch on, the command's own
+- **Iris's own environment reaches the session's commands, less anything named like a secret and the credentials in
+  its URLs.** A secret kept under an ordinary name in the environment Iris was started with, outside a URL's userinfo,
+  has the internet too. With either switch on, the command's own
   shell reads none of your startup files (it runs as `zsh -f`, with no `ZDOTDIR`, and no `BASH_ENV` or `ENV` for a bash or sh it starts), so an export in `~/.zshenv` doesn't
   reach the command itself, and a command that needs a `PATH` entry from there won't find it either. A shell or script
   the command starts in turn still reads its own startup files, `~/.zshenv` included.

@@ -59,7 +59,8 @@ off, with Plan as the ceiling.
 ## What the CLI is given
 
 - **Your login, never an API key.** Anything named like a secret in Iris's environment (`ANTHROPIC_API_KEY`,
-  `GEMINI_API_KEY` and the like) is removed from the child's, so it uses your subscription.
+  `GEMINI_API_KEY` and the like) is removed from the child's, so it uses your subscription, and a URL in what's kept
+  loses its credentials, as for a role command ([Loops](loops.md), #1844).
 - **No prompts it could wait on.** Its input is closed; `claude` runs with permission prompts denied automatically, and
   `agy`'s print mode does the same.
 - **claude loads only your own settings** (`--setting-sources user`). Its print mode skips the workspace trust dialog, so
