@@ -11005,7 +11005,8 @@ extension IrisEngine {
     /// write-back channel exactly like USER.md/AGENTS.md (the model can retype what it read), so a marker still deleted
     /// (on a line with a hidden break) gets the same #1209 notice, not cached — an artifact read is already a one-shot,
     /// content-addressed lookup, nothing like USER.md's per-turn re-guard. `firstLine` is the attachment's line that
-    /// follows the name and its blank line, so the notice names the attachment's own lines.
+    /// follows the name and its blank line, so the notice names the attachment's own lines. A line still changed (an
+    /// invisible character, a chat-template token, an escaped close) is named with #959's notice, as read_file names it.
     static func guardArtifactText(_ text: String, protectionEnabled: Bool?, firstLine: Int = 1) async -> String {
         // #735's one entry point: the strip records the lines a role delimiter came from, and tier
         // 2 scores each alone, which a strip before `sanitize` would have hidden.
@@ -11014,7 +11015,11 @@ extension IrisEngine {
             fidelity: .marksRoleMarkers)
         let marked = judged.markerLineNumbers.filter { $0 > 2 }.map { $0 - 3 + firstLine }
         let noted = Self.notingStrippedMarkers(judged.text, lines: judged.strippedMarkerLines)
-        return Self.attachmentMarkerNotice(lineNumbers: marked).map { noted + "\n" + $0 } ?? noted
+        let markersNoted = Self.attachmentMarkerNotice(lineNumbers: marked).map { noted + "\n" + $0 } ?? noted
+        // #959's notice, as read_file gives it: a line the guard changed is named, so a write-back is never silent.
+        let altered = judged.divergedLineNumbers.filter { $0 > 2 }.map { $0 - 3 + firstLine }
+        guard !altered.isEmpty else { return markersNoted }
+        return markersNoted + "\n" + Self.alteredReadNotice(count: altered.count, lineNumbers: altered)
     }
 
     /// `roleMarkerNotice`'s words for an attachment (#1931): the sender wrote these lines, not a tool.
