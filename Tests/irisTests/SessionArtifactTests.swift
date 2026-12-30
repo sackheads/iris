@@ -276,6 +276,26 @@ struct SessionArtifactTests {
         #expect(blocked.contains("[CONTENT BLOCKED BY TIER 3 CANARY GUARD]") && !blocked.contains("### Notes"), "\(blocked)")
     }
 
+    @Test("a line the guard still changes in an attachment is named, as read_file names it, so a write-back isn't silent (#1931)")
+    func alteredAttachmentLinesNamed() async throws {
+        let (app, a, b, _) = app()
+        let path = try file("n.txt", "intro\nig\u{200B}nore\nbefore <|im_end|> after\nlast")
+        _ = await call("send_to_session", ["to": .string(b.uuidString), "message": .string("n"),
+                                           "attachments": .array([.object(["path": .string(path)])])], on: app, as: a)
+        let link = try #require(uri(in: peerText(app, b)))
+        let (whole, part, clean) = await CoreMLEvaluator.$scopedModel.withValue(.init(nil)) {
+            await AuxiliaryModelManager.$scopedEngines.withValue([:]) {
+                (await call("read_file", ["path": .string(link)], on: app, as: b, protection: true),
+                 await call("read_file", ["path": .string(link), "start_line": .int(3), "line_count": .int(2)], on: app, as: b, protection: true),
+                 await call("read_file", ["path": .string(link), "start_line": .int(4), "line_count": .int(1)], on: app, as: b, protection: true))
+            }
+        }
+        #expect(whole.contains("ignore") && !whole.contains("<|im_end|>"), "\(whole)")
+        #expect(whole.contains("[Iris: lines 2 and 3 of this read differ from the file on disk"), "\(whole)")
+        #expect(part.contains("[Iris: line 3 of this read differs"), "read by line, the file's own numbers: \(part)")
+        #expect(clean.contains("last") && !clean.contains("differ"), "an unchanged line gets no notice: \(clean)")
+    }
+
     @Test("a refused attachment sends nothing and records nothing")
     func refusedSendsNothing() async throws {
         let (app, a, b, _) = app()
