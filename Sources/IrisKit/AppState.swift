@@ -7487,12 +7487,13 @@ class AppState {
     }
 
     /// #1397 part 2 (Brian, 11-26): asks the person whether to read `path` with no on-device check, because none
-    /// could run (`cause`). Only on a turn the owner is at: a job, a guest's or a peer's turn, a delegate of one,
-    /// and a headless run all get false at once, so the read stays blocked. It's a person's call: YOLO, the
-    /// allowlist and Vibecop never answer it. True to read this once (a "until restart" click also records the scope).
-    func requestGuardBypass(conversationId: UUID, path: String, cause: String, scope: GuardBypassScope) async -> Bool {
+    /// could run (`cause`). Only on a turn the owner is at (`isOwnerAtGuardBypass`): a job, a guest's or a peer's turn, a
+    /// delegate of one, and a headless run all get false at once, so the read stays blocked. It's a person's call: YOLO,
+    /// the allowlist and Vibecop never answer it. True to read this once (a "until restart" click also records the scope).
+    func requestGuardBypass(conversationId: UUID, path: String, cause: String, scope: GuardBypassScope,
+                            ownerAtTurn: Bool = VCSTool.ownerAtTurn) async -> Bool {
         // `autoApproveTools` is a headless driver's switch (ScenarioRunner), not YOLO: nobody is there to answer.
-        guard isOwnerAttended(conversationId), !autoApproveTools else { return false }
+        guard isOwnerAtGuardBypass(conversationId, ownerAtTurn: ownerAtTurn), !autoApproveTools else { return false }
         let what: String
         switch scope {
         case .library: what = "This library is set to on-device checks only"
@@ -7512,6 +7513,14 @@ class AppState {
         let root = delegationRoot(of: conversationId)
         if [conversationId, root].contains(where: { id in conversations.first { $0.id == id }?.hasPeerInput == true }) { return false }
         return isOwnersConversation(conversationId)
+    }
+
+    /// #1397 part 2's "the owner is at this turn", for the on-device bypass ask and its until-restart scope (Iris's #1933
+    /// dogfood F3): `isOwnerAttended`, or, after a peer's message reached the conversation or its root, the owner's own turn
+    /// (`VCSTool.ownerAtTurn`) in a conversation of theirs. Only wider than `isOwnerAttended`, never narrower: a delegate's
+    /// turn, a tick or an alarm keeps the prompt it had while no peer wrote, and a peer-started turn still gets false.
+    func isOwnerAtGuardBypass(_ conversationId: UUID, ownerAtTurn: Bool = VCSTool.ownerAtTurn) -> Bool {
+        isOwnersConversation(conversationId) && (ownerAtTurn || !peerMessaged(conversationId))
     }
 
     /// `isOwnerAttended` without its peer-input clause: a user-facing conversation (and root), not a job's, not

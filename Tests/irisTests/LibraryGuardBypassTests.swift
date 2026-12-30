@@ -47,7 +47,7 @@ struct LibraryGuardBypassTests {
     /// One turn running `call` in `conversation` of `app`. A responder answers each bypass card with `answer`
     /// (nil: never answers, the test fails on the time limit if one is raised then) and records it.
     private func run(_ call: FunctionCall, app: AppState, conversation: UUID, store: LibraryGuardStore,
-                     answer: AppState.ApprovalResolution? = nil) async throws -> Run {
+                     answer: AppState.ApprovalResolution? = nil, source: String = "UI") async throws -> Run {
         func reply(_ part: Part) -> GeminiResponse {
             GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [part]))], usageMetadata: nil)
         }
@@ -70,7 +70,7 @@ struct LibraryGuardBypassTests {
         await GuardTierHealth.$scoped.withValue(health) {
             await CoreMLEvaluator.$scopedModel.withValue(.init(PassingTier2())) {
                 await AuxiliaryModelManager.$scopedEngines.withValue([:]) {
-                    await engine.processInput("go", source: "UI", conversationId: conversation)
+                    await engine.processInput("go", source: source, conversationId: conversation)
                 }
             }
         }
@@ -144,7 +144,9 @@ struct LibraryGuardBypassTests {
         case "headless": app.autoApproveTools = true
         default: break
         }
-        let run = try await run(read(note), app: app, conversation: id, store: store, answer: .approve)
+        // A peer's message starts the peer's turn: after #1929 the owner's own typed turn there is theirs (below).
+        let run = try await run(read(note), app: app, conversation: id, store: store, answer: .approve,
+                                source: kind == "peer" ? IrisEngine.peerSource : "UI")
         #expect(run.asked.isEmpty, "\(kind) was offered the bypass")
         // A job's read_file stops earlier, at the approval nobody is there to give; the rest reach the guard's block.
         #expect(!run.result.contains(marker) && (kind == "job" || run.result.contains("on-device checks only")),
@@ -170,7 +172,7 @@ struct LibraryGuardBypassTests {
         _ = try await run(read(note), app: app, conversation: owner, store: store, answer: .bypassGuardUntilRestart)
         let peer = app.createNewConversation(isBackground: false, select: false)
         app.notePeerInput(peer)
-        let run = try await run(read(note), app: app, conversation: peer, store: store, answer: .approve)
+        let run = try await run(read(note), app: app, conversation: peer, store: store, answer: .approve, source: IrisEngine.peerSource)
         #expect(run.asked.isEmpty && !run.result.contains(marker), "\(run.result.prefix(300))")
     }
 
@@ -212,5 +214,87 @@ struct LibraryGuardBypassTests {
         #expect(first.asked.first?.details.contains("library-guard.json") == true)
         let second = try await run(call, app: app, conversation: id, store: store)
         #expect(second.asked.isEmpty && second.result.contains(marker))
+    }
+
+    // Iris's #1933 dogfood F3: `isOwnerAttended`'s sticky peer clause kept the owner's own typed turn from ever being
+    // asked once a peer had written. `isOwnerAtGuardBypass` is `isOwnerAttended` or the owner's turn in their conversation.
+
+    @Test("after a peer's message, the owner's own typed turn is asked, and a yes reads at tier 2")
+    func ownerTypedTurnAfterPeerAsks() async throws {
+        defer { cleanup() }
+        let (note, store) = try vault()
+        let app = try newApp()
+        let id = app.createNewConversation(isBackground: false, select: true)
+        app.notePeerInput(id)
+        #expect(!app.isOwnerAttended(id), "the latch the fix reads past")
+        let run = try await run(read(note), app: app, conversation: id, store: store, answer: .approve)
+        #expect(run.asked.count == 1 && run.asked.first?.guardBypass != nil)
+        #expect(run.result.contains(marker) && run.tainted, "\(run.result.prefix(300))")
+    }
+
+    @Test("an until-restart bypass is honoured on the owner's typed turn after a peer's message")
+    func untilRestartHonouredAfterPeer() async throws {
+        defer { cleanup() }
+        let (note, store) = try vault()
+        let app = try newApp()
+        let id = app.createNewConversation(isBackground: false, select: true)
+        _ = try await run(read(note), app: app, conversation: id, store: store, answer: .bypassGuardUntilRestart)
+        app.notePeerInput(id)
+        let run = try await run(read(note), app: app, conversation: id, store: store)
+        #expect(run.asked.isEmpty && run.result.contains(marker), "\(run.result.prefix(300))")
+        // The re-read's tier: 2 on the owner's turn, and nothing (the block) on one they didn't type.
+        let engine = IrisEngine(state: app, client: FakeLLMClient(responses: []), retryDelays: [], protectionEnabled: true,
+                                sessionPeerCount: 0, libraryGuard: store)
+        for owner in [true, false] {
+            let tier = await VCSTool.$ownerTypedTurn.withValue(owner) {
+                await engine.onDeviceBypass(path: note.path, cause: "", unreadableFile: false, conversationId: id)
+            }
+            #expect(tier == (owner ? .tier2_coreML : nil), "owner's turn: \(owner)")
+        }
+        withExtendedLifetime(app) {}
+    }
+
+    @Test("a delegate whose root a peer wrote to keeps the block, typed turn above or not")
+    func delegateOfPeerMessagedRootBlocks() async throws {
+        defer { cleanup() }
+        let (note, store) = try vault()
+        let app = try newApp()
+        let root = app.createNewConversation(isBackground: false, select: true)
+        let child = app.createNewConversation(isBackground: false, select: false)
+        app.linkDelegate(child, of: root)
+        app.notePeerInput(root)
+        let run = try await run(read(note), app: app, conversation: child, store: store, answer: .approve, source: "SubagentManager")
+        #expect(run.asked.isEmpty && !run.result.contains(marker), "\(run.result.prefix(300))")
+    }
+
+    @Test("with no peer's message, a turn the owner didn't type keeps the prompt it had", arguments: ["System", "SubagentManager"])
+    func untypedTurnWithoutPeerStillAsks(_ source: String) async throws {
+        defer { cleanup() }
+        let (note, store) = try vault()
+        let app = try newApp()
+        let root = app.createNewConversation(isBackground: false, select: true)
+        var id = root
+        if source == "SubagentManager" {
+            id = app.createNewConversation(isBackground: false, select: false)
+            app.linkDelegate(id, of: root)
+        }
+        let run = try await run(read(note), app: app, conversation: id, store: store, answer: .deny, source: source)
+        #expect(run.asked.count == 1, "\(source): \(run.result.prefix(300))")
+    }
+
+    @Test("the reading is isOwnerAttended or the owner's turn in their own conversation", arguments: [false, true])
+    func identity(_ peer: Bool) throws {
+        let app = try newApp()
+        let mine = app.createNewConversation(isBackground: false, select: true)
+        let job = app.createNewConversation(isBackground: true, select: false)
+        let guest = app.createNewConversation(isBackground: false, select: false)
+        app.markGuestOriginTurn(guest)
+        for id in [mine, job, guest] {
+            if peer { app.notePeerInput(id) }
+            for owner in [false, true] {
+                #expect(app.isOwnerAtGuardBypass(id, ownerAtTurn: owner)
+                        == (app.isOwnerAttended(id) || (app.isOwnersConversation(id) && owner)))
+            }
+        }
     }
 }
