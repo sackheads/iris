@@ -15,6 +15,18 @@ struct OpenAIClient {
         func sent(_ object: [String: JSONValue]) -> [String: JSONValue] {
             tokensGuarded ? object.mapValues { EndpointSpecialTokens.neutralize($0) } : object
         }
+        // A declaration's prose (an MCP server writes its own), never a name, type or enum value the model must send back
+        // exactly (dev-2's #1952 review).
+        func sentSchema(_ value: Any) -> Any {
+            guard tokensGuarded else { return value }
+            if let object = value as? [String: Any] {
+                return Dictionary(uniqueKeysWithValues: object.map { key, inner in
+                    (key, key == "description" ? (inner as? String).map(sent) ?? inner : sentSchema(inner))
+                })
+            }
+            if let array = value as? [Any] { return array.map(sentSchema) }
+            return value
+        }
         
         var openAIMessages: [[String: Any]] = []
         
@@ -101,7 +113,7 @@ struct OpenAIClient {
             }
             
             if let r = reasoningContent {
-                message["reasoning_content"] = r
+                message["reasoning_content"] = sent(r)
             }
             
             if !toolCalls.isEmpty {
@@ -142,8 +154,8 @@ struct OpenAIClient {
                     "type": "function",
                     "function": [
                         "name": fd.name,
-                        "description": fd.description,
-                        "parameters": parameters(of: fd)
+                        "description": sent(fd.description),
+                        "parameters": sentSchema(parameters(of: fd))
                     ]
                 ])
             }
