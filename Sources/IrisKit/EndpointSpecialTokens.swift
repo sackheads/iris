@@ -17,7 +17,7 @@ enum EndpointSpecialTokens {
         #"(<)(｜[^｜<>\[\s]{1,64}｜>)"#,            // DeepSeek: <｜begin▁of▁sentence｜>
         #"(<)((?:start|end)_of_turn>)"#,           // Gemma
         #"(\[)(/?INST\])"#,                        // Mistral
-        #"(<)(/?s>)"#,                             // the sentence markers
+        #"(<)(/?s>)"#,                             // the sentence markers; HTML's <s> too, mended exactly on the way back
     ].map { try! NSRegularExpression(pattern: $0) }
 
     private static let neutralized: [NSRegularExpression] = [
