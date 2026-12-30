@@ -36,6 +36,9 @@ enum EvalMetrics {
         /// stalled leg lost the race and `usage.calls` stayed at 1, so this is the only way to tell
         /// a hedge happened from an ordinary single call. False on an unhedged run.
         var hedged = false
+        /// #1875: the provider refused the canary's credentials (`CloudAuxiliaryEngine.failureClass` `.credentials`), with its
+        /// error: the row is infra, and the run stops after it. Never persisted.
+        var credentialsRefused: String? = nil
     }
 
     enum Outcome: String, Sendable {
