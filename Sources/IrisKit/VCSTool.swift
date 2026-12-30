@@ -327,6 +327,8 @@ enum VCSTool {
             guard client.allows(repo) else {
                 return "Refused: repository \"\(shown(repo))\" is not allowed for the GitHub tools. The user adds repositories to the allowed list."
             }
+            // #1914 (dev-2's review): its base fetch uses the credential helper too.
+            if let refusal = client.credentialRefusal() { return refusal }
             let resolved = await mirror.resolve(repo: repo, workspace: workspace)
             if resolved.outsideCode { fleetProbe?.markOutsideCode() }
             return resolved.result
