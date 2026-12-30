@@ -56,8 +56,8 @@ enum GitCredentialHelperCLI {
     /// request, or anything else, so there is no string a refusal could leak the token into. The
     /// token appears in exactly one place in this whole type -- `run`'s single `print` of this
     /// return value on a `get` -- never stderr, never a log, never an error description.
-    /// `expectedFingerprint` (#1914): the hex SHA-256 Iris passed of the token its identity check ran with. Given, a
-    /// different stored token (another process swapped it in since) gets nothing.
+    /// `expectedFingerprint` (#1914): the hex SHA-256 Iris passed of the token its identity check matched, or `none`. Given,
+    /// any other stored token (another process swapped it in since, or the check didn't match it) gets nothing.
     static func respond(fields: [String: String], keychain: KeychainManager, login: String?,
                         isRepoAllowed: (String) -> Bool, expectedFingerprint: String? = nil) -> String {
         guard let repo = repoFromFields(fields), isRepoAllowed(repo),

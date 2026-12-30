@@ -32,9 +32,10 @@ actor VCSMirror {
     /// A test's hook, run in `resolve` after `.build/repositories` is checked and before anything is written there, to
     /// swap a link in at the worst moment.
     private let beforeResolveWrite: (@Sendable () -> Void)?
-    /// #1914: the SHA-256 of the token the identity check ran with, handed to the credential helper, which answers only
-    /// for that token: a token another process swapped in since isn't sent.
-    private let tokenFingerprint: @Sendable () -> Data?
+    /// #1914: the hex SHA-256 of the token the identity check matched (`ConfigManager.gitHubCredentialFingerprint`), handed
+    /// to the credential helper, which answers only for that token: one another process swapped in since, or one the
+    /// check didn't match, isn't sent.
+    private let tokenFingerprint: @Sendable () -> String?
 
     /// `remoteURL` and `credentialConfig` are injectable so a test's "GitHub" is a local bare repository with no
     /// credential; production is `https://github.com/<repo>.git` through Iris's own credential helper.
@@ -42,7 +43,7 @@ actor VCSMirror {
          remoteURL: @escaping @Sendable (String) -> String = { "https://github.com/\($0).git" },
          credentialConfig: [(key: String, value: String)]? = nil, limits: Limits = Limits(), git: String? = nil,
          packageURL: @escaping @Sendable (String) -> String = { $0 }, beforeResolveWrite: (@Sendable () -> Void)? = nil,
-         tokenFingerprint: @escaping @Sendable () -> Data? = { ConfigManager.shared.gitHubCheckedTokenFingerprint }) {
+         tokenFingerprint: @escaping @Sendable () -> String? = { ConfigManager.shared.gitHubCredentialFingerprint }) {
         self.root = root
         self.tokenFingerprint = tokenFingerprint
         self.remoteURL = remoteURL
@@ -105,7 +106,7 @@ actor VCSMirror {
             "GIT_CONFIG_COUNT": String(pairs.count),
         ]
         if network && credentials, let fingerprint = tokenFingerprint() {
-            env[GitCredentialHelperCLI.fingerprintEnvironmentName] = GitCredentialHelperCLI.hex(fingerprint)
+            env[GitCredentialHelperCLI.fingerprintEnvironmentName] = fingerprint
         }
         for (i, pair) in pairs.enumerated() {
             env["GIT_CONFIG_KEY_\(i)"] = pair.key
