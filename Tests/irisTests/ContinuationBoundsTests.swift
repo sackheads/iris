@@ -120,33 +120,31 @@ struct ContinuationBoundsTests {
         ((try? String(contentsOf: file, encoding: .utf8)) ?? "").split(whereSeparator: \.isWhitespace).compactMap { pid_t($0) }
     }
 
-    /// How many runs a site gets to show the kill. The deadline is 0.5 s from the spawn, and on a loaded host it can fire
-    /// before the shell runs its first line (#1902): that run recorded nothing, so it proves nothing about the kill and
-    /// is run again. A site whose script never records both pids fails; it never passes on an empty file.
-    static let killAttempts = 5
+    /// The deadline for the group-kill row (#1902). The product's deadline starts at the spawn, so it races the shell's
+    /// startup: at 0.5 s a loaded host (load 40-65 in a full gate) often fired it before the script's first line, and the
+    /// run recorded nothing. 3 s outlasts that startup, and the script sleeps only after it has recorded both pids, so the
+    /// kill it proves is the same. Each site waits out this deadline once: about 7.5 s more than at 0.5 s for the three.
+    static let groupKillDeadline: TimeInterval = 3
 
     @Test("the deadline kills the gcloud process group, a grandchild included, at each of the three sites")
     func deadlineKillsTheGroup() async throws {
         for site in ["ADC", "read", "enable"] {
-            var shown = false
-            for _ in 1...Self.killAttempts where !shown {
-                let pidFile = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1272-pids-\(UUID().uuidString)")
-                defer { try? FileManager.default.removeItem(at: pidFile) }
-                // The leader and a background child both record their pids, then both sleep.
-                let (path, cleanup) = try script("echo $$ >> '\(pidFile.path)'\nsleep 60 &\necho $! >> '\(pidFile.path)'\nwait")
-                defer { cleanup() }
-                switch site {
-                case "ADC": _ = try await value(of: Task { try await ADCCredentialManager.shared.runGCloud(path: path, args: ["x"], timeoutSeconds: 0.5) }, within: 15)
-                case "read": _ = try await value(of: Task { await GCloudHelper.runAsync(gcloudPath: path, timeoutSeconds: 0.5, "x") }, within: 15)
-                default: _ = try await value(of: Task { await GCloudHelper.enableAPI("x.googleapis.com", gcloudPath: path, timeoutSeconds: 0.5) }, within: 15)
-                }
-                let recorded = pids(in: pidFile)
-                // Whatever the script got to record is gone, whether or not this run counts.
-                #expect(await waitFor(10) { recorded.allSatisfy { !self.alive($0) } }, "\(site): the leader and its child are gone after the deadline: \(recorded)")
-                for pid in recorded where alive(pid) { kill(pid, SIGKILL) }
-                shown = recorded.count == 2
+            let pidFile = FileManager.default.temporaryDirectory.appendingPathComponent("iris-1272-pids-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: pidFile) }
+            // The leader and a background child both record their pids, then both sleep.
+            let (path, cleanup) = try script("echo $$ >> '\(pidFile.path)'\nsleep 60 &\necho $! >> '\(pidFile.path)'\nwait")
+            defer { cleanup() }
+            let deadline = Self.groupKillDeadline
+            switch site {
+            case "ADC": _ = try await value(of: Task { try await ADCCredentialManager.shared.runGCloud(path: path, args: ["x"], timeoutSeconds: deadline) }, within: 20)
+            case "read": _ = try await value(of: Task { await GCloudHelper.runAsync(gcloudPath: path, timeoutSeconds: deadline, "x") }, within: 20)
+            default: _ = try await value(of: Task { await GCloudHelper.enableAPI("x.googleapis.com", gcloudPath: path, timeoutSeconds: deadline) }, within: 20)
             }
-            #expect(shown, "\(site): in \(Self.killAttempts) runs the deadline always fired before the script recorded its leader and child, so the group kill was never shown")
+            let recorded = pids(in: pidFile)
+            // A run that recorded fewer than both proves nothing about the group kill: it fails, never passes.
+            #expect(recorded.count == 2, "\(site): the script recorded \(recorded.count) of its 2 pids before the \(deadline) s deadline: \(recorded)")
+            #expect(await waitFor(10) { recorded.allSatisfy { !self.alive($0) } }, "\(site): the leader and its child are gone after the deadline: \(recorded)")
+            for pid in recorded where alive(pid) { kill(pid, SIGKILL) }
         }
     }
 
