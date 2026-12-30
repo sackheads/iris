@@ -12,6 +12,11 @@ import Testing
        .serialized, .timeLimit(.minutes(1)))
 struct ThinkingBubbleTests {
     @MainActor @Observable final class Phase { var thinking = true }
+    /// The note the overlay is given, as `ChatView` hands it the open conversation's.
+    @MainActor @Observable final class Shown {
+        var note: ThinkingNotes.Note
+        init(_ note: ThinkingNotes.Note) { self.note = note }
+    }
 
     private struct Bubble: View {
         let note: ThinkingNotes.Note
@@ -23,6 +28,25 @@ struct ThinkingBubbleTests {
                 Color.clear
                 ThinkingBubbleOverlay(note: note, config: config, isThinking: phase.thinking, draft: draft)
             }
+        }
+    }
+
+    private struct SwitchingBubble: View {
+        let shown: Shown
+        let config: ConfigManager
+        var body: some View {
+            ZStack(alignment: .bottomLeading) {
+                Color.clear
+                ThinkingBubbleOverlay(note: shown.note, config: config, isThinking: true, draft: ComposerDraft())
+            }
+        }
+    }
+
+    private func scrollToTop(_ host: ViewHost<some View>) throws -> Bool {
+        let scroll = try #require(host.scrollView())
+        return host.repaints {
+            scroll.contentView.scroll(to: .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
         }
     }
 
@@ -61,6 +85,49 @@ struct ThinkingBubbleTests {
             }, "scrolled to the top")
             #expect(note.isScrolledBack)
             #expect(!host.repaints(within: 1) { notes.append("\n" + Self.lines(70..<80), to: id) }, "scrolled back, it holds still")
+        }
+    }
+
+    @Test("a bubble left scrolled up, hidden and shown again for the next round, opens following again (the minder's review)")
+    func nextRoundFollows() throws {
+        try withConfig { config in
+            let notes = ThinkingNotes(), id = UUID(), note = notes.note(for: id)
+            notes.append(Self.lines(0..<60), to: id)
+            note.isHoveringBubble = true
+            let host = ViewHost(size: CGSize(width: 600, height: 420), region: CGRect(x: 0, y: 0, width: 0.8, height: 1)) {
+                Bubble(note: note, config: config, phase: Phase(), draft: ComposerDraft())
+            }
+            let scrolled = try scrollToTop(host)
+            #expect(scrolled && note.isScrolledBack)
+            #expect(host.repaints {
+                note.pointerLeftBubble()
+                notes.clear(id)
+            }, "round one ends with the pointer away: hidden")
+            #expect(host.repaints {
+                notes.append(Self.lines(100..<160), to: id)
+                note.isHoveringBubble = true
+            }, "round two's bubble")
+            #expect(host.repaints { notes.append("\n" + Self.lines(160..<170), to: id) }, "it follows")
+            #expect(!note.isScrolledBack)
+        }
+    }
+
+    @Test("another conversation's bubble opens following, though this one was left scrolled up (the minder's review)")
+    func anotherNoteFollows() throws {
+        try withConfig { config in
+            let notes = ThinkingNotes(), a = UUID(), b = UUID()
+            for (id, start) in [(a, 0), (b, 200)] {
+                notes.append(Self.lines(start..<(start + 60)), to: id)
+                notes.note(for: id).isHoveringBubble = true
+            }
+            let shown = Shown(notes.note(for: a))
+            let host = ViewHost(size: CGSize(width: 600, height: 420), region: CGRect(x: 0, y: 0, width: 0.8, height: 1)) {
+                SwitchingBubble(shown: shown, config: config)
+            }
+            let scrolled = try scrollToTop(host)
+            #expect(scrolled)
+            #expect(host.repaints { shown.note = notes.note(for: b) }, "the other conversation's bubble")
+            #expect(host.repaints { notes.append("\n" + Self.lines(260..<270), to: b) }, "it follows")
         }
     }
 
@@ -113,9 +180,11 @@ struct ThinkingBubbleTests {
         #expect(note.shouldShowBubble(isThinking: false, autoShow: false, composerHasText: false))
         notes.append(" then", to: id)
         #expect(!note.isHeld && note.bubbleText == "first then", "a new round is live again")
+        note.isScrolledBack = true
         notes.clear(id)
         note.pointerLeftBubble()
         #expect(note.bubbleText.isEmpty && !note.isHeld)
+        #expect(!note.isScrolledBack, "the next round's bubble starts following (the minder's review)")
         #expect(!note.shouldShowBubble(isThinking: false, autoShow: true, composerHasText: false))
     }
 
