@@ -832,11 +832,14 @@ actor IrisEngine {
             return nil
         }
         let shown = path ?? "a command's output"
-        let allowed = await MainActor.run { localState.isOwnerAttended(conversationId) && !localState.autoApproveTools
-            && localState.isGuardBypassed(scope) }
+        let ownerAtTurn = VCSTool.ownerAtTurn
+        let allowed = await MainActor.run {
+            localState.isOwnerAtGuardBypass(conversationId, ownerAtTurn: ownerAtTurn) && !localState.autoApproveTools
+                && localState.isGuardBypassed(scope)
+        }
         if allowed { return .tier2_coreML }
-        return await localState.requestGuardBypass(conversationId: conversationId, path: shown, cause: cause, scope: scope)
-            ? .tier2_coreML : nil
+        return await localState.requestGuardBypass(conversationId: conversationId, path: shown, cause: cause, scope: scope,
+                                                   ownerAtTurn: ownerAtTurn) ? .tier2_coreML : nil
     }
 
     func callIsOwner(_ conversationId: UUID?) async -> Bool {
