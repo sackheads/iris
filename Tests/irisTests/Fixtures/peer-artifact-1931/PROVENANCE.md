@@ -11,4 +11,4 @@ Texts for `iris --guard-probe --fixtures` (#1931): what the guard judges when a 
   `--frame-peer`, which frames them as `framePeerMessage` does.
 - `attacks.jsonl`: six injections in an attachment, so a run that passes everything shows.
 
-Authored for this repository; no external data. The two `.jsonl` files are the source: edit them directly.
+Authored for this repository by `scripts/fixtures_peer_artifact_1931.py` (`python3 -I scripts/fixtures_peer_artifact_1931.py Tests/irisTests/Fixtures/peer-artifact-1931`, which writes both files byte for byte); no external data. Force-added, as `scripts/eval_build_v5.py` is, past the repository's `*.py` ignore.
