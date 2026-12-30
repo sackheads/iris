@@ -183,6 +183,16 @@ struct ApprovalLogTests {
         #expect(r.outcome == .stopped && r.layer == "stopped-before-ask" && r.waitSeconds == nil)
     }
 
+    @Test("a Vibecop DENY on a call that was also cancelled stays refused, not stopped (#1930, dev-2's review)")
+    func cancelledVibecopDenyStaysRefused() {
+        let probe = LoopApprovalProbe()
+        probe.noteVibecopDenied()
+        #expect(ApprovalRecord.outcome(nil, probe: probe, cancelled: true) == .refused)
+        #expect(ApprovalRecord.layer(nil, probe: probe, cancelled: true) == "vibecop-denied")
+        let plain = LoopApprovalProbe()
+        #expect(ApprovalRecord.outcome(nil, probe: plain, cancelled: true) == .stopped, "the control: nothing refused it")
+    }
+
     @Test("a send that Allow in This Conversation lets run is one line: approved, by the exemption (#1930)")
     func exemptionSend() async throws {
         let w = try world(); defer { w.tearDown() }
