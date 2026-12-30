@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import CryptoKit
 
 public enum LLMProvider: String, CaseIterable, Identifiable, Sendable {
     case gemini = "Gemini"
@@ -71,8 +72,8 @@ class ConfigManager: @unchecked Sendable {
     /// `.dev` SecurityAgent prompt every turn (#578). Under `githubInputsLock`: a turn reads them from
     /// any thread. A value the headless CLI setter writes is another process's: the repos and the login reach this one
     /// at its next launch (this process caches the item, `secretsSnapshot`), but the token is read from the Keychain on
-    /// each call, so a running Iris acts with a token the setter wrote at once, and its account is checked again only at
-    /// the next launch: a re-read here compares presence, and one token swapped for another is present either way (#1914).
+    /// each call. A re-read here compares presence, and one token swapped for another is present either way, so it's each
+    /// use that compares the token with the one the identity check ran with (`gitHubTokenUnchanged`, #1914).
     @ObservationIgnored private let githubInputsLock = NSLock()
     @ObservationIgnored private var githubInputs: (token: Bool, repos: Bool, login: Bool)
     /// Whether the GitHub account's PAT is present.
@@ -134,6 +135,9 @@ class ConfigManager: @unchecked Sendable {
     @ObservationIgnored private var identityInFlight = false
     @ObservationIgnored private var identityLastAttempt: TimeInterval?
     @ObservationIgnored private var identityRefusals = 0
+    /// #1914: the SHA-256 of the token the last recorded check ran with, never the token. Kept across an invalidate, so
+    /// a different token stays refused until a check has run with it.
+    @ObservationIgnored private var identityTokenFingerprint: Data?
 
     /// What `GET /user` last said for the current token and login, or nil when it has not been
     /// checked (or the token or login changed since). Only `.match` offers the tools.
@@ -150,12 +154,34 @@ class ConfigManager: @unchecked Sendable {
     /// is no longer the stored pair, so its answer would be about something else.
     /// `rearm`: the inputs changed, so the next check isn't held back by the last attempt's `retryInterval`.
     func invalidateGitHubIdentity(rearm: Bool = false) {
-        identityLock.withLock {
-            identityGeneration += 1
-            identityState = nil
-            identityAccountId = nil
-            identityInFlight = false
-            if rearm { identityLastAttempt = nil }
+        identityLock.withLock { dropIdentityLocked(rearm: rearm) }
+    }
+
+    private func dropIdentityLocked(rearm: Bool) {
+        identityGeneration += 1
+        identityState = nil
+        identityAccountId = nil
+        identityInFlight = false
+        if rearm { identityLastAttempt = nil }
+    }
+
+    /// #1914: the SHA-256 of the token the last recorded check ran with, for the credential helper `VCSMirror` runs.
+    var gitHubCheckedTokenFingerprint: Data? { identityLock.withLock { identityTokenFingerprint } }
+
+    /// #1914: the only form of the token the identity check keeps.
+    static func gitHubTokenFingerprint(_ token: String) -> Data { Data(SHA256.hash(data: Data(token.utf8))) }
+
+    /// #1914: whether `token`, as a call just read it, is the one the last recorded check ran with. Another process can
+    /// replace the stored token (`iris --set-github-token`) without this one hearing of it, so a different one drops what
+    /// the check found, rearmed for the next turn's `kickIfNeeded`, and the caller refuses. Dropped only while something
+    /// is known, so a burst of calls doesn't restart the re-check they wait for. True before any check has recorded a
+    /// token: nothing is offered then (`githubToolsConfigured`). Hashes the token the caller already read, no Keychain read.
+    func gitHubTokenUnchanged(_ token: String) -> Bool {
+        let fingerprint = Self.gitHubTokenFingerprint(token)
+        return identityLock.withLock {
+            guard let checked = identityTokenFingerprint, checked != fingerprint else { return true }
+            if identityState != nil { dropIdentityLocked(rearm: true) }
+            return false
         }
     }
 
@@ -206,11 +232,14 @@ class ConfigManager: @unchecked Sendable {
     /// `githubAccountId` itself refuses to answer unless `identityState == .match`, so a stale or
     /// mismatched id stored here can never surface through it; this second gate is pure defence in
     /// depth against a future caller that reads `identityAccountId` directly.
-    func finishGitHubIdentityCheck(_ generation: Int, _ result: GitHubProxyClient.IdentityCheck, accountId: Int? = nil) {
+    /// `tokenFingerprint`: the token the check sent (#1914), which every later use is compared with.
+    func finishGitHubIdentityCheck(_ generation: Int, _ result: GitHubProxyClient.IdentityCheck, accountId: Int? = nil,
+                                   tokenFingerprint: Data? = nil) {
         identityLock.withLock {
             guard generation == identityGeneration else { return }
             identityState = result
             identityAccountId = result == .match ? accountId : nil
+            identityTokenFingerprint = tokenFingerprint
             identityInFlight = false
         }
     }

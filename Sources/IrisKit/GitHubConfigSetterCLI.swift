@@ -10,8 +10,8 @@ import Foundation
 /// **Cross-process.** This runs as its own process invocation and exits; it writes the Keychain
 /// item (or the guarded blob) directly and has no way to reach an already-running app's in-memory
 /// state. Its repos and login come from a cached copy of the item, so a change to them reaches it at its next launch.
-/// Its token is read from the Keychain on each call, so a token written here is used at once, and its account is
-/// checked again only at the app's next launch (#1914).
+/// Its token is read from the Keychain on each call, and a running app refuses the first call whose token isn't the one
+/// its identity check confirmed, then checks the new one's account on its next turn (#1914): no relaunch.
 ///
 /// **Relaunch Iris after `--set-github-repos` / `--set-github-login`.** A running app keeps what it
 /// read at its own launch, so a change made here reaches it at its next launch, not live. It is not
@@ -56,7 +56,7 @@ enum GitHubConfigSetterCLI {
         case .ok(let checked): token = checked
         }
         keychain.updateSecrets(service: KeychainManager.githubService) { $0["token"] = token }
-        return .success("GitHub token saved to the iris.github Keychain item. Relaunch a running Iris so it checks the token's account again.")
+        return .success("GitHub token saved to the iris.github Keychain item. A running Iris checks the new token's account before it uses it.")
     }
 
     /// Removes the stored token, leaving anything else in the `iris.github` item. A running app keeps

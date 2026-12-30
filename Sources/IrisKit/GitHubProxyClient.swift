@@ -15,13 +15,29 @@ struct GitHubProxyClient {
     let keychain: KeychainManager
     let isRepoAllowed: @Sendable (String) -> Bool
     let transport: GitHubTransport
+    /// #1914: whether the token a request just read is the one the identity check ran with
+    /// (`ConfigManager.gitHubTokenUnchanged`). Injectable so a test passes its own config's.
+    let tokenUnchanged: @Sendable (String) -> Bool
 
     init(keychain: KeychainManager = .shared,
          isRepoAllowed: @escaping @Sendable (String) -> Bool = { ConfigManager.shared.isGitHubRepoAllowed($0) },
-         transport: GitHubTransport = URLSessionGitHubTransport()) {
+         transport: GitHubTransport = URLSessionGitHubTransport(),
+         tokenUnchanged: @escaping @Sendable (String) -> Bool = { ConfigManager.shared.gitHubTokenUnchanged($0) }) {
         self.keychain = keychain
         self.isRepoAllowed = isRepoAllowed
         self.transport = transport
+        self.tokenUnchanged = tokenUnchanged
+    }
+
+    /// #1914: what a request says when the stored token isn't the one the identity check verified, as when another
+    /// process replaced it (`iris --set-github-token`). The check is dropped and runs again on the next turn.
+    static let tokenChangedRefusal = "Refused: GitHub's token changed since Iris checked its account; re-checking it. Try again in a moment."
+
+
+    /// #1914: the token for a role command (#1837), unless another process swapped it in since the identity check ran:
+    /// then nothing, and the check runs again (`ConfigManager.gitHubTokenUnchanged`).
+    static func checkedToken(keychain: KeychainManager, config: ConfigManager) -> String? {
+        token(keychain: keychain).flatMap { config.gitHubTokenUnchanged($0) ? $0 : nil }
     }
 
     /// Whether the account's PAT is present. The credential gate for the three `github_*` tool
@@ -240,6 +256,7 @@ extension GitHubProxyClient {
         }
         guard Self.isOwnerName(repo) else { return .refused("Refused: \"\(Self.shown(repo))\" is not an owner/name repository.") }
         guard let token = Self.token(keychain: keychain) else { return .refused("GitHub is not configured: no token is set.") }
+        guard tokenUnchanged(token) else { return .refused(Self.tokenChangedRefusal) }
         guard let url = URL(string: "\(Self.apiBase)/graphql"),
               let data = try? JSONSerialization.data(withJSONObject: ["query": query, "variables": variables], options: [.sortedKeys]) else {
             return .refused("Refused: the request could not be built.")
@@ -523,7 +540,19 @@ extension GitHubProxyClient {
     /// The id comes from the same `GET /user` response already fetched for the login comparison --
     /// no second request.
     func verifyIdentityWithAccountId(expectedLogin: String) async -> (check: IdentityCheck, accountId: Int?) {
-        guard let token = Self.token(keychain: keychain) else { return (.unverified("no token is set"), nil) }
+        let checked = await verifyIdentityForCheck(expectedLogin: expectedLogin)
+        return (checked.check, checked.accountId)
+    }
+
+    /// `verifyIdentityWithAccountId`, plus the SHA-256 of the token it sent (#1914), so the check's answer is recorded
+    /// as being about that token and no other (`ConfigManager.finishGitHubIdentityCheck`). nil with no token.
+    func verifyIdentityForCheck(expectedLogin: String) async -> (check: IdentityCheck, accountId: Int?, tokenFingerprint: Data?) {
+        guard let token = Self.token(keychain: keychain) else { return (.unverified("no token is set"), nil, nil) }
+        let (check, accountId) = await verifyIdentity(token: token, expectedLogin: expectedLogin)
+        return (check, accountId, ConfigManager.gitHubTokenFingerprint(token))
+    }
+
+    private func verifyIdentity(token: String, expectedLogin: String) async -> (check: IdentityCheck, accountId: Int?) {
         guard let url = URL(string: "\(Self.apiBase)/user") else { return (.unverified("the request could not be built"), nil) }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
@@ -583,6 +612,7 @@ extension GitHubProxyClient {
         guard let token = Self.token(keychain: keychain) else {
             return .refused("GitHub is not configured: no token is set.")
         }
+        guard tokenUnchanged(token) else { return .refused(Self.tokenChangedRefusal) }
         let suffix = query.map { "?\($0)" } ?? ""
         let data = payload.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) }
         guard let url = URL(string: "\(Self.apiBase)/repos/\(repo)/\(path)\(suffix)"),

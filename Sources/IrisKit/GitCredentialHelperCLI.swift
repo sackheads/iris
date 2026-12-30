@@ -56,13 +56,21 @@ enum GitCredentialHelperCLI {
     /// request, or anything else, so there is no string a refusal could leak the token into. The
     /// token appears in exactly one place in this whole type -- `run`'s single `print` of this
     /// return value on a `get` -- never stderr, never a log, never an error description.
+    /// `expectedFingerprint` (#1914): the hex SHA-256 Iris passed of the token its identity check ran with. Given, a
+    /// different stored token (another process swapped it in since) gets nothing.
     static func respond(fields: [String: String], keychain: KeychainManager, login: String?,
-                        isRepoAllowed: (String) -> Bool) -> String {
+                        isRepoAllowed: (String) -> Bool, expectedFingerprint: String? = nil) -> String {
         guard let repo = repoFromFields(fields), isRepoAllowed(repo),
               let login, case .ok = GitHubProxyClient.checkLogin(login),
               let token = GitHubProxyClient.token(keychain: keychain) else { return "" }
+        if let expectedFingerprint, hex(ConfigManager.gitHubTokenFingerprint(token)) != expectedFingerprint { return "" }
         return "username=\(login)\npassword=\(token)\n"
     }
+
+    /// #1914: where `VCSMirror` passes the checked token's fingerprint to this helper. A hash, never the token.
+    static let fingerprintEnvironmentName = "IRIS_GITHUB_TOKEN_SHA256"
+
+    static func hex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }
 
     // MARK: - Real CLI entry point (IrisMain.swift)
 
@@ -75,7 +83,8 @@ enum GitCredentialHelperCLI {
         let input = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
         let fields = parseFields(input)
         let output = respond(fields: fields, keychain: .shared, login: ConfigManager.shared.githubLogin(),
-                             isRepoAllowed: { ConfigManager.shared.isGitHubRepoAllowed($0) })
+                             isRepoAllowed: { ConfigManager.shared.isGitHubRepoAllowed($0) },
+                             expectedFingerprint: ProcessInfo.processInfo.environment[fingerprintEnvironmentName])
         if !output.isEmpty { print(output, terminator: "") }
         return 0
     }

@@ -233,7 +233,8 @@ would be signed as one account while the token acts as another. Three outcomes, 
 says "This token belongs to X, expected Y"); and **unverified**, GitHub could not be asked, offline or
 an error (tools off, and the pane says it couldn't verify, never that the token is wrong). The check
 runs in the background after launch, so the tools appear a moment after Iris starts; it never delays
-launch. Saving a token or username in the pane turns the tools off at once and re-checks; an unverified
+launch. Saving a token or username in the pane turns the tools off at once and re-checks, and a token
+replaced by command is caught at its first use (step 2); an unverified
 result is retried at most once a minute, when a turn next asks whether the tools are on. A mismatch is
 not retried: fix the token or username (or press Check token).
 
@@ -282,9 +283,11 @@ not retried: fix the token or username (or press Check token).
    A value saved in the Settings pane takes effect at once, with no restart (#1861): the tools appear
    once the identity check below confirms the new values, which a turn starts as soon as they change,
    and they go away the moment one is removed. A value set by command is another process's: a running
-   Iris picks up the repos and the login at its next launch, and uses a new token on its next call
-   but checks its account again only at the next launch (#1914), so relaunch Iris after
-   `--set-github-token`.
+   Iris picks up the repos and the login at its next launch. A new token needs no relaunch (#1914): the
+   identity check keeps a SHA-256 of the token it confirmed (in memory, never the token), so the next
+   GitHub call that reads a different one, a role command's token and git's credential included, doesn't
+   use it. That call says "GitHub's token changed since Iris checked its account; re-checking it", the
+   tools go off, and the next turn checks the new token's account.
 
 **First-time setup needs all three:** the account's username, its token and at least one allowed
 repository. With any missing, Iris behaves as if no token were configured and the tools are not offered. Even with

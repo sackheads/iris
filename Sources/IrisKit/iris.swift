@@ -250,7 +250,7 @@ actor IrisEngine {
             }
         }
         // Read when a role command with the GitHub switch on runs, as `vcs` reads the token on every call.
-        executor.gitHubToken = { GitHubProxyClient.token(keychain: .shared) }
+        executor.gitHubToken = { GitHubProxyClient.checkedToken(keychain: .shared, config: .shared) }
         // #1847: the secret names the conversation's profile passes, with its delegating root's, as resolved this turn.
         executor.roleEnvNames = { [weak state] id in
             guard let state else { return [] }
