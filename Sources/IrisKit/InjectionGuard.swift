@@ -185,10 +185,15 @@ public struct InjectionGuard {
         effectiveFidelity(fidelity, contextTag: contextTag) != .off ? rawInput : nil
     }
 
-    /// I-398: tool output marks role markers instead of deleting them, whatever mode the caller asked for.
+    /// I-398: tool output marks role markers instead of deleting them, whatever mode the caller asked for. #1931: so does
+    /// an attachment another session sent (`peerArtifactTag`), read with `read_file` like any file, whose `###` and `---`
+    /// were deleted even inside a JSON string.
     static func effectiveFidelity(_ fidelity: FidelityMode, contextTag: String) -> FidelityMode {
-        contextTag.hasPrefix("tool_output_") ? .marksRoleMarkers : fidelity
+        contextTag.hasPrefix("tool_output_") || contextTag == peerArtifactTag ? .marksRoleMarkers : fidelity
     }
+
+    /// The tag an attachment read is judged under (`IrisEngine.guardArtifactText`).
+    static let peerArtifactTag = "peer_artifact"
 
     /// Whether a tier-3 check would actually run now (#330's card marker): protection on, and a
     /// canary that is provisioned (or a test's scoped one).
