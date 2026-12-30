@@ -962,6 +962,10 @@ class AppState {
     var permissions: PermissionManager = .shared
     /// Where agent profiles are read from (#465). Injected so a test reads only its own.
     @ObservationIgnored var agentProfiles = AgentProfileStore()
+    /// Which build this is, for the dev-only commands (#1949); a test sets it.
+    @ObservationIgnored var buildIdentity: BuildIdentity = .current
+    /// The pause between `/fake-thinking`'s fragments; a test sets it.
+    @ObservationIgnored var fakeThinkingPace: Duration = FakeThinking.pace
     /// The manager `createNewConversation` fires SessionStart through; a test injects its own.
     @ObservationIgnored var sessionStartHooks = HookManager.shared
     /// What each profiled conversation's file read last time, so a change of state is said once,
@@ -4628,6 +4632,9 @@ class AppState {
         } else if trimmed == "/yolo" || trimmed.hasPrefix("/yolo ") {
             handleYoloCommand(trimmed, convId: convId)
             return true
+        } else if trimmed == FakeThinking.command, buildIdentity == .dev {
+            playFakeThinking(in: convId)
+            return true
         } else if trimmed == "/a2a" || trimmed.hasPrefix("/a2a ") {
             handleA2ACommand(trimmed, convId: convId)
             return true
@@ -4695,7 +4702,7 @@ class AppState {
 
         // Every command above has run: a first word still shaped like one is a mistyped command,
         // answered here and never sent (#1808).
-        if let reply = SlashCommandItem.unknownCommandReply(for: trimmed) {
+        if let reply = SlashCommandItem.unknownCommandReply(for: trimmed, identity: buildIdentity) {
             emitCommandOutput(reply, format: .system, to: convId)
             return false
         }
@@ -9742,6 +9749,21 @@ class AppState {
         }
         if persistedAccessProfileId(for: convId) != nil { return Self.yoloRefusedForBoundSession }
         return nil
+    }
+
+    /// `/fake-thinking` (#1949, dev builds only): plays `FakeThinking.script` into the thinking bubble as a model round's
+    /// thinking arrives (`consumeModelStream`'s append, then its clear), with no model call, so the bubble's scroll-pin,
+    /// Markdown and hover-hold can be checked by hand. A tracked task like any turn's, so Stop ends it.
+    private func playFakeThinking(in convId: UUID) {
+        emitCommandOutput(FakeThinking.notice, format: .system, to: convId)
+        let pace = fakeThinkingPace
+        runThinkingTask(conversationId: convId) { [self] in
+            for fragment in FakeThinking.fragments {
+                do { try await Task.sleep(for: pace) } catch { break }
+                thinkingNotes.append(fragment, to: convId)
+            }
+            thinkingNotes.clear(convId)
+        }
     }
 
     private func handleYoloCommand(_ trimmed: String, convId: UUID) {

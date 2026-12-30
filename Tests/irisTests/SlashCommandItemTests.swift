@@ -8,7 +8,7 @@ struct SlashCommandItemTests {
     @Test("matches returns all commands when input is '/'")
     func testMatchesSlash() {
         let matches = SlashCommandItem.matches(for: "/")
-        #expect(matches.count == SlashCommandItem.allCommands.count)
+        #expect(matches.count == SlashCommandItem.commands().count)
     }
 
     @Test("matches filters commands by prefix")
