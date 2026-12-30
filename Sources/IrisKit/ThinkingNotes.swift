@@ -114,9 +114,12 @@ final class ThinkingNotes {
     func clear(_ conversationId: UUID) {
         guard let note = notes[conversationId] else { return }
         // #1935: the round ended under the pointer; the bubble stays until it leaves (`pointerLeftBubble`).
+        // Only the text is held: the round's own state ends with it, so the next round can auto-show (dev-1's review).
         if note.isHoveringBubble {
             note.isHeld = true
             note.isHoveringLine = false
+            note.isStreamingReply = false
+            note.isDismissedForRound = false
             return
         }
         note.reset()

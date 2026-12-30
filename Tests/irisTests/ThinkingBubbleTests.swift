@@ -119,6 +119,22 @@ struct ThinkingBubbleTests {
         #expect(!note.shouldShowBubble(isThinking: false, autoShow: true, composerHasText: false))
     }
 
+    @Test("a held round's reply and dismissal don't carry into the next round: it auto-shows once the pointer leaves")
+    func heldRoundStateEnds() {
+        let notes = ThinkingNotes(), id = UUID(), note = notes.note(for: id)
+        notes.append("first", to: id)
+        // The control: a round with nothing carried over auto-shows.
+        #expect(note.shouldShowBubble(isThinking: true, autoShow: true, composerHasText: false))
+        notes.markReplyStreaming(id)
+        note.isDismissedForRound = true
+        note.isHoveringBubble = true
+        notes.clear(id)
+        notes.append(" then", to: id)
+        note.pointerLeftBubble()
+        #expect(note.bubbleText == "first then")
+        #expect(note.shouldShowBubble(isThinking: true, autoShow: true, composerHasText: false), "round two auto-shows")
+    }
+
     @Test("scrolled back keeps the bubble up while thinking, past the auto-show fades")
     func scrolledBackKeepsItUp() {
         let shown = { (scrolledBack: Bool) in
