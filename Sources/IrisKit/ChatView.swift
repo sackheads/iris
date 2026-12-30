@@ -2655,9 +2655,6 @@ struct ThinkingBubbleOverlay: View {
     /// Read here, not by `ChatView`, so a keystroke re-runs only this overlay (#1723).
     let draft: ComposerDraft
     @State private var hoverClearTask: Task<Void, Never>?
-    /// #1935: whether the text is scrolled to its bottom, read as the transcript reads it (`TranscriptFollow`): new text
-    /// follows only from there, so scrolling up to read holds still.
-    @State private var atBottom = true
 
     private var visible: Bool {
         note.shouldShowBubble(
@@ -2741,11 +2738,13 @@ struct ThinkingBubbleOverlay: View {
                                                    contentHeight: geo.contentSize.height,
                                                    containerHeight: geo.containerSize.height)
                         } action: { old, new in
-                            atBottom = TranscriptFollow.atBottom(previous: atBottom, old: old, new: new)
+                            // #1935: read as the transcript reads it (`TranscriptFollow`), and kept on the note, so it ends
+                            // with the round and each conversation has its own (the minder's review).
+                            let atBottom = TranscriptFollow.atBottom(previous: !note.isScrolledBack, old: old, new: new)
                             if note.isScrolledBack == atBottom { note.isScrolledBack = !atBottom }
                         }
                         .onChange(of: displayText) { _, _ in
-                            if atBottom { proxy.scrollTo("thinkingBubbleBottom", anchor: .bottom) }
+                            if !note.isScrolledBack { proxy.scrollTo("thinkingBubbleBottom", anchor: .bottom) }
                         }
                     }
                 }
