@@ -1189,7 +1189,9 @@ struct ToolExecutor {
     /// Named outright: secrets spelled without a pattern above, the files that hold a login (Kubernetes, Docker, gcloud),
     /// and `gh`'s own settings, which point it at the person's login and host.
     static let secretNames: Set<String> = ["PGPASSWORD", "MYSQL_PWD", "DATABASE_URL", "SECRET_KEY_BASE", "KUBECONFIG",
-                                           "DOCKER_CONFIG", "DOCKER_AUTH_CONFIG", "CLOUDSDK_CONFIG", "GH_CONFIG_DIR", "GH_HOST"]
+                                           "DOCKER_CONFIG", "DOCKER_AUTH_CONFIG", "CLOUDSDK_CONFIG", "GH_CONFIG_DIR", "GH_HOST",
+                                           // #1844: hooks strip it (`HookManager.sensitiveEnvKeys`), so roles and delegates do too.
+                                           "GOOGLE_CLIENT_ID"]
 
     static func isInheritedSecretName(_ name: String) -> Bool {
         let upper = name.uppercased()
@@ -1197,6 +1199,35 @@ struct ToolExecutor {
             || secretNameInfixes.contains { upper.contains($0) }
             || secretNameSuffixes.contains { upper == $0 || upper.hasSuffix("_" + $0) }
             || secretNameSuffixesOnly.contains { upper.hasSuffix("_" + $0) }
+    }
+
+    /// #1844: what a process Iris starts for a model inherits from Iris's own environment, for a role command (`roleBox`)
+    /// and `delegate_external`'s child (`ExternalHarness`): every secret-named variable dropped, and the
+    /// credentials in every URL the rest hold stripped (`withoutURLCredentials`), the variable kept. Never logs a value.
+    static func inheritedEnvironment(_ environment: [String: String]) -> [String: String] {
+        environment.filter { !isInheritedSecretName($0.key) }.mapValues(withoutURLCredentials)
+    }
+
+    /// #1844: `value` with the credentials taken out of each `scheme://userinfo@host` in it, the rest left as written
+    /// (`DATABASE_URL`'s cousins under other names, a proxy, pip's extra index). On http and https, ws and wss, `git+https`
+    /// and the like, the whole userinfo goes, since a token is often the user part (`https://<token>@github.com`). On any other
+    /// scheme only a password goes and the user stays: `ssh://git@host` needs its user and holds no secret (planner).
+    /// The userinfo ends at the authority's last `@`, so a password holding a raw `@` goes whole; `,` and `;` may be in a
+    /// password, so a list joined by them can lose a stretch to an `@` further on, the safe side (dev-2's review). Not a URL (`a@b.com`,
+    /// scp-style `git@github.com:o/r`): untouched. Not looked for (dev-3's review): a token in a query string
+    /// (`?access_token=`), a password holding a raw `/`, `?` or `#` (not percent-encoded), which ends the authority so
+    /// the userinfo is left whole, and a bare user on a scheme other than the web's (`socks5://<token>@proxy`).
+    static func withoutURLCredentials(_ value: String) -> String {
+        guard value.contains("@"), value.contains("://") else { return value }
+        return value.replacing(/([A-Za-z][A-Za-z0-9+.\-]*):\/\/([^\/\s?#]*)@/) { match in
+            let scheme = String(match.output.1), userinfo = match.output.2
+            let lower = scheme.lowercased()
+            let web = ["http", "https", "ws", "wss"].contains(lower) || lower.hasSuffix("+http") || lower.hasSuffix("+https")
+            if web { return scheme + "://" }
+            guard let colon = userinfo.firstIndex(of: ":") else { return String(match.output.0) }
+            let user = userinfo[..<colon]
+            return scheme + "://" + (user.isEmpty ? "" : user + "@")
+        }
     }
 
     /// #1846: one line naming what `roleBox` dropped from `environment`, sorted, or nil when it dropped nothing. Names
@@ -1305,7 +1336,7 @@ struct ToolExecutor {
             var environment = endsWithGitConfig(roleGitOverrides, spawned.environment)
                 ? spawned.environment : appendingGitConfig(roleGitOverrides, to: spawned.environment)
             environment["TMPDIR"] = made.path
-            environment = environment.filter { !isInheritedSecretName($0.key) }
+            environment = inheritedEnvironment(environment)
             var arguments = spawned.arguments
             if let github {
                 // With the network open, the shell reads none of the person's startup files (`~/.zshenv`, or `ZDOTDIR`'s),

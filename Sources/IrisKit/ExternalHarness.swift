@@ -89,10 +89,10 @@ enum ExternalHarness: String, CaseIterable, Sendable {
     static let agyTimeoutMargin = 15
 
     /// The child's environment: the login shell's `PATH` (`BinaryResolver.commandEnvironment`), less anything named like a
-    /// secret (#1843's strip). That drops `ANTHROPIC_API_KEY` and the other providers' keys, so the child uses its
+    /// secret (#1843's strip) and the credentials in its URLs (#1844, `ToolExecutor.inheritedEnvironment`). That drops `ANTHROPIC_API_KEY` and the other providers' keys, so the child uses its
     /// subscription login, not an API key that happens to be in Iris's environment.
     static func childEnvironment(base: [String: String]) -> [String: String] {
-        BinaryResolver.commandEnvironment(base: base).filter { !ToolExecutor.isInheritedSecretName($0.key) }
+        ToolExecutor.inheritedEnvironment(BinaryResolver.commandEnvironment(base: base))
     }
 }
 

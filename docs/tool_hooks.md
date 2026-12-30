@@ -105,3 +105,10 @@ The shell script's exit status code dictates how Iris proceeds:
 
 ### Timeouts and background jobs
 Each hook runs as the leader of its own process group. It gets `timeout` seconds (60 when unset). After that the whole group gets SIGTERM, then SIGKILL 2 seconds later. A hook its timeout killed never gave its verdict, so its exit status is ignored, even `0` from a hook that traps SIGTERM, and it **fails closed**: on `BeforeAgent`, `BeforeModel`, `BeforeToolSelection`, `BeforeTool`, `AfterModel`, `AfterTool` and `PreCompress` it blocks, exactly as exit `2` would. This includes the `After*` and `PreCompress` events because a hook there may be redacting what goes to the provider. A slow redaction hook therefore blocks the result or the turn rather than letting the unredacted content through, and a blocked `AfterTool` result reaches the model only as the blocked message. On `Notification`, `SessionStart`, `AfterAgent` and `HistoryCompacted`, where nothing acts on the decision, it is a warning: the hook's output is discarded. Size `timeout` for the slowest run a redaction hook can have. If the turn is cancelled while a hook runs, the hook is killed the same way and the call is blocked, since the hook never gave its verdict. A hook that exits while something it started still holds its stdout or stderr has that group SIGKILLed after 1 second, so a stray background job cannot stall the turn. To leave a job running, redirect its output (`long_job > /tmp/log 2>&1 &`).
+
+### Environment
+
+A hook runs with Iris's own environment, less the provider keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
+`GEMINI_API_KEY`) and the Google OAuth client and tokens. Everything else stays, other tokens and the credentials in a
+URL included, since a hook is your own script and may need them; a role command gets a narrower environment
+([Loops](loops.md), #1844). It also gets `GEMINI_CWD`, Iris's working directory.
