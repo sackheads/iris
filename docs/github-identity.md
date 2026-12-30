@@ -300,7 +300,8 @@ not retried: fix the token or username (or press Check token).
    identity check keeps a SHA-256 of the token it confirmed (in memory, never the token), so the next
    GitHub call that reads a different one, a role command's token and git's credential included, doesn't
    use it. That call says "GitHub's token changed since Iris checked its account; re-checking it", the
-   tools go off, and the next turn checks the new token's account.
+   tools go off, and the next turn checks the new token's account. Until that check matches, the new token isn't
+   used anywhere: a check that finds another account's, or can't verify it, keeps it unused.
 
 **First-time setup needs all three:** the account's username, its token and at least one allowed
 repository. With any missing, Iris behaves as if no token were configured and the tools are not offered. Even with

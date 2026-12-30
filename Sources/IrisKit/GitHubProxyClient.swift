@@ -15,29 +15,33 @@ struct GitHubProxyClient {
     let keychain: KeychainManager
     let isRepoAllowed: @Sendable (String) -> Bool
     let transport: GitHubTransport
-    /// #1914: whether the token a request just read is the one the identity check ran with
-    /// (`ConfigManager.gitHubTokenUnchanged`). Injectable so a test passes its own config's.
-    let tokenUnchanged: @Sendable (String) -> Bool
+    /// #1914: why the token a request just read mayn't be used, or nil (`ConfigManager.gitHubTokenRefusal`). Injectable
+    /// so a test passes its own config's.
+    let tokenRefusal: @Sendable (String) -> String?
 
     init(keychain: KeychainManager = .shared,
          isRepoAllowed: @escaping @Sendable (String) -> Bool = { ConfigManager.shared.isGitHubRepoAllowed($0) },
          transport: GitHubTransport = URLSessionGitHubTransport(),
-         tokenUnchanged: @escaping @Sendable (String) -> Bool = { ConfigManager.shared.gitHubTokenUnchanged($0) }) {
+         tokenRefusal: @escaping @Sendable (String) -> String? = { ConfigManager.shared.gitHubTokenRefusal($0) }) {
         self.keychain = keychain
         self.isRepoAllowed = isRepoAllowed
         self.transport = transport
-        self.tokenUnchanged = tokenUnchanged
+        self.tokenRefusal = tokenRefusal
     }
 
     /// #1914: what a request says when the stored token isn't the one the identity check verified, as when another
     /// process replaced it (`iris --set-github-token`). The check is dropped and runs again on the next turn.
     static let tokenChangedRefusal = "Refused: GitHub's token changed since Iris checked its account; re-checking it. Try again in a moment."
+    /// #1914: what a request says when the stored token is the checked one but the check didn't confirm it's the configured
+    /// account's (another account's, unverified, or a re-check still running).
+    static let tokenUnconfirmedRefusal = "Refused: Iris hasn't confirmed GitHub's token is the configured account's, so it isn't used."
 
 
-    /// #1914: the token for a role command (#1837), unless another process swapped it in since the identity check ran:
-    /// then nothing, and the check runs again (`ConfigManager.gitHubTokenUnchanged`).
+    /// #1914: the token for a role command (#1837), only as a request would use it (`ConfigManager.gitHubTokenRefusal`):
+    /// not one another process swapped in since the identity check (the check runs again), and not one the check didn't
+    /// match (dev-1's and dev-2's reviews). Before any check, the stored token, as before.
     static func checkedToken(keychain: KeychainManager, config: ConfigManager) -> String? {
-        token(keychain: keychain).flatMap { config.gitHubTokenUnchanged($0) ? $0 : nil }
+        token(keychain: keychain).flatMap { config.gitHubTokenRefusal($0) == nil ? $0 : nil }
     }
 
     /// Whether the account's PAT is present. The credential gate for the three `github_*` tool
@@ -256,7 +260,7 @@ extension GitHubProxyClient {
         }
         guard Self.isOwnerName(repo) else { return .refused("Refused: \"\(Self.shown(repo))\" is not an owner/name repository.") }
         guard let token = Self.token(keychain: keychain) else { return .refused("GitHub is not configured: no token is set.") }
-        guard tokenUnchanged(token) else { return .refused(Self.tokenChangedRefusal) }
+        if let refusal = tokenRefusal(token) { return .refused(refusal) }
         guard let url = URL(string: "\(Self.apiBase)/graphql"),
               let data = try? JSONSerialization.data(withJSONObject: ["query": query, "variables": variables], options: [.sortedKeys]) else {
             return .refused("Refused: the request could not be built.")
@@ -775,7 +779,7 @@ extension GitHubProxyClient {
         guard let token = Self.token(keychain: keychain) else {
             return .refused("GitHub is not configured: no token is set.")
         }
-        guard tokenUnchanged(token) else { return .refused(Self.tokenChangedRefusal) }
+        if let refusal = tokenRefusal(token) { return .refused(refusal) }
         let suffix = query.map { "?\($0)" } ?? ""
         let data = payload.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) }
         guard let url = URL(string: "\(Self.apiBase)/repos/\(repo)/\(path)\(suffix)"),

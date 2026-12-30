@@ -19,7 +19,7 @@ struct GitHubTokenSwapTests {
         var client: GitHubProxyClient {
             let config = config
             return GitHubProxyClient(keychain: keychain, isRepoAllowed: { $0 == "sackheads/iris" }, transport: transport,
-                                     tokenUnchanged: { config.gitHubTokenUnchanged($0) })
+                                     tokenRefusal: { config.gitHubTokenRefusal($0) })
         }
         func swap(to token: String) { keychain.replaceSecrets(["token": token], service: KeychainManager.githubService) }
     }
@@ -118,22 +118,55 @@ struct GitHubTokenSwapTests {
         #expect(rig.config.githubIdentity == nil)
     }
 
+    @Test("after a swap, a re-check that doesn't match the new token keeps it unused everywhere; a match control (dev-1's and dev-2's reviews)",
+          arguments: [200, 503, nil] as [Int?])
+    func swappedTokenUnusedUnlessMatched(_ status: Int?) async throws {
+        let rig = await checked()
+        rig.swap(to: Self.second)
+        #expect(await list(rig) == GitHubProxyClient.tokenChangedRefusal)
+        let other = Other(status: status ?? 200, login: status == nil ? "acme-bot" : "someone-else")
+        let result = try #require(await GitHubIdentityMonitor.verify(config: rig.config, keychain: rig.keychain, transport: other))
+        let role = GitHubProxyClient.checkedToken(keychain: rig.keychain, config: rig.config)
+        let helper = GitCredentialHelperCLI.respond(fields: ["protocol": "https", "host": "github.com", "path": "sackheads/iris.git"],
+                                                    keychain: rig.keychain, login: "acme-bot", isRepoAllowed: { _ in true },
+                                                    expectedFingerprint: rig.config.gitHubCredentialFingerprint)
+        let before = rig.transport.sent.count
+        let listed = await list(rig)
+        if status == nil {
+            #expect(result == .match && role == Self.second && helper.contains("password=\(Self.second)"))
+            #expect(listed != GitHubProxyClient.tokenUnconfirmedRefusal && rig.transport.sent.count == before + 1, "the control")
+        } else {
+            #expect(result != .match, "\(result)")
+            #expect(role == nil && helper.isEmpty, "a role command and git get nothing")
+            #expect(listed == GitHubProxyClient.tokenUnconfirmedRefusal && rig.transport.sent.count == before, "nothing sent")
+        }
+    }
+
+    /// GitHub's `GET /user` naming `login`, or failing with `status`.
+    private struct Other: GitHubTransport {
+        let status: Int
+        let login: String
+        func send(_ request: URLRequest, bearer: String) async throws -> (Data, HTTPURLResponse) {
+            (try JSONSerialization.data(withJSONObject: ["login": login, "id": 7]),
+             HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        }
+    }
+
     @Test("before any check has run, a token isn't refused: nothing is offered then that this guards")
     func uncheckedNotRefused() {
         let config = ConfigManager(store: UserDefaults(suiteName: "iris-1914u-\(UUID().uuidString)")!,
                                    guardedSecrets: KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)", inMemory: true))
-        #expect(config.gitHubTokenUnchanged(Self.first) && config.gitHubCheckedTokenFingerprint == nil)
+        #expect(config.gitHubTokenRefusal(Self.first) == nil && config.gitHubCredentialFingerprint == nil)
     }
 
     @Test("only a SHA-256 of the token is kept, in memory: never the token, and nothing is written to the settings")
     func noTokenStored() async {
         let rig = await checked()
-        let fingerprint = rig.config.gitHubCheckedTokenFingerprint
-        #expect(fingerprint == Data(SHA256.hash(data: Data(Self.first.utf8))))
-        #expect(fingerprint != Data(Self.first.utf8))
-        let hex = GitCredentialHelperCLI.hex(fingerprint ?? Data())
+        let hex = rig.config.gitHubCredentialFingerprint
+        #expect(hex == GitCredentialHelperCLI.hex(Data(SHA256.hash(data: Data(Self.first.utf8)))))
+        #expect(hex?.contains(Self.first) == false)
         let written = rig.store.dictionaryRepresentation().map { "\($0.key)=\($0.value)" }.joined(separator: "\n")
-        #expect(!written.contains(Self.first) && !written.contains(hex))
+        #expect(!written.contains(Self.first) && !written.contains(hex ?? "?"))
     }
 
     @Test("the git credential helper answers only for the token whose fingerprint Iris passed it")
