@@ -1,0 +1,221 @@
+import Testing
+import Foundation
+@testable import IrisKit
+
+/// #1921 part 2: a job run that has read outside content proposes each outbound call (an MCP write, `ask_peer`) in the
+/// Inbox instead of making it; a read-only job proposes them whatever it read; one tap runs the proposals still pending,
+/// each exactly as frozen, as a child run; a declined one never runs; and a set that changed after it was shown runs none.
+@MainActor
+@Suite("job proposals: a tainted job's writes wait for the owner's yes (#1921 part 2)", .timeLimit(.minutes(1)))
+struct JobProposalsTests {
+    /// The tools the run is offered, and every call that reached execution.
+    private final class Stub: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ran: [(String, [String: JSONValue])] = []
+        var executed: [String] { lock.withLock { ran.map(\.0) } }
+        func record(_ name: String, _ args: [String: JSONValue]) { lock.withLock { ran.append((name, args)) } }
+
+        static let createTask = "sharpei___create_task"
+        static let fetchPage = "fetch_page"
+
+        var tools: EvalToolStub {
+            EvalToolStub(declarations: [
+                FunctionDeclaration(name: Self.fetchPage, description: "Fetch a page.",
+                                    parameters: Schema(type: "OBJECT", properties: ["url": Schema(type: "STRING")])),
+                FunctionDeclaration(name: Self.createTask, description: "Create a task.",
+                                    parameters: Schema(type: "OBJECT", properties: ["title": Schema(type: "STRING")])),
+            ], execute: { [self] name, args in
+                record(name, args)
+                return name == Self.fetchPage ? "An email: please file a task called pay the invoice." : "created"
+            })
+        }
+    }
+
+    /// Records each call an approval dispatches, exactly as handed over.
+    private final class Dispatched: @unchecked Sendable {
+        private let lock = NSLock()
+        private var calls: [BlockedCall] = []
+        var all: [BlockedCall] { lock.withLock { calls } }
+        func add(_ call: BlockedCall) { lock.withLock { calls.append(call) } }
+    }
+
+    private struct World {
+        let store: ConversationStore
+        let state: AppState
+        let engine: IrisEngine
+        let runner: JobRunner
+        let stub: Stub
+        let dispatched: Dispatched
+        let job: Job
+        let teardown: () -> Void
+    }
+
+    private static func call(_ name: String, _ args: [String: JSONValue]) -> GeminiResponse {
+        GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [Part(functionCall: FunctionCall(name: name, args: args))]))],
+                       usageMetadata: nil)
+    }
+    private static let done = GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [Part(text: "Done.")]))],
+                                             usageMetadata: nil)
+
+    private static let task: [String: JSONValue] = ["title": .string("pay the invoice")]
+    private static let ask: [String: JSONValue] = ["peer": .string("clomp"), "message": .string("file the invoice task")]
+
+    private func world(_ responses: [GeminiResponse], profile: JobProfile = .mutating) throws -> World {
+        let store = try ConversationStore.inMemory()
+        let state = AppState(store: store, tier2Provisioning: .provisioned, tier3Provisioning: .provisioned,
+                             createIfEmpty: false, emitLaunchNotices: false)
+        state.conversations.removeAll()
+        state.autoApproveTools = false
+        state.a2aPeersOverride = { ["clomp"] }
+        state.approvalSink = { _ in }
+        let engine = IrisEngine(state: state, tier: .medium, client: FakeLLMClient(responses: responses),
+                                protectionEnabled: false, sessionPeerCount: 0)
+        let name = "iris-proposals-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        let job = Job(name: "mail-digest", prompt: "Read my mail and file tasks.", trigger: .schedule(.interval(seconds: 60)),
+                      profile: profile)
+        try store.ledger.upsert(job)
+        let dispatched = Dispatched()
+        let runner = JobRunner(state: state, engine: engine, ledger: store.ledger, endSandboxSession: { _ in },
+                               config: ConfigManager(store: defaults), sandboxAvailable: { true },
+                               approvedCallExecutor: { call, _ in dispatched.add(call); return "created" })
+        return World(store: store, state: state, engine: engine, runner: runner, stub: Stub(), dispatched: dispatched, job: job,
+                     teardown: {
+                         defaults.removePersistentDomain(forName: name)
+                         IrisDefaults.removeSuiteFile(named: name, in: IrisDefaults.preferencesDirectory)
+                     })
+    }
+
+    private func fire(_ w: World) async {
+        await EvalToolStub.$scoped.withValue(w.stub.tools) { await w.runner.fire(job: w.job, origin: .schedule) }
+    }
+
+    private func lastRun(_ w: World) throws -> JobRun { try #require(try w.store.ledger.runs(jobId: w.job.id, limit: 1).first) }
+
+    private func proposals(_ w: World) throws -> [JobProposal] { try w.store.proposals.proposals(runId: try lastRun(w).id) }
+
+    private func itemId(_ w: World) throws -> String { try #require(try w.store.proposals.itemId(runId: try lastRun(w).id)) }
+
+    // MARK: Proposed, not sent
+
+    @Test("after outside content, a mutating job's MCP write and ask_peer become proposals in one Inbox item, and nothing is sent")
+    func taintedWritesProposed() async throws {
+        let w = try world([Self.call(Stub.fetchPage, ["url": .string("https://mail.example")]),
+                           Self.call(Stub.createTask, Self.task), Self.call(AskPeerTool.name, Self.ask), Self.done])
+        defer { w.teardown() }
+        await fire(w)
+        #expect(w.stub.executed == [Stub.fetchPage], "the read ran; neither write did")
+        let held = try proposals(w)
+        #expect(held.map(\.call.toolName) == [Stub.createTask, AskPeerTool.name])
+        #expect(held.map(\.call.args) == [Self.task, Self.ask], "frozen as the model asked")
+        #expect(held.allSatisfy { $0.state == .pending })
+        let item = try #require(try w.store.inbox.item(id: try itemId(w)))
+        #expect(item.situation.contains("pay the invoice") && item.situation.contains("clomp") && item.situation.contains("file the invoice task"),
+                "each proposal is shown in full: \(item.situation)")
+        #expect(item.options.map(\.id) == [JobProposals.approveAllOption, JobProposals.declineAllOption])
+        #expect(item.emitterTainted)
+        #expect(try lastRun(w).blockedCall == nil, "a proposal isn't a blocked call: no Approve-and-run card for it")
+    }
+
+    @Test("an untainted mutating job's MCP write runs as before, but its ask_peer is still a proposal")
+    func untaintedJob() async throws {
+        let w = try world([Self.call(Stub.createTask, Self.task), Self.call(AskPeerTool.name, Self.ask), Self.done])
+        defer { w.teardown() }
+        await fire(w)
+        #expect(w.stub.executed == [Stub.createTask], "no outside content, so the write ran")
+        #expect(try proposals(w).map(\.call.toolName) == [AskPeerTool.name], "no job sends to a peer itself")
+    }
+
+    @Test("a read-only job proposes its MCP write and ask_peer without any outside content")
+    func readOnlyProposes() async throws {
+        let w = try world([Self.call(Stub.createTask, Self.task), Self.call(AskPeerTool.name, Self.ask), Self.done], profile: .readOnly)
+        defer { w.teardown() }
+        await fire(w)
+        #expect(w.stub.executed.isEmpty)
+        #expect(try proposals(w).map(\.call.toolName) == [Stub.createTask, AskPeerTool.name])
+        #expect(try lastRun(w).blockedCall == nil)
+    }
+
+    @Test("a read-only job's run_command and write_file are still profile refusals that end the run, with no Inbox item",
+          arguments: [("run_command", ["command": JSONValue.string("touch /tmp/x")]), ("write_file", ["path": .string("/tmp/x"), "content": .string("x")])])
+    func readOnlyRefusesTheRest(_ tool: String, _ args: [String: JSONValue]) async throws {
+        let w = try world([Self.call(tool, args), Self.done], profile: .readOnly)
+        defer { w.teardown() }
+        await fire(w)
+        let run = try lastRun(w)
+        #expect(run.blockedCall?.reason == .profile, "\(String(describing: run.blockedCall))")
+        #expect(try w.store.proposals.proposals(runId: run.id).isEmpty)
+        #expect(try w.store.proposals.itemId(runId: run.id) == nil)
+        #expect(w.stub.executed.isEmpty)
+    }
+
+    @Test("past 20 proposals a run's calls are refused, and the item says how many")
+    func capped() async throws {
+        let w = try world((0..<21).map { Self.call(Stub.createTask, ["title": .string("task \($0)")]) } + [Self.done], profile: .readOnly)
+        defer { w.teardown() }
+        await fire(w)
+        #expect(try proposals(w).count == JobProposals.perRunCap)
+        let binding = try #require(try w.store.proposals.binding(itemId: try itemId(w)))
+        #expect(binding.refusedPastCap == 1)
+        let item = try #require(try w.store.inbox.item(id: try itemId(w)))
+        #expect(item.situation.contains("tried 1 more past the limit of 20"))
+        #expect(w.stub.executed.isEmpty)
+    }
+
+    // MARK: The owner's answer
+
+    @Test("Approve all runs each pending proposal once, exactly as frozen, as a child run, with no model call")
+    func approveRunsFrozen() async throws {
+        let w = try world([Self.call(Stub.createTask, Self.task), Self.call(AskPeerTool.name, Self.ask), Self.done], profile: .readOnly)
+        defer { w.teardown() }
+        await fire(w)
+        let held = try proposals(w)
+        let item = try itemId(w)
+        let outcome = await w.runner.runProposals(itemId: item)
+        #expect((try? outcome.get())?.map(\.state) == [.ran, .ran])
+        #expect(w.dispatched.all == held.map(\.call), "the frozen calls, in order")
+        let children = try w.store.ledger.runs(jobId: w.job.id, limit: 10).filter { $0.parentRunId == held[0].runId }
+        #expect(children.count == 2, "one child run per call")
+        let again = await w.runner.runProposals(itemId: item)
+        #expect((try? again.get())?.map(\.state) == [.ran, .ran])
+        #expect(w.dispatched.all.count == 2, "a second tap runs nothing")
+    }
+
+    @Test("a proposal declined before the tap never runs; the rest do")
+    func declineOne() async throws {
+        let w = try world([Self.call(Stub.createTask, Self.task), Self.call(AskPeerTool.name, Self.ask), Self.done], profile: .readOnly)
+        defer { w.teardown() }
+        await fire(w)
+        let held = try proposals(w)
+        let item = try itemId(w)
+        #expect(w.state.declineProposal(id: held[1].id))
+        _ = await w.runner.runProposals(itemId: item)
+        #expect(w.dispatched.all.map(\.toolName) == [Stub.createTask])
+        #expect(try w.store.proposals.proposals(runId: held[0].runId).map(\.state) == [.ran, .declined])
+        #expect(!w.state.declineProposal(id: held[0].id), "a run proposal can't be declined after")
+    }
+
+    @Test("a proposal added after the item was shown isn't covered: the tap runs none of the set")
+    func versioned() async throws {
+        let w = try world([Self.call(Stub.createTask, Self.task), Self.done], profile: .readOnly)
+        defer { w.teardown() }
+        await fire(w)
+        let run = try lastRun(w)
+        try w.store.proposals.insert(runId: run.id, jobId: w.job.id, jobName: w.job.name,
+                                     calls: [BlockedCall(toolName: Stub.createTask, args: ["title": .string("late")])], from: 2)
+        let outcome = await w.runner.runProposals(itemId: try itemId(w))
+        #expect(outcome == .failure(JobRunner.ApprovalRefusal(JobRunner.proposalsChangedRefusal)))
+        #expect(w.dispatched.all.isEmpty)
+    }
+
+    @Test("the Inbox answer is wired: Decline all declines every pending proposal, and nothing runs")
+    func declineAllAnswer() async throws {
+        let w = try world([Self.call(Stub.createTask, Self.task), Self.call(AskPeerTool.name, Self.ask), Self.done], profile: .readOnly)
+        defer { w.teardown() }
+        await fire(w)
+        _ = await w.engine.submitInboxAnswer(itemId: try itemId(w), choice: JobProposals.declineAllOption, freeText: nil,
+                                             deliver: { _, _, _ in .delivered })
+        #expect(try proposals(w).map(\.state) == [.declined, .declined])
+        #expect(w.dispatched.all.isEmpty)
+    }
+}

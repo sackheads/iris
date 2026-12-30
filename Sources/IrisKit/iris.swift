@@ -2510,11 +2510,22 @@ actor IrisEngine {
         // #1425 B: an answer to a loop's spend-cap warning changes that loop's cap, and only such an answer does.
         let localState = state
         await MainActor.run { localState?.applyLoopCapAnswer(itemId: item.id, choice: choice) }
+        // #1921 part 2: a job run's proposals. Approve runs those still pending, each once, after the answer is recorded;
+        // any other answer declines them, so nothing can run them later.
+        if (try? store.proposals.binding(itemId: item.id)) ?? nil != nil, let runner = await jobRunner() {
+            if choice == JobProposals.approveAllOption {
+                proposalRunForTesting = Task { _ = await runner.runProposals(itemId: item.id) }
+            } else {
+                await runner.declineProposals(itemId: item.id)
+            }
+        }
         return outcome
     }
 
     /// The last approved loop call's run, so a test can wait for it.
     private(set) var loopApprovalRunForTesting: Task<Void, Never>?
+    /// The last approved proposals' run (#1921 part 2), so a test can wait for it.
+    private(set) var proposalRunForTesting: Task<Void, Never>?
 
     /// #1425 A2: runs the one call bound to `itemId` (`InboxStore.bindLoopCall`), exactly as it was held: its stored
     /// arguments and directory, never anything read from the item's text. Only Brian's answer in the Inbox reaches
@@ -5085,9 +5096,12 @@ actor IrisEngine {
         // 5a's tool-list experiment declares them with no peers (perf pins the count to 0), still
         // `.main` and attended only; the Active Sessions line above stays absent at count 0.
         // #1888: the owner's A2A peers, on an attended main turn only; `hardStrip` below holds the same line.
-        let a2aPeers = principal == .main && !isUnattended ? await MainActor.run { localState?.a2aPeersForTools() ?? [] } : []
-        if AskPeerTool.isDeclared(principal: principal, isUnattended: isUnattended, configured: !a2aPeers.isEmpty) {
-            toolsList.append(AskPeerTool.declaration(peers: a2aPeers))
+        // #1921 part 2: and on a job's run, propose-only (`outboundGate` holds every ask for the owner's yes).
+        let askingJobRun = isUnattended && jobProfile != nil
+        let a2aPeers = principal == .main && (!isUnattended || askingJobRun) ? await MainActor.run { localState?.a2aPeersForTools() ?? [] } : []
+        if AskPeerTool.isDeclared(principal: principal, isUnattended: isUnattended, configured: !a2aPeers.isEmpty,
+                                  jobRun: askingJobRun) {
+            toolsList.append(AskPeerTool.declaration(peers: a2aPeers, proposeOnly: askingJobRun))
         }
         // #1851: the CLIs switched on and found, on an attended main turn outside a role session and the container
         // sandbox; `delegateExternal` refuses the same cases for a forged call, and `hardStrip` holds the first line.
@@ -5295,7 +5309,8 @@ actor IrisEngine {
         let nonOwnerTurn = stripBinding.map { !$0.isOwner } ?? false
         toolsList = Self.hardStrip(toolsList, isUnattended: isUnattended, principal: principal, guestOrigin: guestOrigin,
                                    nonOwner: nonOwnerTurn, binding: nonOwnerTurn ? stripBinding : nil,
-                                   keepUnattended: isEmittingJobRun ? Self.jobRunInboxTools : [])
+                                   keepUnattended: (isEmittingJobRun ? Self.jobRunInboxTools : [])
+                                       .union(askingJobRun ? [AskPeerTool.name] : []))
         // #1425: an unattended loop's turn isn't offered what a job run isn't, bar the session and inbox tools, and,
         // being stripped, a call to one is refused as not offered (#811). Beside the hard strip, so no sticky set brings one back.
         if UnattendedLoop.turn { toolsList.removeAll { UnattendedLoop.strippedTools.contains($0.name) } }
@@ -5314,9 +5329,10 @@ actor IrisEngine {
             // Only pay the hop when there is an MCP tool in the list to judge.
             let readOnlyMCP = toolsList.contains { JobProfile.isMCPTool($0.name) }
                 ? await MCPManager.shared.readOnlyToolNames() : []
+            // #1921 part 2: an outbound tool stays, propose-only (`outboundGate` holds every call to it for the owner).
             toolsList.removeAll {
-                JobProfile.readOnlyDenies($0.name, sandboxedRunCommand: sandboxed,
-                                          readOnlyMCPTools: readOnlyMCP)
+                JobProfile.readOnlyDenies($0.name, sandboxedRunCommand: sandboxed, readOnlyMCPTools: readOnlyMCP)
+                    && !JobProposals.isProposable($0.name, readOnlyMCPTools: readOnlyMCP)
             }
         }
 
@@ -6819,6 +6835,18 @@ actor IrisEngine {
         let localState = state
         guard let localState else { return isUnattended ? .refused(OutboundTools.unattendedRefusal(tool: call.name)) : .refused(Self.deniedToolResult) }
         let (tainted, exemption) = await MainActor.run { localState.outboundGateState(conversationId, tool: call.name) }
+        // #1921 part 2: a job run proposes instead of sending, held for the owner's yes in the Inbox. Always for `ask_peer`
+        // (no job sends to a peer itself) and in a read-only job (which writes nothing itself), and after outside input
+        // unless the job's own exemption lets that tool through.
+        let (jobRun, readOnlyJob) = await MainActor.run {
+            (localState.registeredRun(for: conversationId) != nil,
+             localState.conversations.first(where: { $0.id == conversationId })?.jobProfile == .readOnly)
+        }
+        if jobRun, JobProposals.isProposable(call.name, readOnlyMCPTools: readOnlyMCP),
+           call.name == AskPeerTool.name || readOnlyJob || (tainted && exemption == nil) {
+            let proposed = BlockedCall(toolName: call.name, args: call.args, cwd: workspacePath, reason: .approval)
+            return .refused(await MainActor.run { localState.recordJobProposal(call: proposed, in: conversationId) })
+        }
         guard tainted else { return .notGated }
         if let exemption {
             let isOwner = await callIsOwner(conversationId)
@@ -6852,7 +6880,9 @@ actor IrisEngine {
     /// the delegation chain, a bound session), and for a peer that isn't configured, all before any request. The
     /// answer goes back through `executeToolWithHooks`' guard as tool output.
     func askPeer(args: [String: JSONValue], conversationId: UUID?, isUnattended: Bool) async -> String {
-        guard principal == .main, !isUnattended, !UnattendedLoop.turn, let conversationId, let localState = state else {
+        // #1921 part 2: or as the owner's yes to a job run's proposal (`JobRunner.runProposal`), in that call's own run.
+        let ownerApproved = AskPeerTool.ownerApprovedProposal
+        guard principal == .main, ownerApproved || (!isUnattended && !UnattendedLoop.turn), let conversationId, let localState = state else {
             return "Not sent: ask_peer runs only in a conversation the user is in."
         }
         let (refusal, peers) = await MainActor.run {
@@ -7237,6 +7267,8 @@ actor IrisEngine {
 
     /// The two inbox tools a scheduled or polled job's run keeps through the unattended strip (#920 slice 1b).
     nonisolated static let jobRunInboxTools: Set<String> = ["inbox_item", resolveInboxItemTool]
+    /// What a job's run may keep through the unattended strip: the inbox tools, and `ask_peer`, propose-only (#1921 part 2).
+    nonisolated static let jobRunKeptTools: Set<String> = jobRunInboxTools.union([AskPeerTool.name])
 
     nonisolated static func hardStrip(_ tools: [FunctionDeclaration], isUnattended: Bool,
                                       principal: Principal, guestOrigin: Bool = false, nonOwner: Bool = false,
@@ -7246,8 +7278,8 @@ actor IrisEngine {
         // #966: approving as Iris never on a guest-steered turn (#1088 F6). `vcs` is left to the turn's binding below:
         // a guest's grant may let the role it steers spend Iris's account (#1088 S2).
         if guestOrigin { denied.formUnion(ToolExecutor.githubProxyTools) }
-        // `keepUnattended` only ever names the job-run inbox tools; it cannot lift any other unattended strip.
-        if isUnattended { denied.formUnion(unattendedNeverDeclared.subtracting(keepUnattended.intersection(jobRunInboxTools))) }
+        // `keepUnattended` only ever names the job-run tools (`jobRunKeptTools`); it cannot lift any other unattended strip.
+        if isUnattended { denied.formUnion(unattendedNeverDeclared.subtracting(keepUnattended.intersection(jobRunKeptTools))) }
         if principal != .main { denied.formUnion(mainOnlyDeclared) }
         // #974 gap A: a binding that is not the owner's is not offered the owner-only tools, or any tool
         // the table has no row for (an MCP server's or a plugin's). #1088 S1: nor a tool that spends an account
@@ -7769,6 +7801,12 @@ actor IrisEngine {
     /// approval this answer cannot change later in the turn. `profileDeniedThisTurn` carries that
     /// last fact out to the model-round loop, which ends the turn instead of letting the model
     /// spend its whole budget asking again.
+    /// Whether the conversation is a job's run, or a subagent working for one (`AppState.registeredRun`).
+    func isJobRun(_ conversationId: UUID) async -> Bool {
+        let localState = state
+        return await MainActor.run { localState?.registeredRun(for: conversationId) != nil }
+    }
+
     private func profileRefusal(for functionCall: FunctionCall, conversationId: UUID,
                                 workspacePath: String?, profile: JobProfile?) async -> String? {
         guard profile == .readOnly else { return nil }
@@ -7781,6 +7819,12 @@ actor IrisEngine {
             ? await MCPManager.shared.readOnlyToolNames() : []
         let denied = JobProfile.readOnlyDenies(functionCall.name, sandboxedRunCommand: sandboxed,
                                                readOnlyMCPTools: readOnlyMCP)
+        // #1921 part 2 (planner): an outbound call goes on to `outboundGate`, which makes it a proposal: no click widens
+        // what a read-only job's run can do, and the owner's yes runs one outbound call it proposed, as his own act.
+        if denied, JobProposals.isProposable(functionCall.name, readOnlyMCPTools: readOnlyMCP),
+           await isJobRun(conversationId) {
+            return nil
+        }
         switch Self.readOnlyVerdict(functionCall.name, denied: denied) {
         case .allowed: return nil
         case .unknownTool: return Self.unknownToolResult(functionCall.name)
@@ -9779,7 +9823,7 @@ actor IrisEngine {
     /// `readOnlyVerdict`. `JobProfileTests` pins this against a mutating job turn's declarations.
     nonisolated static let jobRunToolNames: Set<String> =
         pathWritingTools.union(toolsThatWriteNoPath).union(inlineDeclaredToolNames)
-            .subtracting(unattendedNeverDeclared.subtracting(jobRunInboxTools))   // #920 slice 1b: a job run keeps these
+            .subtracting(unattendedNeverDeclared.subtracting(jobRunKeptTools))   // #920 slice 1b, #1921 part 2: a job run keeps these
             .subtracting(jobToolDeclarations(isPinned: true).map(\.name))
             .subtracting(["rename_conversation", "propose_goal_contract", "goal_complete",
                           "amend_goal_contract", "reach_checkpoint", "waive_criterion", "delegate_milestone",

@@ -181,6 +181,9 @@ struct InboxView: View {
 
                 Text(item.situation).font(.body)
 
+                // #1921 part 2: a job run's proposals, each declinable on its own before the one approve.
+                JobProposalsSection(state: state, itemId: item.id, open: item.state == .open)
+
                 // #943 review finding 3: awaitingDeliveryItems() surfaces an item Brian already
                 // answered (no live recipient yet) so it doesn't vanish — but it is read-only
                 // here: re-offering the response area would invite submitting a second answer,
