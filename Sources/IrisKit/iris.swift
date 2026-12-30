@@ -9738,6 +9738,7 @@ actor IrisEngine {
         "google_calendar_list_events", "google_calendar_create_event",
         "google_docs_get", "google_drive_search", "google_sheets_get",
         "gmail_list_unread", "gmail_send_email",
+        "gmail_search", "gmail_get_message", "google_calendar_list_calendars",
         "list_jobs", "get_job_run", "search_conversations", "read_conversation",
         "github_approve", VCSTool.name,
     ]

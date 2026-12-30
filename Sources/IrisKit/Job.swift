@@ -54,6 +54,8 @@ extension JobProfile {
         "inbox_item", IrisEngine.resolveInboxItemTool,
         "google_tasks_list_tasklists", "google_tasks_list_tasks", "google_calendar_list_events",
         "google_docs_get", "google_drive_search", "google_sheets_get", "gmail_list_unread",
+        // #1921 (planner): the reads a scheduled digest of the owner's mail and calendars needs.
+        "gmail_search", "gmail_get_message", "google_calendar_list_calendars",
     ]
 
     /// What `MCPManager` joins a server name and a tool name with.
