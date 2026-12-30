@@ -331,6 +331,8 @@ enum VCSTool {
             guard client.allows(repo) else {
                 return "Refused: repository \"\(shown(repo))\" is not allowed for the GitHub tools. The user adds repositories to the allowed list."
             }
+            // #1914 (Brian's review): the mirror's credential helper refuses a swapped token silently, so it's checked here.
+            if let refusal = client.credentialRefusal() { return refusal }
             if action == .fetch {
                 var pr: Int?
                 if args["pr"] != nil {

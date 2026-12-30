@@ -138,6 +138,10 @@ class ConfigManager: @unchecked Sendable {
     /// #1914: the SHA-256 of the token the last recorded check ran with, never the token. Kept across an invalidate, so
     /// a different token stays refused until a check has run with it.
     @ObservationIgnored private var identityTokenFingerprint: Data?
+    /// #1914 (Brian's review): runs once a use finds the stored token swapped and drops the match, so the re-check starts
+    /// then rather than at the next turn's `getTools`, which would offer that turn no GitHub tools. The app sets it to
+    /// `GitHubIdentityMonitor.kickIfNeeded`; nil, a test's own config, starts nothing.
+    @ObservationIgnored var onGitHubTokenSwap: (@Sendable () -> Void)?
 
     /// What `GET /user` last said for the current token and login, or nil when it has not been
     /// checked (or the token or login changed since). Only `.match` offers the tools.
@@ -185,14 +189,18 @@ class ConfigManager: @unchecked Sendable {
     /// already read, no Keychain read.
     func gitHubTokenRefusal(_ token: String) -> String? {
         let fingerprint = Self.gitHubTokenFingerprint(token)
-        return identityLock.withLock {
+        var dropped = false
+        let refusal: String? = identityLock.withLock {
             guard let checked = identityTokenFingerprint else { return nil }
             guard checked == fingerprint else {
-                if identityState != nil { dropIdentityLocked(rearm: true) }
+                if identityState != nil { dropIdentityLocked(rearm: true); dropped = true }
                 return GitHubProxyClient.tokenChangedRefusal
             }
             return identityState == .match ? nil : GitHubProxyClient.tokenUnconfirmedRefusal
         }
+        // Outside the lock: the re-check reads this state.
+        if dropped { onGitHubTokenSwap?() }
+        return refusal
     }
 
     /// How many checks `beginGitHubIdentityCheck` turned away because one was running: an ordering point a test can

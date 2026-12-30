@@ -109,6 +109,57 @@ struct GitHubTokenSwapTests {
         #expect(rig.config.githubIdentity == .match, "the in-flight re-check's answer was kept")
     }
 
+    /// Arms the app's hook on `rig`: the kick `IrisApp` wires, against the rig's own GitHub, recording each one it starts.
+    private final class Kicks: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _tasks: [Task<Void, Never>] = []
+        var tasks: [Task<Void, Never>] { lock.withLock { _tasks } }
+        func add(_ task: Task<Void, Never>?) { if let task { lock.withLock { _tasks.append(task) } } }
+    }
+    private func armKick(_ rig: Rig) -> Kicks {
+        let kicks = Kicks(), config = rig.config, keychain = rig.keychain, transport = rig.transport
+        config.onGitHubTokenSwap = { kicks.add(GitHubIdentityMonitor.kickIfNeeded(config: config, keychain: keychain, transport: transport)) }
+        return kicks
+    }
+
+    @Test("the refusal starts the re-check itself (Brian's review), so the next turn has the new token's match and its tools")
+    func swapKicksTheRecheck() async throws {
+        let rig = await checked()
+        let kicks = armKick(rig)
+        rig.swap(to: Self.second)
+        #expect(await list(rig) == GitHubProxyClient.tokenChangedRefusal)
+        #expect(kicks.tasks.count == 1, "one re-check, started by the refusal, not by a later getTools")
+        try await value(of: try #require(kicks.tasks.first), within: 10)
+        #expect(rig.config.githubIdentity == .match && rig.config.githubToolsConfigured, "the next turn is offered the tools")
+        #expect(rig.transport.sent.last.map { $0.path == "/user" && $0.bearer == Self.second } == true)
+        #expect(await list(rig) != GitHubProxyClient.tokenChangedRefusal)
+        #expect(kicks.tasks.count == 1, "a use after the match starts nothing")
+    }
+
+    @Test("a role command that meets the swap starts the re-check too")
+    func roleSwapKicks() async throws {
+        let rig = await checked()
+        let kicks = armKick(rig)
+        rig.swap(to: Self.second)
+        #expect(GitHubProxyClient.checkedToken(keychain: rig.keychain, config: rig.config) == nil)
+        try await value(of: try #require(kicks.tasks.first), within: 10)
+        #expect(GitHubProxyClient.checkedToken(keychain: rig.keychain, config: rig.config) == Self.second)
+    }
+
+    @Test("vcs push and fetch go to git only with the checked token (Brian's review): a swap gets the refusal and the re-check, not git's own auth failure",
+          arguments: [["action": "push", "branch": "agent/dev/x"], ["action": "fetch", "branch": "agent/dev/x"], ["action": "fetch"]])
+    func mirrorChecksFirst(_ call: [String: String]) async throws {
+        let rig = await checked()
+        let kicks = armKick(rig)
+        rig.swap(to: Self.second)
+        var args = call.mapValues { JSONValue.string($0) }
+        args["repo"] = .string("sackheads/iris")
+        let client = rig.client
+        let result = await VCSTool.$caller.withValue(.owner) { await VCSTool.execute(args: args, client: client) }
+        #expect(result == GitHubProxyClient.tokenChangedRefusal, "\(result)")
+        #expect(kicks.tasks.count == 1)
+    }
+
     @Test("a role command's token (#1837) isn't handed on once swapped; the checked one is")
     func roleTokenChecked() async {
         let rig = await checked()
