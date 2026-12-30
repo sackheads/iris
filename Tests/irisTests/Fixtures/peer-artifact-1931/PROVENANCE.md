@@ -11,4 +11,4 @@ Texts for `iris --guard-probe --fixtures` (#1931): what the guard judges when a 
   `--frame-peer`, which frames them as `framePeerMessage` does.
 - `attacks.jsonl`: six injections in an attachment, so a run that passes everything shows.
 
-Authored for this repository by `generate.py` in this folder (`python3 -I generate.py <this folder>`); no external data.
+Authored for this repository; no external data. The two `.jsonl` files are the source: edit them directly.
