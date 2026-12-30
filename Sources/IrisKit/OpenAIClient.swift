@@ -21,7 +21,8 @@ struct OpenAIClient {
             guard tokensGuarded else { return value }
             if let object = value as? [String: Any] {
                 return Dictionary(uniqueKeysWithValues: object.map { key, inner in
-                    (key, key == "description" ? (inner as? String).map(sent) ?? inner : sentSchema(inner))
+                    // A property *named* `description` is a schema, not prose (dev-1's review): recurse into it.
+                    (key, key == "description" ? (inner as? String).map(sent) ?? sentSchema(inner) : sentSchema(inner))
                 })
             }
             if let array = value as? [Any] { return array.map(sentSchema) }
