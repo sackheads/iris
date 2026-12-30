@@ -208,6 +208,24 @@ struct JobProposalsTests {
         #expect(w.dispatched.all.isEmpty)
     }
 
+    @Test("pruning (dev-1's review): a settled run's proposals go after retention, a run with one still pending keeps all of them")
+    func pruned() async throws {
+        let w = try world([Self.call(Stub.createTask, Self.task), Self.call(AskPeerTool.name, Self.ask), Self.done], profile: .readOnly)
+        defer { w.teardown() }
+        await fire(w)
+        let held = try proposals(w)
+        let runId = held[0].runId, item = try itemId(w)
+        let later = Date().addingTimeInterval(86_400 * 400)
+        #expect(w.state.declineProposal(id: held[0].id))
+        _ = try w.store.ledger.prune(now: later, rowRetention: 86_400, transcriptsPerJob: 10)
+        #expect(try w.store.proposals.proposals(runId: runId).count == 2, "one still pending, so none goes: the set keeps its version")
+        #expect(try w.store.proposals.binding(itemId: item) != nil)
+        #expect(w.state.declineProposal(id: held[1].id))
+        _ = try w.store.ledger.prune(now: later, rowRetention: 86_400, transcriptsPerJob: 10)
+        #expect(try w.store.proposals.proposals(runId: runId).isEmpty, "settled and past retention")
+        #expect(try w.store.proposals.binding(itemId: item) == nil)
+    }
+
     @Test("the Inbox answer is wired: Decline all declines every pending proposal, and nothing runs")
     func declineAllAnswer() async throws {
         let w = try world([Self.call(Stub.createTask, Self.task), Self.call(AskPeerTool.name, Self.ask), Self.done], profile: .readOnly)

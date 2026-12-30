@@ -1262,6 +1262,17 @@ extension JobLedger {
                 try db.execute(sql: "DELETE FROM job_runs WHERE id IN (\(placeholders))",
                                arguments: StatementArguments(ids.map(\.uuidString)))
             }
+            // #1921 part 2 (dev-1's review): a proposal outlives its run row until it is answered, never after. Gone once
+            // decided (declined, run or failed) and past the same retention, a whole run's set at once (a set losing one row
+            // would no longer match the version its item showed), or once its Inbox item is gone and its run row with it; a
+            // pending or running one with its item still there stays.
+            try db.execute(sql: """
+                DELETE FROM job_run_proposals
+                WHERE (state IN ('declined', 'ran', 'failed') AND decidedAt < ?
+                       AND runId NOT IN (SELECT runId FROM job_run_proposals WHERE state IN ('pending', 'running')))
+                   OR (runId NOT IN (SELECT runId FROM inbox_job_proposals) AND runId NOT IN (SELECT id FROM job_runs))
+                """, arguments: [now.addingTimeInterval(-rowRetention)])
+            try db.execute(sql: "DELETE FROM inbox_job_proposals WHERE runId NOT IN (SELECT runId FROM job_run_proposals)")
             return decision
         }
     }
