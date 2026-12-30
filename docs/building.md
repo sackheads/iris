@@ -36,6 +36,10 @@ they do not fire in both apps. Any dev launch creates `~/.iris-dev`, so a first 
 `scripts/run-dev.sh` leaves a home that is never seeded (`run-dev.sh` says so when it sees one). To
 reseed, quit the dev build and run `rm -rf ~/.iris-dev && scripts/run-dev.sh`.
 
+A dev build also has `/fake-thinking`, which plays a fixed thinking stream (a heading, bold, inline code and lists, about
+25 s) into the thinking bubble with no model call, so the bubble's scroll-pin, Markdown and hover-hold can be checked the
+same way every time; Stop ends it (#1949). A release build doesn't list it and answers it as an unknown command.
+
 ### A separate dev home: `IRIS_DEV_HOME`
 
 `IRIS_DEV_HOME=/some/folder` points a dev build at another home, for a dry run or a GUI check that needs a clean one,

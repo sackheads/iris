@@ -32,12 +32,12 @@ struct UnknownSlashCommandTests {
 
     @Test("every known command word, and the /stats alias, is left alone")
     func knownCommandsUnaffected() {
-        for word in SlashCommandItem.knownWords {
+        for word in SlashCommandItem.knownWords() {
             #expect(SlashCommandItem.unknownCommandReply(for: word) == nil, "\(word)")
             #expect(SlashCommandItem.unknownCommandReply(for: "\(word) some argument") == nil, "\(word)")
         }
-        #expect(SlashCommandItem.knownWords.contains("/vibecop"))
-        #expect(SlashCommandItem.knownWords.contains("/stats"))
+        #expect(SlashCommandItem.knownWords().contains("/vibecop"))
+        #expect(SlashCommandItem.knownWords().contains("/stats"))
     }
 
     private func app() -> (AppState, UUID) {

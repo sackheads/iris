@@ -6,6 +6,16 @@ struct SlashCommandItem: Identifiable, Sendable, Equatable {
     let usage: String
     let description: String
     
+    /// This build's commands: `allCommands`, plus the dev-only ones on a dev build (#1949).
+    static func commands(for identity: BuildIdentity = .current) -> [SlashCommandItem] {
+        identity == .dev ? allCommands + devCommands : allCommands
+    }
+
+    /// Only a dev build lists or runs these; a release build answers them as unknown commands.
+    static let devCommands: [SlashCommandItem] = [
+        SlashCommandItem(id: "fake-thinking", command: FakeThinking.command, usage: FakeThinking.command, description: "Dev build: play a scripted thinking stream into the bubble, with no model call")
+    ]
+
     static let allCommands: [SlashCommandItem] = [
         SlashCommandItem(id: "a2a", command: "/a2a", usage: "/a2a card <peer> | ask <peer> [--file <path>] <message>", description: "Show an A2A peer's card, or ask it something (with a file), signed and verified"),
         SlashCommandItem(id: "goal", command: "/goal", usage: "/goal <description>", description: "Start an autonomous goal-driven loop"),
@@ -36,21 +46,21 @@ struct SlashCommandItem: Identifiable, Sendable, Equatable {
     ]
     
     /// The command words `AppState.sendMessage` runs: each item's first word, plus `/tokens`'s alias.
-    static var knownWords: [String] {
-        allCommands.map { String($0.command.split(separator: " ")[0]) } + ["/stats"]
+    static func knownWords(for identity: BuildIdentity = .current) -> [String] {
+        commands(for: identity).map { String($0.command.split(separator: " ")[0]) } + ["/stats"]
     }
 
     /// The local reply to a message whose first word looks like a command and isn't one (#1808),
     /// or nil to send it as typed. Only a single lowercase word counts as a command attempt, so a
     /// path (`/usr/bin`) or a capitalised word goes to the model as before.
-    static func unknownCommandReply(for text: String) -> String? {
+    static func unknownCommandReply(for text: String, identity: BuildIdentity = .current) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let token = String(trimmed.prefix { !$0.isWhitespace })
         guard token.count > 1, token.first == "/",
               token.dropFirst().first.map({ $0.isASCII && $0.isLowercase }) == true,
               token.dropFirst().allSatisfy({ $0.isASCII && ($0.isLowercase || $0.isNumber || $0 == "-") }),
-              !knownWords.contains(token) else { return nil }
-        if let near = nearestCommand(to: token) {
+              !knownWords(for: identity).contains(token) else { return nil }
+        if let near = nearestCommand(to: token, identity: identity) {
             // The same escape as the reply below: a message can really start with a word one edit from a command (#1820).
             return "Unknown command \(token). Did you mean \(near)? Or put a word before it to send it as a message."
         }
@@ -58,11 +68,11 @@ struct SlashCommandItem: Identifiable, Sendable, Equatable {
     }
 
     /// The known word within a small edit distance of `token`: 1 for a word of up to 3 letters, else 2.
-    static func nearestCommand(to token: String) -> String? {
+    static func nearestCommand(to token: String, identity: BuildIdentity = .current) -> String? {
         let word = Array(token.dropFirst())
         let limit = word.count <= 3 ? 1 : 2
         var best: (word: String, distance: Int)?
-        for known in knownWords {
+        for known in knownWords(for: identity) {
             let distance = editDistance(word, Array(known.dropFirst()))
             if distance <= limit, distance < (best?.distance ?? .max) { best = (known, distance) }
         }
@@ -85,16 +95,16 @@ struct SlashCommandItem: Identifiable, Sendable, Equatable {
     }
 
     /// Returns matching slash commands for `input`.
-    static func matches(for input: String) -> [SlashCommandItem] {
+    static func matches(for input: String, identity: BuildIdentity = .current) -> [SlashCommandItem] {
         guard let slashIndex = input.firstIndex(of: "/"), input[..<slashIndex].allSatisfy(\.isWhitespace) else {
             return []
         }
         let commandPart = String(input[slashIndex...])
         guard !commandPart.contains(" ") else { return [] }
         if commandPart == "/" {
-            return allCommands
+            return commands(for: identity)
         }
         let query = commandPart.lowercased()
-        return allCommands.filter { $0.command.lowercased().hasPrefix(query) }
+        return commands(for: identity).filter { $0.command.lowercased().hasPrefix(query) }
     }
 }
