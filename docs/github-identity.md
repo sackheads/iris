@@ -114,7 +114,7 @@ happens: a repo not on the list sends nothing.
     A turn you steer from the composer while it runs, a `/loop` tick's or an alarm's included, is yours from then on,
     so you no longer wait for it to end and type the request again (#1929): `vcs` is offered from then on even in a
     conversation with no `/role`, and on an unattended loop's tick the write asks you in a dialog, not in the Inbox or
-    the fleet judge; that dialog holds the tick until you answer it or press Stop, and the loop's next tick waits for it. A peer's or a guest's message mid-turn doesn't do that. On a turn you typed or steered,
+    the fleet judge (with `/yolo` on and no peer's message, it runs unasked, as on a turn you typed); that dialog holds the tick until you answer it or press Stop, and the loop's next tick waits for it. A peer's or a guest's message mid-turn doesn't do that. On a turn you typed or steered,
     each of them also asks you first, once (Brian, #1862: "every public vcs write asks once in a tainted conversation"),
     as a send after outside text does ([#812's outbound gate](features.md#outbound-send-gate)): no saved rule or Vibecop
     answers that ask, and "Allow in This Conversation" lets every `vcs` public write in that conversation run unasked
