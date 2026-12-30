@@ -60,7 +60,8 @@ struct JobProposalsTests {
     private static let task: [String: JSONValue] = ["title": .string("pay the invoice")]
     private static let ask: [String: JSONValue] = ["peer": .string("clomp"), "message": .string("file the invoice task")]
 
-    private func world(_ responses: [GeminiResponse], profile: JobProfile = .mutating) throws -> World {
+    /// `realExecutor`: approvals run through the engine's own `executeApprovedCall`, not the recording stub.
+    private func world(_ responses: [GeminiResponse], profile: JobProfile = .mutating, realExecutor: Bool = false) throws -> World {
         let store = try ConversationStore.inMemory()
         let state = AppState(store: store, tier2Provisioning: .provisioned, tier3Provisioning: .provisioned,
                              createIfEmpty: false, emitLaunchNotices: false)
@@ -78,7 +79,7 @@ struct JobProposalsTests {
         let dispatched = Dispatched()
         let runner = JobRunner(state: state, engine: engine, ledger: store.ledger, endSandboxSession: { _ in },
                                config: ConfigManager(store: defaults), sandboxAvailable: { true },
-                               approvedCallExecutor: { call, _ in dispatched.add(call); return "created" })
+                               approvedCallExecutor: realExecutor ? nil : { @Sendable call, _ in dispatched.add(call); return "created" })
         return World(store: store, state: state, engine: engine, runner: runner, stub: Stub(), dispatched: dispatched, job: job,
                      teardown: {
                          defaults.removePersistentDomain(forName: name)
@@ -224,6 +225,55 @@ struct JobProposalsTests {
         _ = try w.store.ledger.prune(now: later, rowRetention: 86_400, transcriptsPerJob: 10)
         #expect(try w.store.proposals.proposals(runId: runId).isEmpty, "settled and past retention")
         #expect(try w.store.proposals.binding(itemId: item) == nil)
+    }
+
+    @Test("an untainted job's lone ask_peer, its first call, is a proposal: no job sends to a peer itself (dev-3's review)")
+    func loneAskProposed() async throws {
+        let w = try world([Self.call(AskPeerTool.name, Self.ask), Self.done])
+        defer { w.teardown() }
+        await fire(w)
+        #expect(w.stub.executed.isEmpty)
+        #expect(try proposals(w).map(\.call.toolName) == [AskPeerTool.name])
+    }
+
+    @Test("an approved ask_peer reaches askPeer as the owner's act, through the real executor (dev-3's review)")
+    func approvedAskReachesAskPeer() async throws {
+        let w = try world([Self.call(AskPeerTool.name, Self.ask), Self.done], profile: .readOnly, realExecutor: true)
+        defer { w.teardown() }
+        await fire(w)
+        let item = try itemId(w)
+        let runId = try proposals(w)[0].runId
+        _ = await w.runner.runProposals(itemId: item)
+        let outcome = try #require(try w.store.proposals.proposals(runId: runId).first?.outcome)
+        // No A2A client here, so the send itself can't start; what matters is that askPeer let the owner's act through.
+        #expect(!outcome.contains("runs only in a conversation the user is in"), "\(outcome)")
+        #expect(outcome.contains("A2A isn't ready"), "\(outcome)")
+    }
+
+    @Test("a proposal too long to show in full is declined at once and listed as not offered (dev-3's review)")
+    func tooLongDeclined() async throws {
+        let long = String(repeating: "x", count: UnattendedLoop.argumentsShownLimit + 1)
+        let w = try world([Self.call(Stub.createTask, ["title": .string(long)]), Self.call(Stub.createTask, Self.task), Self.done],
+                          profile: .readOnly)
+        defer { w.teardown() }
+        await fire(w)
+        #expect(try proposals(w).map(\.state) == [.declined, .pending])
+        let item = try #require(try w.store.inbox.item(id: try itemId(w)))
+        #expect(item.situation.contains("Not offered") && !item.situation.contains(long))
+        #expect(item.options.first?.label == "Approve it", "only the one shown is offered")
+    }
+
+    @Test("two approvals at once run each proposal once (dev-3's review)")
+    func racingApprovals() async throws {
+        let w = try world([Self.call(Stub.createTask, Self.task), Self.call(AskPeerTool.name, Self.ask), Self.done], profile: .readOnly)
+        defer { w.teardown() }
+        await fire(w)
+        let item = try itemId(w)
+        let runner = w.runner
+        async let first = runner.runProposals(itemId: item)
+        async let second = runner.runProposals(itemId: item)
+        _ = await (first, second)
+        #expect(w.dispatched.all.count == 2, "\(w.dispatched.all.map(\.toolName))")
     }
 
     @Test("the Inbox answer is wired: Decline all declines every pending proposal, and nothing runs")
