@@ -129,6 +129,7 @@ struct IrisApp: App {
         // until it names the configured login. Here, with the lock held, because it reads
         // `ConfigManager.shared` (the guarded Keychain load): `IrisMain.run` runs before the launch
         // gate decides, and a launch the gate refuses or parks must not touch the store (#463, #578).
+        ConfigManager.shared.onGitHubTokenSwap = { GitHubIdentityMonitor.kickIfNeeded() }
         GitHubIdentityMonitor.kickIfNeeded()
         AppState.shared.raiseMainWindow = { MainWindow.raise() }
         AppState.shared.openRunLogWindow = { RunLogWindow.open() }

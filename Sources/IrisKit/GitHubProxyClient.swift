@@ -44,6 +44,13 @@ struct GitHubProxyClient {
         token(keychain: keychain).flatMap { config.gitHubTokenRefusal($0) == nil ? $0 : nil }
     }
 
+    /// #1914 (Brian's review): `tokenRefusal` for the stored token, for the git the mirror runs, whose credential helper
+    /// is another process that can't drop this one's match: checked here first, so a swapped token gets a plain refusal
+    /// and its re-check, not git's own auth failure. Nil with no token (the helper sends nothing then anyway).
+    func credentialRefusal() -> String? {
+        Self.token(keychain: keychain).flatMap(tokenRefusal)
+    }
+
     /// Whether the account's PAT is present. The credential gate for the three `github_*` tool
     /// declarations (Invariant 6): absent, the tools are not offered at all.
     static func hasToken(keychain: KeychainManager) -> Bool {
