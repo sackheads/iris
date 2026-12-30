@@ -26,10 +26,11 @@ GRACE = 10.0  # the longest wait after SIGINT, and again after TERM, for every r
 
 
 def snapshot():
-    """Every process now, as {pid: (ppid, start)}, from one `ps`; `start` is its `lstart`, which a reused pid changes."""
+    """Every process now, as {pid: (ppid, start)}, from one `ps`; `start` is its `lstart`, which a reused pid changes.
+    In UTC (#1858): a time zone change mid-run (automatic time zone, travelling) would change every recorded start."""
     try:
         out = subprocess.run(["/bin/ps", "-A", "-o", "pid=,ppid=,lstart="], capture_output=True, text=True,
-                             env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"}).stdout
+                             env={"LC_ALL": "C", "PATH": "/usr/bin:/bin", "TZ": "UTC0"}).stdout
     except OSError:
         return {}
     return parse(out)
@@ -149,7 +150,10 @@ def main():
     # The output a finished run printed, though an orphan holding the pipe can't keep the check waiting.
     reader.join(timeout=5)
     status = child.returncode
-    sys.stdout.flush()
+    try:
+        sys.stdout.flush()
+    except OSError:
+        pass  # a stdout closed early (#1858): the log has every byte, and the run's own status stands
     os._exit(status if status >= 0 else 128 - status)
 
 
