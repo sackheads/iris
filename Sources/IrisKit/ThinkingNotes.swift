@@ -27,6 +27,36 @@ final class ThinkingNotes {
         var isHoveringBubble = false
         /// User clicked dismiss (`×`) on an auto-shown bubble during the current model round.
         var isDismissedForRound = false
+        /// The bubble is scrolled up from its bottom (#1935): it stops following new text, and stays up while thinking.
+        var isScrolledBack = false
+        /// The round ended with the pointer on the bubble (#1935): its text stays until the pointer leaves.
+        var isHeld = false
+        @ObservationIgnored private var rendered: (source: String, value: AttributedString)?
+
+        /// `ThinkingMarkdown.render` of `source`, parsed once per text change rather than on every render.
+        func renderedBubble(_ source: String) -> AttributedString {
+            if let rendered, rendered.source == source { return rendered.value }
+            let value = ThinkingMarkdown.render(source)
+            rendered = (source, value)
+            return value
+        }
+
+        /// The pointer left the bubble: a held bubble, whose round already ended, goes now.
+        func pointerLeftBubble() {
+            isHoveringBubble = false
+            if isHeld { reset() }
+        }
+
+        fileprivate func reset() {
+            text = ""
+            bubbleText = ""
+            isStreamingReply = false
+            isHoveringLine = false
+            isHoveringBubble = false
+            isDismissedForRound = false
+            isScrolledBack = false
+            isHeld = false
+        }
 
         /// Stabilized single-line preview for the inline "Iris is thinking..." row (#1100):
         /// shows the current non-empty line/sentence from the left edge (for `.truncationMode(.tail)`)
@@ -44,7 +74,9 @@ final class ThinkingNotes {
                 isHoveringBubble: isHoveringBubble,
                 autoShow: autoShow,
                 composerHasText: composerHasText,
-                isDismissedForTurn: isDismissedForRound
+                isDismissedForTurn: isDismissedForRound,
+                isScrolledBack: isScrolledBack,
+                isHeld: isHeld
             )
         }
     }
@@ -68,6 +100,8 @@ final class ThinkingNotes {
     /// Appends `fragment` and keeps the last `tailLimit` / `bubbleLimit` characters.
     func append(_ fragment: String, to conversationId: UUID) {
         let note = note(for: conversationId)
+        // A new round's thinking: a held bubble is live again, and keeps what it showed above the new text.
+        note.isHeld = false
         note.text = String((note.text + fragment).suffix(Self.tailLimit))
         note.bubbleText = String((note.bubbleText + fragment).suffix(Self.bubbleLimit))
     }
@@ -79,12 +113,13 @@ final class ThinkingNotes {
 
     func clear(_ conversationId: UUID) {
         guard let note = notes[conversationId] else { return }
-        note.text = ""
-        note.bubbleText = ""
-        note.isStreamingReply = false
-        note.isHoveringLine = false
-        note.isHoveringBubble = false
-        note.isDismissedForRound = false
+        // #1935: the round ended under the pointer; the bubble stays until it leaves (`pointerLeftBubble`).
+        if note.isHoveringBubble {
+            note.isHeld = true
+            note.isHoveringLine = false
+            return
+        }
+        note.reset()
     }
 
     /// Extracts a left-anchored single line from `raw` so the inline status row grows left-to-right
@@ -147,12 +182,15 @@ enum ThinkingBubbleVisibility {
         isHoveringBubble: Bool,
         autoShow: Bool,
         composerHasText: Bool,
-        isDismissedForTurn: Bool
+        isDismissedForTurn: Bool,
+        isScrolledBack: Bool = false,
+        isHeld: Bool = false
     ) -> Bool {
-        guard isThinking, !bubbleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        // #1935: a bubble held under the pointer outlives its round, and the turn.
+        guard isThinking || isHeld, !bubbleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return false
         }
-        if isHoveringLine || isHoveringBubble {
+        if isHoveringLine || isHoveringBubble || isScrolledBack {
             return true
         }
         guard autoShow, !isDismissedForTurn, !isStreamingReply, !composerHasText else {
