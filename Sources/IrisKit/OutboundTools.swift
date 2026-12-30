@@ -34,7 +34,7 @@ enum OutboundTools {
     }
 
     /// The gate's check for one call (#1862): `vcs` is one tool with many actions, and only its public writes
-    /// (`VCSTool.Action.outbound`) are outbound, and only on a turn the owner typed or steered (`VCSTool.ownerAtTurn`), the case
+    /// (`VCSTool.Action.outbound`) are outbound, and only on a turn the owner typed, steered or ticks attended (`VCSTool.ownerAtTurn`), the case
     /// Brian's answer covered (planner): an unattended loop's write stays the fleet judge's (#1534), and a guest-steered
     /// role turn keeps #1088 S2b's lift. Every other tool is judged by its name, as above.
     static func isOutbound(_ name: String, args: [String: JSONValue], readOnlyMCPTools: Set<String>,
