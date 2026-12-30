@@ -191,6 +191,9 @@ struct InjectionGuardFidelityTests {
         #expect(InjectionGuard.effectiveFidelity(.off, contextTag: "tool_output_github___get_diff") == .marksRoleMarkers)
         #expect(InjectionGuard.effectiveFidelity(.off, contextTag: "tool_output_ask_peer") == .marksRoleMarkers)
         #expect(InjectionGuard.effectiveFidelity(.off, contextTag: "system_event_peer_session") == .off)
+        // #1931: an attachment another session sent is read as a file, and marked as tool output is.
+        #expect(InjectionGuard.effectiveFidelity(.off, contextTag: InjectionGuard.peerArtifactTag) == .marksRoleMarkers)
+        #expect(InjectionGuard.effectiveFidelity(.off, contextTag: "peer_artifact_x") == .off)
         #expect(InjectionGuard.effectiveFidelity(.preserveStructureWhenJudged, contextTag: "user_profile") == .preserveStructureWhenJudged)
     }
 
