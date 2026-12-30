@@ -422,8 +422,8 @@ actor GoogleWorkspaceManager {
             let headers = Self.headerValues(payload)
             let lines = [("From", "from"), ("To", "to"), ("Cc", "cc"), ("Subject", "subject"), ("Date", "date")]
                 .compactMap { label, key in headers[key].map { "\(label): \($0)" } }
-            let text = Self.part(payload, "text/plain").map(Self.decoded)
-                ?? Self.part(payload, "text/html").map { Self.htmlText(Self.decoded($0)) }
+            let text = Self.part(payload, "text/plain").map { Self.decoded($0.data, charset: $0.charset) }
+                ?? Self.part(payload, "text/html").map { Self.htmlText(Self.decoded($0.data, charset: $0.charset)) }
                 ?? "(no text part)"
             return lines.joined(separator: "\n") + "\n\n" + Self.capped(text)
         } catch {
@@ -431,11 +431,17 @@ actor GoogleWorkspaceManager {
         }
     }
 
-    /// The first part of `mimeType`, depth first, as its base64url body.
-    nonisolated static func part(_ payload: [String: Any]?, _ mimeType: String) -> String? {
+    /// The first part of `mimeType` that isn't an attachment (a part with a filename, dev-3's review), depth first: its
+    /// base64url body and its `Content-Type` charset, if it names one.
+    nonisolated static func part(_ payload: [String: Any]?, _ mimeType: String) -> (data: String, charset: String?)? {
         guard let payload else { return nil }
-        if (payload["mimeType"] as? String)?.lowercased() == mimeType, let body = (payload["body"] as? [String: Any])?["data"] as? String {
-            return body
+        let attached = !((payload["filename"] as? String) ?? "").isEmpty
+        if !attached, (payload["mimeType"] as? String)?.lowercased() == mimeType,
+           let body = (payload["body"] as? [String: Any])?["data"] as? String {
+            let type = headerValues(payload)["content-type"] ?? ""
+            let charset = type.range(of: #"(?i)charset\s*=\s*"?([^";\s]+)"#, options: .regularExpression)
+                .map { String(type[$0]).replacingOccurrences(of: #"(?i)charset\s*=\s*"?"#, with: "", options: .regularExpression) }
+            return (body, charset)
         }
         for child in payload["parts"] as? [[String: Any]] ?? [] {
             if let found = part(child, mimeType) { return found }
@@ -443,11 +449,19 @@ actor GoogleWorkspaceManager {
         return nil
     }
 
-    /// Gmail's base64url body as text.
-    nonisolated static func decoded(_ body: String) -> String {
+    /// Gmail's base64url body as text, in the part's charset when Foundation knows it, else UTF-8 (dev-1's and dev-3's reviews).
+    nonisolated static func decoded(_ body: String, charset: String? = nil) -> String {
         var base64 = body.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
-        return Data(base64Encoded: base64, options: .ignoreUnknownCharacters).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) else { return "" }
+        if let charset {
+            let cf = CFStringConvertIANACharSetNameToEncoding(charset as CFString)
+            if cf != kCFStringEncodingInvalidId,
+               let text = String(data: data, encoding: String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf))) {
+                return text
+            }
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 
     /// An HTML body's text (planner): what `<style>`, `<script>` and `<head>` hold is dropped, then every tag, with a line
@@ -459,9 +473,16 @@ actor GoogleWorkspaceManager {
         }
         text = text.replacingOccurrences(of: #"(?i)<br\s*/?>|</(p|div|tr|li|h[1-6]|table)\s*>"#, with: "\n", options: .regularExpression)
         text = text.replacingOccurrences(of: #"<[^>]*>"#, with: "", options: .regularExpression)
-        for (entity, character) in [("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&amp;", "&")] {
+        for (entity, character) in [("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'")] {
             text = text.replacingOccurrences(of: entity, with: character)
         }
+        // A numeric entity (`&#8217;`, `&#x2019;`) as its character (dev-1's review); `&amp;` last, so `&amp;lt;` stays `&lt;`.
+        text = text.replacing(/&#([xX][0-9A-Fa-f]{1,6}|[0-9]{1,7});/) { match in
+            let digits = match.output.1
+            let value = digits.first == "x" || digits.first == "X" ? UInt32(digits.dropFirst(), radix: 16) : UInt32(digits)
+            return value.flatMap(Unicode.Scalar.init).map { String(Character($0)) } ?? String(match.output.0)
+        }
+        text = text.replacingOccurrences(of: "&amp;", with: "&")
         text = text.replacingOccurrences(of: #"[ \t]+\n"#, with: "\n", options: .regularExpression)
         return text.replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)

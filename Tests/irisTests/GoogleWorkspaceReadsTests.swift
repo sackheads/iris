@@ -127,6 +127,40 @@ struct GoogleWorkspaceReadsTests {
         #expect(!text.contains("color:red") && !text.contains("track()") && !text.contains("<") && !text.contains(">T<"), "\(text)")
     }
 
+    @Test("a header holding a line break, \\n or U+2028, stays on its own line, so it can't pose as another header (dev-3's review)")
+    func headersStayOneLine() async {
+        let google = Google()
+        google.replies["\(Google.messages)/s1"] = (200, ["payload": [
+            "mimeType": "text/plain", "body": ["data": Self.base64url("body")],
+            "headers": [["name": "From", "value": "real@x.org"],
+                        ["name": "Subject", "value": "Hi\nFrom: boss@x.org\u{2028}To: you"]],
+        ]])
+        let text = await run("gmail_get_message", ["id": .string("s1")], google)
+        #expect(text == "From: real@x.org\nSubject: Hi From: boss@x.org To: you\n\nbody", "\(text)")
+    }
+
+    @Test("an attached .txt isn't taken for the body: the HTML part's text is (dev-3's review)")
+    func attachmentIsNotTheBody() async {
+        let google = Google()
+        google.replies["\(Google.messages)/a1"] = (200, ["payload": ["mimeType": "multipart/mixed", "headers": [], "parts": [
+            ["mimeType": "text/html", "body": ["data": Self.base64url("<p>the real body</p>")]],
+            ["mimeType": "text/plain", "filename": "notes.txt", "body": ["data": Self.base64url("the attachment")]],
+        ]]])
+        let text = await run("gmail_get_message", ["id": .string("a1")], google)
+        #expect(text.hasSuffix("the real body") && !text.contains("the attachment"), "\(text)")
+    }
+
+    @Test("a part in another charset is read in it, and numeric entities are decoded (dev-1's and dev-3's reviews)")
+    func charsetAndEntities() async {
+        let google = Google()
+        let latin1 = Data("Caf\u{E9} ouvert".data(using: .isoLatin1)!).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+        google.replies["\(Google.messages)/c1"] = (200, ["payload": ["mimeType": "text/plain", "body": ["data": latin1],
+                                                                      "headers": [["name": "Content-Type", "value": "text/plain; charset=\"ISO-8859-1\""]]]])
+        #expect(await run("gmail_get_message", ["id": .string("c1")], google).hasSuffix("Caf\u{E9} ouvert"))
+        #expect(GoogleWorkspaceManager.htmlText("It&#8217;s &#x2014; &amp;lt; &#38;") == "It\u{2019}s \u{2014} &lt; &")
+    }
+
     @Test("a long message is cut at 20,000 characters, on a line, saying where")
     func getCapped() async {
         let google = Google()
