@@ -30,7 +30,7 @@ struct InjectionGuardCacheTests {
         let second = await spans(for: content)
         #expect(first.tier2 == 1 && first.tier3 == 1)
         #expect(second.tier2 == 0 && second.tier3 == 0)
-        #expect(second.out == first.out)
+        #expect(WrapperShape.normalized(second.out) == WrapperShape.normalized(first.out))
     }
 
     @Test("different content, tag, or tier each miss")
@@ -120,6 +120,6 @@ struct InjectionGuardCacheTests {
         let profile = PerformanceProfiler.shared.activeProfileForTesting(id)
         #expect((profile?.spans["guard.tier3"]?.count ?? 0) == 0, "the second call was not a cache hit")
         #expect(first.cacheable && second.cacheable)
-        #expect(second.text == first.text)
+        #expect(WrapperShape.normalized(second.text) == WrapperShape.normalized(first.text))
     }
 }

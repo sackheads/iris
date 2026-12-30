@@ -57,8 +57,8 @@ struct SkillManagerPluginTests {
         try "Plugin rule content.".write(to: ruleFile, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: ruleFile) }
 
-        let rules = await SkillManager.shared.loadCustomRules(
-            paths: paths, extraRuleFiles: [ruleFile], protectionEnabled: Self.structuralGuardOnly)
+        let rules = WrapperShape.normalized(await SkillManager.shared.loadCustomRules(
+            paths: paths, extraRuleFiles: [ruleFile], protectionEnabled: Self.structuralGuardOnly))
         #expect(rules.contains("Plugin rule content."))
         #expect(rules.contains("<untrusted_context source=\"plugin_rule_\(ruleFile.lastPathComponent)\">"))
     }

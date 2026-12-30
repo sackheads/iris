@@ -638,7 +638,7 @@ struct SearchMemoryScopeTests {
         for scope in ["facts", "conversations", "all"] {
             let out = await results(of: call("search_memory", ["query": .string("kestrel"), "scope": .string(scope)]),
                                     facts: facts, conversations: try seededStore())
-            let result = try #require(out.first)
+            let result = WrapperShape.normalized(try #require(out.first))
             #expect(result.contains("<untrusted_context source=\"tool_output_search_memory\">"), "scope \(scope)")
             #expect(result.hasSuffix("</untrusted_context>"), "scope \(scope)")
         }
@@ -722,8 +722,10 @@ struct SearchMemoryScopeTests {
 
         let out = await results(of: call("search_memory", ["query": .string("kestrel"), "scope": .string("conversations")]),
                                 facts: facts, conversations: store)
-        let result = try #require(out.first)
-        // Exactly one closing tag, the wrapper's own, at the very end.
+        let raw = try #require(out.first)
+        let result = WrapperShape.normalized(raw)
+        // Exactly one closing tag, the wrapper's own (its id matches its opening, read fidelity 1a), at the very end.
+        #expect(InjectionGuard.wrapperId(of: raw).map { raw.hasSuffix(InjectionGuard.closingTag(id: $0)) } == true)
         #expect(result.components(separatedBy: "</untrusted_context>").count == 2)
         #expect(result.hasSuffix("</untrusted_context>"))
     }

@@ -18,7 +18,7 @@ import Foundation
 struct ReadFileNormalizationFidelityTests {
     /// The `clean` text a `.passed` verdict carried, with the `<untrusted_context>` wrapper removed.
     private func innerContent(of wrapped: String) -> String {
-        var s = wrapped
+        var s = WrapperShape.ownTags(wrapped)
         if s.hasPrefix("<untrusted_context"), let closeOfOpenTag = s.range(of: ">\n") {
             s.removeSubrange(s.startIndex..<closeOfOpenTag.upperBound)
         }
@@ -270,6 +270,7 @@ struct ReadFileNormalizationFidelityTests {
                                                                       protectionEnabled: true, fidelity: .marksRoleMarkers)
         #expect(first.divergedLines == 1)
         #expect(second.divergedLines == 1, "a cache hit must carry the count")
-        #expect(first.text == second.text)
+        // Each wrap has its own id (read fidelity 1a); the text inside is the same.
+        #expect(WrapperShape.normalized(first.text) == WrapperShape.normalized(second.text))
     }
 }

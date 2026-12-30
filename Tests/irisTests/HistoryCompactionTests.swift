@@ -267,7 +267,9 @@ struct HistoryCompactionEngineTests {
 
     private let settings = HistoryCompaction.Settings(budget: 4_000, tail: 3_000)
     private func history(_ state: AppState, _ id: UUID) -> [Content] { state.conversations.first { $0.id == id }?.history ?? [] }
-    private func headText(_ state: AppState, _ id: UUID) -> String { history(state, id).first?.parts.compactMap(\.text).joined() ?? "" }
+    private func headText(_ state: AppState, _ id: UUID) -> String {
+        WrapperShape.normalized(history(state, id).first?.parts.compactMap(\.text).joined() ?? "")
+    }
 
     // MARK: #1425 slice C: Inbox answers
 

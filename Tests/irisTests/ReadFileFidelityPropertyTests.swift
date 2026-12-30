@@ -45,7 +45,7 @@ struct ReadFileFidelityPropertyTests {
     }
 
     private func innerContent(of wrapped: String) -> String {
-        var s = wrapped
+        var s = WrapperShape.ownTags(wrapped)
         if s.hasPrefix("<untrusted_context"), let closeOfOpenTag = s.range(of: ">\n") {
             s.removeSubrange(s.startIndex..<closeOfOpenTag.upperBound)
         }

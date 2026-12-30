@@ -303,7 +303,7 @@ struct DelegateExternalDispatchTests {
         #expect(request == nil, Comment(rawValue: result))
         #expect(result.contains("claude ran in plan and finished."), Comment(rawValue: result))
         #expect(result.contains("stub did the task in \(IrisPaths.realPath(w.workspace.path))"), Comment(rawValue: result))
-        #expect(result.contains("<untrusted_context source=\"tool_output_\(DelegateExternalTool.name)\">"), Comment(rawValue: result))
+        #expect(WrapperShape.normalized(result).contains("<untrusted_context source=\"tool_output_\(DelegateExternalTool.name)\">"), Comment(rawValue: result))
         #expect(w.ran.count == 1 && w.ran[0].contains("--permission-mode plan"), "\(w.ran)")
         // Its output counts as outside text (planner's F7): the batch loop marks it from these two, which a single dispatch skips.
         #expect(IrisEngine.resultCarriesOutsideContent(DelegateExternalTool.name, args: Self.call().args))
