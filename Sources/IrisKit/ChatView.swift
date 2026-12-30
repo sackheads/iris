@@ -2458,6 +2458,8 @@ struct LoopChip: View {
     let state: AppState
     let conversationId: UUID
     let loop: ConversationLoop
+    /// #1934: read in `body`, so the spend's "today" turns over at midnight, not at the next tick.
+    var day: LocalDay = .shared
 
     private var thinking: Bool { state.isThinking(in: conversationId) }
 
@@ -2479,7 +2481,7 @@ struct LoopChip: View {
             HStack(spacing: 8) {
                 Image(systemName: "arrow.triangle.2.circlepath").foregroundColor(.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: loop.isAlarm ? "Alarm set: \(loop.cadence)" : "Looping \(loop.cadence) · \(loop.ticksLeft) of \(loop.cap) ticks left · \(loop.spendLine())\(loop.resumeOnLaunch ? " · resumes on launch" : "")")
+                    Text(verbatim: loop.isAlarm ? "Alarm set: \(loop.cadence)" : "Looping \(loop.cadence) · \(loop.ticksLeft) of \(loop.cap) ticks left · \(loop.spendLine(on: day.start))\(loop.resumeOnLaunch ? " · resumes on launch" : "")")
                         .font(.caption.bold())
                     Text(verbatim: loop.prompt)
                         .font(.caption2).foregroundColor(.secondary).lineLimit(2)

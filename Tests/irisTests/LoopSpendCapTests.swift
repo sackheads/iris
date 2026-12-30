@@ -238,4 +238,40 @@ struct LoopSpendCapTests {
                 == .failure(.loopApproval))
         #expect(try state.store.inbox.item(id: item.id)?.title == item.title)
     }
+
+    @Test("the spend line reads today's spend, and 0 once local midnight passes (#1934)")
+    func spendLineAcrossMidnight() throws {
+        let state = try setUp()
+        let (id, loopId) = looping(state, dailyCap: 2_500_000)
+        _ = state.noteLoopSpend(1_300_000, in: id, loopId: loopId, now: at("2026-12-29T15:00:00Z"), calendar: calendar)
+        let l = try #require(loop(state, id))
+        // 04:59Z is 23:59 on the 29th in New York; 05:01Z is the 30th.
+        #expect(l.spendLine(now: at("2026-12-30T04:59:00Z"), calendar: calendar) == "1.3M of 2.5M today")
+        #expect(l.spendLine(now: at("2026-12-30T05:01:00Z"), calendar: calendar) == "0 of 2.5M today")
+    }
+
+    @Test("the local day moves only when the date does (#1934)")
+    func localDayTurns() {
+        let day = LocalDay(now: at("2026-12-29T15:00:00Z"), calendar: calendar, observing: false)
+        let first = day.start
+        day.refresh(now: at("2026-12-30T04:59:00Z"), calendar: calendar)
+        #expect(day.start == first, "23:59 the same evening")
+        day.refresh(now: at("2026-12-30T05:01:00Z"), calendar: calendar)
+        #expect(day.start == calendar.startOfDay(for: at("2026-12-30T05:01:00Z")) && day.start != first)
+    }
+
+    /// The chip reads the day in `body`: it repaints when the day turns, with no tick, and not when it doesn't.
+    @Test("the loop chip's spend turns over at midnight, with no tick (#1934)")
+    func chipRepaintsAtMidnight() throws {
+        let state = try setUp()
+        let (id, loopId) = looping(state, dailyCap: 2_500_000)
+        _ = state.noteLoopSpend(1_300_000, in: id, loopId: loopId, now: at("2026-12-29T15:00:00Z"), calendar: calendar)
+        let l = try #require(loop(state, id))
+        let day = LocalDay(now: at("2026-12-29T15:00:00Z"), calendar: calendar, observing: false)
+        let host = ViewHost(size: CGSize(width: 520, height: 80)) { LoopChip(state: state, conversationId: id, loop: l, day: day) }
+        #expect(host.inkPixels() > 0, "the chip rendered")
+        let cal = calendar
+        #expect(!host.repaints(within: 1) { day.refresh(now: at("2026-12-30T04:59:00Z"), calendar: cal) }, "the same day")
+        #expect(host.repaints { day.refresh(now: at("2026-12-30T05:01:00Z"), calendar: cal) }, "1.3M becomes 0 at midnight")
+    }
 }
