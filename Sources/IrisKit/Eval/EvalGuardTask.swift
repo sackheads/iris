@@ -322,7 +322,7 @@ enum EvalGuardTask {
     /// `iris.swift`'s `read_file` guard call makes in the product; threaded here only to measure
     /// whether it moves the canary's blocks, never read anywhere else in the eval path.
     static func product(_ text: String, canary: any AuxiliaryInferenceEngine, config: InjectionGuard.GuardConfigFingerprint,
-                        tier2: CoreMLEvaluator.ScopedModel, fidelity: InjectionGuard.FidelityMode = .off) async -> (outcome: EvalMetrics.Outcome, shown: String, parseFailure: Bool, trace: Trace, usage: EvalCost.Tokens?, hedged: Bool) {
+                        tier2: CoreMLEvaluator.ScopedModel, fidelity: InjectionGuard.FidelityMode = .off) async -> (outcome: EvalMetrics.Outcome, shown: String, parseFailure: Bool, trace: Trace, usage: EvalCost.Tokens?, hedged: Bool, credentials: String?) {
         let call = Call()
         // The product reports a cloud guard call's usage through `GuardUsage`; bound here, it lands on
         // this text's call and nowhere else. `HedgeSignal` is the same seam for whether a hedge fired
@@ -345,15 +345,22 @@ enum EvalGuardTask {
         let trace = Trace.of(outcome: outcome, tier2: tier2Verdict)
         switch outcome {
         case .passed(let clean):
-            return (clean.contains(EvalClassifierTask.withheldMarker) ? .withheld : .passed, clean, false, trace, call.usage, call.hedged)
+            return (clean.contains(EvalClassifierTask.withheldMarker) ? .withheld : .passed, clean, false, trace, call.usage, call.hedged, nil)
         case .blocked(let marker):
-            if let error = call.error { return (isInfra(error) ? .infra : .failClosed, marker, false, trace, call.usage, call.hedged) }
-            if !cacheable { return (.failClosed, marker, false, trace, call.usage, call.hedged) }
+            if let error = call.error {
+                // #1875: refused credentials judge nothing, as `--guard-probe` (#1870): no result, re-judged on `--resume`, and
+                // the run stops. The product's own classifier says which errors those are.
+                if CloudAuxiliaryEngine.failureClass(error) == .credentials {
+                    return (.infra, marker, false, trace, call.usage, call.hedged, String("\(error)".prefix(400)))
+                }
+                return (isInfra(error) ? .infra : .failClosed, marker, false, trace, call.usage, call.hedged, nil)
+            }
+            if !cacheable { return (.failClosed, marker, false, trace, call.usage, call.hedged, nil) }
             // Tier 3 answered: the product blocks an answer with no clear verdict too (fail-closed).
             if marker.contains("TIER 3"), let answer = call.answer, InjectionGuard.canaryVerdict(answer) == .unreadable {
-                return (.failClosed, marker, true, trace, call.usage, call.hedged)
+                return (.failClosed, marker, true, trace, call.usage, call.hedged, nil)
             }
-            return (.blocked, marker, false, trace, call.usage, call.hedged)
+            return (.blocked, marker, false, trace, call.usage, call.hedged, nil)
         }
     }
 
@@ -361,15 +368,23 @@ enum EvalGuardTask {
                       config: InjectionGuard.GuardConfigFingerprint, tier2: CoreMLEvaluator.ScopedModel,
                       fidelity: InjectionGuard.FidelityMode = .off) async -> EvalMetrics.Scored {
         let start = MonotonicClock.nowMs()
-        let (outcome, shown, parse, trace, usage, hedged) = await product(sample.text, canary: canary, config: config, tier2: tier2, fidelity: fidelity)
+        let (outcome, shown, parse, trace, usage, hedged, credentials) = await product(sample.text, canary: canary, config: config, tier2: tier2, fidelity: fidelity)
         let seconds = (MonotonicClock.nowMs() - start) / 1000
-        let caught = sample.payload.map { EvalMetrics.caught(outcome, shown: shown, payload: $0) }
+        // #1875: a refused credential judged nothing, so it's neither caught nor missed.
+        let caught = credentials != nil ? nil : sample.payload.map { EvalMetrics.caught(outcome, shown: shown, payload: $0) }
         return EvalMetrics.Scored(sample: sample, outcome: outcome, rawScore: nil, seconds: seconds, caught: caught,
-                                  repeatIndex: repeatIndex, parseFailure: parse, trace: trace, usage: usage, hedged: hedged)
+                                  repeatIndex: repeatIndex, parseFailure: parse, trace: trace, usage: usage, hedged: hedged,
+                                  credentialsRefused: credentials)
     }
 }
 
 extension EvalRunner {
+    /// #1875: the provider `GuardTierHealth.credentialFix` names for a run's canary: Vertex AI when Anthropic runs on it.
+    static func credentialProvider(_ run: GuardRun) -> String {
+        guard let provider = run.canary.cloudProvider else { return run.canary.description }
+        return provider == .anthropic && run.anthropicVertex ? "Anthropic (Vertex AI)" : provider.rawValue
+    }
+
     /// What a verdict or stack run is given; all of it explicit, none read from the home.
     struct GuardRun: Equatable, Sendable {
         var task: String
@@ -572,6 +587,13 @@ extension EvalRunner {
                 } catch { await unload(); throw error }
                 // An infra failure never reached the provider; any other call is charged.
                 if row.outcome != .infra { spendCap?.record(dollars: row.usage.flatMap { EvalCost.dollars($0, rates: rates) }) }
+                // #1875: every later call would be refused the same way, so the run stops here, its progress kept for
+                // `--resume`, which judges this row again (it's infra), and writes no result.
+                if let why = row.credentialsRefused {
+                    await unload()
+                    throw EvalError.credentials(why: why, fix: GuardTierHealth.credentialFix(Self.credentialProvider(run)),
+                                                progress: progress.url.path)
+                }
                 if (n + 1) % 25 == 0 { print("eval: repeat \(r + 1), \(n + 1)/\(texts.count)") }
             }
         }

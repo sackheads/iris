@@ -123,6 +123,9 @@ enum EvalError: Error, Equatable, LocalizedError {
     case incomparable(String)
     /// A paid run stopped by its `--max-dollars` cap; the partial result was written to `file`.
     case capped(file: String, why: String)
+    /// #1875: a run stopped at the first refused credential, as `--guard-probe` does (#1870): the provider's error, how to
+    /// fix it, and the progress `--resume` goes on from. No result is written.
+    case credentials(why: String, fix: String, progress: String)
 
     var errorDescription: String? {
         switch self {
@@ -132,6 +135,9 @@ enum EvalError: Error, Equatable, LocalizedError {
         case .unsupported(let s): return s
         case .incomparable(let s): return "not comparable: \(s)"
         case .capped(let file, let why): return "\(why); the partial result is in \(file)"
+        case .credentials(let why, let fix, let progress):
+            return "stopped at the first credentials failure, so this run has no result: \(why)\n"
+                + "Fix: \(fix), then run it again with --resume (its progress is in \(progress))."
         }
     }
 }

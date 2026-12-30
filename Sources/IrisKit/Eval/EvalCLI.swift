@@ -412,8 +412,15 @@ enum EvalCLI {
             return 0
         } catch {
             FileHandle.standardError.write(Data("iris --eval: \(error.localizedDescription)\n".utf8))
-            return 1
+            return exitStatus(for: error)
         }
+    }
+
+    /// A failed run's exit status: 1, or #1875's EX_NOPERM for a refused credential, as `--guard-probe` (#1870), so a
+    /// script can't take it for a result.
+    static func exitStatus(for error: Error) -> Int32 {
+        if case EvalError.credentials = error { return GuardProbeFixtures.credentialStopStatus }
+        return 1
     }
 
     static func resolve(_ path: String, _ root: URL) -> URL {
