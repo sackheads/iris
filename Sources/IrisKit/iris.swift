@@ -4299,6 +4299,15 @@ actor IrisEngine {
                 if c.isSubagent || state.delegationParent(of: conversationId) != nil { return inherited }
                 return source != "UI" && !c.isBackground && c.loop?.unattended == true
             }
+            // #1926 (Brian, option a): an attended `/loop` tick or an alarm's turn (both source `Loop`) in the owner's own
+            // conversation is theirs for `vcs`, as a steered one is (#1929). Not an unattended loop's, a delegate's, a
+            // subagent's, a guest-started or -steered one's, or a background run's.
+            let ownerTick = source == Self.loopSource && !unattendedLoopTurn && principal == .main
+                ? await MainActor.run { [state] () -> Bool in
+                    guard let state, let c = state.conversations.first(where: { $0.id == conversationId }), c.loop != nil,
+                          !c.isSubagent, state.delegationParent(of: conversationId) == nil else { return false }
+                    return state.isOwnersConversation(conversationId)
+                } : false
             // #1425 B (planner, dev-1's #1470 review): every turn the person didn't type in a looping conversation counts
             // toward its daily spend cap, with what its delegates spend meanwhile (`AppState.beginLoopSpendTurn`).
             let loopSpend = await MainActor.run { [state] in state?.beginLoopSpendTurn(conversationId, source: source) }
@@ -4310,15 +4319,17 @@ actor IrisEngine {
                 await Self.$turnRoute.withValue(route) {
                 await Self.$agentToolScope.withValue(scope) {
                     await PerformanceProfiler.$currentTurnID.withValue(turnID) {
-                        // #1435 (dev-2's review): only a turn the owner typed is the owner's; a tick, an alarm,
-                        // an event or an answer in their own conversation isn't.
+                        // #1435 (dev-2's review): a turn the owner typed is the owner's; an event or an answer in their own
+                        // conversation isn't. #1926: nor is a tick or an alarm, unless it's their own attended one (`ownerTick`).
                         await VCSTool.$ownerTypedTurn.withValue(source == "UI") {
+                        await VCSTool.$ownerTick.withValue(ownerTick) {
                         await VCSTool.$ownerSteer.withValue(VCSTool.OwnerSteer()) {
                             if let refusal, let profileModel {
                                 await refuseProfileRoutedTurn(refusal, model: profileModel, source: source, conversationId: conversationId)
                             } else {
                                 await processInputBody(input, source: source, conversationId: conversationId, inlineParts: inlineParts, restrictToGoalComplete: restrictToGoalComplete, turnBudget: turnBudget, usageSink: usageSink, goalFacts: goalFacts, agentProfile: agentProfile)
                             }
+                        }
                         }
                         }
                     }
@@ -7467,7 +7478,7 @@ actor IrisEngine {
 
     /// #1435: whose `vcs` policy a call on this conversation's current turn acts under, whether the conversation has
     /// read outside text, and whether the owner is attending the turn: one they typed, or steered from the composer
-    /// since (`VCSTool.ownerAtTurn`, so never a loop tick, an alarm or an event on its own), in a conversation `AppState.isOwnersConversation` says is theirs
+    /// since, or their own attended tick or alarm (`VCSTool.ownerAtTurn`; never an unattended tick, an event or an answer), in a conversation `AppState.isOwnersConversation` says is theirs
     /// (never guest-started or steered, never a background run). Not `isOwnerAttended` (#1929): its sticky
     /// `hasPeerInput` hard-refused the owner's own typed turns after a peer once wrote; such a turn's tainted write now
     /// reaches `outboundGate`'s ask, and YOLO, which does read peer input, stays off there.
@@ -7483,7 +7494,7 @@ actor IrisEngine {
             let caller = VCSTool.caller(principal: principal, guestOrigin: guestOrigin, role: conversation?.role,
                                         ownerAttended: ownerAttended)
             // The tool taint alone, as on main (#1929, planner): this decides the refusal, which applies only off the owner's
-            // own turn, where a peer's message doesn't count. On their typed or steered turn, `outboundGateState` reads it.
+            // own turn, where a peer's message doesn't count. On their typed, steered or attended-tick turn, `outboundGateState` reads it.
             let tainted = conversation?.hasUntrustedToolOutput == true
             return (caller, tainted, ownerAttended, tainted && conversation?.taintHasNonGuestInput == false)
         }

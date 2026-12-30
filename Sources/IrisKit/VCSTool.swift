@@ -69,7 +69,7 @@ enum VCSTool {
     static func branchPrefix(role: String) -> String { "agent/\(role)/" }
 
     /// The caller for a turn, or nil when this turn may not use `vcs` at all. `role` is the conversation's own
-    /// (`/role`, user-assigned), and `ownerAttended` is a turn the owner typed in `AppState.isOwnersConversation`: a
+    /// (`/role`, user-assigned), and `ownerAttended` is a turn the owner typed, steered or ticks attended (`ownerAtTurn`) in `AppState.isOwnersConversation`: a
     /// peer- or guest-started turn is never the owner's.
     static func caller(principal: Principal, guestOrigin: Bool, role: String?, ownerAttended: Bool) -> Caller? {
         guard principal == .main else { return nil }
@@ -254,9 +254,13 @@ enum VCSTool {
     }
     @TaskLocal static var ownerSteer: OwnerSteer?
 
-    /// What `vcs` reads for "the owner is at this turn": they typed it, or steered it from the composer since.
-    /// `delegate_external` reads `ownerTypedTurn` alone.
-    static var ownerAtTurn: Bool { ownerTypedTurn || ownerSteer?.marked == true }
+    /// #1926 (Brian, option a): an attended `/loop` tick or an alarm's turn in the owner's own conversation, which is
+    /// theirs for `vcs` as a turn they typed is. Set where every turn starts (`IrisEngine.processInput`).
+    @TaskLocal static var ownerTick = false
+
+    /// What `vcs` reads for "the owner is at this turn": they typed it, it's their own attended tick or alarm, or they
+    /// steered it from the composer since. `delegate_external` reads `ownerTypedTurn` alone.
+    static var ownerAtTurn: Bool { ownerTypedTurn || ownerTick || ownerSteer?.marked == true }
 
     /// #1420: what one `vcs` call found about the code or text it brought: `fleetCode` when all of it came from another
     /// fleet role's `agent/<role>/` branch, in this repository (not a fork), on a repository only collaborators can

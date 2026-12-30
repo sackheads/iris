@@ -4956,7 +4956,7 @@ class AppState {
         // Taint as #813's context holds read it, so the two gates never disagree on a chain. `delegate_external` asks on
         // outside input or a peer's message only (#1851 ruling 3, `delegationAsks`): a local file or command's output
         // doesn't, or every coding conversation would.
-        // `vcs` asks after a peer's message as after any outside text on the owner's typed or steered turn (#1929), as
+        // `vcs` asks after a peer's message as after any outside text on the owner's typed or steered turn, or attended tick (#1929, #1926), as
         // `vcsTurn` reads it; anywhere else it reads the tool taint alone.
         let tainted = tool == DelegateExternalTool.name ? delegationAsks(conversationId)
             : tool == VCSTool.name ? readUntrustedThroughDelegation(conversationId) || (ownerAtTurn && peerMessaged(conversationId))

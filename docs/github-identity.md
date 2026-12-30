@@ -51,7 +51,7 @@ happens: a repo not on the list sends nothing.
       may ready only another session's PR, one whose branch is under a different `agent/<other>/…` in this repository:
       never its own, never a branch that isn't an agent's, and never a fork's, whatever its branch is called (#1559).
       That's rule 25, told by the head branch and the repository it lives in, since every agent's PR is the same
-      account's. Your own typed (or steered) turn may ready any.
+      account's. Your own typed (or steered) turn, or your own attended tick or alarm, may ready any.
     - `pr_view`: state, branches and description.
     - `pr_checks`: the CI checks on the head.
     - `issue_view`: an issue's title, state, labels, description and its latest ten comments (#1420).
@@ -109,17 +109,20 @@ happens: a repo not on the list sends nothing.
   - **The taint gate:** on a conversation that has read outside text, `push`, `pr_create`, `pr_comment`, `pr_ready`,
     `issue_create` and `issue_comment` run only on your own attended turn, where you see the call. A peer's message
     that once reached the conversation doesn't change that; it only turns `/yolo` off there, so the write asks (#1929).
-    On your own typed or steered turn, a peer's message counts as outside text even when no tool output did, so after
-    one, your write asks; a role's tick still reads only what its tools read.
+    On your own typed or steered turn, or your own attended tick or alarm, a peer's message counts as outside text even when no tool output did, so after
+    one, your write asks, under `/yolo` too; an unattended tick still reads only what its tools read.
     A turn you steer from the composer while it runs, a `/loop` tick's or an alarm's included, is yours from then on,
     so you no longer wait for it to end and type the request again (#1929): `vcs` is offered from then on even in a
     conversation with no `/role`, and on an unattended loop's tick the write asks you in a dialog, not in the Inbox or
-    the fleet judge (with `/yolo` on and no peer's message, it runs unasked, as on a turn you typed); that dialog holds the tick until you answer it or press Stop, and the loop's next tick waits for it. A peer's or a guest's message mid-turn doesn't do that. On a turn you typed or steered,
+    the fleet judge (with `/yolo` on and no peer's message, it runs unasked, as on a turn you typed); that dialog holds the tick until you answer it or press Stop, and the loop's next tick waits for it. A peer's or a guest's message mid-turn doesn't do that. An attended `/loop` tick or an alarm's turn in your own conversation is yours too (#1926, Brian:
+    "In general I'd like to fix bugs like this."): its write asks as a typed turn's does, and its dialog holds the loop
+    until you answer it or press Stop; a peer's, a guest's, a job's, a subagent's or an `--unattended` tick's isn't.
+    On a turn you typed or steered, or your own attended tick or alarm,
     each of them also asks you first, once (Brian, #1862: "every public vcs write asks once in a tainted conversation"),
     as a send after outside text does ([#812's outbound gate](features.md#outbound-send-gate)): no saved rule or Vibecop
     answers that ask, and "Allow in This Conversation" lets every `vcs` public write in that conversation run unasked
     after (it allows the tool, `vcs`). Unless `/yolo` is on: as for every send after outside text (#1230), YOLO approves
-    it without asking. With no outside text read, they run unasked. A turn you didn't type or steer is as before:
+    it without asking. With no outside text read, they run unasked. A turn you didn't type or steer, and that isn't your own attended tick or alarm, is as before:
     an unattended loop's write is held or judged (below), and a guest's lifted push or draft PR runs. On an unattended loop's tick they're held
     for your Inbox instead (#1520): one item showing every argument (a PR's title and body, a comment's text), which
     runs that exact call once if you choose to and nothing otherwise. There's no Always allow, since no rule covers it.

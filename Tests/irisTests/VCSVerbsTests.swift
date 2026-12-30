@@ -528,3 +528,174 @@ struct VCSOwnerSteerTests {
         #expect(app.conversations.contains { $0.id == id })
     }
 }
+
+/// #1926 (Brian, option a: "a sounds good. In general I'd like to fix bugs like this."): an attended `/loop` tick or an
+/// alarm's turn in the owner's own conversation is theirs for vcs, as a typed or steered turn is. The Iris Reviewer loop
+/// read a PR, then couldn't post its comment.
+@MainActor
+@Suite("vcs: the owner's own attended tick or alarm writes as their typed turn does (#1926)", .timeLimit(.minutes(1)))
+struct VCSAttendedTickTests {
+    struct Outcome { var asked: ToolApprovalRequest?; var sent: Int; var result: String }
+    struct Shape {
+        var role: String? = "reviewer"
+        var loop: ConversationLoop? = ConversationLoop(prompt: "review open PRs", intervalSeconds: 600, cap: 5)
+        var source = IrisEngine.loopSource
+        var tainted = true
+        var peerInput = false
+        var guestOrigin = false
+        var background = false
+        var yolo = false
+        var allowVCS = false
+    }
+
+    /// One turn calling `vcs pr_comment`, any dialog answered `answer`. The app is returned so the test holds it: the
+    /// engine keeps its state weakly.
+    private func turn(_ shape: Shape, answer: AppState.ApprovalResolution = .approve, app reuse: (AppState, UUID)? = nil)
+        async throws -> (Outcome, AppState, UUID) {
+        let app = reuse?.0 ?? AppState()
+        let id = reuse?.1 ?? UUID()
+        if reuse == nil {
+            app.conversations.removeAll()
+            app.createNewConversation(id: id)
+            let idx = try #require(app.conversations.firstIndex { $0.id == id })
+            app.conversations[idx].role = shape.role
+            app.conversations[idx].loop = shape.loop
+            app.conversations[idx].hasUntrustedToolOutput = shape.tainted
+            app.conversations[idx].hasPeerInput = shape.peerInput
+            app.conversations[idx].isBackground = shape.background
+            if shape.guestOrigin { app.markGuestOriginTurn(id) }
+            if shape.yolo { app.setYoloMode(true, for: id) }
+            if shape.allowVCS { app.allowOutboundInConversation(VCSTool.name, conversationId: id) }
+        }
+        let args: [String: JSONValue] = ["action": .string("pr_comment"), "repo": .string("sackheads/iris"), "pr": .int(9), "body": .string("b")]
+        let part = Part(text: nil, functionCall: FunctionCall(name: VCSTool.name, args: args), functionResponse: nil,
+                        thought_signature: nil, thoughtSignature: nil)
+        let model = FakeLLMClient(responses: [
+            GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [part]))], usageMetadata: nil),
+            GeminiResponse(candidates: [Candidate(content: Content(role: "model", parts: [Part(text: "done")]))], usageMetadata: nil),
+        ])
+        let engine = IrisEngine(state: app, tier: .medium, principal: .main, client: model, retryDelays: [],
+                                protectionEnabled: false, sessionPeerCount: 0, githubToolsEnabled: true)
+        let recorder = VCSVerbsTests.Recorder()
+        let mirror = VCSMirror(root: FileManager.default.temporaryDirectory.appendingPathComponent("iris-1926-\(UUID().uuidString)"),
+                               remoteURL: { _ in "/nonexistent" }, credentialConfig: [])
+        let scoped = VCSTool.Scoped(client: VCSVerbsTests.client(recorder), mirror: mirror)
+        let before = app.conversations.first { $0.id == id }?.history.count ?? 0
+        let source = shape.source
+        let task = Task { await VCSTool.$scoped.withValue(scoped) { await engine.processInput("tick", source: source, conversationId: id) } }
+        var asked: ToolApprovalRequest?
+        let deadline = TestClock.deadline(5)
+        while TestClock.now() < deadline {
+            if let request = app.pendingApprovals.first { asked = request; app.resolveApproval(id: request.id, answer); break }
+            try await Task.sleep(nanoseconds: 5_000_000)
+            let history = app.conversations.first(where: { $0.id == id })?.history ?? []
+            if history.dropFirst(before).contains(where: { $0.parts.contains { $0.functionResponse != nil } }) { break }
+        }
+        try await value(of: task)
+        let history = app.conversations.first(where: { $0.id == id })?.history ?? []
+        let result = history.dropFirst(before).flatMap(\.parts).compactMap { $0.functionResponse?.response["result"]?.stringValue }.joined(separator: "\n")
+        // Writes only: a held write still reads the pull request to describe it.
+        return (Outcome(asked: asked, sent: recorder.sent.filter { $0.method != "GET" }.count, result: result), app, id)
+    }
+
+    @Test("the Iris Reviewer's shape: an attended role-session tick after reading a PR asks for its pr_comment, and a yes posts")
+    func attendedTickAsks() async throws {
+        let (outcome, app, _) = try await turn(Shape())
+        let asked = try #require(outcome.asked, "it asks: \(outcome.result)")
+        #expect(asked.humanOnly && asked.offersConversationAllow)
+        #expect(outcome.sent == 1 && !outcome.result.contains("With nobody watching"), "\(outcome.result)")
+        #expect(!app.conversations.isEmpty)
+    }
+
+    @Test("a set_alarm wake-up in the owner's conversation is the same")
+    func alarmAsks() async throws {
+        let (outcome, app, _) = try await turn(Shape(loop: ConversationLoop(prompt: "check CI", intervalSeconds: 60, cap: 1, isAlarm: true)))
+        #expect(outcome.asked != nil && outcome.sent == 1, "\(outcome.result)")
+        #expect(!app.conversations.isEmpty)
+    }
+
+    @Test("Allow in This Conversation, given once, covers the next tick's write")
+    func conversationAllowCoversTheNextTick() async throws {
+        let (first, app, id) = try await turn(Shape())
+        #expect(first.asked != nil)
+        app.allowOutboundInConversation(VCSTool.name, conversationId: id)
+        let (next, _, _) = try await turn(Shape(), app: (app, id))
+        #expect(next.asked == nil && next.sent == 1, "\(next.result)")
+    }
+
+    @Test("under /yolo with no peer's message, an attended tick's write runs unasked, as a typed turn's does")
+    func attendedTickUnderYoloRuns() async throws {
+        let (outcome, app, id) = try await turn(Shape(yolo: true))
+        #expect(app.isYoloMode(id))
+        #expect(outcome.asked == nil && outcome.sent == 1, "\(outcome.result)")
+    }
+
+    @Test("after a peer's message, an attended tick with no tool taint asks, under /yolo too: stricter than before, when it posted unasked (dev-2's review)",
+          arguments: [false, true])
+    func attendedTickAfterPeerAsks(_ yolo: Bool) async throws {
+        let (outcome, app, id) = try await turn(Shape(tainted: false, peerInput: true, yolo: yolo))
+        #expect(!app.isYoloMode(id), "a peer's message turns /yolo off")
+        let asked = try #require(outcome.asked, "it asks: \(outcome.result)")
+        #expect(asked.humanOnly && outcome.sent == 1, "approved, it posts: \(outcome.result)")
+    }
+
+    @Test("the control: the same attended tick with no peer's message and no taint posts unasked, as a typed turn's untainted write does")
+    func untaintedAttendedTickRuns() async throws {
+        let (outcome, app, _) = try await turn(Shape(tainted: false))
+        #expect(outcome.asked == nil && outcome.sent == 1, "\(outcome.result)")
+        #expect(!app.conversations.isEmpty)
+    }
+
+    @Test("an --unattended tick is unchanged: no dialog, its write held for the person and not run")
+    func unattendedTickUnchanged() async throws {
+        let (outcome, app, _) = try await turn(Shape(loop: ConversationLoop(prompt: "review", intervalSeconds: 600, cap: 5, unattended: true)))
+        #expect(outcome.asked == nil && outcome.sent == 0, "\(outcome.result)")
+        #expect(!app.conversations.isEmpty)
+    }
+
+    @Test("a plain conversation's --unattended tick isn't offered vcs at all")
+    func plainUnattendedTickNotOffered() async throws {
+        let (outcome, app, _) = try await turn(Shape(role: nil, loop: ConversationLoop(prompt: "review", intervalSeconds: 600, cap: 5, unattended: true)))
+        #expect(outcome.asked == nil && outcome.sent == 0, "\(outcome.result)")
+        #expect(outcome.result.contains(VCSTool.noCallerRefusal), "refused as not offered: \(outcome.result)")
+        #expect(!app.conversations.isEmpty)
+    }
+
+    @Test("a peer-started turn, a guest's turn and a background run's are still refused", arguments: ["peer", "guest", "background"])
+    func othersStillRefused(_ kind: String) async throws {
+        let shape: Shape = kind == "peer" ? Shape(source: IrisEngine.peerSource) : kind == "guest" ? Shape(guestOrigin: true) : Shape(background: true)
+        let (outcome, app, _) = try await turn(shape)
+        #expect(outcome.asked == nil && outcome.sent == 0, "\(kind): \(outcome.result)")
+        #expect(!app.conversations.isEmpty)
+    }
+
+    @Test("a Loop-sourced turn in a conversation with no loop isn't a tick: still refused")
+    func noLoopNoTick() async throws {
+        let (outcome, app, _) = try await turn(Shape(loop: nil))
+        #expect(outcome.asked == nil && outcome.sent == 0, "\(outcome.result)")
+        #expect(!app.conversations.isEmpty)
+    }
+
+    @Test("a plain conversation's attended tick is offered vcs, and its write asks")
+    func plainConversationTickAsks() async throws {
+        let (outcome, app, _) = try await turn(Shape(role: nil))
+        #expect(outcome.asked != nil && outcome.sent == 1, "\(outcome.result)")
+        #expect(!app.conversations.isEmpty)
+    }
+
+    @Test("delegate_external doesn't read the tick: only a turn the owner typed may delegate")
+    func delegateUnchanged() async {
+        let app = AppState()
+        app.conversations.removeAll()
+        let id = UUID()
+        app.createNewConversation(id: id)
+        let engine = IrisEngine(state: app, tier: .medium, principal: .main, client: FakeLLMClient(responses: []), retryDelays: [],
+                                protectionEnabled: false, sessionPeerCount: 0, githubToolsEnabled: true)
+        await VCSTool.$ownerTick.withValue(true) {
+            #expect(VCSTool.ownerAtTurn)
+            #expect(await engine.delegateOwnerTyped(id) == false)
+        }
+        #expect(await VCSTool.$ownerTypedTurn.withValue(true) { await engine.delegateOwnerTyped(id) }, "the control")
+        #expect(!app.conversations.isEmpty)
+    }
+}

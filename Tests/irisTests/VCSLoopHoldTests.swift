@@ -242,12 +242,25 @@ struct VCSLoopHoldTests {
         }
     }
 
-    @Test("an attended loop's tick, and an unattended tick with no role (no caller), are still refused as before")
+    @Test("an attended loop's tick asks the owner live (#1926), with nothing held; an unattended tick with no role (no caller) is still refused as before")
     func otherTurnsUnchanged() async throws {
         let state = try state(), recorder = Recorder()
         let attended = dev(state, unattended: false)
+        // #1926: the owner's own attended tick writes as their typed turn does: a live ask, not the Inbox. Denied here.
+        let answering = Task { @MainActor in
+            let deadline = TestClock.deadline(10)
+            while TestClock.now() < deadline {
+                if let request = state.pendingApprovals.first {
+                    state.resolveApproval(id: request.id, .deny)
+                    return request.humanOnly
+                }
+                try? await Task.sleep(nanoseconds: 5_000_000)
+            }
+            return false
+        }
         let (_, result) = try await tick(state, attended, try scoped(recorder))
-        #expect(result.contains("has read outside text"), Comment(rawValue: result))
+        #expect(try await value(of: answering), "it asked, human-only: \(result)")
+        #expect(!result.contains("has read outside text"), "the old outright refusal: \(result)")
         #expect(try state.store.inbox.openItems().isEmpty && recorder.sent.isEmpty)
         // No role: no caller, so nothing for Brian to approve either; refused as before, with no item.
         let roleless = dev(state)
