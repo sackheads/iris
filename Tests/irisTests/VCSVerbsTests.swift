@@ -347,7 +347,9 @@ struct VCSOutboundGateTests {
 @MainActor
 @Suite("vcs: a peer's message doesn't make the owner's own typed turn unattended (#1929)", .timeLimit(.minutes(1)))
 struct VCSOwnerTurnAfterPeerTests {
-    private func world(_ shape: (inout Conversation) -> Void = { _ in }) -> (IrisEngine, UUID) {
+    /// The app is returned so the test holds it: the engine keeps its state weakly, and a freed one refuses every call
+    /// for want of a caller, which a refusal test would read as a pass (dev-3's review).
+    private func world(_ shape: (inout Conversation) -> Void = { _ in }) -> (AppState, IrisEngine, UUID) {
         let app = AppState()
         app.conversations.removeAll()
         let id = UUID()
@@ -358,7 +360,13 @@ struct VCSOwnerTurnAfterPeerTests {
         shape(&app.conversations[idx])
         let engine = IrisEngine(state: app, tier: .medium, principal: .main, client: FakeLLMClient(responses: []), retryDelays: [],
                                 protectionEnabled: false, sessionPeerCount: 0, githubToolsEnabled: true)
-        return (engine, id)
+        return (app, engine, id)
+    }
+
+    /// The engine still sees the conversation: its taint reads true only through a live state.
+    private func live(_ app: AppState, _ engine: IrisEngine, _ id: UUID) async -> Bool {
+        let turn = await engine.vcsTurn(id)
+        return turn.tainted && app.conversations.contains { $0.id == id }
     }
 
     private func refusal(_ engine: IrisEngine, _ id: UUID, ownerTyped: Bool) async -> String? {
@@ -369,24 +377,28 @@ struct VCSOwnerTurnAfterPeerTests {
 
     @Test("the owner's typed turn is attended, so its tainted write isn't refused here (outboundGate asks it)")
     func ownerTyped() async {
-        let (engine, id) = world()
+        let (app, engine, id) = world()
         let turn = await VCSTool.$ownerTypedTurn.withValue(true) { await engine.vcsTurn(id) }
         #expect(turn.ownerAttended && turn.caller == .owner && turn.tainted)
         #expect(await refusal(engine, id, ownerTyped: true) == nil)
+        #expect(await live(app, engine, id))
     }
 
     @Test("a turn the owner didn't type (a peer's, a tick, an alarm) is still refused")
     func notOwnerTyped() async {
-        let (engine, id) = world()
+        let (app, engine, id) = world()
+        #expect(await live(app, engine, id), "the refusal is the turn's, not a freed state's")
         #expect(await refusal(engine, id, ownerTyped: false) == VCSTool.noCallerRefusal)
-        let (roleEngine, roleId) = world { $0.role = "dev" }
+        let (roleApp, roleEngine, roleId) = world { $0.role = "dev" }
+        #expect(await live(roleApp, roleEngine, roleId))
         let refused = await refusal(roleEngine, roleId, ownerTyped: false)
         #expect(refused?.contains("With nobody watching") == true, "\(refused ?? "nil")")
     }
 
     @Test("a background run's conversation and a guest's are still refused, typed or not", arguments: ["background", "guest"])
     func backgroundAndGuest(_ kind: String) async {
-        let (engine, id) = world { kind == "background" ? ($0.isBackground = true) : ($0.isGuest = true) }
+        let (app, engine, id) = world { kind == "background" ? ($0.isBackground = true) : ($0.isGuest = true) }
+        #expect(await live(app, engine, id), "the refusal is the turn's, not a freed state's")
         let turn = await VCSTool.$ownerTypedTurn.withValue(true) { await engine.vcsTurn(id) }
         #expect(!turn.ownerAttended)
         #expect(await refusal(engine, id, ownerTyped: true) != nil)
@@ -511,5 +523,8 @@ struct VCSOwnerSteerTests {
             #expect(VCSTool.ownerAtTurn)
             #expect(await engine.delegateOwnerTyped(id) == false)
         }
+        // The control, with the app held (the engine keeps it weakly): a turn the owner typed may delegate.
+        #expect(await VCSTool.$ownerTypedTurn.withValue(true) { await engine.delegateOwnerTyped(id) })
+        #expect(app.conversations.contains { $0.id == id })
     }
 }
