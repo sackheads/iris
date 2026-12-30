@@ -359,8 +359,10 @@ struct InboxView: View {
     private func routingDisclosure(_ item: InboxItem) -> some View {
         let targets = IrisEngine.inboxHumanRouteTargets(item: item).map { routeDescription($0, item: item) }
         let notify = IrisEngine.inboxNotifyTargets(item: item).map { routeDescription($0, item: item) }
+        // #1921 part 2: a job's proposals go to no session; Iris runs the approved calls itself.
+        let proposals = ((try? state.store.proposals.binding(itemId: item.id)) ?? nil) != nil
         return VStack(alignment: .leading, spacing: 2) {
-            Label("Your answer, with your authority, goes to: \(targets.joined(separator: ", "))",
+            Label(proposals ? JobProposals.answerDisclosure : "Your answer, with your authority, goes to: \(targets.joined(separator: ", "))",
                   systemImage: "arrow.turn.up.right")
                 .font(.caption.weight(.semibold))
             if !notify.isEmpty {

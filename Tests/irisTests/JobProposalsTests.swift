@@ -276,6 +276,58 @@ struct JobProposalsTests {
         #expect(w.dispatched.all.count == 2, "\(w.dispatched.all.map(\.toolName))")
     }
 
+    /// Counts each delivery the Inbox attempts.
+    private final class Deliveries: @unchecked Sendable {
+        private let lock = NSLock()
+        private var n = 0
+        var count: Int { lock.withLock { n } }
+        func add() { lock.withLock { n += 1 } }
+    }
+
+    @Test("an answer to a proposals item goes to no session: it settles at once, delivered to neither the job nor the pinned Iris (the minder's review)",
+          arguments: [JobProposals.approveAllOption, JobProposals.declineAllOption])
+    func answerGoesNowhere(_ choice: String) async throws {
+        let w = try world([Self.call(Stub.createTask, Self.task), Self.done], profile: .readOnly)
+        defer { w.teardown() }
+        await fire(w)
+        let item = try itemId(w)
+        let deliveries = Deliveries()
+        _ = await w.engine.submitInboxAnswer(itemId: item, choice: choice, freeText: nil,
+                                             deliver: { _, _, _ in deliveries.add(); return .delivered })
+        await w.engine.proposalRunForTesting?.value
+        let answered = try #require(try w.store.inbox.item(id: item))
+        #expect(answered.state == .answered, "\(answered.state)")
+        #expect(answered.pendingTargets.isEmpty)
+        #expect(deliveries.count == 0)
+        let next = await w.engine.takeJobInboxAnswers(jobId: w.job.id, for: UUID())
+        #expect(next == nil, "the job's next run isn't handed the answer")
+    }
+
+    @Test("a written answer with no option picked is refused: it neither runs nor declines anything (the minder's review)")
+    func freeTextAloneRefused() async throws {
+        let w = try world([Self.call(Stub.createTask, Self.task), Self.done], profile: .readOnly)
+        defer { w.teardown() }
+        await fire(w)
+        let outcome = await w.engine.submitInboxAnswer(itemId: try itemId(w), choice: nil, freeText: "go ahead", deliver: { _, _, _ in .delivered })
+        #expect(outcome == .refused(JobProposals.pickAnOptionRefusal))
+        #expect(try proposals(w).map(\.state) == [.pending])
+        #expect(try w.store.inbox.item(id: try itemId(w))?.state == .open)
+    }
+
+    @Test("the approve option carries no frozen count, and declining the last row closes the item (the minder's review)")
+    func labelAndLastDecline() async throws {
+        let w = try world([Self.call(Stub.createTask, Self.task), Self.call(AskPeerTool.name, Self.ask), Self.done], profile: .readOnly)
+        defer { w.teardown() }
+        await fire(w)
+        let item = try itemId(w)
+        #expect(try w.store.inbox.item(id: item)?.options.first?.label == "Approve the rest")
+        let held = try proposals(w)
+        #expect(w.state.declineProposal(id: held[0].id))
+        #expect(try w.store.inbox.item(id: item)?.state == .open, "one still pending")
+        #expect(w.state.declineProposal(id: held[1].id))
+        #expect(try w.store.inbox.item(id: item)?.state == .closed, "nothing left to approve")
+    }
+
     @Test("the Inbox answer is wired: Decline all declines every pending proposal, and nothing runs")
     func declineAllAnswer() async throws {
         let w = try world([Self.call(Stub.createTask, Self.task), Self.call(AskPeerTool.name, Self.ask), Self.done], profile: .readOnly)

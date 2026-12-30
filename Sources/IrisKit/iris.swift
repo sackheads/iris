@@ -2485,8 +2485,14 @@ actor IrisEngine {
         }
         if let choice, !item.options.contains(where: { $0.id == choice }) { return .refused("That option is not on this item.") }
 
+        // #1921 part 2 (the minder's review): a job run's proposals item is settled by Iris itself, running or declining the
+        // calls, so its answer goes to no session (not the job's next run, not the pinned Iris), and only its two options
+        // decide it: a written answer alone neither runs nor declines anything.
+        let proposalsItem = (try? store.proposals.binding(itemId: item.id)) ?? nil != nil
+        if proposalsItem, choice == nil { return .refused(JobProposals.pickAnOptionRefusal) }
         let answer = InboxAnswer(chosenOptionId: choice, freeText: freeText, at: Date())
-        let outcome = await recordAndDeliverInboxAnswer(item: item, answer: answer, store: store, deliver: deliver)
+        let outcome = await recordAndDeliverInboxAnswer(item: item, answer: answer, store: store, deliver: deliver,
+                                                        targets: proposalsItem ? [] : nil)
         // #1425 A2: Brian chose to run a call an unattended loop held. His answer is delivered above as his words;
         // the call runs after it, in a task of its own (a command can take minutes), and its result arrives as an event.
         if let choice, choice == UnattendedLoop.runOnceOption || choice == UnattendedLoop.alwaysOption {
@@ -2617,11 +2623,12 @@ actor IrisEngine {
     /// The shared tail of a submitted answer and a veto's automatic one: store the answer with every
     /// target it still has to reach (the store refuses unless the item is open, so exactly one caller
     /// wins), then deliver and keep what did not arrive pending.
+    /// `targets`: where the answer goes, when the caller decides it (a proposals item: nowhere); nil routes as the item says.
     private func recordAndDeliverInboxAnswer(item: InboxItem, answer: InboxAnswer, store: ConversationStore,
-                                             deliver: InboxDeliver) async -> InboxSubmitOutcome {
+                                             deliver: InboxDeliver, targets given: [String]? = nil) async -> InboxSubmitOutcome {
         let localState0 = state
         let itemId = item.id
-        let targets = Self.inboxRouteTargets(item: item, answer: answer)
+        let targets = given ?? Self.inboxRouteTargets(item: item, answer: answer)
         do {
             switch try store.inbox.submitAnswer(itemId: itemId, answer: answer, pendingTargets: targets) {
             case .success: break

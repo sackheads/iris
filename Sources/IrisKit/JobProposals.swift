@@ -42,6 +42,9 @@ enum JobProposals {
         name != OutboundTools.searchWeb && OutboundTools.isOutbound(name, readOnlyMCPTools: readOnlyMCPTools)
     }
 
+    static let answerDisclosure = "Your answer goes to no session: Iris runs each call you approve itself, once, as shown, and the job doesn't resume."
+    static let pickAnOptionRefusal = "Pick Approve or Decline all: a written answer alone doesn't run or decline these calls."
+
     static let capReachedResult = "Not sent: proposal limit reached for this run. Nothing more can be proposed until the next run."
 
     /// The set a rendered item stands for: each proposal's id and frozen call, in order. Approve refuses a set that
@@ -210,7 +213,8 @@ extension AppState {
             }
             let shown = proposals.filter { $0.state == .pending }
             let options = shown.isEmpty ? [InboxOption(id: JobProposals.declineAllOption, label: "OK", pros: [], cons: [])]
-                : [InboxOption(id: JobProposals.approveAllOption, label: shown.count == 1 ? "Approve it" : "Approve all \(shown.count)",
+                // No count in the label: it is frozen with the item, and a row declined since would make one wrong.
+                : [InboxOption(id: JobProposals.approveAllOption, label: shown.count == 1 ? "Approve it" : "Approve the rest",
                                pros: [], cons: []),
                    InboxOption(id: JobProposals.declineAllOption, label: "Decline all", pros: [], cons: [])]
             let chain = inboxOwnerChain(for: runConversationId)
@@ -252,6 +256,11 @@ extension AppState {
         guard let proposal = (try? store.proposals.proposal(id: id)) ?? nil,
               (try? store.proposals.decline(id: id, at: Date())) == true else { return false }
         recordProposalDecision(proposal, approved: false)
+        // The last one declined leaves nothing to approve: the item closes rather than go on offering an approve.
+        let rest = (try? store.proposals.proposals(runId: proposal.runId)) ?? []
+        if !rest.contains(where: { $0.state == .pending }), let itemId = (try? store.proposals.itemId(runId: proposal.runId)) ?? nil {
+            _ = try? store.inbox.setState(itemId: itemId, .closed)
+        }
         bumpInboxRevision()
         return true
     }
