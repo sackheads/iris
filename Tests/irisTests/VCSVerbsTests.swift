@@ -311,6 +311,22 @@ struct VCSOutboundGateTests {
         #expect(!ran(off, action), "denied, it doesn't run: \(off.result)")
     }
 
+    @Test("#1929 (dev-3, planner): a peer's message is outside text: in an untainted conversation with no role, the owner's typed write asks once, then posts",
+          arguments: ["pr_comment", "push", "pr_ready"])
+    func peerInputAloneAsks(_ action: String) async throws {
+        let outcome = try await turn(action, tainted: false, peerInput: true)
+        let asked = try #require(outcome.asked, "\(action) asks: \(outcome.result)")
+        #expect(asked.humanOnly && asked.offersConversationAllow)
+        #expect(ran(outcome, action), "approved, it runs: \(outcome.result)")
+    }
+
+    @Test("a rotated Iris conversation (#1317) carries the old one's peer input but not its taint: its write asks too")
+    func rotatedShapeAsks() async throws {
+        // `ConversationRotation` marks the new conversation `notePeerInput` and leaves `hasUntrustedToolOutput` off, on purpose.
+        let outcome = try await turn("pr_comment", tainted: false, answer: .deny, peerInput: true)
+        #expect(outcome.asked != nil && !ran(outcome, "pr_comment"), "\(outcome.result)")
+    }
+
     @Test("#1929: after a peer's message, the owner's own typed turn asks once, isn't refused, and runs when approved; /yolo stays off",
           arguments: publicWrites)
     func ownerTypedAfterPeerInputAsks(_ action: String) async throws {
@@ -386,7 +402,8 @@ struct VCSOwnerSteerTests {
 
     /// One `/loop` tick (source `Loop`) in a role session that has read outside text, calling `vcs pr_comment`. `steer`
     /// is queued while the tick runs, before its first model round reads it.
-    private func tick(steer: AppState.PendingUserMessage.Origin?, app: AppState? = nil, id: UUID? = nil) async throws -> (Outcome, AppState, UUID) {
+    private func tick(steer: AppState.PendingUserMessage.Origin?, app: AppState? = nil, id: UUID? = nil,
+                      role: String? = "dogfood", unattended: Bool = false) async throws -> (Outcome, AppState, UUID) {
         let app = app ?? AppState()
         let id = id ?? UUID()
         if app.conversations.first(where: { $0.id == id }) == nil {
@@ -395,7 +412,8 @@ struct VCSOwnerSteerTests {
         }
         let idx = try #require(app.conversations.firstIndex { $0.id == id })
         app.conversations[idx].hasUntrustedToolOutput = true
-        app.conversations[idx].role = "dogfood"   // Brian's was a role session; a tick is offered vcs only there
+        app.conversations[idx].role = role   // Brian's was a role session
+        if unattended { app.conversations[idx].loop = ConversationLoop(prompt: "tick", intervalSeconds: 600, cap: 5, unattended: true) }
         let args: [String: JSONValue] = ["action": .string("pr_comment"), "repo": .string("sackheads/iris"), "pr": .int(9), "body": .string("b")]
         let part = Part(text: nil, functionCall: FunctionCall(name: VCSTool.name, args: args), functionResponse: nil,
                         thought_signature: nil, thoughtSignature: nil)
@@ -439,6 +457,28 @@ struct VCSOwnerSteerTests {
         #expect(asked.humanOnly)
         #expect(!outcome.result.contains(VCSTool.noCallerRefusal) && !outcome.result.contains("With nobody watching"), "\(outcome.result)")
         #expect(outcome.sent == 1, "approved, it posts: \(outcome.result)")
+    }
+
+    @Test("on an unattended loop's tick, the owner's steer gets the live ask an attended turn gets: not the fleet judge, not a hold, not \"denied\" (the minder's review)")
+    func unattendedSteerAsksLive() async throws {
+        let (outcome, app, id) = try await tick(steer: .user, unattended: true)
+        #expect(app.conversations.first { $0.id == id }?.loop?.unattended == true)
+        let asked = try #require(outcome.asked, "a live ask: \(outcome.result)")
+        #expect(asked.humanOnly && asked.offersConversationAllow)
+        #expect(!outcome.result.contains(IrisEngine.deniedToolResult) && outcome.sent == 1, "approved, it posts: \(outcome.result)")
+    }
+
+    @Test("in a plain conversation with no role, a tick isn't offered vcs until the owner's steer; then it is, and the write asks (the minder's review)")
+    func plainConversationSteerOffersVCS() async throws {
+        let (steered, _, _) = try await tick(steer: .user, role: nil)
+        let asked = try #require(steered.asked, "offered and asked: \(steered.result)")
+        #expect(asked.humanOnly)
+        #expect(steered.sent == 1, "approved, it posts: \(steered.result)")
+        let (peer, _, _) = try await tick(steer: .peer, role: nil)
+        #expect(peer.asked == nil && peer.sent == 0)
+        // Not offered: #811's dispatcher refuses it first, or, held for a steer that never came, vcs's own caller check does.
+        #expect(peer.result.contains("is not one of the tools offered") || peer.result.contains(VCSTool.noCallerRefusal),
+                "a peer's message doesn't make it the owner's: \(peer.result)")
     }
 
     @Test("a peer's message into the same tick doesn't make it the owner's: refused, no ask")

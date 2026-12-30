@@ -4815,8 +4815,13 @@ actor IrisEngine {
         // gate exists to stop, laundering it through `invoke_subagent`.
         if isUnattended || principal != .main { toolsList.removeAll { Self.jobCreationTools.contains($0.name) } }
         // #1435: `vcs` only for a turn it would act for: a session with a /role, or the owner's own attended turn.
+        // #1929: in the owner's own conversation, a turn they may yet steer from the composer keeps it through the gates
+        // below, held out of the request until the steer makes the turn theirs (re-offered in the round loop).
+        var vcsAwaitsSteer = false
         if toolsList.contains(where: { $0.name == VCSTool.name }), await vcsTurn(conversationId).caller == nil {
-            toolsList.removeAll { $0.name == VCSTool.name }
+            let steerable = principal == .main
+                ? await MainActor.run { [state] in state?.isOwnersConversation(conversationId) == true } : false
+            if steerable { vcsAwaitsSteer = true } else { toolsList.removeAll { $0.name == VCSTool.name } }
         }
         // Add set_workspace tool dynamically — not to a background turn (#282 §0.10, invariant 6):
         // its grant is its boundary, and `executeFunctionCall` refuses the call anyway.
@@ -5395,6 +5400,9 @@ actor IrisEngine {
         // without a drain would leave a window where neither index strip reaches it (Review
         // Focus 5). Stripping by list, not by index, holds whatever the shift.
 
+        // #1929: what every gate above left of `vcs` for a turn that isn't yet the owner's, offered once they steer it.
+        var steerVCS: FunctionDeclaration?
+        if vcsAwaitsSteer, let held = toolsList.firstIndex(where: { $0.name == VCSTool.name }) { steerVCS = toolsList.remove(at: held) }
         var request = GeminiRequest(contents: ThinkingReplay.withoutBlocks(await requestContents(history, from: .initial, &turnRequest, conversationId: conversationId)), systemInstruction: currentSystemPrompt, tools: [Tool(functionDeclarations: toolsList)])
         // 5c §0.8/§0.9. Set once: later rounds only replace `request.contents`. The jobs list is
         // read only for an unattended turn, the one place it matters.
@@ -5487,6 +5495,11 @@ actor IrisEngine {
                 if await drainPendingInput(conversationId: conversationId, hooksSandbox: hooksSandbox) {
                     history = await MainActor.run { localState?.conversations.first(where: { $0.id == conversationId })?.history ?? [] }
                     request.contents = await requestContents(history, from: .state, &turnRequest, conversationId: conversationId)
+                }
+                // #1929: the owner's steer made this turn theirs, so `vcs` is offered (and #811 accepts its calls) from now on.
+                if let held = steerVCS, VCSTool.ownerSteer?.marked == true, await vcsTurn(conversationId).caller != nil {
+                    request.tools = [Tool(functionDeclarations: (request.tools?.first?.functionDeclarations ?? []) + [held])]
+                    steerVCS = nil
                 }
                 // The BeforeModel hook sees what would be sent: no block below the floor.
                 request.contents = replaysThinking ? thinkingReplay.applyingFloor(request.contents)
@@ -6801,10 +6814,15 @@ actor IrisEngine {
             await MainActor.run { localState.recordBackgroundDenial(call: blocked, in: conversationId) }
             return .refused(OutboundTools.unattendedRefusal(tool: call.name))
         }
-        let source = await localState.requestApprovalSource(
-            toolName: call.name, details: OutboundTools.approvalDetails(tool: call.name, args: call.args), args: call.args,
-            workspace: workspacePath, conversationId: conversationId, origin: approvalOrigin,
-            humanOnly: true, offersConversationAllow: true, isOwner: await callIsOwner(conversationId))
+        // #1929 (the minder's review): a `vcs` write on an unattended loop's tick the owner steered from the composer asks
+        // them as an attended turn would: they're at it. Never the fleet judge, never a hold read back as "denied".
+        let steeredTick = call.name == VCSTool.name && VCSTool.ownerSteer?.marked == true
+        let source = await UnattendedLoop.$turn.withValue(UnattendedLoop.turn && !steeredTick) {
+            await localState.requestApprovalSource(
+                toolName: call.name, details: OutboundTools.approvalDetails(tool: call.name, args: call.args), args: call.args,
+                workspace: workspacePath, conversationId: conversationId, origin: approvalOrigin,
+                humanOnly: true, offersConversationAllow: true, isOwner: await callIsOwner(conversationId))
+        }
         guard let source else { return .refused(Self.deniedToolResult) }
         return .approved(ToolApproval(source))
     }
@@ -7459,6 +7477,8 @@ actor IrisEngine {
                 && localState?.isOwnersConversation(conversationId) == true
             let caller = VCSTool.caller(principal: principal, guestOrigin: guestOrigin, role: conversation?.role,
                                         ownerAttended: ownerAttended)
+            // The tool taint alone, as on main (#1929, planner): this decides the refusal, which applies only off the owner's
+            // own turn, where a peer's message doesn't count. On their typed or steered turn, `outboundGateState` reads it.
             let tainted = conversation?.hasUntrustedToolOutput == true
             return (caller, tainted, ownerAttended, tainted && conversation?.taintHasNonGuestInput == false)
         }

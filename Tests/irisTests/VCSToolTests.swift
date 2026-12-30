@@ -501,6 +501,13 @@ struct VCSToolDispatchTests {
         #expect(refusedForTaint(roleResult), Comment(rawValue: roleResult))
     }
 
+    @Test("#1929 (planner): a role's tick after a peer's message, with no tool output read, runs as on main: the peer term is the owner's turn's alone",
+          arguments: ["pr_comment", "issue_comment"])
+    func peerInputDoesntTaintARoleTick(_ action: String) async throws {
+        let result = try await dispatch(action, Shape(role: "pilot", peerInput: true, source: IrisEngine.loopSource))
+        #expect(!refusedForTaint(result) && reachedClient(result), Comment(rawValue: result))
+    }
+
     @Test("a tick in the owner's own clean conversation with no role has no caller: the owner policy is for typed turns")
     func tickHasNoOwnerCaller() async throws {
         let result = try await dispatch("pr_view", Shape(source: IrisEngine.loopSource))
