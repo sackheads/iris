@@ -86,8 +86,11 @@ struct ConversationLoop: Codable, Equatable, Sendable {
     }
 
     /// "1.2M of 2.5M today", for the chip and `/loop`'s status.
-    func spendLine(now: Date = Date(), calendar: Calendar = .current) -> String {
-        "\(Self.describe(tokens: spent(on: calendar.startOfDay(for: now)))) of \(Self.describe(tokens: dailyCap)) today"
+    func spendLine(now: Date = Date(), calendar: Calendar = .current) -> String { spendLine(on: calendar.startOfDay(for: now)) }
+
+    /// The same, for `day` (a local midnight): the chip passes `LocalDay.start`, so it repaints when the day turns (#1934).
+    func spendLine(on day: Date) -> String {
+        "\(Self.describe(tokens: spent(on: day))) of \(Self.describe(tokens: dailyCap)) today"
     }
 
     /// Today's spend: nothing yet when the last tick was on an earlier day.
