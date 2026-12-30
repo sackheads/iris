@@ -60,7 +60,7 @@ struct VCSToolTests {
         // resolve (#1550) contacts only URLs main's Package.resolved already pins, with no credential and nothing the
         // agent wrote in the request, so it sends no words out.
         let reads: Set<String> = ["pr_view", "pr_checks", "fetch", "resolve", "issue_view", "issue_list", "pr_diff", "pr_list",
-                                   "pr_reviews", "pr_file"]
+                                   "pr_reviews", "pr_file", "repo_file", "whoami"]
         for action in VCSTool.Action.allCases {
             #expect(action.writes == !reads.contains(action.rawValue), "\(action.rawValue)")
         }
@@ -94,11 +94,11 @@ struct VCSToolTests {
         #expect(!FileManager.default.fileExists(atPath: root.path))
     }
 
-    @Test("only the reads of others' words taint (pr_view, pr_checks, pr_diff, pr_list, pr_reviews, pr_file, issue_view, issue_list); a write's and fetch's don't")
+    @Test("only the reads of others' words taint (pr_view, pr_checks, pr_diff, pr_list, pr_reviews, pr_file, repo_file, issue_view, issue_list); a write's, fetch's and whoami's don't")
     func resultTaint() {
         for action in VCSTool.Action.allCases {
             let taints = IrisEngine.resultCarriesOutsideContent(VCSTool.name, args: ["action": .string(action.rawValue)])
-            #expect(taints == ["pr_view", "pr_checks", "pr_diff", "pr_list", "pr_reviews", "pr_file", "issue_view", "issue_list"]
+            #expect(taints == ["pr_view", "pr_checks", "pr_diff", "pr_list", "pr_reviews", "pr_file", "repo_file", "issue_view", "issue_list"]
                 .contains(action.rawValue), "\(action)")
         }
         #expect(IrisEngine.resultCarriesOutsideContent(VCSTool.name, args: [:]), "no action: taints, the safe side")

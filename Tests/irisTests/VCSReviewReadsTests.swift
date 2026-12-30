@@ -28,6 +28,11 @@ struct VCSReviewReadsTests {
         ]
         var conversation: [[String: Any]] = [["user": ["login": "bnaylor"], "created_at": "2026-12-30T07:00:00Z", "body": "lgtm"]]
         var contents: [String: (Int, Any)] = [:]
+        /// `repo_file` (#1908): the repository's `default_branch`, the refs `commits/{ref}` resolves, and a file kept at
+        /// one sha only (`"path@sha"`), checked before `contents`.
+        var defaultBranch = "trunk"
+        var refs: [String: String] = [:]
+        var contentsAt: [String: (Int, Any)] = [:]
 
         static func file(_ text: String) -> (Int, Any) {
             (200, ["type": "file", "encoding": "base64", "size": text.utf8.count, "content": Data(text.utf8).base64EncodedString()])
@@ -38,7 +43,12 @@ struct VCSReviewReadsTests {
             let url = request.url?.absoluteString ?? ""
             lock.withLock { _sent.append(url) }
             let (status, reply): (Int, Any)
-            if path.hasSuffix("/pulls/9/reviews") { (status, reply) = (200, reviews) }
+            if path.hasSuffix("/repos/sackheads/iris") { (status, reply) = (200, ["default_branch": defaultBranch, "full_name": "sackheads/iris"]) }
+            else if let range = url.range(of: "/commits/") {
+                let ref = String(url[range.upperBound...].prefix { $0 != "?" }).removingPercentEncoding ?? ""
+                (status, reply) = refs[ref].map { (200, ["sha": $0] as Any) } ?? (422, ["message": "No commit found for SHA: \(ref)"])
+            }
+            else if path.hasSuffix("/pulls/9/reviews") { (status, reply) = (200, reviews) }
             else if path.hasSuffix("/pulls/9/comments") { (status, reply) = (200, inline) }
             else if path.hasSuffix("/issues/9/comments") { (status, reply) = (200, conversation) }
             else if path.hasSuffix("/pulls/9") {
@@ -47,7 +57,8 @@ struct VCSReviewReadsTests {
                                          "base": ["ref": "main", "repo": ["full_name": "sackheads/iris"]]])
             } else if let range = url.range(of: "/contents/") {
                 let key = String(url[range.upperBound...].prefix { $0 != "?" })
-                (status, reply) = contents[key] ?? (404, ["message": "Not Found"])
+                let sha = url.components(separatedBy: "ref=").last ?? ""
+                (status, reply) = contentsAt["\(key)@\(sha)"] ?? contents[key] ?? (404, ["message": "Not Found"])
             } else { (status, reply) = (404, ["message": "Not Found"]) }
             return (try JSONSerialization.data(withJSONObject: reply),
                     HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
@@ -264,6 +275,118 @@ struct VCSReviewReadsTests {
         #expect(stub.sent.isEmpty)
     }
 
+    // MARK: repo_file
+
+    nonisolated static let trunkSHA = "1111111111111111111111111111111111111111"
+    nonisolated static let baseSHA = "2222222222222222222222222222222222222222"
+
+    /// `repo_file` with no `pr`: only what the call names.
+    private func repoFile(_ extra: [String: JSONValue], _ stub: Stub) async -> String {
+        let args: [String: JSONValue] = ["action": .string("repo_file"), "repo": .string("sackheads/iris")].merging(extra) { $1 }
+        let client = Self.client(stub)
+        return await VCSTool.$caller.withValue(.owner) { await VCSTool.execute(args: args, client: client) }
+    }
+
+    @Test("repo_file with no ref reads the default branch GitHub reports, here not main, resolved to its sha and named on the first line")
+    func repoFileDefaultBranch() async {
+        let stub = Stub()
+        stub.refs["trunk"] = Self.trunkSHA
+        stub.contents["README.md"] = Stub.file("one\ntwo\n")
+        let text = await repoFile(["path": .string("README.md")], stub)
+        #expect(text == "sackheads/iris trunk at \(Self.trunkSHA): README.md (lines 1-2 of 2)\n1\tone\n2\ttwo\n", "\(text)")
+        let asked = stub.sent.map { $0.components(separatedBy: "api.github.com").last ?? "" }
+        #expect(asked == ["/repos/sackheads/iris", "/repos/sackheads/iris/commits/trunk",
+                          "/repos/sackheads/iris/contents/README.md?ref=\(Self.trunkSHA)"], "\(asked)")
+    }
+
+    @Test("repo_file reads at a branch, a tag or a commit it is given, and asks nothing about the default branch", arguments: [
+        ("release/1.0", "3333333333333333333333333333333333333333"),
+        ("v0.2.0", "4444444444444444444444444444444444444444"),
+        ("5555555555555555555555555555555555555555", "5555555555555555555555555555555555555555"),
+    ])
+    func repoFileExplicitRef(_ row: (String, String)) async {
+        let stub = Stub()
+        stub.refs[row.0] = row.1
+        stub.contents["a.txt"] = Stub.file("x\n")
+        let text = await repoFile(["path": .string("a.txt"), "ref": .string(row.0)], stub)
+        #expect(text.hasPrefix("sackheads/iris \(row.0) at \(row.1): a.txt (lines 1-1 of 1)\n1\tx"), "\(text)")
+        #expect(!stub.sent.contains { $0.hasSuffix("/repos/sackheads/iris") }, "no default-branch lookup")
+        #expect(stub.sent.last?.hasSuffix("contents/a.txt?ref=\(row.1)") == true, "\(stub.sent)")
+    }
+
+    @Test("a file a PR deleted: pr_file says it doesn't exist at the head, and repo_file reads it at the base")
+    func repoFileReadsDeletedAtBase() async {
+        let stub = Stub()
+        stub.refs["main"] = Self.baseSHA
+        stub.contentsAt["Gone.swift@\(Self.baseSHA)"] = Stub.file("let old = 1\n")
+        #expect(await run("pr_file", ["path": .string("Gone.swift")], stub).contains("doesn't exist at #9's head \(Self.sha)"))
+        let base = await repoFile(["path": .string("Gone.swift"), "ref": .string("main")], stub)
+        #expect(base == "sackheads/iris main at \(Self.baseSHA): Gone.swift (lines 1-1 of 1)\n1\tlet old = 1\n", "\(base)")
+    }
+
+    @Test("repo_file refuses a bad ref, one GitHub doesn't know, and pr_file's cases, each saying which")
+    func repoFileRefusals() async {
+        let stub = Stub()
+        stub.refs["trunk"] = Self.trunkSHA
+        stub.contents["Sources"] = (200, [["name": "a.swift"]])
+        stub.contents["logo.png"] = (200, ["type": "file", "encoding": "base64", "size": 3, "content": Data([0x89, 0, 1]).base64EncodedString()])
+        for bad in ["..", "a..b", "-x", "a b", ".hidden", "x.lock", "a//b", "a/", "ref\u{0}"] {
+            #expect(await repoFile(["path": .string("a.txt"), "ref": .string(bad)], stub).contains("is not a branch, tag or commit name"), "\(bad)")
+        }
+        #expect(stub.sent.isEmpty, "a bad ref asks GitHub nothing")
+        #expect(await repoFile(["path": .string("a.txt"), "ref": .string("nope")], stub)
+                == "Refused: nope isn't a branch, tag or commit in sackheads/iris.")
+        #expect(await repoFile(["path": .string("../x")], stub).contains("is not a path inside the repository"))
+        #expect(await repoFile(["path": .string("nope.swift")], stub) == "Refused: nope.swift doesn't exist at trunk \(Self.trunkSHA).")
+        #expect(await repoFile(["path": .string("Sources")], stub) == "Refused: Sources is a directory at trunk; repo_file reads one file.")
+        #expect(await repoFile(["path": .string("logo.png")], stub) == "Refused: logo.png is a binary file; repo_file reads text.")
+        #expect(await repoFile([:], stub) == "Error: vcs repo_file needs repo and path")
+        #expect(await repoFile(["path": .string("a"), "ref": .object([:])], stub).contains("is not a branch, tag or commit name"))
+        stub.contents["a"] = Stub.file("x\n")
+        #expect(await repoFile(["path": .string("a"), "ref": .null], stub).hasPrefix("sackheads/iris trunk at \(Self.trunkSHA): a"),
+                "a null ref is the default branch")
+    }
+
+    // MARK: whoami
+
+    nonisolated static let token = "ghp_TestToken1234567890abcdef"
+
+    private func whoami(login: String?, check: GitHubProxyClient.IdentityCheck?, _ stub: Stub) async -> String {
+        let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)")
+        keychain.replaceSecrets(["token": Self.token], service: KeychainManager.githubService)
+        let client = GitHubProxyClient(keychain: keychain, isRepoAllowed: { $0 == "sackheads/iris" }, transport: stub,
+                                       identity: { (login, check) })
+        return await VCSTool.$caller.withValue(.owner) { await VCSTool.execute(args: ["action": .string("whoami")], client: client) }
+    }
+
+    @Test("whoami names a verified login, and says plainly when the check is pending, unverified or found another account")
+    func whoamiStates() async {
+        let stub = Stub()
+        #expect(await whoami(login: "iris-main", check: .match, stub) == "vcs acts on GitHub as iris-main: verified, the token is that account's.")
+        #expect(await whoami(login: "iris-main", check: nil, stub).hasPrefix("Not verified yet: the identity check for iris-main hasn't finished"))
+        #expect(await whoami(login: "iris-main", check: .mismatch(actual: "someone-else"), stub)
+                == "Mismatch: the token is someone-else's, not the configured iris-main's, so vcs acts as no one.")
+        let unverified = await whoami(login: "iris-main", check: .unverified("HTTP 401: Bad credentials"), stub)
+        #expect(unverified.hasPrefix("Unverified: the identity check didn't confirm the token is iris-main's"), "\(unverified)")
+        #expect(!unverified.contains("401"), "the check's own words aren't echoed: one fixed sentence")
+        #expect(await whoami(login: nil, check: nil, stub) == "No GitHub account is configured, so vcs acts as no one.")
+        #expect(stub.sent.isEmpty, "whoami makes no request")
+        #expect(!VCSTool.Action.whoami.returnsOthersWords && !VCSTool.Action.whoami.writes, "no taint, no ask")
+    }
+
+    @Test("whoami never shows the token or its fingerprint, in any state")
+    func whoamiNoSecret() async {
+        let stub = Stub()
+        let fingerprint = ConfigManager.gitHubTokenFingerprint(Self.token)
+        let hex = fingerprint.map { String(format: "%02x", $0) }.joined(), base64 = fingerprint.base64EncodedString()
+        for check: GitHubProxyClient.IdentityCheck? in [.match, nil, .mismatch(actual: "x"), .unverified(Self.token)] {
+            let text = await whoami(login: "iris-main", check: check, stub)
+            for secret in [Self.token, hex, String(hex.prefix(12)), base64] {
+                #expect(!text.contains(secret), "\(String(describing: check)): \(text)")
+            }
+        }
+    }
+
     // MARK: as a turn
 
     /// A role's conversation with an unattended loop and nothing read yet, its tick calling `action`.
@@ -278,6 +401,7 @@ struct VCSReviewReadsTests {
         state.conversations[idx].loop = ConversationLoop(prompt: "review", intervalSeconds: 600, cap: 5, unattended: true)
         let stub = Stub()
         stub.contents["README.md"] = Stub.file("hello\n")
+        stub.refs["trunk"] = Self.sha
         let args: [String: JSONValue] = ["action": .string(action), "repo": .string("sackheads/iris"), "pr": .int(9), "path": .string("README.md")]
         let call = Part(text: nil, functionCall: FunctionCall(name: VCSTool.name, args: args), functionResponse: nil,
                         thought_signature: nil, thoughtSignature: nil)
@@ -302,7 +426,8 @@ struct VCSReviewReadsTests {
         return (state, id, result, stub)
     }
 
-    @Test("an unattended tick may call each, with nothing held or asked, and the read taints the conversation", arguments: ["pr_reviews", "pr_file"])
+    @Test("an unattended tick may call each, with nothing held or asked, and the read taints the conversation",
+          arguments: ["pr_reviews", "pr_file", "repo_file"])
     func unattendedTickReadsAndTaints(_ action: String) async throws {
         let (state, id, result, stub) = try await unattendedTick(action)
         #expect(!result.contains("Not run") && !result.contains("Refused"), "\(action): \(result)")
