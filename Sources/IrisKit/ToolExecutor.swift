@@ -328,6 +328,7 @@ struct ToolExecutor {
     /// account, so none is offered or run on it.
     nonisolated static let googleWorkspaceTools: Set<String> = [
         "gmail_list_unread", "gmail_send_email", "google_calendar_list_events", "google_calendar_create_event",
+        "gmail_search", "gmail_get_message", "google_calendar_list_calendars",
         "google_docs_get", "google_drive_search", "google_sheets_get",
         "google_tasks_list_tasklists", "google_tasks_list_tasks", "google_tasks_create_task",
     ]

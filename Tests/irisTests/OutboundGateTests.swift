@@ -27,6 +27,8 @@ struct OutboundToolsTests {
         let reads: Set<String> = [
             "google_calendar_list_events", "gmail_list_unread", "google_docs_get", "google_drive_search",
             "google_sheets_get", "google_tasks_list_tasklists", "google_tasks_list_tasks",
+            // #1921: reads of the owner's own mailbox and calendars; a Gmail query goes nowhere else.
+            "gmail_search", "gmail_get_message", "google_calendar_list_calendars",
         ]
         let names = await GoogleWorkspaceManager.shared.getTools().map(\.name)
             + GoogleTasksManager.shared.getTools().map(\.name)

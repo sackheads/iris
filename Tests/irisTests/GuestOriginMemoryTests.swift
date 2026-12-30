@@ -16,7 +16,8 @@ struct GuestOriginMemoryTests {
     nonisolated static let google = ["gmail_list_unread", "gmail_send_email", "google_calendar_list_events",
                                      "google_calendar_create_event", "google_docs_get", "google_drive_search",
                                      "google_sheets_get", "google_tasks_list_tasklists", "google_tasks_list_tasks",
-                                     "google_tasks_create_task"]
+                                     "google_tasks_create_task", "gmail_search", "gmail_get_message",
+                                     "google_calendar_list_calendars"]
     nonisolated static let jobReads = ["list_jobs", "get_job_run"]
     /// Interim (#1293, #1294): the session roster and standing jobs, until the spine classifies them owner-only.
     nonisolated static let interim = ["list_sessions", "describe_session", "schedule_job", "register_directory_watcher"]

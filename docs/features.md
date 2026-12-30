@@ -303,12 +303,12 @@ In the settings window, you can enter your Google OAuth Client ID and Secret, an
 The **Integrations tab** now includes a collapsible **Setup Guide** that walks you through both the `gcloud` CLI path (recommended) and the Google Cloud Console web path. It auto-detects your gcloud installation, authenticated account, and GCP project, and provides a one-click checklist to enable the six required APIs (Calendar, Drive, Docs, Sheets, Gmail, Tasks). See [docs/google_workspace_oauth_setup.md](google_workspace_oauth_setup.md) for the full walkthrough.
 
 Once connected, Iris has native API access to the following Workspace tools directly from Swift (they are offered to the model only while a Google account is connected, so an unconnected install does not spend prompt tokens on them):
-*   **Google Calendar**: `google_calendar_list_events`, `google_calendar_create_event`
+*   **Google Calendar**: `google_calendar_list_events` (any calendar, in a time window; the primary one from now by default), `google_calendar_list_calendars`, `google_calendar_create_event`
 *   **Google Docs**: `google_docs_get`
 *   **Google Drive**: `google_drive_search`
 *   **Google Sheets**: `google_sheets_get`
 *   **Google Tasks**: `google_tasks_list_tasklists`, `google_tasks_list_tasks`, `google_tasks_create_task`
-*   **Gmail**: `gmail_list_unread`, `gmail_send_email`
+*   **Gmail**: `gmail_search` (Gmail's query syntax, read mail included) and `gmail_list_unread`, each giving every match's sender, subject, date and snippet; `gmail_get_message` (one message's text, cut at 20,000 characters); `gmail_send_email`
 
 The three that send or create (`gmail_send_email`, `google_calendar_create_event`, `google_tasks_create_task`), like `search_web`, ask first once the conversation has read untrusted content ([Outbound Send Gate](#outbound-send-gate)).
 
