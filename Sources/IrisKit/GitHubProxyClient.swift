@@ -449,6 +449,169 @@ extension GitHubProxyClient {
         }
     }
 
+    static let reviewItemsRead = 100
+
+    /// #1908: a PR's reviews (`GET /pulls/{pr}/reviews`), its inline review comments (`/pulls/{pr}/comments`) and its
+    /// conversation comments (`/issues/{pr}/comments`), each oldest first, so a review loop needn't fall back to
+    /// `gh api`. Each item's header is Iris's own line (author, state or path and line, its commit's first 8
+    /// characters, a timestamp); its body is quoted (`quoted`), each capped at `maxCommentShown`. The whole stops at
+    /// `maxDiffShown` characters, and says what it left out. Others' words: the caller taints.
+    func reviewsPR(repo: String, pr: Int) async -> String {
+        guard pr > 0 else { return "Refused: a pull request number must be positive." }
+        let token = Self.token(keychain: keychain)
+        let query = "per_page=\(Self.reviewItemsRead)"
+        func list(_ path: String) async -> Result<(items: [[String: Any]], more: Bool), ToolMessage> {
+            switch await perform(method: "GET", repo: repo, path: path, query: query) {
+            case .refused(let message): return .failure(ToolMessage(message))
+            case .done(let json, let link):
+                let items = json[Self.itemsKey] as? [[String: Any]] ?? []
+                return .success((items, items.count >= Self.reviewItemsRead || Self.hasNextPage(link)))
+            }
+        }
+        func login(_ item: [String: Any]) -> String { ((item["user"] as? [String: Any])?["login"] as? String) ?? "?" }
+        func commit(_ item: [String: Any]) -> String { (item["commit_id"] as? String).map { " at " + String($0.prefix(8)) } ?? "" }
+        func body(_ item: [String: Any]) -> String {
+            let text = SecretScrub.scrub(item["body"] as? String ?? "", token.map { [$0] } ?? [])
+            guard !text.isEmpty else { return "(no text)" }
+            let cut = text.count > Self.maxCommentShown
+            return Self.quoted(cut ? String(text.prefix(Self.maxCommentShown)) : text) + (cut ? "\n[comment cut]" : "")
+        }
+        var sections: [(title: String, items: [[String: Any]], more: Bool, header: ([String: Any]) -> String)] = []
+        for (title, path, header) in [
+            ("reviews", "pulls/\(pr)/reviews", { (r: [String: Any]) in
+                "\(login(r)) \(r["state"] as? String ?? "?")\(commit(r)) \(r["submitted_at"] as? String ?? "")" }),
+            ("inline review comments", "pulls/\(pr)/comments", { (c: [String: Any]) in
+                let line = (c["line"] as? Int ?? c["original_line"] as? Int).map { ":\($0)" } ?? ""
+                let reply = c["in_reply_to_id"] != nil ? " (reply)" : ""
+                return "\(c["path"] as? String ?? "?")\(line) \(login(c))\(reply)\(commit(c)) \(c["created_at"] as? String ?? "")" }),
+            ("conversation comments", "issues/\(pr)/comments", { (c: [String: Any]) in
+                "\(login(c)) \(c["created_at"] as? String ?? "")" }),
+        ] as [(String, String, ([String: Any]) -> String)] {
+            switch await list(path) {
+            case .failure(let message): return message.text
+            case .success(let read): sections.append((title, read.items, read.more, header))
+            }
+        }
+        var text = "#\(pr): " + sections.map { "\($0.items.count)\($0.more ? "+" : "") \($0.title)" }.joined(separator: ", ")
+        var left = 0, length = text.count
+        for section in sections {
+            let title = "\n\n== \(section.title)" + (section.items.isEmpty ? ": none" : "")
+            text += title
+            length += title.count
+            for item in section.items {
+                guard left == 0 else { left += 1; continue }
+                let next = "\n--- " + sanitize(section.header(item), token: token) + "\n" + body(item)
+                let nextLength = next.count
+                guard length + nextLength <= Self.maxDiffShown else { left += 1; continue }
+                text += next
+                length += nextLength
+            }
+            if section.more { text += "\n[more \(section.title): GitHub lists the first \(Self.reviewItemsRead) here]" }
+        }
+        return text + (left > 0 ? "\n\n[cut: this stops at \(Self.maxDiffShown) characters; \(left) later item\(left == 1 ? "" : "s") not shown]" : "")
+    }
+
+    /// #1908: a line of a file with every other line break in it (`\r`, U+2028, U+0085, VT, FF) shown as an escape, so it
+    /// can't start a line that isn't numbered and pose as Iris's header, while the numbers stay `nl -ba`'s (dev-3's review).
+    static func lineBreaksShown<S: StringProtocol>(_ line: S) -> String {
+        var shown = ""
+        for scalar in line.unicodeScalars {
+            switch scalar.value {
+            case 0x0D: shown += "\\r"
+            case 0x0A, 0x0B, 0x0C, 0x85, 0x2028, 0x2029: shown += "\\u{" + String(scalar.value, radix: 16, uppercase: true) + "}"
+            default: shown.unicodeScalars.append(scalar)
+            }
+        }
+        return shown
+    }
+
+    /// #1908: why `path` isn't a file path in a repository `pr_file` reads, or nil. A segment that is exactly `.` or `..`
+    /// is refused; a name that starts with a dot (`.github/workflows/test.yml`) is not (planner).
+    static func filePathRefusal(_ path: String) -> String? {
+        let segments = path.split(separator: "/", omittingEmptySubsequences: false)
+        let bad = path.isEmpty || path.utf8.count > 1_024 || path.contains("\\")
+            || path.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7f || $0.properties.generalCategory == .format
+                || $0.properties.generalCategory == .lineSeparator || $0.properties.generalCategory == .paragraphSeparator }
+            || segments.contains { $0.isEmpty || $0 == "." || $0 == ".." }
+        return bad ? "Refused: \"\(shown(path))\" is not a path inside the repository (no leading or doubled /, no . or .. "
+            + "segment, no backslash or control character)." : nil
+    }
+
+    /// #1908: one file at a PR's head commit, through the API (`GET /contents/{path}?ref={sha}` on the PR's own repository,
+    /// a fork's head included), so an unbound session with no fetch reads it. Each line is numbered as `nl -ba` numbers it,
+    /// so a review can cite one and no line of the file can pose as Iris's header. The first line names the repository,
+    /// PR, the full 40-character sha, the path and the range, so what was read can be cited after the head moves. Refused,
+    /// each saying which: a path outside the repository, a directory, a binary file, one GitHub won't inline, a missing one.
+    func fileAtHead(repo: String, pr: Int, path: String, range: LineRange?) async -> String {
+        guard pr > 0 else { return "Refused: a pull request number must be positive." }
+        if let refusal = Self.filePathRefusal(path) { return refusal }
+        let sha: String
+        switch await perform(method: "GET", repo: repo, path: "pulls/\(pr)") {
+        case .refused(let message): return message
+        case .done(let json, _):
+            guard let head = Self.commitSHA(json, side: "head") else { return "Refused: GitHub did not report the pull request's head commit." }
+            sha = head
+        }
+        let unreserved = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        let encoded = path.split(separator: "/").compactMap { String($0).addingPercentEncoding(withAllowedCharacters: unreserved) }
+        let shownPath = Self.shown(path)
+        switch await perform(method: "GET", repo: repo, path: "contents/" + encoded.joined(separator: "/"), query: "ref=\(sha)") {
+        case .refused(let message):
+            return message.hasPrefix("GitHub returned HTTP 404")
+                ? "Refused: \(shownPath) doesn't exist at #\(pr)'s head \(sha)." : message
+        case .done(let json, _):
+            if json[Self.itemsKey] != nil { return "Refused: \(shownPath) is a directory at #\(pr)'s head; pr_file reads one file." }
+            guard json["type"] as? String == "file" else {
+                return "Refused: \(shownPath) is a \(Self.shown(json["type"] as? String ?? "?")) at #\(pr)'s head, not a file."
+            }
+            guard json["encoding"] as? String == "base64", let content = json["content"] as? String,
+                  let data = Data(base64Encoded: content, options: .ignoreUnknownCharacters),
+                  data.count == (json["size"] as? Int ?? data.count) else {
+                return "Refused: \(shownPath) is too large for GitHub to send through this read (over 1 MB); fetch the PR and read_file it."
+            }
+            guard !data.contains(0), let whole = String(data: data, encoding: .utf8) else {
+                return "Refused: \(shownPath) is a binary file; pr_file reads text."
+            }
+            let token = Self.token(keychain: keychain)
+            let file = SecretScrub.scrub(whole, token.map { [$0] } ?? [])
+            // "\r\n" is one Character, so a CRLF file splits on it too (dev-2's review); a file ending in a break has no line after it.
+            var lines = file.isEmpty ? [] : file.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }
+            if lines.count > 1, lines.last?.isEmpty == true { lines.removeLast() }
+            let total = lines.count
+            let first = range?.start ?? 1
+            guard total > 0 else { return "\(repo) #\(pr) at \(sha): \(shownPath) (empty file)" }
+            guard first <= total else {
+                return "Error: start_line \(first) is past the end of the file, which has \(total) line\(total == 1 ? "" : "s")."
+            }
+            let last = range?.count.map { min(total, first - 1 + $0) } ?? total
+            let width = String(last).count
+            var body = "", length = 0
+            var shownLast = first - 1
+            for n in first...last {
+                let number = String(n)
+                let prefix = String(repeating: " ", count: width - number.count) + number + "\t"
+                let line = Self.lineBreaksShown(lines[n - 1])
+                let rowLength = prefix.count + line.count + 1
+                guard length + rowLength <= Self.maxDiffShown else {
+                    // A line longer than the bound by itself is shown cut, so every call moves on (dev-3's review).
+                    if shownLast < first {
+                        let kept = Self.maxDiffShown - prefix.count - 80
+                        body += prefix + String(line.prefix(kept)) + "\n[line \(n) cut at \(kept) of its \(line.count) characters]\n"
+                        shownLast = n
+                    }
+                    break
+                }
+                body += prefix + line + "\n"
+                length += rowLength
+                shownLast = n
+            }
+            let header = sanitize("\(repo) #\(pr) at \(sha): \(path) (lines \(first)-\(shownLast) of \(total))", token: token)
+            let cut = shownLast < last
+                ? "[cut at line \(shownLast) of \(total): this stops at \(Self.maxDiffShown) characters; read on with start_line \(shownLast + 1)]\n" : ""
+            return header + "\n" + body + cut
+        }
+    }
+
     /// #1420: `GET /issues`, one line each: number, title and labels, pull requests left out. At most `issuesListed`.
     func listIssues(repo: String, state: String, label: String?) async -> String {
         var query = "state=\(state)&per_page=\(Self.issuesListed)"

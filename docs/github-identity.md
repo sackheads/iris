@@ -59,6 +59,18 @@ happens: a repo not on the list sends nothing.
       most 50, pull requests left out.
     - `pr_diff` (#1862): a PR's changes, file by file (name, status, counts, then the patch), cut at 30,000
       characters, and GitHub lists at most the first 100 files. A fork's PR works too.
+    - `pr_reviews` (#1908): a PR's reviews (author, state, the commit each is on, when), then its inline review
+      comments (path and line, author, commit, when), then its conversation comments, each list oldest first and each
+      body quoted and capped, the whole cut at 30,000 characters. It's what a review loop read with `gh api`.
+    - `pr_file` (#1908): one file at the PR's head commit, read through the API, so it needs no `fetch` and works in a
+      session with no workspace; a fork's PR works too. Its first line names the repository, PR, the head's full sha,
+      the path and the lines shown; each line is numbered, as `nl -ba` numbers it (a CRLF file too), and any other line
+      break inside a line (a bare `\r`, U+2028) is shown as an escape. `start_line` and `line_count` pick lines, as for
+      `read_file`, and a long file is cut at 30,000 characters with where to read on; one line longer than that is shown
+      cut, so the next call moves on. A path with a `.`
+      or `..` segment, a leading or doubled `/`, a backslash or a control character is refused (a dotfile such as
+      `.github/workflows/test.yml` is read), and so are a directory, a binary file, one over GitHub's 1 MB inline
+      limit and a missing path, each saying which.
     - `pr_list` (#1862): PRs by `state` (open by default, closed or all), newest first, one line each (number,
       title, draft, head and base), up to `limit` (1 to 50, default 50).
     - `issue_create` and `issue_comment` (#1862): open an issue, or comment on one. Like `pr_comment`, they post
@@ -132,8 +144,9 @@ happens: a repo not on the list sends nothing.
     In a job run, or on a turn a peer started in a conversation that isn't an unattended loop, they're refused and the
     result says it needs you. The one exception is a role turn a guest steered under a grant of Iris's GitHub account,
     which may push its own branches and open a draft pull request (above, #1088 S2b). `fetch`, `resolve`, `pr_view`, `pr_checks`, `pr_diff`,
-    `pr_list`, `issue_view` and `issue_list` are reads and always run. What `pr_view`, `pr_checks`, `pr_diff`, `pr_list` and
-    the issue reads return taints the conversation, and so does a `fetch` of
+    `pr_list`, `pr_reviews`, `pr_file`, `issue_view` and `issue_list` are reads and always run, an unattended tick's included.
+    What `pr_view`, `pr_checks`, `pr_diff`, `pr_list`, `pr_reviews`, `pr_file` and the issue reads return taints the
+    conversation, and so does a `fetch` of
     someone else's code (above).
   - **Fleet code (#1420):** on a repository marked collaborators-only, another fleet role's work is a milder
     taint. That covers a `fetch` of its `agent/<role>/` branch, or of a PR whose head is one in the same repository
