@@ -8,13 +8,20 @@ struct OpenAIClient {
         guard !apiKey.isEmpty || keyOptional else {
             throw URLError(.userAuthenticationRequired)
         }
+        // A custom endpoint may parse special tokens out of content (`EndpointSpecialTokens`): what this request sends
+        // there has each spelling broken, and nothing else.
+        let tokensGuarded = EndpointSpecialTokens.applies(baseURL: baseURL)
+        func sent(_ text: String) -> String { tokensGuarded ? EndpointSpecialTokens.neutralize(text) : text }
+        func sent(_ object: [String: JSONValue]) -> [String: JSONValue] {
+            tokensGuarded ? object.mapValues { EndpointSpecialTokens.neutralize($0) } : object
+        }
         
         var openAIMessages: [[String: Any]] = []
         
         if let sysInst = request.systemInstruction, let text = sysInst.parts.first?.text {
             openAIMessages.append([
                 "role": "system",
-                "content": text
+                "content": sent(text)
             ])
         }
         
@@ -37,7 +44,7 @@ struct OpenAIClient {
                     reasoningContent = r
                 }
                 
-                if let text = part.text {
+                if let text = part.text.map(sent) {
                     textParts.append(text)
                     messageContentBlocks.append(["type": "text", "text": text])
                 }
@@ -52,7 +59,7 @@ struct OpenAIClient {
                     let id = fc.id ?? "call_\(fc.name)_\(callIdCounter)"
                     callIdCounter += 1
                     pendingIdsForName[fc.name, default: []].append(id)
-                    let argsData = try? JSONSerialization.data(withJSONObject: fc.args.mapValues { $0.anyValue }, options: [.sortedKeys])
+                    let argsData = try? JSONSerialization.data(withJSONObject: sent(fc.args).mapValues { $0.anyValue }, options: [.sortedKeys])
                     let argsString = String(data: argsData ?? Data(), encoding: .utf8) ?? "{}"
                     
                     toolCalls.append([
@@ -73,7 +80,7 @@ struct OpenAIClient {
                     } else {
                         id = "call_\(fr.name)_0" // Fallback if no ID is provided
                     }
-                    let respData = try? JSONSerialization.data(withJSONObject: fr.response.mapValues { $0.anyValue }, options: [.sortedKeys])
+                    let respData = try? JSONSerialization.data(withJSONObject: sent(fr.response).mapValues { $0.anyValue }, options: [.sortedKeys])
                     let respString = String(data: respData ?? Data(), encoding: .utf8) ?? "{}"
                     
                     toolResponses.append([
@@ -210,7 +217,8 @@ struct OpenAIClient {
     static func streamContent(request: GeminiRequest, model: String, apiKey: String, baseURL: String = "",
                               label: String = "OpenAI", session: URLSession = .shared,
                               keyOptional: Bool = false) -> AsyncThrowingStream<LLMStreamEvent, Error> {
-        LLMStreaming.stream(provider: label, mapper: OpenAIStreamMapper(), session: session, redacting: [apiKey]) {
+        LLMStreaming.stream(provider: label, mapper: OpenAIStreamMapper(restoresSpecialTokens: EndpointSpecialTokens.applies(baseURL: baseURL)),
+                            session: session, redacting: [apiKey]) {
             try makeURLRequest(request: request, model: model, apiKey: apiKey, baseURL: baseURL, stream: true, keyOptional: keyOptional)
         }
     }
@@ -236,11 +244,14 @@ struct OpenAIClient {
         
         // Parse OpenAI response back to GeminiResponse
         let json = try JSONSerialization.jsonObject(with: rawData) as? [String: Any] ?? [:]
-        return try parseResponse(json)
+        return try parseResponse(json, restoresSpecialTokens: EndpointSpecialTokens.applies(baseURL: baseURL))
     }
 
     /// OpenAI's non-stream Chat Completions response back to `GeminiResponse`.
-    static func parseResponse(_ json: [String: Any]) throws -> GeminiResponse {
+    /// `restoresSpecialTokens`: the request went to a custom endpoint, so its reply text and call arguments have
+    /// `EndpointSpecialTokens`' joiner taken back out before anything stores or runs them.
+    static func parseResponse(_ json: [String: Any], restoresSpecialTokens: Bool = false) throws -> GeminiResponse {
+        func received(_ text: String) -> String { restoresSpecialTokens ? EndpointSpecialTokens.restore(text) : text }
         var geminiResponse = GeminiResponse()
         geminiResponse.candidates = []
 
@@ -249,14 +260,15 @@ struct OpenAIClient {
             
             let reasoning = msg["reasoning_content"] as? String
             
-            if let text = msg["content"] as? String, !text.isEmpty {
+            if let text = (msg["content"] as? String).map(received), !text.isEmpty {
                 content.parts.append(Part(text: text, functionCall: nil, functionResponse: nil, thought_signature: reasoning, thoughtSignature: reasoning))
             }
             
             if let toolCalls = msg["tool_calls"] as? [[String: Any]] {
                 for call in toolCalls {
                     if let f = call["function"] as? [String: Any], let name = f["name"] as? String, let id = call["id"] as? String, let argsStr = f["arguments"] as? String {
-                        let argsDict = (try? JSONDecoder().decode([String: JSONValue].self, from: argsStr.data(using: .utf8) ?? Data())) ?? [:]
+                        var argsDict = (try? JSONDecoder().decode([String: JSONValue].self, from: argsStr.data(using: .utf8) ?? Data())) ?? [:]
+                        if restoresSpecialTokens { argsDict = argsDict.mapValues { EndpointSpecialTokens.restore($0) } }
                         content.parts.append(Part(text: nil, functionCall: FunctionCall(name: name, args: argsDict, id: id, thought_signature: reasoning, thoughtSignature: reasoning), functionResponse: nil, thought_signature: reasoning, thoughtSignature: reasoning))
                     }
                 }

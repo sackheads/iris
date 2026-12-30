@@ -11,6 +11,12 @@ struct OpenAIStreamMapper: StreamMapper {
     private var finishReason: String?
     private var reasoning = ""
     private var ended = false
+    /// The request went to a custom endpoint (`EndpointSpecialTokens`): the joiner comes back out of the reply's text,
+    /// across deltas, and out of each call's arguments.
+    private let restoresSpecialTokens: Bool
+    private var restorer = EndpointSpecialTokens.StreamRestorer()
+
+    init(restoresSpecialTokens: Bool = false) { self.restoresSpecialTokens = restoresSpecialTokens }
 
     mutating func handle(_ sse: SSEEvent) throws -> [LLMStreamEvent] {
         let payload = sse.data.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -25,7 +31,10 @@ struct OpenAIStreamMapper: StreamMapper {
         var out: [LLMStreamEvent] = []
         if let choice = (json["choices"] as? [[String: Any]])?.first {
             if let delta = choice["delta"] as? [String: Any] {
-                if let text = delta["content"] as? String, !text.isEmpty { out.append(.textDelta(text)) }
+                if let text = delta["content"] as? String, !text.isEmpty {
+                    let shown = restoresSpecialTokens ? restorer.take(text) : text
+                    if !shown.isEmpty { out.append(.textDelta(shown)) }
+                }
                 if let r = delta["reasoning_content"] as? String {
                     reasoning += r
                     if !r.isEmpty { out.append(.thinkingText(r)) }
@@ -65,10 +74,15 @@ struct OpenAIStreamMapper: StreamMapper {
 
     private mutating func endEvents() throws -> [LLMStreamEvent] {
         var out: [LLMStreamEvent] = []
+        if restoresSpecialTokens {
+            let rest = restorer.flush()
+            if !rest.isEmpty { out.append(.textDelta(rest)) }
+        }
         let signature = reasoning.isEmpty ? nil : reasoning
         for index in calls.keys.sorted() {
             guard let call = calls[index], let name = call.name else { continue }
-            let args = try Self.decodeArguments(call.arguments)
+            var args = try Self.decodeArguments(call.arguments)
+            if restoresSpecialTokens { args = args.mapValues { EndpointSpecialTokens.restore($0) } }
             out.append(.functionCall(FunctionCall(name: name, args: args, id: call.id ?? "call_\(name)_\(index)",
                                                   thought_signature: signature, thoughtSignature: signature)))
         }
