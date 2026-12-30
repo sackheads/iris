@@ -3261,6 +3261,11 @@ class AppState {
 
     /// #1851: whether `delegate_external` asks first: outside input, or another session's message on this conversation or
     /// its delegation root (the planner): a peer's words still in the context could steer the owner's next typed turn.
+    /// A peer's (or a guest's) message has reached this conversation or the one it was delegated from, ever.
+    func peerMessaged(_ conversationId: UUID) -> Bool {
+        [conversationId, delegationRoot(of: conversationId)].contains { id in conversations.first { $0.id == id }?.hasPeerInput ?? true }
+    }
+
     func delegationAsks(_ conversationId: UUID) -> Bool {
         if outsideInputThroughDelegation(conversationId) { return true }
         return [conversationId, delegationRoot(of: conversationId)].contains { id in
@@ -4946,11 +4951,15 @@ class AppState {
     /// context); a conversation the app doesn't know is tainted. Allowed by the conversation's own
     /// "Allow in This Conversation" only, never an ancestor's, or by a job's exemptions on it or on
     /// any ancestor (a job run's delegates inherit those).
-    func outboundGateState(_ conversationId: UUID, tool: String) -> (tainted: Bool, exemption: OutboundExemption?) {
+    func outboundGateState(_ conversationId: UUID, tool: String,
+                           ownerAtTurn: Bool = VCSTool.ownerAtTurn) -> (tainted: Bool, exemption: OutboundExemption?) {
         // Taint as #813's context holds read it, so the two gates never disagree on a chain. `delegate_external` asks on
         // outside input or a peer's message only (#1851 ruling 3, `delegationAsks`): a local file or command's output
         // doesn't, or every coding conversation would.
+        // `vcs` asks after a peer's message as after any outside text on the owner's typed or steered turn (#1929), as
+        // `vcsTurn` reads it; anywhere else it reads the tool taint alone.
         let tainted = tool == DelegateExternalTool.name ? delegationAsks(conversationId)
+            : tool == VCSTool.name ? readUntrustedThroughDelegation(conversationId) || (ownerAtTurn && peerMessaged(conversationId))
             : readUntrustedThroughDelegation(conversationId)
         var exemption: OutboundExemption?
         var current: UUID? = conversationId
