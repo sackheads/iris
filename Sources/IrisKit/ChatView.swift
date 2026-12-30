@@ -2655,6 +2655,9 @@ struct ThinkingBubbleOverlay: View {
     /// Read here, not by `ChatView`, so a keystroke re-runs only this overlay (#1723).
     let draft: ComposerDraft
     @State private var hoverClearTask: Task<Void, Never>?
+    /// #1935: whether the text is scrolled to its bottom, read as the transcript reads it (`TranscriptFollow`): new text
+    /// follows only from there, so scrolling up to read holds still.
+    @State private var atBottom = true
 
     private var visible: Bool {
         note.shouldShowBubble(
@@ -2701,8 +2704,9 @@ struct ThinkingBubbleOverlay: View {
                         if config.autoShowThinkingBubble {
                             Button {
                                 note.isDismissedForRound = true
-                                note.isHoveringBubble = false
                                 note.isHoveringLine = false
+                                note.isScrolledBack = false
+                                note.pointerLeftBubble()
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.caption)
@@ -2717,7 +2721,8 @@ struct ThinkingBubbleOverlay: View {
                     ScrollViewReader { proxy in
                         ScrollView {
                             VStack(alignment: .leading, spacing: 0) {
-                                Text(verbatim: displayText)
+                                // #1935: the bubble's simple Markdown, parsed once per text change.
+                                Text(note.renderedBubble(displayText))
                                     .font(.callout)
                                     .foregroundStyle(.primary.opacity(0.88))
                                     .textSelection(.enabled)
@@ -2727,11 +2732,20 @@ struct ThinkingBubbleOverlay: View {
                                     .id("thinkingBubbleBottom")
                             }
                         }
-                        .defaultScrollAnchor(.bottom)
+                        // Opens at the bottom; growing text doesn't move a view scrolled up to read (#1935).
+                        .defaultScrollAnchor(.bottom, for: .initialOffset)
                         .frame(maxHeight: 240)
                         .fixedSize(horizontal: false, vertical: true)
+                        .onScrollGeometryChange(for: TranscriptFollow.Probe.self) { geo in
+                            TranscriptFollow.Probe(offsetY: geo.contentOffset.y, visibleMaxY: geo.visibleRect.maxY,
+                                                   contentHeight: geo.contentSize.height,
+                                                   containerHeight: geo.containerSize.height)
+                        } action: { old, new in
+                            atBottom = TranscriptFollow.atBottom(previous: atBottom, old: old, new: new)
+                            if note.isScrolledBack == atBottom { note.isScrolledBack = !atBottom }
+                        }
                         .onChange(of: displayText) { _, _ in
-                            proxy.scrollTo("thinkingBubbleBottom", anchor: .bottom)
+                            if atBottom { proxy.scrollTo("thinkingBubbleBottom", anchor: .bottom) }
                         }
                     }
                 }
@@ -2767,7 +2781,7 @@ struct ThinkingBubbleOverlay: View {
                     hoverClearTask = Task { @MainActor in
                         try? await Task.sleep(nanoseconds: 180_000_000)
                         guard !Task.isCancelled else { return }
-                        note.isHoveringBubble = false
+                        note.pointerLeftBubble()
                     }
                 }
             }

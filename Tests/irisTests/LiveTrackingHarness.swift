@@ -64,6 +64,16 @@ final class ViewHost<Content: View> {
         return n
     }
 
+    /// The first `NSScrollView` in the hosted view, for a test that scrolls it as the person would (#1935).
+    func scrollView() -> NSScrollView? {
+        func find(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        hosting.layoutSubtreeIfNeeded()
+        return find(hosting)
+    }
+
     /// One turn of the main run loop, then a layout and display pass, so SwiftUI applies the
     /// invalidation an observed change queued.
     private func render() {
