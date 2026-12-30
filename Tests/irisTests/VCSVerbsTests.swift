@@ -415,7 +415,8 @@ struct VCSOwnerSteerTests {
     /// One `/loop` tick (source `Loop`) in a role session that has read outside text, calling `vcs pr_comment`. `steer`
     /// is queued while the tick runs, before its first model round reads it.
     private func tick(steer: AppState.PendingUserMessage.Origin?, app: AppState? = nil, id: UUID? = nil,
-                      role: String? = "dogfood", unattended: Bool = false) async throws -> (Outcome, AppState, UUID) {
+                      role: String? = "dogfood", unattended: Bool = false, yolo: Bool = false,
+                      peerInput: Bool = false) async throws -> (Outcome, AppState, UUID) {
         let app = app ?? AppState()
         let id = id ?? UUID()
         if app.conversations.first(where: { $0.id == id }) == nil {
@@ -426,6 +427,8 @@ struct VCSOwnerSteerTests {
         app.conversations[idx].hasUntrustedToolOutput = true
         app.conversations[idx].role = role   // Brian's was a role session
         if unattended { app.conversations[idx].loop = ConversationLoop(prompt: "tick", intervalSeconds: 600, cap: 5, unattended: true) }
+        if yolo { app.setYoloMode(true, for: id) }
+        if peerInput { app.conversations[idx].hasPeerInput = true }
         let args: [String: JSONValue] = ["action": .string("pr_comment"), "repo": .string("sackheads/iris"), "pr": .int(9), "body": .string("b")]
         let part = Part(text: nil, functionCall: FunctionCall(name: VCSTool.name, args: args), functionResponse: nil,
                         thought_signature: nil, thoughtSignature: nil)
@@ -478,6 +481,24 @@ struct VCSOwnerSteerTests {
         let asked = try #require(outcome.asked, "a live ask: \(outcome.result)")
         #expect(asked.humanOnly && asked.offersConversationAllow)
         #expect(!outcome.result.contains(IrisEngine.deniedToolResult) && outcome.sent == 1, "approved, it posts: \(outcome.result)")
+    }
+
+    @Test("under /yolo with no peer's message, a steered unattended tick's write runs unasked, as a typed turn's does (dev-3's #1933 review)")
+    func steeredUnattendedTickUnderYoloRuns() async throws {
+        let (outcome, app, id) = try await tick(steer: .user, unattended: true, yolo: true)
+        #expect(app.isYoloMode(id), "/yolo is on: no peer's message turned it off")
+        #expect(outcome.asked == nil, "no ask under /yolo: \(outcome.result)")
+        #expect(outcome.sent == 1, "it runs: \(outcome.result)")
+        #expect(!outcome.result.contains(IrisEngine.deniedToolResult), "\(outcome.result)")
+    }
+
+    @Test("the control: after a peer's message /yolo is off, so the same steered unattended tick's write asks")
+    func steeredUnattendedTickUnderYoloAfterPeerAsks() async throws {
+        let (outcome, app, id) = try await tick(steer: .user, unattended: true, yolo: true, peerInput: true)
+        #expect(!app.isYoloMode(id), "a peer's message turns /yolo off")
+        let asked = try #require(outcome.asked, "it asks: \(outcome.result)")
+        #expect(asked.humanOnly && asked.offersConversationAllow)
+        #expect(outcome.sent == 1, "approved, it posts: \(outcome.result)")
     }
 
     @Test("in a plain conversation with no role, a tick isn't offered vcs until the owner's steer; then it is, and the write asks (the minder's review)")
