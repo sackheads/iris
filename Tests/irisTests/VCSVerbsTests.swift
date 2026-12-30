@@ -207,7 +207,7 @@ struct VCSOutboundGateTests {
             #expect(!app.isYoloMode(id))
         }
         let args: [String: JSONValue] = ["action": .string(action), "repo": .string("sackheads/iris"), "issue": .int(5), "pr": .int(9),
-                                         "title": .string("t"), "body": .string("b"), "branch": .string("feature-x"), "head": .string("feature-x")]
+                                         "path": .string("README.md"), "title": .string("t"), "body": .string("b"), "branch": .string("feature-x"), "head": .string("feature-x")]
         // A standing rule for the call, and Vibecop approving: neither may answer the ask. The rule is in this test's own
         // permissions, never the process's (Invariant 7).
         app.permissions = PermissionManager(paths: IrisPaths(root: FileManager.default.temporaryDirectory.appendingPathComponent("iris-1862-p-\(UUID().uuidString)")))
@@ -292,11 +292,12 @@ struct VCSOutboundGateTests {
         #expect(refusal?.text.contains("`vcs` never runs in a job") == true, "\(refusal?.text ?? "nil")")
     }
 
-    @Test("reads never ask, after outside text too, with /yolo on or off", arguments: ["pr_diff", "pr_list"], [false, true])
+    @Test("reads never ask, after outside text too, with /yolo on or off",
+          arguments: ["pr_diff", "pr_list", "pr_reviews", "pr_file"], [false, true])
     func readsDontAsk(_ action: String, yolo: Bool) async throws {
         let outcome = try await turn(action, tainted: true, yolo: yolo)
         #expect(outcome.asked == nil)
-        #expect(outcome.sent.map(\.method) == ["GET"], "\(outcome.result)")
+        #expect(!outcome.sent.isEmpty && outcome.sent.allSatisfy { $0.method == "GET" }, "\(outcome.result)")
     }
 
     @Test("Brian (I-416): /yolo skips the public-write ask after outside text, as for email; with it off, the same call asks",
