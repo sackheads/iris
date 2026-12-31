@@ -18,15 +18,44 @@ struct GitHubProxyClient {
     /// #1914: why the token a request just read mayn't be used, or nil (`ConfigManager.gitHubTokenRefusal`). Injectable
     /// so a test passes its own config's.
     let tokenRefusal: @Sendable (String) -> String?
+    /// #1908: the configured login and what the identity check last recorded for it (`ConfigManager.githubIdentity`),
+    /// for `vcs whoami`. Injectable so a test passes its own.
+    let identity: @Sendable () -> (login: String?, check: IdentityCheck?)
 
     init(keychain: KeychainManager = .shared,
          isRepoAllowed: @escaping @Sendable (String) -> Bool = { ConfigManager.shared.isGitHubRepoAllowed($0) },
          transport: GitHubTransport = URLSessionGitHubTransport(),
-         tokenRefusal: @escaping @Sendable (String) -> String? = { ConfigManager.shared.gitHubTokenRefusal($0) }) {
+         tokenRefusal: @escaping @Sendable (String) -> String? = { ConfigManager.shared.gitHubTokenRefusal($0) },
+         identity: @escaping @Sendable () -> (login: String?, check: IdentityCheck?) = {
+             (ConfigManager.shared.githubLogin(), ConfigManager.shared.githubIdentity)
+         }) {
         self.keychain = keychain
         self.isRepoAllowed = isRepoAllowed
         self.transport = transport
         self.tokenRefusal = tokenRefusal
+        self.identity = identity
+    }
+
+    /// #1908: which account `vcs` acts as, from what the identity check recorded: no request, and never the token or its
+    /// fingerprint. Anything short of a match is said plainly, in fixed words, so an unconfirmed login is never claimed.
+    func whoami() -> String {
+        let (login, check) = identity()
+        guard let login else { return "No GitHub account is configured, so vcs acts as no one." }
+        let shownLogin = Self.shown(login)
+        switch check {
+        case .match? where credentialRefusal() != nil:
+            // #1914: the stored token changed since the check (`iris --set-github-token`); the refusal starts the re-check.
+            return "Not verified: GitHub's token changed since Iris checked \(shownLogin)'s account; it's being re-checked, so vcs acts as no one until it is."
+        case .match?:
+            return "vcs acts on GitHub as \(shownLogin): verified, the token is that account's."
+        case nil:
+            return "Not verified yet: the identity check for \(shownLogin) hasn't finished, so vcs acts as no one until it does."
+        case .mismatch(let actual)?:
+            return "Mismatch: the token is \(Self.shown(actual))'s, not the configured \(shownLogin)'s, so vcs acts as no one."
+        case .unverified?:
+            return "Unverified: the identity check didn't confirm the token is \(shownLogin)'s (it may be wrong or revoked, or "
+                + "GitHub may be unreachable), so vcs acts as no one; it's retried."
+        }
     }
 
     /// #1914: what a request says when the stored token isn't the one the identity check verified, as when another
@@ -580,25 +609,88 @@ extension GitHubProxyClient {
             guard let head = Self.commitSHA(json, side: "head") else { return "Refused: GitHub did not report the pull request's head commit." }
             sha = head
         }
+        return await file(repo: repo, sha: sha, at: "#\(pr)'s head", heading: "\(repo) #\(pr) at \(sha)", action: "pr_file",
+                          tooLarge: "in a bound workspace, vcs fetch the PR and read it with git show origin/pr/\(pr):<path>; a session with no workspace can't read it", path: path, range: range)
+    }
+
+    /// #1908: one file at `ref`, a branch, tag or commit, or the repository's default branch (GitHub's `default_branch`,
+    /// never a spelled "main") when there is none, read as `fileAtHead` reads a PR's (`file`), so a review can read the
+    /// base of a file a PR deleted or code no PR touches. The ref is resolved to its full sha first, and the first line
+    /// names both.
+    func fileAtRef(repo: String, ref: String?, path: String, range: LineRange?) async -> String {
+        if let refusal = Self.filePathRefusal(path) { return refusal }
+        let name: String
+        if let ref {
+            name = ref
+        } else {
+            switch await perform(method: "GET", repo: repo, path: "") {
+            case .refused(let message): return message
+            case .done(let json, _):
+                guard let branch = json["default_branch"] as? String else { return "Refused: GitHub did not report the repository's default branch." }
+                name = branch
+            }
+        }
+        if let refusal = Self.refRefusal(name) { return refusal }
+        let shownRef = Self.shown(name)
+        let sha: String
+        // One segment, `/` as %2F: unencoded, `main/status` is `commits/main` + its `/status` sub-route, which answers with
+        // main's sha (Iris's dogfood review, checked on the API); a commit's answer always carries a `commit` object.
         let unreserved = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
-        let encoded = path.split(separator: "/").compactMap { String($0).addingPercentEncoding(withAllowedCharacters: unreserved) }
+        guard let segment = name.addingPercentEncoding(withAllowedCharacters: unreserved) else { return "Refused: the request could not be built." }
+        switch await perform(method: "GET", repo: repo, path: "commits/" + segment) {
+        case .refused(let message):
+            return message.hasPrefix("GitHub returned HTTP 404") || message.hasPrefix("GitHub returned HTTP 422")
+                ? "Refused: \(shownRef) isn't a branch, tag or commit in \(Self.shown(repo))." : message
+        case .done(let json, _):
+            guard let resolved = json["sha"] as? String, Self.isFullSHA(resolved), json["commit"] is [String: Any] else {
+                return "Refused: GitHub did not report the commit \(shownRef) names."
+            }
+            sha = resolved
+        }
+        return await file(repo: repo, sha: sha, at: shownRef, heading: "\(repo) \(name) at \(sha)", action: "repo_file",
+                          tooLarge: "in a bound workspace, vcs fetch its branch and read it with git show origin/<branch>:<path>; a session with no workspace can't read it", path: path, range: range)
+    }
+
+    /// #1908: why `ref` isn't a branch, tag or commit name `repo_file` reads at, or nil: git's own name rules, narrowed.
+    static func refRefusal(_ ref: String) -> String? {
+        let segments = ref.split(separator: "/", omittingEmptySubsequences: false)
+        let allowed = ref.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "._-/".unicodeScalars.contains($0)) }
+        let bad = ref.isEmpty || ref.utf8.count > 255 || !allowed || ref.hasPrefix("-") || ref.contains("..")
+            || segments.contains { $0.isEmpty || $0.hasPrefix(".") || $0.hasSuffix(".lock") } || ref.hasSuffix(".")
+        return bad ? "Refused: \"\(shown(ref))\" is not a branch, tag or commit name (letters, digits, . _ - and /, no .. or leading -)." : nil
+    }
+
+    private static func isFullSHA(_ sha: String) -> Bool {
+        sha.utf8.count == 40 && sha.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) }
+    }
+
+    /// Each `/`-separated part percent-encoded, the slashes kept.
+    private static func pathEncoded(_ path: String) -> String {
+        let unreserved = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        return path.split(separator: "/").compactMap { String($0).addingPercentEncoding(withAllowedCharacters: unreserved) }.joined(separator: "/")
+    }
+
+    /// `pr_file`'s and `repo_file`'s one reader: `path` at the full `sha`, numbered, capped and refused alike. `at` says
+    /// where in a refusal ("#9's head", "main"); `heading` starts the first line.
+    private func file(repo: String, sha: String, at: String, heading: String, action: String, tooLarge: String,
+                      path: String, range: LineRange?) async -> String {
         let shownPath = Self.shown(path)
-        switch await perform(method: "GET", repo: repo, path: "contents/" + encoded.joined(separator: "/"), query: "ref=\(sha)") {
+        switch await perform(method: "GET", repo: repo, path: "contents/" + Self.pathEncoded(path), query: "ref=\(sha)") {
         case .refused(let message):
             return message.hasPrefix("GitHub returned HTTP 404")
-                ? "Refused: \(shownPath) doesn't exist at #\(pr)'s head \(sha)." : message
+                ? "Refused: \(shownPath) doesn't exist at \(at) \(sha)." : message
         case .done(let json, _):
-            if json[Self.itemsKey] != nil { return "Refused: \(shownPath) is a directory at #\(pr)'s head; pr_file reads one file." }
+            if json[Self.itemsKey] != nil { return "Refused: \(shownPath) is a directory at \(at); \(action) reads one file." }
             guard json["type"] as? String == "file" else {
-                return "Refused: \(shownPath) is a \(Self.shown(json["type"] as? String ?? "?")) at #\(pr)'s head, not a file."
+                return "Refused: \(shownPath) is a \(Self.shown(json["type"] as? String ?? "?")) at \(at), not a file."
             }
             guard json["encoding"] as? String == "base64", let content = json["content"] as? String,
                   let data = Data(base64Encoded: content, options: .ignoreUnknownCharacters),
                   data.count == (json["size"] as? Int ?? data.count) else {
-                return "Refused: \(shownPath) is too large for GitHub to send through this read (over 1 MB); fetch the PR and read_file it."
+                return "Refused: \(shownPath) is too large for GitHub to send through this read (over 1 MB); \(tooLarge)."
             }
             guard !data.contains(0), let whole = String(data: data, encoding: .utf8) else {
-                return "Refused: \(shownPath) is a binary file; pr_file reads text."
+                return "Refused: \(shownPath) is a binary file; \(action) reads text."
             }
             let token = Self.token(keychain: keychain)
             let file = SecretScrub.scrub(whole, token.map { [$0] } ?? [])
@@ -607,7 +699,7 @@ extension GitHubProxyClient {
             if lines.count > 1, lines.last?.isEmpty == true { lines.removeLast() }
             let total = lines.count
             let first = range?.start ?? 1
-            guard total > 0 else { return "\(repo) #\(pr) at \(sha): \(shownPath) (empty file)" }
+            guard total > 0 else { return "\(heading): \(shownPath) (empty file)" }
             guard first <= total else {
                 return "Error: start_line \(first) is past the end of the file, which has \(total) line\(total == 1 ? "" : "s")."
             }
@@ -633,7 +725,7 @@ extension GitHubProxyClient {
                 length += rowLength
                 shownLast = n
             }
-            let header = sanitize("\(repo) #\(pr) at \(sha): \(path) (lines \(first)-\(shownLast) of \(total))", token: token)
+            let header = sanitize("\(heading): \(path) (lines \(first)-\(shownLast) of \(total))", token: token)
             let cut = shownLast < last
                 ? "[cut at line \(shownLast) of \(total): this stops at \(Self.maxDiffShown) characters; read on with start_line \(shownLast + 1)]\n" : ""
             return header + "\n" + body + cut
@@ -789,7 +881,8 @@ extension GitHubProxyClient {
         if let refusal = tokenRefusal(token) { return .refused(refusal) }
         let suffix = query.map { "?\($0)" } ?? ""
         let data = payload.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) }
-        guard let url = URL(string: "\(Self.apiBase)/repos/\(repo)/\(path)\(suffix)"),
+        // An empty path is the repository itself (`repo_file`'s default branch).
+        guard let url = URL(string: "\(Self.apiBase)/repos/\(repo)\(path.isEmpty ? "" : "/" + path)\(suffix)"),
               payload == nil || data != nil else {
             return .refused("Refused: the request could not be built.")
         }
@@ -960,8 +1053,7 @@ extension GitHubProxyClient {
     /// `side`'s commit SHA from a pull request object, only if it is 40 lowercase hex digits: it is
     /// spliced into a URL path, and nothing else may go there.
     private static func commitSHA(_ pull: [String: Any], side: String) -> String? {
-        guard let sha = (pull[side] as? [String: Any])?["sha"] as? String,
-              sha.utf8.count == 40, sha.utf8.allSatisfy({ ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) }) else { return nil }
+        guard let sha = (pull[side] as? [String: Any])?["sha"] as? String, isFullSHA(sha) else { return nil }
         return sha
     }
 

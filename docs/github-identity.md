@@ -71,6 +71,16 @@ happens: a repo not on the list sends nothing.
       or `..` segment, a leading or doubled `/`, a backslash or a control character is refused (a dotfile such as
       `.github/workflows/test.yml` is read), and so are a directory, a binary file, one over GitHub's 1 MB inline
       limit and a missing path, each saying which.
+    - `repo_file` (#1908): one file at `ref`, a branch, tag or commit, read exactly as `pr_file` reads one, with the same
+      numbering, cut and refusals. Left out, `ref` is the repository's default branch as GitHub reports it, not a
+      spelled `main`. The ref is resolved to its full sha first, and the first line names both (`owner/name main at
+      <sha>: path (lines …)`). One that names no branch, tag or commit is refused, as is a ref outside git's name rules.
+      It's for code no PR touches, or a file's base: main's copy of a file a PR deleted.
+    - `whoami` (#1908): which account `vcs` acts as, from what the identity check recorded, so a session can confirm
+      it without posting something and reading its author. It names the configured login and whether the token is
+      verified as that account's, unverified, or another account's (that account named), or says the check hasn't
+      finished yet, or that the token changed since it ran
+      (another process set a new one, and the re-check starts then). It makes no request, needs no `repo`, never shows the token or its fingerprint, and doesn't taint.
     - `pr_list` (#1862): PRs by `state` (open by default, closed or all), newest first, one line each (number,
       title, draft, head and base), up to `limit` (1 to 50, default 50).
     - `issue_create` and `issue_comment` (#1862): open an issue, or comment on one. Like `pr_comment`, they post
@@ -144,8 +154,8 @@ happens: a repo not on the list sends nothing.
     In a job run, or on a turn a peer started in a conversation that isn't an unattended loop, they're refused and the
     result says it needs you. The one exception is a role turn a guest steered under a grant of Iris's GitHub account,
     which may push its own branches and open a draft pull request (above, #1088 S2b). `fetch`, `resolve`, `pr_view`, `pr_checks`, `pr_diff`,
-    `pr_list`, `pr_reviews`, `pr_file`, `issue_view` and `issue_list` are reads and always run, an unattended tick's included.
-    What `pr_view`, `pr_checks`, `pr_diff`, `pr_list`, `pr_reviews`, `pr_file` and the issue reads return taints the
+    `pr_list`, `pr_reviews`, `pr_file`, `repo_file`, `issue_view` and `issue_list` are reads and always run, an unattended tick's included.
+    What `pr_view`, `pr_checks`, `pr_diff`, `pr_list`, `pr_reviews`, `pr_file`, `repo_file` and the issue reads return taints the
     conversation, and so does a `fetch` of
     someone else's code (above).
   - **Fleet code (#1420):** on a repository marked collaborators-only, another fleet role's work is a milder
