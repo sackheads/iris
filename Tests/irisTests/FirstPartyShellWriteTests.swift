@@ -63,8 +63,9 @@ struct FirstPartyShellWriteTests {
         "arch -arm64 rm -rf ~/.iris",
         "{ rm -rf ~/.iris/memory; }",
         "if true; then rm -rf ~/.iris/memory; fi",
-        // The fail-safe cost, kept on purpose (dev-1's round 3): a writer's name as a word asks too.
-        "ls ~/.iris | grep tar",
+        // The fail-safe cost, kept on purpose (dev-1's round 3): a writer's name as a word asks too, in any command
+        // that isn't a judged read (a pipe into `jq`, which isn't listed; read chains made `| grep tar` one).
+        "ls ~/.iris | jq tar",
     ])
     func ancestorsFlagged(_ command: String) {
         #expect(writes(command), Comment(rawValue: command))
@@ -116,6 +117,8 @@ struct FirstPartyShellWriteTests {
         // Read-only commands never reach the match (`ReadOnlyCommand`), unpackers and find among the words or not (dev-1, dev-3).
         "find ~/.iris/memory -name '*.md'",
         "grep -r rm ~/.iris",
+        // Read chains: a pipe whose every part is a read, a writer's name among its words or not.
+        "ls ~/.iris | grep tar",
         "echo find rm tar > ~/.iris/memory/library/words.md",
     ])
     func notFlagged(_ command: String) {

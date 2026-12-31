@@ -726,6 +726,35 @@ struct ToolExecutor {
     }
     @TaskLocal static var judgedRun: JudgedRun?
 
+    /// Read chains: the directory a restricted chain runs in, its leading `cd` resolved when it was judged
+    /// (`ReadOnlyCommand.vibecopGate`). The `cd` itself is never run, so nothing can move the run between the two.
+    @TaskLocal static var restrictedCwd: String?
+
+    static let restrictedCwdMovedRefusal = "Not run: the directory this command's cd was approved in changed before it ran (it's gone, or it's now a link). Run it again."
+
+    /// Read chains: what a judged chain runs as under `zsh -f`: the judged bytes from its first part on, so a leading
+    /// `cd <dir> &&` is dropped (the run starts in that directory), and each git part replaced by `GitRead`'s argv with
+    /// `git` as `executable`, every word single-quoted. Operators, harmless redirections and every other part stay
+    /// byte for byte. Nil when it isn't a chain this can render, or a git part has a redirection between its words.
+    nonisolated static func renderedChain(_ command: String, git executable: String?) -> String? {
+        guard let chain = ReadOnlyCommand.chain(command), let first = chain.parts.first else { return nil }
+        let scalars = Array(command.unicodeScalars)
+        var out = ""
+        var at = first.span.lowerBound
+        for part in chain.parts where part.words.first == "git" {
+            guard !part.redirectBetweenWords, let executable, let argv = GitRead.argv(words: part.words) else { return nil }
+            out.unicodeScalars.append(contentsOf: scalars[at..<part.span.lowerBound])
+            out += ([executable] + argv.dropFirst()).map(shellQuoted).joined(separator: " ")
+            at = part.span.upperBound
+        }
+        out.unicodeScalars.append(contentsOf: scalars[at...])
+        return out
+    }
+
+    private nonisolated static func shellQuoted(_ word: String) -> String {
+        "'" + word.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
     nonisolated static func hostSpawn(_ command: String, restrictedPath: [String]?, gitRepository: GitRead.Repository? = nil,
                                       base: [String: String], gitIdentityRepos: [String] = [],
                                       gitIdentityRoutingPath: String? = nil,
@@ -752,7 +781,21 @@ struct ToolExecutor {
                 return (git, Array(argv.dropFirst()),
                         restricted.merging(GitRead.environment()) { $1 }.merging(GitRead.pinning(gitRepository)) { $1 })
             }
-            return ("/bin/zsh", ["-f", "-c", command], restricted)
+            // Read chains: any other judged read, a chain or one command with a redirection, runs as `renderedChain`.
+            // With a git part, the `GIT_*` overrides and the pinning are set for the whole zsh process, so the other
+            // parts see them too; none of the listed programs reads them. Unrenderable, or a git part with no git or
+            // no pinned repository: nothing runs.
+            // A command the chain grammar doesn't parse never reaches here from the gate; run as before, as judged.
+            guard let chain = ReadOnlyCommand.chain(command) else { return ("/bin/zsh", ["-f", "-c", command], restricted) }
+            let hasGit = chain.parts.contains { $0.words.first == "git" }
+            let git = hasGit ? GitRead.executable(on: restrictedPath) : nil
+            guard !hasGit || (gitRepository != nil && git != nil), let rendered = renderedChain(command, git: git) else {
+                return ("/usr/bin/false", [], restricted)
+            }
+            let environment = gitRepository.map {
+                restricted.merging(GitRead.environment()) { $1 }.merging(GitRead.pinning($0)) { $1 }
+            } ?? restricted
+            return ("/bin/zsh", ["-f", "-c", rendered], hasGit ? environment : restricted)
         }
         // #1435 slice 3 (F5): whatever git this command runs holds no credential, Iris's or the person's.
         let unrestricted = BinaryResolver.commandEnvironment(base: base)
@@ -928,7 +971,18 @@ struct ToolExecutor {
             vmRepositories.began(owner: name, starts: oneOffStarts)
             gitBefore = gitGuard.check(owner: name)
         } else {
-            directory = cwd.map { IrisEngine.expandTilde($0) }   // #275: never `expandingTildeInPath` on a decider
+            // Read chains: a restricted chain runs in the directory its `cd` was judged in, which must still be that
+            // real directory now (not swapped for a link, not gone): otherwise nothing runs.
+            if restrictedPath != nil, let judgedDirectory = Self.restrictedCwd {
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: judgedDirectory, isDirectory: &isDir), isDir.boolValue,
+                      ReadOnlyCommand.real(judgedDirectory) == judgedDirectory else {
+                    return Self.restrictedCwdMovedRefusal
+                }
+                directory = judgedDirectory
+            } else {
+                directory = cwd.map { IrisEngine.expandTilde($0) }   // #275: never `expandingTildeInPath` on a decider
+            }
             // #623: host git reads repositories a VM may have written; check them first, and in one
             // a VM can write, run git with the keys that run programs overridden.
             // #658: and each `.git` pointer in a sandboxed repository's worktree, which the VM can write.
@@ -952,7 +1006,7 @@ struct ToolExecutor {
             // against the record of every folder a sandbox could write; unreadable or reached, it
             // doesn't run (the gate's check could be stale by now).
             var gitRepository: GitRead.Repository?
-            if restrictedPath != nil, GitRead.argv(command) != nil {
+            if restrictedPath != nil, ReadOnlyCommand.chain(command)?.parts.contains(where: { $0.words.first == "git" }) == true {
                 guard case .roots(let roots) = WritableRootsRecord(paths: irisPaths ?? .default).contents(),
                       let repo = GitRead.ownRepository(cwd: directory ?? FileManager.default.currentDirectoryPath, writableRoots: roots) else {
                     return GitConfigGuard.withNotices(GitRead.notRunHere, before: gitBefore, after: nil)
@@ -1138,6 +1192,11 @@ struct ToolExecutor {
         }
         // #607: what actually ran, Iris's prefix included, in the result the pill and the ledger show.
         var shown = restrictedPath != nil && !useSandbox ? GitRead.argv(command).map { "Ran: \($0.joined(separator: " "))\n" + result } ?? result : result
+        // Read chains: a chain that ran other than its judged bytes (a `cd` dropped, a git part rewritten) says what ran.
+        if restrictedPath != nil, !useSandbox, GitRead.argv(command) == nil,
+           let rendered = Self.renderedChain(command, git: "git"), rendered != command {
+            shown = "Ran: \(rendered)" + (Self.restrictedCwd.map { " (in \($0))" } ?? "") + "\n" + shown
+        }
         // The hint says the box has no network, so a box that had it (#1837) gets no hint.
         if runTemporaryDirectory != nil, !roleBoxNetwork, let hint = Self.roleBoxFetchHint(shown) { shown += hint }
         // Only on a failure (Brian's review): a command that exited 0 didn't miss what was withheld.

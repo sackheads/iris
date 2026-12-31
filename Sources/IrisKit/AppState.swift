@@ -5885,8 +5885,9 @@ class AppState {
         /// A Vibecop APPROVE that runs the call as usual: in the VM, or a file read.
         case vibecop(reason: String)
         /// A Vibecop APPROVE of a host read: it runs only as `ReadOnlyCommand` judged it,
-        /// `zsh -f` with this `PATH` and nothing else from the environment.
-        case vibecopRestricted(path: [String], reason: String)
+        /// `zsh -f` with this `PATH` and nothing else from the environment, in `cwd` when a chain's leading `cd`
+        /// resolved there (read chains).
+        case vibecopRestricted(path: [String], reason: String, cwd: String? = nil)
         /// #1534: the fleet judge's APPROVE of a loop role's call in its own workspace. A host command runs as judged:
         /// `zsh -f`, this `PATH`, and an allowlisted environment, with `workspace` (a real path) for the S4 sandbox.
         case fleetJudge(path: [String], workspace: String, reason: String)
@@ -6376,17 +6377,17 @@ class AppState {
                                                    outsideInput: outsideInputAsks(conversationId, isOwner: isOwner),
                                                    isOwner: isOwner, cwd: workspace, workspace: workspace, lookup: hostLookup()) {
                 case .run: return .vibecop(reason: decision.reason)
-                case .runRestricted(let path):
+                case .runRestricted(let path, let cwd):
                     // #616: a damaged record may have lost a root, so a silent restricted read can't
                     // be vouched for; the person is asked until it's repaired.
                     if writableRootsDamaged() { askGate = .writableRootsDamaged; break }
                     // #607: a git read needs a git with `--attr-source` (2.40+), asked once per binary.
-                    if GitRead.argv(details) != nil {
+                    if ReadOnlyCommand.chain(details)?.parts.contains(where: { $0.words.first == "git" }) == true {
                         guard let git = GitRead.executable(on: path), await GitRead.versionSupported(executable: git) else {
                             askGate = .gitTooOld; break
                         }
                     }
-                    return .vibecopRestricted(path: path, reason: decision.reason)
+                    return .vibecopRestricted(path: path, reason: decision.reason, cwd: cwd)
                 case .ask: break
                 }
             }

@@ -27,8 +27,15 @@ enum SecretReadShape {
 
     /// Every file a host command's words could name: each word that isn't an option, and an option's `=value`. A
     /// recursive read also asks when it would walk into what a single read may not (`recursiveAsks`).
+    /// A chain (read chains) asks when any of its parts does; `cd` is judged by `ReadOnlyCommand.vibecopGate`, which
+    /// asks each part in the directory it leads to.
     static func asks(command: String, cwd: String?, workspace: String?, home: String = NSHomeDirectory()) -> Bool {
-        guard let words = ReadOnlyCommand.words(command) else { return true }
+        guard let chain = ReadOnlyCommand.chain(command) else { return true }
+        return chain.parts.contains { asks(words: $0.words, cwd: cwd, workspace: workspace, home: home) }
+    }
+
+    /// `asks(command:)` for one simple command's words.
+    static func asks(words: [String], cwd: String?, workspace: String?, home: String = NSHomeDirectory()) -> Bool {
         if recursiveAsks(words, cwd: cwd, workspace: workspace, home: home) { return true }
         return words.dropFirst().contains { word in
             let candidate: String

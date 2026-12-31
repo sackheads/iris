@@ -18,7 +18,7 @@ struct ReadOnlyCommandTests {
         // Side effects without a file.
         "open .", "defaults write a b c", "launchctl list", "pbcopy", "kill 1", "killall Finder",
         // Redirections and here-docs.
-        "cat a > b", "echo x >> f", "cat a 2>f", "ls >f", "cat < a", "cat <<EOF", "ls 2>&1",
+        "cat a > b", "echo x >> f", "cat a 2>f", "ls >f", "cat < a", "cat <<EOF",
         // Chaining, pipes, background, newlines and continuations.
         "ls; rm -f x", "ls && rm x", "ls || rm x", "ls | sh", "ls & rm x", "ls\nrm x", "ls\rrm x", "ls \\\nrm x",
         // The same, with the operator as its own word after an allowed program, so a refusal cannot
@@ -83,12 +83,14 @@ struct ReadOnlyCommandTests {
         "date -f '%s' 0", "date -j 1019160000", "date -n 1019160000", "date -v+1d", "date -r f", "date -s now",
         "date -d now", "date -t x", "date -uR", "date -- '+%s'", "date -u -- '+%s'", "date '+%s' '+%Y'",
         "date '+%s' -u", "date ; rm x", "date | sh", "date '+%s'; rm x", "date --utc", "date -",
-        "date +$(rm x)", "date +%s",
+        "date +$(rm x)",
         // Nothing at all.
         "", "   ",
     ]
 
     static let allowed: [String] = [
+        // Read chains: a harmless redirection, and `%` after a real character (`CommandPattern.chain`'s grammar).
+        "ls 2>&1", "date +%s",
         "ls", "ls -la", "ls -la ~/src", "ls ~", "cat README.md", "cat 'a file.txt'", "cat \"a file.txt\"",
         "head -n 20 Sources/a.swift", "tail -n 5 log.txt", "wc -l a b", "pwd", "which swift", "stat a",
         "du -sh .", "df -h", "grep -rn foo Sources", "grep -rn 'foo bar' .", "grep -E \"a|b\" f", "egrep x f",
@@ -305,7 +307,7 @@ struct ReadOnlyCommandTests {
         #expect(ReadOnlyCommand.vibecopGate(toolName: "run_command", details: "rm -f x", inSandbox: true, isOwner: true, lookup: host) == .run)
         #expect(ReadOnlyCommand.vibecopGate(toolName: "run_command", details: "rm -f x", inSandbox: false, isOwner: true, lookup: host) == .ask)
         #expect(ReadOnlyCommand.vibecopGate(toolName: "run_command", details: "ls -la", inSandbox: false, isOwner: true, lookup: host)
-                == .runRestricted(path: ["/bin", "/usr/bin"]))
+                == .runRestricted(path: ["/bin", "/usr/bin"], cwd: nil))
         #expect(ReadOnlyCommand.vibecopGate(toolName: "run_command", details: "ls -la", inSandbox: false, isOwner: true,
                                             cwd: "/Users/me", lookup: host) == .ask)
         #expect(ReadOnlyCommand.vibecopGate(toolName: "read_file", details: "/etc/hosts", inSandbox: false, isOwner: true, lookup: host) == .run)
