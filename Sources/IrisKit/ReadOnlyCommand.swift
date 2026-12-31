@@ -152,12 +152,19 @@ enum ReadOnlyCommand {
         var home: String
         var writableRoots: [String] = []
         var isExecutable: @Sendable (String) -> Bool
+        /// For a git read (`GitRead.ownRepository`): folders never counted as the person's own (a read outside the role
+        /// box: the box's own writable folders), the folders a live container mounts read-write, and the owner's baselines.
+        var unsafeRoots: [String] = []
+        var liveMounts: [String] = []
+        var gitBaselines: GitReadBaselines?
 
-        static func live(writableRoots: [String]) -> HostLookup {
+        static func live(writableRoots: [String], unsafeRoots: [String] = [], liveMounts: [String] = [],
+                         gitBaselines: GitReadBaselines? = nil) -> HostLookup {
             HostLookup(path: BinaryResolver.commandEnvironment(base: ProcessInfo.processInfo.environment)["PATH"] ?? "",
                        cwd: FileManager.default.currentDirectoryPath, home: NSHomeDirectory(),
                        writableRoots: writableRoots,
-                       isExecutable: { FileManager.default.isExecutableFile(atPath: $0) })
+                       isExecutable: { FileManager.default.isExecutableFile(atPath: $0) },
+                       unsafeRoots: unsafeRoots, liveMounts: liveMounts, gitBaselines: gitBaselines)
         }
     }
 
@@ -233,8 +240,10 @@ enum ReadOnlyCommand {
             let host = lookup()
             guard isReadOnly(details), let program = words(details)?.first,
                   let path = restrictedPath(program: program, cwd: cwd, lookup: host) else { return .ask }
-            // #607: git only on a repository whose git dir no sandbox can write.
-            if program == "git", !GitRead.repositoryOutOfReach(cwd: real(cwd ?? host.cwd), writableRoots: host.writableRoots) {
+            // #607: git only on a repository whose git dir no sandbox can write, or that's as the owner last approved it.
+            if program == "git", !GitRead.repositoryOutOfReach(cwd: real(cwd ?? host.cwd), writableRoots: host.writableRoots,
+                                                               unsafe: host.unsafeRoots, liveMounts: host.liveMounts,
+                                                               baselines: host.gitBaselines) {
                 return .ask
             }
             if SecretReadShape.asks(command: details, cwd: cwd ?? host.cwd, workspace: workspace ?? cwd, home: host.home) { return .ask }
