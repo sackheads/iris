@@ -10,9 +10,16 @@ struct OperandPathCheckTests {
         let fm = FileManager.default
         let home = fm.temporaryDirectory.appendingPathComponent("iris-operands-\(UUID().uuidString)").resolvingSymlinksInPath()
         let ws = home.appendingPathComponent("proj")
-        for dir in ["proj/-x", "proj/x/a=b", ".hidden", "Library"] {
+        for dir in ["proj/-x", "proj/--x", "proj/x/a=b", ".hidden/sub", "Library"] {
             try fm.createDirectory(at: home.appendingPathComponent(dir), withIntermediateDirectories: true)
         }
+        // Links a box could make in its workspace, both spellings, into a folder outside it; and a decoy where a
+        // lexical `..` would land.
+        for link in ["proj/-l", "proj/l"] {
+            try fm.createSymbolicLink(atPath: home.appendingPathComponent(link).path, withDestinationPath: home.appendingPathComponent(".hidden/sub").path)
+        }
+        try "a".write(to: ws.appendingPathComponent("n"), atomically: true, encoding: .utf8)
+        for file in [".hidden/n", ".hidden/sub/f"] { try "s".write(to: home.appendingPathComponent(file), atomically: true, encoding: .utf8) }
         try "a".write(to: ws.appendingPathComponent("plain"), atomically: true, encoding: .utf8)
         let host = ReadOnlyCommand.HostLookup(path: "/bin:/usr/bin", cwd: ws.path, home: home.path, writableRoots: [],
                                               isExecutable: { _ in true })
@@ -34,6 +41,12 @@ struct OperandPathCheckTests {
         "grep -fid_rsa plain",
         // An attached value holding a `=` is judged whole, not only past the `=` (dev-1's review).
         "grep -fx/a=b/../../../.hidden/n plain",
+        // A recursive read's root after `--`.
+        "grep -r k -- -x/../../.hidden", "grep -r k -- -x/../../Library", "cat -- --x/../../.hidden/n",
+        // A recursive root after `--` that is the home folder itself (dev-1's review).
+        "grep -r k -- -x/../..",
+        // Through a link, judged where the link goes, as the plain spelling is (`cat l/f`, `cat l/../n`).
+        "cat -- -l/f", "cat -- -l/../n", "cat l/f", "cat l/../n",
     ]
 
     @Test("each operand form asks, as the plain path does", arguments: rows)
@@ -44,12 +57,15 @@ struct OperandPathCheckTests {
         #expect(Self.gate(command, ws: ws, host: host) == .ask, "\(command)")
     }
 
-    @Test("an operand after -- that looks like an option asks, whatever it names")
-    func optionShapedOperandAsks() {
-        // Fail-closed, apart from the path check: even a workspace file of that shape.
-        #expect(!ReadOnlyCommand.isReadOnly("cat -- -plain"))
-        #expect(!ReadOnlyCommand.isReadOnly("head -n 5 -- -plain"))
-        #expect(ReadOnlyCommand.isReadOnly("cat -- plain") && ReadOnlyCommand.isReadOnly("cat -- -"), "control")
+    @Test("a program that keeps parsing after -- judges what follows by its own grammar")
+    func ownGrammarAfterDashDash() throws {
+        let (home, ws, host) = try Self.fixture()
+        defer { try? FileManager.default.removeItem(at: home) }
+        // find's `--` ends only its -H/-L/-P; it refuses `--`, so an action after it can't pass as a path.
+        #expect(Self.gate("find -- . -delete", ws: ws, host: host) == .ask)
+        #expect(Self.gate("find -- . -name x", ws: ws, host: host) == .ask)
+        // git reads every word after `--` as a pathspec, and its refused options are looked for in every word.
+        #expect(!ReadOnlyCommand.isReadOnly("git log -- --output=x"))
     }
 
     @Test("rg lists none of its options that take a file or run a program")
@@ -64,7 +80,9 @@ struct OperandPathCheckTests {
     func controls() throws {
         let (home, ws, host) = try Self.fixture()
         defer { try? FileManager.default.removeItem(at: home) }
-        for command in ["cat -- plain", "grep -e a -- plain", "grep -fplain plain", "grep -f plain plain", "cat - plain"] {
+        for command in ["cat -- plain", "grep -e a -- plain", "grep -fplain plain", "grep -f plain plain", "cat - plain",
+                        // Searching for a flag after `--` stays silent (the minder's review).
+                        "rg -- --no-parallel plain", "grep -- -n plain", "rg -n -- -x plain", "ls -- -x"] {
             #expect(Self.gate(command, ws: ws, host: host) == .runRestricted(path: ["/bin", "/usr/bin"]), "\(command)")
         }
     }

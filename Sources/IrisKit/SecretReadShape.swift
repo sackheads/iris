@@ -30,9 +30,15 @@ enum SecretReadShape {
     static func asks(command: String, cwd: String?, workspace: String?, home: String = NSHomeDirectory()) -> Bool {
         guard let words = ReadOnlyCommand.words(command) else { return true }
         if recursiveAsks(words, cwd: cwd, workspace: workspace, home: home) { return true }
-        return words.dropFirst().contains { word in
+        // After `--` every word is an operand, judged whole, however it starts (planner's ruling on #1963).
+        let end = words.dropFirst().firstIndex(of: "--") ?? words.count
+        return words.indices.dropFirst().contains { at in
+            let word = words[at]
+            if at == end { return false }
             let candidates: [String]
-            if word.hasPrefix("-") {
+            if at > end {
+                candidates = [word]
+            } else if word.hasPrefix("-") {
                 // Only a long option's value follows its `=`; a short one's attached value may hold a `=` of its own.
                 if word.hasPrefix("--"), let eq = word.firstIndex(of: "=") {
                     candidates = [String(word[word.index(after: eq)...])]
@@ -56,7 +62,9 @@ enum SecretReadShape {
     /// symlink-following one asks for any root outside the workspace.
     static func recursiveAsks(_ words: [String], cwd: String?, workspace: String?, home: String) -> Bool {
         guard let program = words.first.map({ String($0.split(separator: "/").last ?? Substring($0)) }) else { return false }
-        let options = words.dropFirst().filter { $0.hasPrefix("-") && $0 != "-" && $0 != "--" }
+        // Options stop at `--`: what follows is operands, roots included.
+        let end = words.dropFirst().firstIndex(of: "--") ?? words.count
+        let options = words[1..<max(end, 1)].filter { $0.hasPrefix("-") && $0 != "-" }
         func has(_ short: Character? = nil, _ long: String? = nil) -> Bool {
             options.contains { option in
                 if let long, option == long || option.hasPrefix(long + "=") { return true }
@@ -91,7 +99,9 @@ enum SecretReadShape {
         // Roots: the words that aren't options (a pattern among them is judged too, on the asking side); `find`'s stop at
         // its first expression. None means the call's own directory.
         var roots: [String] = []
-        for word in words.dropFirst() {
+        for (at, word) in words.enumerated().dropFirst() {
+            if at == end { continue }
+            if at > end { roots.append(word); continue }
             // `find`'s own options (-H, -L, -P, -E, -X, -d, -s, -x) come before its paths; its expression starts after them.
             if program == "find", ["-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x"].contains(word), roots.isEmpty { continue }
             if program == "find", word.hasPrefix("-") || word == "(" || word == "!" { break }

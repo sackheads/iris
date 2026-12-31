@@ -79,8 +79,7 @@ enum ReadOnlyCommand {
         while i < args.count {
             let arg = args[i]
             i += 1
-            // An operand after `--` that looks like an option asks: the secret-path check reads such a word as an option.
-            if arg == "--" { return !args[i...].contains { $0.hasPrefix("-") && $0 != "-" } }
+            if arg == "--" { return true }
             guard arg.hasPrefix("-"), arg != "-" else { continue }
             if arg.hasPrefix("--") {
                 let body = arg.dropFirst(2)
