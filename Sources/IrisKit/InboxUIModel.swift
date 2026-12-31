@@ -24,6 +24,16 @@ extension InboxResponseMode {
     }
 }
 
+/// What the answer area under an item's options holds (#1921 part 2): the written-answer box, and always the routing
+/// disclosure and Submit. A job's proposals take only their options, so no box, but Submit stays: without it the options
+/// can't be sent (the minder's review of 19b3a686).
+struct InboxAnswerArea: Equatable {
+    let writtenAnswer: Bool
+    let submit = true
+
+    init(proposals: Bool) { writtenAnswer = !proposals }
+}
+
 enum InboxUIModel {
     /// Whether an item should show as overdue: a `timedVeto` item, still `.open`, whose deadline
     /// has passed. Display only — it never itself resolves the item (Task 4's

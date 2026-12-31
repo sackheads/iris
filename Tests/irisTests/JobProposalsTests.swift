@@ -416,3 +416,14 @@ struct JobProposalsTests {
         #expect(w.dispatched.all.isEmpty)
     }
 }
+
+/// The minder's review of 19b3a686: hiding the written answer on a proposals item hid Submit with it.
+@Suite("a proposals item keeps Submit when it drops the written answer (#1921 part 2)")
+struct InboxAnswerAreaTests {
+    @Test("a proposals item has no written-answer box but keeps Submit; any other item keeps both")
+    func area() {
+        #expect(InboxAnswerArea(proposals: true) == InboxAnswerArea(proposals: true))
+        #expect(!InboxAnswerArea(proposals: true).writtenAnswer && InboxAnswerArea(proposals: true).submit)
+        #expect(InboxAnswerArea(proposals: false).writtenAnswer && InboxAnswerArea(proposals: false).submit)
+    }
+}

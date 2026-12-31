@@ -192,10 +192,9 @@ struct InboxView: View {
                     switch item.responseMode.inboxAffordance {
                     case .optionsAndFreeform:
                         optionsSection(item)
-                        // #1921 part 2 (Iris's dogfood review): a job's proposals take only their options; no written answer.
-                        if ((try? state.store.proposals.binding(itemId: item.id)) ?? nil) == nil {
-                            freeTextSection(item, required: false)
-                        }
+                        // #1921 part 2: a job's proposals take only their options, so no written answer; Submit stays.
+                        freeTextSection(item, required: false,
+                                        area: InboxAnswerArea(proposals: ((try? state.store.proposals.binding(itemId: item.id)) ?? nil) != nil))
                     case .freeformOnly:
                         freeTextSection(item, required: true)
                     case .timedVetoCountdown:
@@ -338,16 +337,19 @@ struct InboxView: View {
         }
     }
 
-    private func freeTextSection(_ item: InboxItem, required: Bool) -> some View {
+    private func freeTextSection(_ item: InboxItem, required: Bool, area: InboxAnswerArea = InboxAnswerArea(proposals: false)) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(required ? "Your answer" : "Or write your own").font(.caption).foregroundColor(.secondary)
-            TextEditor(text: $freeText)
-                .frame(minHeight: 60, maxHeight: 120)
-                .font(.body)
-                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
+            if area.writtenAnswer {
+                Text(required ? "Your answer" : "Or write your own").font(.caption).foregroundColor(.secondary)
+                TextEditor(text: $freeText)
+                    .frame(minHeight: 60, maxHeight: 120)
+                    .font(.body)
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
+            }
             routingDisclosure(item)
-            Button(submitting ? "Submitting…" : "Submit") { submit(item) }
-                .disabled(submitting || (chosenOptionId == nil && freeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+            // With no box, `freeText` stays empty, so Submit waits for an option.
+            if area.submit { Button(submitting ? "Submitting…" : "Submit") { submit(item) }
+                .disabled(submitting || (chosenOptionId == nil && freeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)) }
         }
     }
 
