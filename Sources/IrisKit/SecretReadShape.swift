@@ -33,7 +33,8 @@ enum SecretReadShape {
         return words.dropFirst().contains { word in
             let candidates: [String]
             if word.hasPrefix("-") {
-                if let eq = word.firstIndex(of: "=") {
+                // Only a long option's value follows its `=`; a short one's attached value may hold a `=` of its own.
+                if word.hasPrefix("--"), let eq = word.firstIndex(of: "=") {
                     candidates = [String(word[word.index(after: eq)...])]
                 } else if !word.hasPrefix("--"), word.count > 2 {
                     // A short option's attached value (`-f/path`, dev-2's #1451 review). Where the flag letters end and the

@@ -10,7 +10,7 @@ struct OperandPathCheckTests {
         let fm = FileManager.default
         let home = fm.temporaryDirectory.appendingPathComponent("iris-operands-\(UUID().uuidString)").resolvingSymlinksInPath()
         let ws = home.appendingPathComponent("proj")
-        for dir in ["proj/-x", "proj/x", ".hidden", "Library"] {
+        for dir in ["proj/-x", "proj/x/a=b", ".hidden", "Library"] {
             try fm.createDirectory(at: home.appendingPathComponent(dir), withIntermediateDirectories: true)
         }
         try "a".write(to: ws.appendingPathComponent("plain"), atomically: true, encoding: .utf8)
@@ -32,6 +32,8 @@ struct OperandPathCheckTests {
         "grep -fx/../../.hidden/n plain", "grep -fx/../../Library/n plain",
         // An attached value with no path character is still judged as a path.
         "grep -fid_rsa plain",
+        // An attached value holding a `=` is judged whole, not only past the `=` (dev-1's review).
+        "grep -fx/a=b/../../../.hidden/n plain",
     ]
 
     @Test("each operand form asks, as the plain path does", arguments: rows)
