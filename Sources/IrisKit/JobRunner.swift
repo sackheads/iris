@@ -1719,15 +1719,20 @@ actor JobRunner {
     func runProposals(itemId: String) async -> Result<[JobProposal], ApprovalRefusal> {
         guard let state else { return .failure(ApprovalRefusal(Self.runnerUnavailableRefusal)) }
         let store = await MainActor.run { state.store }
-        guard let binding = (try? store.proposals.binding(itemId: itemId)) ?? nil else {
-            return .failure(ApprovalRefusal(Self.notProposalsItemRefusal))
-        }
-        let all = (try? store.proposals.proposals(runId: binding.runId)) ?? []
-        guard !all.isEmpty, JobProposals.version(all) == binding.version else {
-            return .failure(ApprovalRefusal(Self.proposalsChangedRefusal))
-        }
-        guard let job = (try? ledger.job(id: all[0].jobId)) ?? nil else {
-            return .failure(ApprovalRefusal(Self.missingJobRefusal))
+        let job: Job, all: [JobProposal], runId: UUID
+        switch await proposalsPrecheck(itemId: itemId) {
+        case .failure(let refusal):
+            // Iris's dogfood review: a refusal found after the answer was recorded leaves no row "waiting for you" under
+            // an answered item; each says why it didn't run.
+            if let binding = (try? store.proposals.binding(itemId: itemId)) ?? nil {
+                for p in (try? store.proposals.proposals(runId: binding.runId)) ?? [] where p.state == .pending
+                    && (try? store.proposals.claim(id: p.id, at: now())) == true {
+                    try? store.proposals.finish(id: p.id, ran: false, outcome: "Not run: \(refusal.reason).")
+                }
+                await MainActor.run { state.bumpInboxRevision() }
+            }
+            return .failure(refusal)
+        case .success(let checked): (job, all, runId) = checked
         }
         await reportRunning(job, +1)
         for proposal in all where proposal.state == .pending {
@@ -1749,7 +1754,26 @@ actor JobRunner {
         }
         await reportRunning(job, -1)
         await MainActor.run { state.bumpInboxRevision() }
-        return .success((try? store.proposals.proposals(runId: binding.runId)) ?? [])
+        return .success((try? store.proposals.proposals(runId: runId)) ?? [])
+    }
+
+    /// Why a tap on `itemId`'s approve can't run its proposals, before anything is recorded, or its job, its set and its
+    /// run when it can: the item holds a run's set, the set is the one it showed, and the job still exists (Iris's
+    /// dogfood review: an approve on a deleted job's item said nothing and closed the item).
+    func proposalsPrecheck(itemId: String) async -> Result<(Job, [JobProposal], UUID), ApprovalRefusal> {
+        guard let state else { return .failure(ApprovalRefusal(Self.runnerUnavailableRefusal)) }
+        let store = await MainActor.run { state.store }
+        guard let binding = (try? store.proposals.binding(itemId: itemId)) ?? nil else {
+            return .failure(ApprovalRefusal(Self.notProposalsItemRefusal))
+        }
+        let all = (try? store.proposals.proposals(runId: binding.runId)) ?? []
+        guard !all.isEmpty, JobProposals.version(all) == binding.version else {
+            return .failure(ApprovalRefusal(Self.proposalsChangedRefusal))
+        }
+        guard let job = (try? ledger.job(id: all[0].jobId)) ?? nil else {
+            return .failure(ApprovalRefusal(Self.missingJobRefusal))
+        }
+        return .success((job, all, binding.runId))
     }
 
     /// #1921 part 2: declines every proposal still pending on the item, for "Decline all" or any answer but approve.

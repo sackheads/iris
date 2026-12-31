@@ -192,7 +192,10 @@ struct InboxView: View {
                     switch item.responseMode.inboxAffordance {
                     case .optionsAndFreeform:
                         optionsSection(item)
-                        freeTextSection(item, required: false)
+                        // #1921 part 2 (Iris's dogfood review): a job's proposals take only their options; no written answer.
+                        if ((try? state.store.proposals.binding(itemId: item.id)) ?? nil) == nil {
+                            freeTextSection(item, required: false)
+                        }
                     case .freeformOnly:
                         freeTextSection(item, required: true)
                     case .timedVetoCountdown:

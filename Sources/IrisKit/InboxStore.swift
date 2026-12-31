@@ -538,12 +538,13 @@ final class InboxStore: Sendable {
         }
     }
 
-    /// An item Iris raised about a loop (#1425): a held call (A2) or a spend-cap warning (B). Its text is what Brian
-    /// answers, so no chain may follow it up or close it.
+    /// An item Iris raised about a loop (#1425): a held call (A2) or a spend-cap warning (B), or about a job run's
+    /// proposals (#1921 part 2, Iris's dogfood review). Its text is what Brian answers, so no chain may follow it up or close it.
     private static func isLoopApproval(_ itemId: String, db: Database) throws -> Bool {
         try Bool.fetchOne(db, sql: """
             SELECT EXISTS(SELECT 1 FROM inbox_loop_calls WHERE itemId = ?) OR EXISTS(SELECT 1 FROM inbox_loop_caps WHERE itemId = ?)
-            """, arguments: [itemId, itemId]) ?? false
+                OR EXISTS(SELECT 1 FROM inbox_job_proposals WHERE itemId = ?)
+            """, arguments: [itemId, itemId, itemId]) ?? false
     }
 
     /// Claims the bound call's one run: true exactly once, so a second answer, a race or a replay can't run it again.

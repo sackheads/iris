@@ -161,7 +161,9 @@ conversation builds, and the two job-reading tools are declared only in a pinned
 today is `read_file`, `search_web`, `search_memory` and `reflect`, plus a sandboxed `run_command`,
 whatever read-only MCP tools are connected, and, for a scheduled or polled job (not a watch), the
 two inbox tools. Those are the one write a read-only run makes: raising or resolving an item in your
-Inbox, judged by the guard and limited per job. Your answer reaches the job's next run, framed as
+Inbox, judged by the guard and limited per job. Outbound tools (the Google writes, MCP tools not marked
+read-only, and `ask_peer`) are offered too, but propose-only: each call waits in your Inbox and runs
+only on your yes, never from the run ("Proposals", #1921). Your answer reaches the job's next run, framed as
 your decision, and does not widen that run's tools; if the job is deleted, paused, or not due within
 24 hours of the answer, it goes to the pinned Iris instead. A read-only run cannot read its own job records, and nothing
 here offers to widen that. That direction is deliberate: a
@@ -174,7 +176,7 @@ Two tools are judged per run rather than listed. `run_command` is available only
 to the container; on the host it is refused. An MCP tool is available only when its server
 annotated it `readOnlyHint` — that is the server's own claim, not something Iris verifies, but it
 is the only signal the protocol offers, and a tool that says nothing about itself is denied rather
-than assumed harmless. `set_workspace` is deliberately *not* on the list: a workspace is what gives
+than assumed harmless, except that, being outbound, it can be proposed for your yes ("Proposals"). `set_workspace` is deliberately *not* on the list: a workspace is what gives
 a sandboxed `run_command` a read-write bind mount of that directory, so a read-only run that could
 set one could write to the host through the very sandbox that is meant to contain it — and since
 deliverable 4½ no unattended run of either profile may call it. Which is also the honest statement
@@ -1082,8 +1084,11 @@ profile: no click widens what a read-only job's run can do, and your yes runs on
 proposed, as your own act. A job's own exemptions (above) still let their tools through.
 
 When the run ends, its proposals go to one Inbox item: each shown in full (the tool, or the peer and the
-message, and every argument), with **Decline** on each. **Approve all** then runs the rest, and **Decline
-all** declines them; any other answer declines them too. Each approved call runs once, in the order
+message, and every argument), with **Decline** on each; declining the last one closes the item. **Approve
+the rest** (**Approve it** for one) then runs those still pending, and **Decline all** declines them; the
+item takes no written answer. Your answer goes to no session, not the job's next run or the pinned Iris:
+Iris runs the calls itself. An approve that can't run (the job was deleted, or the proposals changed
+after the item was shown) is refused and leaves the item open, saying why. Each approved call runs once, in the order
 proposed, as its own run of the job (an "approval" row, like Approve and run's), with the arguments the
 item showed: never a model, and never anything read from the item's text. The checks Approve and run
 makes are made again first (a protected path, the sandbox, the grant); one they refuse is recorded as not

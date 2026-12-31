@@ -328,6 +328,83 @@ struct JobProposalsTests {
         #expect(try w.store.inbox.item(id: item)?.state == .closed, "nothing left to approve")
     }
 
+    // MARK: Iris's dogfood review
+
+    @Test("an approve on a deleted job's item is refused before it's recorded: the item stays open and says why")
+    func approveDeletedJobRefused() async throws {
+        let w = try world([Self.call(Stub.createTask, Self.task), Self.done], profile: .readOnly)
+        defer { w.teardown() }
+        await fire(w)
+        let item = try itemId(w), runId = try proposals(w)[0].runId
+        try w.store.ledger.delete(jobId: w.job.id)
+        let outcome = await w.engine.submitInboxAnswer(itemId: item, choice: JobProposals.approveAllOption, freeText: nil,
+                                                       deliver: { _, _, _ in .delivered })
+        #expect(outcome == .refused("Not run: \(JobRunner.missingJobRefusal)."))
+        #expect(try w.store.inbox.item(id: item)?.state == .open)
+        #expect(try w.store.proposals.proposals(runId: runId).map(\.state) == [.pending])
+    }
+
+    @Test("a refusal runProposals meets after the answer marks every pending row not run, with the reason")
+    func runRefusalMarksRows() async throws {
+        let w = try world([Self.call(Stub.createTask, Self.task), Self.call(AskPeerTool.name, Self.ask), Self.done], profile: .readOnly)
+        defer { w.teardown() }
+        await fire(w)
+        let item = try itemId(w), runId = try proposals(w)[0].runId
+        try w.store.ledger.delete(jobId: w.job.id)
+        _ = await w.runner.runProposals(itemId: item)
+        let rows = try w.store.proposals.proposals(runId: runId)
+        #expect(rows.map(\.state) == [.failed, .failed])
+        #expect(rows.allSatisfy { $0.outcome == "Not run: \(JobRunner.missingJobRefusal)." }, "\(rows.map(\.outcome))")
+        #expect(w.dispatched.all.isEmpty)
+    }
+
+    @Test("a refused answer (another already won) runs and declines nothing")
+    func refusedAnswerDoesNothing() async throws {
+        let w = try world([Self.call(Stub.createTask, Self.task), Self.done], profile: .readOnly)
+        defer { w.teardown() }
+        await fire(w)
+        let item = try itemId(w), runId = try proposals(w)[0].runId
+        // Another answer won first, its proposals not yet run.
+        _ = try w.store.inbox.submitAnswer(itemId: item, answer: InboxAnswer(chosenOptionId: JobProposals.approveAllOption, freeText: nil, at: Date()),
+                                           pendingTargets: [])
+        let outcome = await w.engine.submitInboxAnswer(itemId: item, choice: JobProposals.declineAllOption, freeText: nil,
+                                                       deliver: { _, _, _ in .delivered })
+        #expect(outcome == .refused("This item already has an answer."))
+        #expect(try w.store.proposals.proposals(runId: runId).map(\.state) == [.pending], "the refused decline declined nothing")
+    }
+
+    @Test("a later run can't follow up or resolve a proposals item, as with a loop's held call")
+    func itemIsIrisOwn() async throws {
+        let w = try world([Self.call(Stub.createTask, Self.task), Self.done], profile: .readOnly)
+        defer { w.teardown() }
+        await fire(w)
+        let item = try #require(try w.store.inbox.item(id: try itemId(w)))
+        let follow = try w.store.inbox.appendFollowup(threadId: item.threadId, fromChain: item.ownerChain, author: "run",
+                                                      body: "changed", at: Date())
+        guard case .failure(.loopApproval) = follow else { Issue.record("followed up: \(follow)"); return }
+        let resolved = try w.store.inbox.resolve(threadId: item.threadId, fromChain: item.ownerChain, note: "x", at: Date())
+        guard case .failure(.loopApproval) = resolved else { Issue.record("resolved: \(resolved)"); return }
+    }
+
+    @Test("the job tools tell the model a job's outbound calls are proposed, not refused, and ask_peer can't be exempted for that reason")
+    func agentStrings() async throws {
+        // `schedule_job` is declared on an attended main turn: read it from one, as the model is handed it.
+        let state = AppState(store: try ConversationStore.inMemory(), tier2Provisioning: .provisioned, tier3Provisioning: .provisioned,
+                             createIfEmpty: false, emitLaunchNotices: false)
+        let client = CapturingLLMClient(reply: "ok")
+        let engine = IrisEngine(state: state, tier: .medium, client: client, retryDelays: [], protectionEnabled: false, sessionPeerCount: 0)
+        let id = state.createNewConversation()
+        await engine.processInput("hi", source: "UI", conversationId: id)
+        let schedule = client.requests.first?.tools?.flatMap(\.functionDeclarations).first { $0.name == "schedule_job" }?.description ?? ""
+        #expect(schedule.contains("are proposed instead of run") && schedule.contains("ask_peer is always proposed"), "\(schedule)")
+        #expect(!schedule.contains("Every tool that changes anything is refused —"))
+        #expect(OutboundTools.exemptionsParameterDescription.contains("proposed to the user in the Inbox"))
+        let ask = OutboundTools.exemptionRefusal([AskPeerTool.name], profile: .mutating, readOnlyMCPTools: [])?.text ?? ""
+        #expect(ask.contains("proposed to you in the Inbox") && !ask.contains("never runs in a job"), "\(ask)")
+        let readOnly = OutboundTools.exemptionRefusal(["gmail_send_email"], profile: .readOnly, readOnlyMCPTools: [])?.text ?? ""
+        #expect(readOnly.contains("proposed to you in the Inbox"), "\(readOnly)")
+    }
+
     @Test("the Inbox answer is wired: Decline all declines every pending proposal, and nothing runs")
     func declineAllAnswer() async throws {
         let w = try world([Self.call(Stub.createTask, Self.task), Self.call(AskPeerTool.name, Self.ask), Self.done], profile: .readOnly)
