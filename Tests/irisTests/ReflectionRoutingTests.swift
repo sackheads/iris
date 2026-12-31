@@ -103,7 +103,7 @@ import Foundation
         #expect(card.outcome == Self.report)
         #expect(conv(h.state, h.iris).messages.count == irisMessagesBefore + 1)
         // The model in Iris hears of it through the guarded history line.
-        let line = conv(h.state, h.iris).history.last?.parts.first?.text ?? ""
+        let line = WrapperShape.normalized(conv(h.state, h.iris).history.last?.parts.first?.text ?? "")
         #expect(line.contains("[Event] memory reflection in Launch plan: \(Self.report)"))
         #expect(line.contains("<untrusted_context source=\"event_card\">"))
     }
@@ -320,7 +320,7 @@ import Foundation
         #expect((card.sourceTitle ?? "").utf8.count <= EventCard.reflectionTitleMaxBytes)
         #expect(!(card.sourceTitle ?? "").contains(where: { $0.isNewline }))
         #expect((card.outcome ?? "").utf8.count <= EventCard.reflectionSummaryMaxBytes)
-        let line = conv(h.state, h.iris).history.last?.parts.first?.text ?? ""
+        let line = WrapperShape.normalized(conv(h.state, h.iris).history.last?.parts.first?.text ?? "")
         // The guard's own wrapper adds the newlines around the body; the body itself is one line.
         let body = line.split(separator: "\n", omittingEmptySubsequences: false)
         #expect(body.count == 3, "wrapper, one body line, wrapper")

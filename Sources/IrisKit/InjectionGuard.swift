@@ -1339,27 +1339,68 @@ public struct InjectionGuard {
         return (text, diverged, misaligned ? 0 : structureOnlyDiverged, lineNumbers, markerLines)
     }
 
-    /// The opening wrapper tag, carrying optional provenance as a `source` attribute.
-    private static func openingTag(source: String) -> String {
-        source.isEmpty ? "<untrusted_context>" : "<untrusted_context source=\"\(source)\">"
+    /// Read fidelity 1a: each wrap's own id, 128 bits from the system's CSPRNG, never derived from what it wraps. The
+    /// close carries it (`</untrusted_context id="…">`), so a close written into the content can't match the wrapper's
+    /// and end it: the boundary holds without escaping anything in the content. Drawn again in the vanishing case that
+    /// the content already holds it.
+    static func wrapperId(avoiding content: String) -> String {
+        if let fixed = fixedWrapperIdForTesting, !content.contains(fixed) { return fixed }
+        while true {
+            var generator = SystemRandomNumberGenerator()
+            let id = (0..<2).map { _ in String(format: "%016llx", generator.next() as UInt64) }.joined()
+            if !content.contains(id) { return id }
+        }
+    }
+
+    /// A test's fixed id, so an expected wrapped string can be written out: never set in the product, where every wrap
+    /// draws its own. Still not used for content that holds it.
+    @TaskLocal static var fixedWrapperIdForTesting: String?
+
+    /// The opening wrapper tag: its id, then the optional provenance as a `source` attribute.
+    static func openingTag(source: String, id: String) -> String {
+        source.isEmpty ? "<untrusted_context id=\"\(id)\">" : "<untrusted_context id=\"\(id)\" source=\"\(source)\">"
+    }
+
+    /// The close that ends the wrapper with `id`, and only it.
+    static func closingTag(id: String) -> String { "</untrusted_context id=\"\(id)\">" }
+
+    /// The id of the wrapper `wrapped` starts with, or nil when it doesn't start with one of ours.
+    static func wrapperId(of wrapped: String) -> String? {
+        let prefix = "<untrusted_context id=\""
+        guard wrapped.hasPrefix(prefix) else { return nil }
+        let rest = wrapped.dropFirst(prefix.count)
+        guard let end = rest.firstIndex(of: "\"") else { return nil }
+        let id = String(rest[..<end])
+        return id.count == 32 && id.allSatisfy(\.isHexDigit) ? id : nil
+    }
+
+    /// `wrapped` from its opening tag through its own close, without what follows it (the notes Iris adds after the
+    /// wrapper), or nil when it doesn't start with one of ours or its close is missing.
+    static func throughClose(_ wrapped: String) -> Substring? {
+        guard let id = wrapperId(of: wrapped), let close = wrapped.range(of: closingTag(id: id)) else { return nil }
+        return wrapped[..<close.upperBound]
     }
 
     private static func wrap(_ content: String, source: String) -> String {
-        "\(openingTag(source: source))\n\(content)\n</untrusted_context>"
+        let id = wrapperId(avoiding: content)
+        return "\(openingTag(source: source, id: id))\n\(content)\n\(closingTag(id: id))"
     }
 
     /// Whether `wrapped` is a whole-content block by tier 2 or 3: the marker alone in the wrapper. A
     /// passed text is wrapped with a newline either side, so one that merely quotes a marker is not (#874).
     static func isWholeBlock(_ wrapped: String) -> Bool {
-        if wrapped.hasSuffix("[CONTENT BLOCKED BY TIER 2 INJECTION GUARD]</untrusted_context>") { return true }
+        guard let id = wrapperId(of: wrapped) else { return false }
+        let close = closingTag(id: id)
+        if wrapped.hasSuffix("[CONTENT BLOCKED BY TIER 2 INJECTION GUARD]" + close) { return true }
         // #1639: a tier-3 marker may carry its reason inside the brackets. A passed text always ends in a newline
-        // before the closing tag, so only a block ends `]</untrusted_context>` straight after a marker.
-        guard wrapped.hasSuffix("]</untrusted_context>"), let start = wrapped.range(of: ">[CONTENT BLOCKED BY TIER 3 CANARY GUARD") else { return false }
+        // before the closing tag, so only a block ends `]` straight before its close after a marker.
+        guard wrapped.hasSuffix("]" + close), let start = wrapped.range(of: ">[CONTENT BLOCKED BY TIER 3 CANARY GUARD") else { return false }
         return !wrapped[start.upperBound...].contains("\n")
     }
 
     private static func wrapBlocked(_ marker: String, source: String) -> String {
-        "\(openingTag(source: source))\(marker)</untrusted_context>"
+        let id = wrapperId(avoiding: marker)
+        return "\(openingTag(source: source, id: id))\(marker)\(closingTag(id: id))"
     }
 
     /// The provenance label is set in code, but for MCP tools it derives from a server-supplied

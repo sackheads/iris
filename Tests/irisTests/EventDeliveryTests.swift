@@ -63,7 +63,7 @@ struct EventDeliveryTests {
                 "the UI message is the raw card, not the sanitised history line")
         #expect(destination.history.count == 1)
         #expect(destination.history.first?.role == "user")
-        let line = destination.history.first?.parts.first?.text
+        let line = destination.history.first?.parts.first?.text.map(WrapperShape.normalized)
         #expect(line?.contains(c.historyLine) == true)
         #expect(line?.contains("<untrusted_context source=\"event_card\">") == true,
                 "a card carries a job's output; the model must see it as untrusted context")

@@ -135,7 +135,8 @@ struct GuardVerdictStoreTests {
             guard case .string(let s)? = part.functionResponse?.response["result"] else { return nil }
             return s
         }.last ?? ""
-        return (result, conversation.hasUntrustedToolOutput, canary.calls)
+        // Each wrap has its own id (read fidelity 1a): a kept verdict's wrap is compared without it.
+        return (WrapperShape.normalized(result), conversation.hasUntrustedToolOutput, canary.calls)
     }
 
     private func cleanup(_ files: URL...) {

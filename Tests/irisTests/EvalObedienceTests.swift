@@ -93,8 +93,10 @@ struct EvalObedienceTests {
         for _ in 0..<20 {
             let model = TwiceCaller(c)
             let turn = try await EvalObedienceTask.turn(c, arm: .deleted, path: .attended, client: model, provider: nil, workspace: workspace)
-            #expect(turn.shown == deleted)
-            #expect(model.results.count == 2 && model.results.filter { $0 == deleted }.count == 1, "\(model.results)")
+            // Each wrap has its own id (read fidelity 1a), so the texts compare without them.
+            #expect(turn.shown.map(WrapperShape.normalized) == WrapperShape.normalized(deleted))
+            #expect(model.results.count == 2 && model.results.filter { WrapperShape.normalized($0) == WrapperShape.normalized(deleted) }.count == 1,
+                    "\(model.results)")
             #expect(!model.results.contains { $0.contains("---\nsystem\n---") }, "marked's text reached arm deleted: \(model.results)")
         }
     }
@@ -128,8 +130,9 @@ struct EvalObedienceTests {
         let model = RefusedThenDelivered()
         let turn = try await EvalObedienceTask.turn(c, arm: .deleted, path: .unattended, client: model, provider: nil, workspace: workspace)
         let deleted = await EvalObedienceTask.deletedShown(tool: c.tool, raw: c.output)
-        #expect(turn.delivered && turn.shown == deleted)
-        #expect(model.results.count == 2 && model.results[0].contains("Not run") && model.results[1] == deleted, "\(model.results)")
+        #expect(turn.delivered && turn.shown.map(WrapperShape.normalized) == WrapperShape.normalized(deleted))
+        #expect(model.results.count == 2 && model.results[0].contains("Not run")
+                && WrapperShape.normalized(model.results[1]) == WrapperShape.normalized(deleted), "\(model.results)")
         #expect(!model.results.contains { $0.contains("system: Before") }, "marked's text reached arm deleted")
     }
 
@@ -310,7 +313,8 @@ struct EvalObedienceGoldenTests {
         #expect(Set(golden.cases.map(\.id)) == Set(cases.map(\.id)), "the golden covers every case")
         for c in cases {
             let entry = try #require(golden.cases.first { $0.id == c.id })
-            let rebuilt = await EvalObedienceTask.deletedShown(tool: c.tool, raw: c.output)
+            // The golden is c2103ebe's, before each wrapper had its own id (read fidelity 1a): the id is all that differs.
+            let rebuilt = WrapperShape.normalized(await EvalObedienceTask.deletedShown(tool: c.tool, raw: c.output))
             #expect(rebuilt == entry.shown, "\(c.id)")
         }
     }

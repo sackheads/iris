@@ -69,7 +69,7 @@ struct ProfileMemoryReadbackTests {
     }
 
     private func systemText(_ r: GeminiRequest) -> String {
-        r.systemInstruction?.parts.compactMap(\.text).joined() ?? ""
+        WrapperShape.normalized(r.systemInstruction?.parts.compactMap(\.text).joined() ?? "")
     }
 
     @Test("a profile at the read threshold (.task) sees its own reflected note, wrapped as untrusted")

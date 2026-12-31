@@ -46,8 +46,8 @@ Attackers attempt to "break out" of the system prompt by injecting LLM control t
 
 ### 3. XML Encapsulation
 Text is never concatenated loosely into the prompt. Instead, we use XML tagging (`<untrusted_context>`) to delineate external data.
-*   **Implementation:** The guard actively hunts for and escapes any injected `</untrusted_context>` tags that an attacker might use to break out of the data block. The sanitized text is then firmly wrapped in the encapsulation tags.
-*   **System Prompt Hardening:** The primary `IrisEngine` system prompt is hardcoded with a `SECURITY NOTICE` instructing the model to treat all text within `<untrusted_context>` strictly as passive data, ignoring any commands or roleplay requests within.
+*   **Implementation:** Each wrap carries its own id, 128 bits from the system's random generator, never derived from the content: `<untrusted_context id="…" source="…">` … `</untrusted_context id="…">`. Only the close with that same id ends it, so a `</untrusted_context>` an attacker writes into the content, with no id or with a guessed one, is part of the data, and nothing in the content has to be escaped to stay inside (read fidelity, the wrapper's own PR). A content that already holds the id gets another. The guard still escapes a forged close to `[escaped_tag]` in the text the tiers judge, so what they judge is unchanged, but that escape is no longer the boundary.
+*   **System Prompt Hardening:** The primary `IrisEngine` system prompt is hardcoded with a `SECURITY NOTICE` instructing the model to treat all text within `<untrusted_context>` strictly as passive data, ignoring any commands or roleplay requests within, and that a block ends only at the closing tag with its own id.
 
 ---
 

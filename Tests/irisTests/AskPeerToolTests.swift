@@ -204,7 +204,7 @@ struct AskPeerToolDispatchTests {
         let (result, request) = await dispatch(ask, w, resolving: .approve)
         #expect(try #require(request).humanOnly)
         #expect(result.contains("3 todos open"), Comment(rawValue: result))
-        #expect(result.contains("<untrusted_context source=\"tool_output_\(AskPeerTool.name)\">"), Comment(rawValue: result))
+        #expect(WrapperShape.normalized(result).contains("<untrusted_context source=\"tool_output_\(AskPeerTool.name)\">"), Comment(rawValue: result))
         #expect(w.gateway.methods.first == "message/send")
     }
 
@@ -295,7 +295,7 @@ struct AskPeerToolDispatchTests {
         await engine(w, client: client).processInput("ask clomp", source: "UI", conversationId: w.cid)
         let history = w.state.conversations.first { $0.id == w.cid }?.history ?? []
         let results = history.flatMap { $0.parts }.compactMap { $0.functionResponse?.response["result"]?.stringValue }
-        let result = try #require(results.first)
+        let result = WrapperShape.normalized(try #require(results.first))
         #expect(result.contains("<untrusted_context source=\"tool_output_\(AskPeerTool.name)\">"), Comment(rawValue: result))
         // A chat token still strips in tool output (the planner's (a) on #1905); the forged close is still escaped.
         #expect(!result.contains("<|im_start|>"), Comment(rawValue: result))

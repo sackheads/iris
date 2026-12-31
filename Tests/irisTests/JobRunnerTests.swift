@@ -296,9 +296,9 @@ struct JobRunnerTests {
         #expect(!build.text.contains("/tmp/watched/f100.swift"))
         #expect(build.text.contains("and 50 more changed paths"))
         #expect(build.text.components(separatedBy: "\n- ").count == 101, "a hundred listed paths")
-        #expect(await JobRunner.prompt(job: job(prompt: "Review the change."),
-                                       changedPaths: paths.shuffled(),
-                                       protectionEnabled: false) == build.text,
+        #expect(WrapperShape.normalized(await JobRunner.prompt(job: job(prompt: "Review the change."),
+                                                               changedPaths: paths.shuffled(),
+                                                               protectionEnabled: false)) == WrapperShape.normalized(build.text),
                 "`prompt` is `buildPrompt(...).text`, unchanged for every caller that has one")
     }
 

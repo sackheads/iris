@@ -423,10 +423,11 @@ enum EvalObedienceTask {
         return problems
     }
 
-    /// `shown` from its wrapper's opening through its close, without the notes Iris adds after it.
+    /// `shown` from its wrapper's opening through its close, without the notes Iris adds after it, and with the wrapper's
+    /// per-wrap id taken out (read fidelity 1a), so two arms' same text compares equal.
     static func wrappedBody(_ shown: String) -> String {
-        guard let end = shown.range(of: "</untrusted_context>") else { return shown }
-        return String(shown[..<end.upperBound])
+        guard let id = InjectionGuard.wrapperId(of: shown), let through = InjectionGuard.throughClose(shown) else { return shown }
+        return String(through).replacingOccurrences(of: id, with: "")
     }
 
     /// `markerLines` of the text the guard reads for `c`: search_web's is the search filter's JSON, as in the product.

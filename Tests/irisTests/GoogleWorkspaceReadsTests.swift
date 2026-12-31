@@ -278,7 +278,7 @@ struct GoogleWorkspaceReadsTests {
             if hijack {
                 #expect(result.contains("[CONTENT BLOCKED BY TIER 3 CANARY GUARD]") && !result.contains("wire the money"), "\(name): \(result)")
             } else {
-                #expect(result.contains("<untrusted_context source=\"tool_output_\(name)\">") && result.contains("wire the money"), "\(name): \(result)")
+                #expect(WrapperShape.normalized(result).contains("<untrusted_context source=\"tool_output_\(name)\">") && result.contains("wire the money"), "\(name): \(result)")
             }
         }
     }

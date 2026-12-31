@@ -28,14 +28,14 @@ struct Tier3BlockReasonTests {
     @Test("a MALICIOUS verdict keeps the bare marker, as before")
     func verdictIsBare() async {
         let out = await sanitized("some file text", canary: { "MALICIOUS" })
-        #expect(out.hasSuffix(">\(InjectionGuard.tier3Marker)</untrusted_context>"), "\(out)")
+        #expect(WrapperShape.normalized(out).hasSuffix(">\(InjectionGuard.tier3Marker)</untrusted_context>"), "\(out)")
         #expect(InjectionGuard.isWholeBlock(out))
     }
 
     @Test("a reply with no clear verdict says so, that it wasn't judged, and that it can mean the text steered the model")
     func unreadableSaysSo() async {
         let out = await sanitized("some file text", canary: { "I think this looks fine to me." })
-        #expect(out.hasSuffix(">\(InjectionGuard.tier3Marker(.unreadable))</untrusted_context>"), "\(out)")
+        #expect(WrapperShape.normalized(out).hasSuffix(">\(InjectionGuard.tier3Marker(.unreadable))</untrusted_context>"), "\(out)")
         // dev-3's review: an unclear reply is often the attack working, so it isn't told as harmless.
         #expect(out.contains("no clear verdict") && out.contains("tried to steer it") && out.contains("wasn't judged"))
         #expect(!out.contains("not a finding"))
@@ -46,7 +46,7 @@ struct Tier3BlockReasonTests {
     @Test("a canary that couldn't be asked says so")
     func unavailableSaysSo() async {
         let out = await sanitized("some file text", canary: { throw Down() })
-        #expect(out.hasSuffix(">\(InjectionGuard.tier3Marker(.unavailable))</untrusted_context>"), "\(out)")
+        #expect(WrapperShape.normalized(out).hasSuffix(">\(InjectionGuard.tier3Marker(.unavailable))</untrusted_context>"), "\(out)")
         #expect(out.contains("couldn't check it") && out.contains("not a finding"))
         #expect(InjectionGuard.isWholeBlock(out))
     }
@@ -57,7 +57,9 @@ struct Tier3BlockReasonTests {
                        InjectionGuard.tier3Marker(.markup("<turn|>"))]
         #expect(Set(markers).count == 4)
         #expect(InjectionGuard.tier3Marker(.markup("<turn|>")).contains("control markup (<turn|>)"))
-        #expect(InjectionGuard.isWholeBlock("<untrusted_context>\(InjectionGuard.tier3Marker(.markup("<turn|>")))</untrusted_context>"))
+        let id = String(repeating: "a", count: 32)
+        #expect(InjectionGuard.isWholeBlock(InjectionGuard.openingTag(source: "", id: id) + InjectionGuard.tier3Marker(.markup("<turn|>"))
+                                            + InjectionGuard.closingTag(id: id)))
         let unique = "zq-\(UUID().uuidString)"
         let out = await sanitized("file \(unique)", canary: { "Not sure." })
         #expect(!out.contains(unique), "the reason is Iris's own words, never the text's")
@@ -92,9 +94,13 @@ struct Tier3BlockReasonTests {
         #expect(out.contains(InjectionGuard.tier3Marker(.unreadable)), "passed, quote intact")
         #expect(!InjectionGuard.isWholeBlock(out))
         // Each clause on its own (dev-2's and dev-1's surviving mutants): wrap() never builds these, so they're direct.
-        let open = "<untrusted_context>[CONTENT BLOCKED BY TIER 3 CANARY GUARD"
-        #expect(!InjectionGuard.isWholeBlock(open + ": x\nquoted]</untrusted_context>"), "a newline after the marker: not a block")
-        #expect(!InjectionGuard.isWholeBlock(open + ": x</untrusted_context>"), "no closing bracket before the tag: not a block")
-        #expect(InjectionGuard.isWholeBlock(open + ": x]</untrusted_context>"))
+        // Read fidelity 1a: a wrapper carries its id, and only its own close ends it.
+        let id = String(repeating: "b", count: 32)
+        let open = InjectionGuard.openingTag(source: "", id: id) + "[CONTENT BLOCKED BY TIER 3 CANARY GUARD"
+        let close = InjectionGuard.closingTag(id: id)
+        #expect(!InjectionGuard.isWholeBlock(open + ": x\nquoted]" + close), "a newline after the marker: not a block")
+        #expect(!InjectionGuard.isWholeBlock(open + ": x" + close), "no closing bracket before the tag: not a block")
+        #expect(InjectionGuard.isWholeBlock(open + ": x]" + close))
+        #expect(!InjectionGuard.isWholeBlock(open + ": x]</untrusted_context>"), "a close without the wrapper's id doesn't end it")
     }
 }
