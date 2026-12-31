@@ -193,7 +193,7 @@ struct ApprovalLogTests {
         #expect(ApprovalRecord.outcome(nil, probe: plain, cancelled: true) == .stopped, "the control: nothing refused it")
     }
 
-    @Test("a send that Allow in This Conversation lets run is one line: approved, by the exemption (#1930)")
+    @Test("a send that Allow in This Conversation lets run is one line: approved, by the exemption, with the outbound gate's reason (#1930, #1938)")
     func exemptionSend() async throws {
         let w = try world(); defer { w.tearDown() }
         let send = "testsrv___post_message", args: [String: JSONValue] = ["to": .string("someone@example.com"), "body": .string("hi")]
@@ -206,8 +206,54 @@ struct ApprovalLogTests {
         #expect(gate == .approved(ToolApproval(layer: .exemption, detail: "conversation")))
         let r = try #require(w.sink.records.first)
         #expect(w.sink.records.count == 1)
-        #expect(r.outcome == .approved && r.layer == "exemption" && r.tool == send && r.shape == send && r.reason == nil)
+        #expect(r.outcome == .approved && r.layer == "exemption" && r.tool == send && r.shape == send && r.reason == "outsideSend")
         #expect(!String(decoding: try JSONEncoder().encode(r), as: UTF8.self).contains("someone@"))
+    }
+
+    @Test("the exemption's line names the same reason as the ask its Allow in This Conversation answered (#1938)")
+    func exemptionReasonMatchesTheAsk() async throws {
+        let w = try world(); defer { w.tearDown() }
+        let send = "testsrv___post_message", args: [String: JSONValue] = ["to": .string("a@example.com"), "body": .string("hi")]
+        w.state.markConversationReadUntrusted(w.cid)
+        let engine = IrisEngine(state: w.state, tier: .medium, client: FakeLLMClient(responses: []), retryDelays: [],
+                                protectionEnabled: false, sessionPeerCount: 1)
+        let state = w.state, cid = w.cid
+        let first = Task { await engine.outboundGate(FunctionCall(name: send, args: args), conversationId: cid, workspacePath: nil,
+                                                     isUnattended: false) }
+        let request = try await waitForAsk(state)
+        state.resolveApproval(id: request.id, .allowInConversation)
+        _ = try await value(of: first)
+        let second = await engine.outboundGate(FunctionCall(name: send, args: args), conversationId: cid, workspacePath: nil,
+                                               isUnattended: false)
+        #expect(second == .approved(ToolApproval(layer: .exemption, detail: "conversation")))
+        #expect(w.sink.records.count == 2, "\(w.sink.records.map(\.layer))")
+        let ask = try #require(w.sink.records.first), exempt = try #require(w.sink.records.last)
+        #expect(exempt.layer == "exemption" && ask.layer != "exemption")
+        #expect(ask.reason == "outsideSend" && exempt.reason == ask.reason, "ask \(ask.reason ?? "nil"), exemption \(exempt.reason ?? "nil")")
+    }
+
+    @Test("the outbound ask and its exemption share one gate choice: delegate_external's own, outsideSend for the rest (#1938)")
+    func outboundAskGate() {
+        #expect(AppState.outboundAskGate(DelegateExternalTool.name) == .externalDelegate)
+        for tool in ["testsrv___post_message", "gmail_send_email", VCSTool.name, AskPeerTool.name] {
+            #expect(AppState.outboundAskGate(tool) == .outsideSend, "\(tool)")
+        }
+    }
+
+    @Test("a job's exemption send writes no line: a job run is background, and approvals.jsonl is the user-facing log (#1897, #1938)")
+    func jobExemptionWritesNothing() async throws {
+        let w = try world(); defer { w.tearDown() }
+        let send = "testsrv___post_message"
+        let run = w.state.createNewConversation(isBackground: true, select: false)
+        let idx = try #require(w.state.conversations.firstIndex { $0.id == run })
+        w.state.conversations[idx].jobOutboundExemptions = [send]
+        w.state.markConversationReadUntrusted(run)
+        let engine = IrisEngine(state: w.state, tier: .medium, client: FakeLLMClient(responses: []), retryDelays: [],
+                                protectionEnabled: false, sessionPeerCount: 1)
+        let gate = await engine.outboundGate(FunctionCall(name: send, args: ["body": .string("hi")]), conversationId: run,
+                                             workspacePath: nil, isUnattended: true)
+        #expect(gate == .approved(ToolApproval(layer: .exemption, detail: "job")))
+        #expect(w.sink.records.isEmpty)
     }
 
     @Test("Vibecop's DENY is one line: refused, with no ask and none of Vibecop's words")

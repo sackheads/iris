@@ -5988,8 +5988,17 @@ class AppState {
         guard let c = conversations.first(where: { $0.id == id }), !c.isBackground else { return }
         let root = delegationRoot(of: id)
         guard conversations.first(where: { $0.id == root })?.isUserFacing == true else { return }
+        // #1938: the reason the outbound gate's ask records for this tool, so the line groups with the ask it stands in for.
+        let probe = LoopApprovalProbe()
+        probe.noteAskReason(ApprovalAskReason(gate: Self.outboundAskGate(toolName)))
         recordApproval(conversationId: id, root: root, toolName: toolName, details: details, args: args, isOwner: isOwner,
-                       source: nil, probe: LoopApprovalProbe(), layer: "exemption")
+                       source: nil, probe: probe, layer: "exemption")
+    }
+
+    /// The gate #812's outbound ask names (`ApprovalAskReason.Gate`), and so its exemption line: `delegate_external`'s own,
+    /// every other outbound tool's `outsideSend`.
+    nonisolated static func outboundAskGate(_ toolName: String) -> ApprovalAskReason.Gate {
+        toolName == DelegateExternalTool.name ? .externalDelegate : .outsideSend
     }
 
     /// One line of `logs/loop-approvals.jsonl` for a gated call in a looping conversation: the ladder's, and (#1534) the
@@ -6243,7 +6252,7 @@ class AppState {
         // #1897: which hard line asked, for the dialog and the pill. The order only picks the words.
         let hardLine: ApprovalAskReason.Gate = irisWrite ? .workspaceIrisWrite : policyStoreWrite ? .irisOwnStoreWrite
             : codeHostCommand ? .codeHostCommand : IrisEngine.jobCreationTools.contains(toolName) ? .jobCreation
-            : offersConversationAllow ? (toolName == DelegateExternalTool.name ? .externalDelegate : .outsideSend) : .reservedForYou
+            : offersConversationAllow ? Self.outboundAskGate(toolName) : .reservedForYou
         if irisWrite || policyWrite || (humanOnly && !yoloMayBypass) {
             let reason = ApprovalAskReason(gate: hardLine, yoloOn: isYoloMode(conversationId) && isOwner)
             if loopUnattended { recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace,
