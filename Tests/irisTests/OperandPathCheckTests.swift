@@ -45,6 +45,8 @@ struct OperandPathCheckTests {
         "grep -r k -- -x/../../.hidden", "grep -r k -- -x/../../Library", "cat -- --x/../../.hidden/n",
         // A recursive root after `--` that is the home folder itself (dev-1's review).
         "grep -r k -- -x/../..",
+        // A `--` that is an option's value doesn't end the options (dev-3's review).
+        "grep -e -- -rn -e k ~", "grep -e -- -fx/../../.hidden/n plain", "grep -e -- -fid_rsa plain",
         // Through a link, judged where the link goes, as the plain spelling is (`cat l/f`, `cat l/../n`).
         "cat -- -l/f", "cat -- -l/../n", "cat l/f", "cat l/../n",
     ]
@@ -82,7 +84,9 @@ struct OperandPathCheckTests {
         defer { try? FileManager.default.removeItem(at: home) }
         for command in ["cat -- plain", "grep -e a -- plain", "grep -fplain plain", "grep -f plain plain", "cat - plain",
                         // Searching for a flag after `--` stays silent (the minder's review).
-                        "rg -- --no-parallel plain", "grep -- -n plain", "rg -n -- -x plain", "ls -- -x"] {
+                        "rg -- --no-parallel plain", "grep -- -n plain", "rg -n -- -x plain", "ls -- -x",
+                        // A real `--`, then a pattern that looks like options (dev-3's review).
+                        "grep -e k -- -rn", "rg -- --hidden plain"] {
             #expect(Self.gate(command, ws: ws, host: host) == .runRestricted(path: ["/bin", "/usr/bin"]), "\(command)")
         }
     }

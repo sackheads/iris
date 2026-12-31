@@ -30,15 +30,14 @@ enum SecretReadShape {
     static func asks(command: String, cwd: String?, workspace: String?, home: String = NSHomeDirectory()) -> Bool {
         guard let words = ReadOnlyCommand.words(command) else { return true }
         if recursiveAsks(words, cwd: cwd, workspace: workspace, home: home) { return true }
-        // After `--` every word is an operand, judged whole, however it starts (planner's ruling on #1963).
-        let end = words.dropFirst().firstIndex(of: "--") ?? words.count
+        // A word after a `--` may be an operand, judged whole however it starts (planner's ruling on #1963). It's judged
+        // as an option too: that `--` may itself be an option's value (`-e --`), with options still to come (dev-3's review).
+        let dashDash = words.dropFirst().firstIndex(of: "--") ?? words.count
         return words.indices.dropFirst().contains { at in
             let word = words[at]
-            if at == end { return false }
-            let candidates: [String]
-            if at > end {
-                candidates = [word]
-            } else if word.hasPrefix("-") {
+            if word == "--" { return false }
+            var candidates: [String]
+            if word.hasPrefix("-") {
                 // Only a long option's value follows its `=`; a short one's attached value may hold a `=` of its own.
                 if word.hasPrefix("--"), let eq = word.firstIndex(of: "=") {
                     candidates = [String(word[word.index(after: eq)...])]
@@ -47,11 +46,12 @@ enum SecretReadShape {
                     // value starts depends on the program, so every split of the word is judged.
                     candidates = (2..<word.count).map { String(word.dropFirst($0)) }
                 } else {
-                    return false
+                    candidates = []
                 }
             } else {
                 candidates = [word]
             }
+            if at > dashDash, word.hasPrefix("-") { candidates.append(word) }
             return candidates.contains { !$0.isEmpty && asks(path: $0, cwd: cwd, workspace: workspace, home: home) }
         }
     }
@@ -62,9 +62,9 @@ enum SecretReadShape {
     /// symlink-following one asks for any root outside the workspace.
     static func recursiveAsks(_ words: [String], cwd: String?, workspace: String?, home: String) -> Bool {
         guard let program = words.first.map({ String($0.split(separator: "/").last ?? Substring($0)) }) else { return false }
-        // Options stop at `--`: what follows is operands, roots included.
-        let end = words.dropFirst().firstIndex(of: "--") ?? words.count
-        let options = words[1..<max(end, 1)].filter { $0.hasPrefix("-") && $0 != "-" }
+        // Every option-shaped word counts as an option, after a `--` too, which may be an option's value (dev-3's review).
+        let dashDash = words.dropFirst().firstIndex(of: "--") ?? words.count
+        let options = words.dropFirst().filter { $0.hasPrefix("-") && $0 != "-" && $0 != "--" }
         func has(_ short: Character? = nil, _ long: String? = nil) -> Bool {
             options.contains { option in
                 if let long, option == long || option.hasPrefix(long + "=") { return true }
@@ -100,8 +100,9 @@ enum SecretReadShape {
         // its first expression. None means the call's own directory.
         var roots: [String] = []
         for (at, word) in words.enumerated().dropFirst() {
-            if at == end { continue }
-            if at > end { roots.append(word); continue }
+            if word == "--" { continue }
+            // After a `--`, an option-shaped word may be a root too.
+            if at > dashDash, word.hasPrefix("-") { roots.append(word); continue }
             // `find`'s own options (-H, -L, -P, -E, -X, -d, -s, -x) come before its paths; its expression starts after them.
             if program == "find", ["-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x"].contains(word), roots.isEmpty { continue }
             if program == "find", word.hasPrefix("-") || word == "(" || word == "!" { break }
