@@ -76,7 +76,7 @@ struct ToolApproval: Codable, Equatable, Sendable {
             self.init(layer: .graderCheck, detail: kind.rawValue)
         case .vibecop(let reason):
             self.init(layer: .vibecop, detail: reason)
-        case .vibecopRestricted(_, let reason):
+        case .vibecopRestricted(_, let reason, _):
             self.init(layer: .vibecopRestricted, detail: reason)
         case .fleetJudge(_, _, let reason):
             self.init(layer: .fleetJudge, detail: reason)

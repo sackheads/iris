@@ -9502,8 +9502,10 @@ actor IrisEngine {
                     await recordApproval(approval, pillId: pillId, conversationId: conversationId)
                     // #1534: a judge-approved host command runs as judged (`ToolExecutor.judgedRun`, read by `hostSpawn`).
                     result = await ToolExecutor.$judgedRun.withValue(Self.judgedRun(for: source, tool: functionCall.name)) {
+                        await ToolExecutor.$restrictedCwd.withValue(Self.restrictedCwd(for: source, tool: functionCall.name)) {
                         await executeToolWithHooks(name: functionCall.name, args: callArgs, cwd: workspacePath, conversationId: conversationId, useSandbox: useSandbox, isUnattended: isUnattended, grant: sandboxGrant, grantedMount: grantedMount, approvedWorkspaceRoot: approvedWorkspaceRoot, decidedPath: decidedPath, decidedJobProfile: decidedJobProfile, restrictedPath: Self.restrictedPath(for: source, tool: functionCall.name),
                                              beforeToolFired: Self.isGatedFileOrCommand(functionCall))
+                        }
                     }
                     // A rule file the agent wrote is not in effect until the person reads and trusts it
                     // (#625 review): approving the write showed its path, not its rules.
@@ -9972,8 +9974,14 @@ actor IrisEngine {
     /// The `PATH` a call runs restricted with (#612): only a host `run_command` whose approval was
     /// the read-only gate's. A person's, the allowlist's or any other approval runs it as usual.
     nonisolated static func restrictedPath(for source: AppState.ApprovalSource, tool: String) -> [String]? {
-        guard tool == "run_command", case .vibecopRestricted(let path, _) = source else { return nil }
+        guard tool == "run_command", case .vibecopRestricted(let path, _, _) = source else { return nil }
         return path
+    }
+
+    /// Read chains: the directory a restricted chain runs in, the one its leading `cd` resolved to when judged.
+    nonisolated static func restrictedCwd(for source: AppState.ApprovalSource, tool: String) -> String? {
+        guard tool == "run_command", case .vibecopRestricted(_, _, let cwd) = source else { return nil }
+        return cwd
     }
 
     /// #1534: the outside text a round's calls may bring, by what each would taint with: a web read, an MCP tool, any

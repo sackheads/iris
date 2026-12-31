@@ -13,10 +13,52 @@ import Foundation
 /// exception (#607, `GitRead`): a repository's config and attributes run programs on reads, so a
 /// git read runs only on a repository whose git dir no sandbox can write, as argv with Iris's
 /// fixed prefix and overrides neutralising the worktree's half.
+///
+/// Read chains: a pipe or chain (`|`, `&&`, `||`, `;`) of such commands is one too, judged part by part on
+/// `CommandPattern.chain`'s grammar, the one an Always Allow rule matches by, so the two can't disagree about what a
+/// chain is. Every part must be a read on its own, pipe tails included; the harmless redirections that grammar drops
+/// (`2>&1`, `>/dev/null`, `2>/dev/null`, `1>/dev/null`, `&>/dev/null`) are the only ones. A leading `cd <dir> &&`
+/// is never run: the rest is judged in that directory, resolved once, and runs there (`ToolExecutor.restrictedCwd`).
+/// So a chain's run differs from the judged bytes in two places, both Iris's own: that `cd` dropped, and each git part
+/// rewritten to `GitRead`'s argv (`ToolExecutor.renderedChain`).
 enum ReadOnlyCommand {
     static func isReadOnly(_ command: String) -> Bool {
-        guard let words = words(command) else { return false }
-        return isReadOnly(words: words)
+        guard let chain = chain(command) else { return false }
+        return chain.parts.allSatisfy { isReadOnly(words: $0.words) }
+    }
+
+    /// A command as read chains judge it: a leading `cd` operand, if any, and the parts after it.
+    struct Chain: Equatable {
+        var cdOperand: String?
+        var parts: [CommandPattern.ChainPart]
+    }
+
+    /// `command` split into a chain this file can judge, or nil. Every word is printable ASCII, as `words` keeps them
+    /// (`CommandPattern.chain` also takes non-ASCII inside quotes). A `cd` may only be the first part, exactly
+    /// `cd <dir>`, and only before `&&`: after `;` or `||` a failed `cd` would run the rest where nothing judged it
+    /// (planner). Its `<dir>` is a plain path: not an option, not `-`, not zsh's directory stack (`+N`, `-N`), and of
+    /// `~` forms only `~` and `~/…` (zsh expands `~name` to a named directory or another user's home).
+    static func chain(_ command: String) -> Chain? {
+        // One space between words, as `words` takes them: a tab, which the chain grammar also reads as a gap, isn't.
+        guard !command.unicodeScalars.contains("\t"), var parts = CommandPattern.chain(command),
+              parts.allSatisfy({ $0.words.allSatisfy { $0.unicodeScalars.allSatisfy(isPrintable) } }) else { return nil }
+        var operand: String?
+        if parts[0].words.first == "cd" {
+            guard parts.count > 1, parts[1].separator == .and, parts[0].words.count == 2 else { return nil }
+            let dir = parts[0].words[1]
+            guard !dir.isEmpty, !dir.hasPrefix("-"), !dir.hasPrefix("+"),
+                  !dir.hasPrefix("~") || dir == "~" || dir.hasPrefix("~/") else { return nil }
+            operand = dir
+            parts.removeFirst()
+        }
+        guard !parts.contains(where: { $0.words.first == "cd" }) else { return nil }
+        return Chain(cdOperand: operand, parts: parts)
+    }
+
+    /// Where a chain's `cd` operand leads from `cwd`, symlinks resolved, `~` as `home`.
+    static func resolvedDirectory(_ operand: String, cwd: String, home: String) -> String {
+        let expanded = operand == "~" ? home : operand.hasPrefix("~/") ? home + operand.dropFirst(1) : operand
+        return real(expanded.hasPrefix("/") ? expanded : cwd + "/" + expanded)
     }
 
     static func isReadOnly(words: [String]) -> Bool {
@@ -27,9 +69,26 @@ enum ReadOnlyCommand {
         if program == "find" { return findIsReadOnly(args) }
         if program == "date" { return dateIsReadOnly(args) }
         if program == "git" { return GitRead.isReadOnly(args) }
+        // `uniq`'s second operand is a file it writes.
+        if program == "uniq" { return operands(args, uniqFlags).map { $0.count <= 1 } ?? false }
         guard let flags = programs[program] else { return false }
-        return flagsAllowed(args, flags)
+        // `head -40`, `tail -20`: the legacy count, read as `-n 40` (planner, read chains F3).
+        let counted = program == "head" || program == "tail" ? args.filter { !isLegacyCount($0) } : args
+        return flagsAllowed(counted, flags)
     }
+
+    /// The programs read chains added for a pipe's tail. Judged for a silent read only: an Always Allow prefix is never
+    /// made for one (`CommandPattern.wholePrograms`), since `sort -o` and the like write.
+    static let pipeTails: Set<String> = ["sort", "cut", "tr", "nl"]
+
+    private static func isLegacyCount(_ arg: String) -> Bool {
+        arg.count > 1 && arg.hasPrefix("-") && arg.dropFirst().allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    /// `uniq`'s options; its operands are counted apart (one input at most, since a second is an output file).
+    private static let uniqFlags = Flags(short: Set("cdiuDz"), shortValued: Set("fsw"),
+                                         long: ["count", "repeated", "ignore-case", "unique", "zero-terminated"],
+                                         longValued: ["skip-fields", "skip-chars", "check-chars"])
 
     /// The options a program may be given: an allowlist, never a blocklist (#606 review: one
     /// unlisted flag, `rg --hostname-bin`, runs any file). Each one listed reads and nothing else,
@@ -64,6 +123,22 @@ enum ReadOnlyCommand {
         "basename": Flags(), "dirname": Flags(), "whoami": Flags(),
         "uname": Flags(short: Set("amnrsp")),
         "file": Flags(short: Set("biLh")),
+        // Read chains' pipe tails (`pipeTails`). Left out, each because it can write or run a program: `sed` (`w`, `e`), `awk`
+        // (`system()`, `print > f`), `xargs` (runs one), `tee` (writes files), `env` (runs one). `sort` has no `-o` or
+        // `--output` (writes a file), `-T`/`--temporary-directory` (writes into a directory), `--compress-program`
+        // (runs one), `--files0-from` or `--random-source`.
+        "sort": Flags(short: Set("bdfgiMhnrRsuVzcCm"), shortValued: Set("ktS"),
+                      long: ["ignore-leading-blanks", "dictionary-order", "ignore-case", "general-numeric-sort",
+                             "ignore-nonprinting", "month-sort", "human-numeric-sort", "numeric-sort", "reverse",
+                             "random-sort", "stable", "unique", "version-sort", "zero-terminated", "merge"],
+                      longValued: ["key", "field-separator", "buffer-size", "sort"]),
+        "cut": Flags(short: Set("sn"), shortValued: Set("bcfd"), long: ["complement", "only-delimited"],
+                     longValued: ["bytes", "characters", "fields", "delimiter", "output-delimiter"]),
+        "tr": Flags(short: Set("cdsC"), long: ["complement", "delete", "squeeze-repeats", "truncate-set1"]),
+        "nl": Flags(short: Set("p"), shortValued: Set("bdfhilnsvw"), long: ["no-renumber"],
+                    longValued: ["body-numbering", "section-delimiter", "footer-numbering", "header-numbering",
+                                 "line-increment", "join-blank-lines", "number-format", "number-separator",
+                                 "starting-line-number", "number-width"]),
         "rg": Flags(short: Set("inlcwvFSsHNuo"), shortValued: Set("egtTABCm"),
                     long: ["files", "hidden", "no-ignore", "fixed-strings", "ignore-case", "smart-case",
                            "line-number", "count", "files-with-matches", "word-regexp"],
@@ -75,22 +150,29 @@ enum ReadOnlyCommand {
     /// next word. After `--`, only operands. A long option must be spelled out exactly, since
     /// getopt_long would read an abbreviation as whichever option it prefixes.
     static func flagsAllowed(_ args: [String], _ flags: Flags) -> Bool {
+        operands(args, flags) != nil
+    }
+
+    /// `flagsAllowed`'s walk, returning the operands (every word that is no option or option value), or nil when an
+    /// option isn't allowed.
+    static func operands(_ args: [String], _ flags: Flags) -> [String]? {
+        var found: [String] = []
         var i = 0
         while i < args.count {
             let arg = args[i]
             i += 1
-            if arg == "--" { return true }
-            guard arg.hasPrefix("-"), arg != "-" else { continue }
+            if arg == "--" { return found + args[i...] }
+            guard arg.hasPrefix("-"), arg != "-" else { found.append(arg); continue }
             if arg.hasPrefix("--") {
                 let body = arg.dropFirst(2)
                 let name = String(body.prefix { $0 != "=" })
                 if body.contains("=") {
-                    guard flags.longValued.contains(name) else { return false }
+                    guard flags.longValued.contains(name) else { return nil }
                 } else if flags.longValued.contains(name) {
-                    guard i < args.count else { return false }
+                    guard i < args.count else { return nil }
                     i += 1
                 } else if !flags.long.contains(name) {
-                    return false
+                    return nil
                 }
                 continue
             }
@@ -98,15 +180,15 @@ enum ReadOnlyCommand {
             while let c = cluster.first {
                 cluster = cluster.dropFirst()
                 if flags.short.contains(c) { continue }
-                guard flags.shortValued.contains(c) else { return false }
+                guard flags.shortValued.contains(c) else { return nil }
                 if cluster.isEmpty {
-                    guard i < args.count else { return false }
+                    guard i < args.count else { return nil }
                     i += 1
                 }
                 break
             }
         }
-        return true
+        return found
     }
 
     /// `find`'s own grammar: leading options, then paths, then an expression of tests. Every word
@@ -205,8 +287,9 @@ enum ReadOnlyCommand {
         case ask
         /// Run as usual: any command in the VM, or a file read.
         case run
-        /// Run restricted, with this `PATH` (see `restrictedPath`).
-        case runRestricted(path: [String])
+        /// Run restricted, with this `PATH` (see `restrictedPath`), in `cwd` when a chain's leading `cd` resolved
+        /// there (read chains), else where the call runs.
+        case runRestricted(path: [String], cwd: String?)
     }
 
     /// In the VM, any command: the in-VM rules are unchanged. On the host, a read-only command,
@@ -231,14 +314,26 @@ enum ReadOnlyCommand {
         case "run_command":
             if inSandbox { return !(homeWritable || outsideInput) || isReadOnly(details) ? .run : .ask }
             let host = lookup()
-            guard isReadOnly(details), let program = words(details)?.first,
-                  let path = restrictedPath(program: program, cwd: cwd, lookup: host) else { return .ask }
-            // #607: git only on a repository whose git dir no sandbox can write.
-            if program == "git", !GitRead.repositoryOutOfReach(cwd: real(cwd ?? host.cwd), writableRoots: host.writableRoots) {
-                return .ask
+            guard let chain = chain(details), chain.parts.allSatisfy({ isReadOnly(words: $0.words) }) else { return .ask }
+            // Read chains: a leading `cd` is resolved once, here, and every part is judged in that directory, which is
+            // where it runs; it must still be a directory.
+            var dir = real(cwd ?? host.cwd)
+            if let operand = chain.cdOperand {
+                dir = resolvedDirectory(operand, cwd: dir, home: host.home)
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { return .ask }
             }
-            if SecretReadShape.asks(command: details, cwd: cwd ?? host.cwd, workspace: workspace ?? cwd, home: host.home) { return .ask }
-            return .runRestricted(path: path)
+            guard let path = restrictedPath(program: chain.parts[0].words[0], cwd: dir, lookup: host) else { return .ask }
+            for part in chain.parts {
+                // Every program on the one `PATH` the run gets.
+                guard restrictedPath(program: part.words[0], cwd: dir, lookup: host) != nil else { return .ask }
+                // #607: git only on a repository whose git dir no sandbox can write.
+                if part.words[0] == "git", !GitRead.repositoryOutOfReach(cwd: dir, writableRoots: host.writableRoots) {
+                    return .ask
+                }
+                if SecretReadShape.asks(words: part.words, cwd: dir, workspace: workspace ?? cwd, home: host.home) { return .ask }
+            }
+            return .runRestricted(path: path, cwd: chain.cdOperand == nil ? nil : dir)
         case "read_file":
             guard isOwner else { return .ask }
             return inSandbox || !SecretReadShape.asks(path: details, cwd: cwd, workspace: workspace ?? cwd, home: lookup().home) ? .run : .ask
@@ -246,7 +341,7 @@ enum ReadOnlyCommand {
         }
     }
 
-    private static func real(_ path: String) -> String {
+    static func real(_ path: String) -> String {
         URL(fileURLWithPath: IrisEngine.expandTilde(path)).resolvingSymlinksInPath().standardizedFileURL.path
     }
 

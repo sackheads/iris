@@ -33,55 +33,85 @@ enum CommandPattern {
     /// redirections understood are the harmless ones (`2>&1`, `>/dev/null`, `2>/dev/null`,
     /// `&>/dev/null`), which are dropped; any other `<`, `>` or lone `&` refuses.
     static func segments(_ command: String) -> [Segment]? {
+        chain(command)?.map { Segment(words: $0.words, afterPipe: $0.separator == .pipe) }
+    }
+
+    /// What joins a part to the one before it.
+    enum Separator: Equatable { case and, or, semicolon, pipe }
+
+    /// One simple command of a chain, as `segments` splits it, with where it stands in the command (read chains): the
+    /// separator before it (nil for the first), the scalar range from its first word's start to its last word's end,
+    /// and whether a harmless redirection sits inside that range, between its words.
+    struct ChainPart: Equatable {
+        var words: [String]
+        var separator: Separator?
+        var span: Range<Int>
+        var redirectBetweenWords: Bool
+    }
+
+    /// `segments`' tokenizer, keeping each part's separator and span. The one grammar both an Always Allow rule and a
+    /// silent host read judge a chain by (`ReadOnlyCommand.chain`), so the two can't disagree about what a chain is.
+    static func chain(_ command: String) -> [ChainPart]? {
         let chars = Array(command.unicodeScalars)
-        var segments: [Segment] = []
+        var parts: [ChainPart] = []
         var words: [String] = []
         var current = ""
         var inWord = false
-        var afterPipe = false
+        var separator: Separator?
+        var firstStart: Int?
+        var lastEnd = 0
+        var redirects: [Int] = []
 
-        func endWord() {
-            if inWord { words.append(current); current = ""; inWord = false }
+        func startWord(at i: Int) {
+            if !inWord, firstStart == nil { firstStart = i }
+            inWord = true
         }
-        func endSegment(nextAfterPipe: Bool) -> Bool {
-            endWord()
-            guard !words.isEmpty else { return false }
-            segments.append(Segment(words: words, afterPipe: afterPipe))
+        func endWord(at i: Int) {
+            if inWord { words.append(current); current = ""; inWord = false; lastEnd = i }
+        }
+        func endPart(at i: Int, next: Separator?) -> Bool {
+            endWord(at: i)
+            guard !words.isEmpty, let start = firstStart else { return false }
+            parts.append(ChainPart(words: words, separator: separator, span: start..<lastEnd,
+                                   redirectBetweenWords: redirects.contains { $0 > start && $0 < lastEnd }))
             words = []
-            afterPipe = nextAfterPipe
+            separator = next
+            firstStart = nil
+            redirects = []
             return true
         }
 
         var i = 0
         while i < chars.count {
             if !inWord, let skip = harmlessRedirectLength(chars, at: i) {
+                redirects.append(i)
                 i += skip
                 continue
             }
             let c = chars[i]
             switch c {
             case " ", "\t":
-                endWord()
+                endWord(at: i)
             case "&":
-                guard i + 1 < chars.count, chars[i + 1] == "&", endSegment(nextAfterPipe: false) else { return nil }
+                guard i + 1 < chars.count, chars[i + 1] == "&", endPart(at: i, next: .and) else { return nil }
                 i += 1
             case "|":
                 if i + 1 < chars.count, chars[i + 1] == "|" {
-                    guard endSegment(nextAfterPipe: false) else { return nil }
+                    guard endPart(at: i, next: .or) else { return nil }
                     i += 1
                 } else {
-                    guard endSegment(nextAfterPipe: true) else { return nil }
+                    guard endPart(at: i, next: .pipe) else { return nil }
                 }
             case ";":
-                guard endSegment(nextAfterPipe: false) else { return nil }
+                guard endPart(at: i, next: .semicolon) else { return nil }
             case "'", "\"":
                 guard let close = chars[(i + 1)...].firstIndex(of: c) else { return nil }
                 let body = chars[(i + 1)..<close]
                 let allowed = c == "'" ? body.allSatisfy(isQuotable)
                                        : body.allSatisfy { isQuotable($0) && !"$`\\!".unicodeScalars.contains($0) }
                 guard allowed else { return nil }
+                startWord(at: i)
                 current.unicodeScalars.append(contentsOf: body)
-                inWord = true
                 i = close
             case "=", "%":
                 // zsh expands a word starting `=cmd`, and `%` starts a job spec: only after a real
@@ -90,13 +120,13 @@ enum CommandPattern {
                 current.unicodeScalars.append(c)
             default:
                 guard isPlain(c) else { return nil }
+                startWord(at: i)
                 current.unicodeScalars.append(c)
-                inWord = true
             }
             i += 1
         }
-        guard endSegment(nextAfterPipe: false), segments.allSatisfy({ $0.words.allSatisfy(isFaithful) }) else { return nil }
-        return segments
+        guard endPart(at: chars.count, next: nil), parts.allSatisfy({ $0.words.allSatisfy(isFaithful) }) else { return nil }
+        return parts
     }
 
     /// The length of a harmless redirection starting at `i` (at a word's start), or nil.
@@ -255,7 +285,8 @@ enum CommandPattern {
 
     /// Programs whose arguments carry no verb worth keeping: only programs with a flag allowlist in
     /// `ReadOnlyCommand`, which is also re-checked at match time so no write/exec flag slips in.
-    private static let wholePrograms: Set<String> = Set(ReadOnlyCommand.programs.keys).union(["date"])
+    private static let wholePrograms: Set<String> = Set(ReadOnlyCommand.programs.keys).subtracting(ReadOnlyCommand.pipeTails)
+        .union(["date"])
 
     /// Read-only verbs for an unlisted tool (`tailscale status`, `diskutil list`): any other verb
     /// saves the exact command so nested CLIs (`gcloud compute ...`, `terraform apply`) don't widen.

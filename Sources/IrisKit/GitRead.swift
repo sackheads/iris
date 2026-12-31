@@ -95,8 +95,13 @@ enum GitRead {
     /// The argv a judged git read runs as: `git`, the prefix, the subcommand, its forced flags, then
     /// the rest of the judged words. Nil for anything that isn't an allowed read.
     static func argv(_ command: String) -> [String]? {
-        guard let words = ReadOnlyCommand.words(command), words.first == "git",
-              isReadOnly(Array(words.dropFirst())), let subcommand = words.dropFirst().first else { return nil }
+        guard let words = ReadOnlyCommand.words(command) else { return nil }
+        return argv(words: words)
+    }
+
+    /// `argv(_:)` for one simple command's words: a git part of a read chain (`ToolExecutor.renderedChain`).
+    static func argv(words: [String]) -> [String]? {
+        guard words.first == "git", isReadOnly(Array(words.dropFirst())), let subcommand = words.dropFirst().first else { return nil }
         return ["git"] + prefix + [subcommand] + forced(subcommand) + Array(words.dropFirst(2))
     }
 

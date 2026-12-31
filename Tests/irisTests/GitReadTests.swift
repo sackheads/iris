@@ -255,7 +255,7 @@ struct GitReadTests {
                                        isExecutable: { $0 == "/usr/bin/git" })
         }
         #expect(ReadOnlyCommand.vibecopGate(toolName: "run_command", details: "git status", inSandbox: false, isOwner: true,
-                                            cwd: repo.path, lookup: lookup([])) == .runRestricted(path: ["/usr/bin"]))
+                                            cwd: repo.path, lookup: lookup([])) == .runRestricted(path: ["/usr/bin"], cwd: nil))
         #expect(ReadOnlyCommand.vibecopGate(toolName: "run_command", details: "git status", inSandbox: false, isOwner: true,
                                             cwd: repo.path, lookup: lookup([base.path])) == .ask)
         #expect(ReadOnlyCommand.vibecopGate(toolName: "run_command", details: "git push", inSandbox: false, isOwner: true,
