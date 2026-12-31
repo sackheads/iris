@@ -591,6 +591,13 @@ final class GitConfigGuard: @unchecked Sendable {
         return named
     }
 
+    /// The folders a live container mounts read-write now (`watch` to `end`), for a silent git read (`GitRead.ownRepository`):
+    /// a VM's `.git` isn't shut, so a folder one mounts asks while it runs. Everything, when the saved list couldn't be read.
+    func liveSources() -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return unknownFolders ? ["/"] : Array(Set(watches.values.flatMap { $0 })).sorted()
+    }
+
     /// Every source ever watched, for deciding whether the person's global config is in reach:
     /// everything, when the saved list could not be read.
     func watchedSources() -> [String] {

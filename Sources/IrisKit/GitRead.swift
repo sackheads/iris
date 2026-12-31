@@ -3,8 +3,10 @@ import Foundation
 /// A git read a Vibecop APPROVE may run on the host with no prompt (#607). Off since #606, because a
 /// repository's config and attributes run programs on reads. It comes back only where both halves
 /// are handled:
-/// - the git dir (config, `info/attributes`, hooks) is out of every sandbox's reach, so what it
-///   says is the person's own (`repositoryOutOfReach`); a nested or VM-made repository still asks;
+/// - the git dir (config, `info/attributes`, hooks) is the person's own (`ownRepository`): out of every sandbox's reach,
+///   or a `.git` no role box can write (`JudgedSandbox.gitComponent`), with no live container mounting it, as the person's
+///   last approved read there found it (`GitReadBaselines`). A git dir under another name, one that changed since, and
+///   one in the role box's own folders for a read outside the box all ask;
 /// - the worktree (`.gitattributes`, `.gitmodules`) is neutralised on every run: the attributes
 ///   come from the empty tree (`prefix`), the attributes file and every program-running key are
 ///   overridden (`environment`), and submodules aren't entered.
@@ -13,7 +15,7 @@ import Foundation
 /// result shows it.
 enum GitRead {
     /// What a silent read says when the repository isn't the person's own by the time it runs.
-    static let notRunHere = "Not run: by the time it ran, this repository's git folder was one a sandbox can write (or Iris couldn't check), so a git read here needs your approval. Ask again to be asked."
+    static let notRunHere = "Not run: by the time it ran, this repository's git folder was one a sandbox can write and it had changed since you last approved a read here, a container was using it, or Iris couldn't check, so a git read here needs your approval. Ask again to be asked."
 
     /// git's empty tree: attributes read from it are none, so no worktree `.gitattributes` can pick
     /// a filter, textconv or diff driver (probed on git 2.50 and 2.54; the `GIT_ATTR_SOURCE`
@@ -182,27 +184,56 @@ enum GitRead {
             && fm.fileExists(atPath: path + "/refs", isDirectory: &dir) && dir.boolValue
     }
 
-    /// The repository a read in `cwd` would run on, if it's the person's own: its git dir and
-    /// common dir outside every folder a sandbox can write. Nil otherwise, so the read asks.
-    static func ownRepository(cwd: String, writableRoots: [String]) -> Repository? {
+    /// The repository a read in `cwd` would run on, if it's the person's own. Nil otherwise, so the read asks. Either:
+    /// - its git dir and common dir are outside every folder a sandbox can write (#607); or
+    /// - they're in one, but they're `.git` paths, which no role box can write (`JudgedSandbox.gitComponent`), no live
+    ///   container mounts the folder (a VM can write a nested or VM-made repository's `.git`; for the repository at a
+    ///   mount's root, whose `.git` #623/#658 mount read-only, it's belt and braces, planner's ruling), and they're as the owner's last approved read there found
+    ///   them (`GitReadBaselines`): a VM's write since then, or anything else's, makes it ask again (planner's rulings).
+    ///
+    /// `unsafe`: folders never counted as the person's own, whatever the baseline: for a read that runs outside the role
+    /// box, the box's own writable folders (the user temporary folder, its checkouts inside), whose `.git` the box writes
+    /// freely and at any moment, so no check could be trusted by the time git reads it.
+    static func ownRepository(cwd: String, writableRoots: [String], unsafe: [String] = [], liveMounts: [String] = [],
+                              baselines: GitReadBaselines? = nil) -> Repository? {
         guard let repo = repository(from: cwd) else { return nil }
-        let roots = writableRoots.map { URL(fileURLWithPath: IrisEngine.expandTilde($0)).resolvingSymlinksInPath().standardizedFileURL.path }
-        func inRoot(_ path: String) -> Bool {
-            roots.contains { root in root == "/" || path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/") }
-        }
+        let roots = normalized(writableRoots), never = normalized(unsafe), live = normalized(liveMounts)
         // The cwd and every level up to the repository found, as well as its git dirs (dev-2's
         // review): a sandbox that can write any of them could plant what git's discovery would take
         // first, so this doesn't rest on the walk matching git's discovery exactly.
         let top = repo.workTree ?? repo.gitDir
+        var levels: [String] = []
         var level = URL(fileURLWithPath: cwd).resolvingSymlinksInPath().standardizedFileURL.path
         while true {
-            if inRoot(level) { return nil }
+            levels.append(level)
             if level == top || !level.hasPrefix(top) { break }
             let parent = (level as NSString).deletingLastPathComponent
             if parent == level { break }
             level = parent
         }
-        return inRoot(repo.gitDir) || inRoot(repo.commonDir) ? nil : repo
+        levels += [repo.gitDir, repo.commonDir]
+        if levels.contains(where: { inside($0, never) }) { return nil }
+        if !levels.contains(where: { inside($0, roots) }) { return repo }
+        guard let baselines, isDotGit(repo.gitDir), isDotGit(repo.commonDir),
+              !levels.contains(where: { inside($0, live) }), baselines.matches(repo) else { return nil }
+        return repo
+    }
+
+    private static func normalized(_ paths: [String]) -> [String] {
+        paths.map { URL(fileURLWithPath: IrisEngine.expandTilde($0)).resolvingSymlinksInPath().standardizedFileURL.path }
+    }
+
+    /// Whether `path` (resolved already) is one of `roots` or below it, `roots` resolved as given (`/` holds everything).
+    static func within(_ path: String, _ roots: [String]) -> Bool { inside(path, normalized(roots)) }
+
+    private static func inside(_ path: String, _ list: [String]) -> Bool {
+        list.contains { root in root == "/" || path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/") }
+    }
+
+    /// Whether `path` has a `.git` component, in any case, as `JudgedSandbox.gitComponent` matches it: what no role box can
+    /// write. A git dir a box made under another name (`ws/bare/` with its own `HEAD`, `objects/`, `refs/`) isn't one.
+    static func isDotGit(_ path: String) -> Bool {
+        path.split(separator: "/").contains { $0.lowercased() == ".git" }
     }
 
     /// The variables that pin a read to `repo`, and drop the global and system config:
@@ -216,8 +247,9 @@ enum GitRead {
     }
 
     /// Whether a read in `cwd` would run on the person's own repository (`ownRepository`).
-    static func repositoryOutOfReach(cwd: String, writableRoots: [String]) -> Bool {
-        ownRepository(cwd: cwd, writableRoots: writableRoots) != nil
+    static func repositoryOutOfReach(cwd: String, writableRoots: [String], unsafe: [String] = [], liveMounts: [String] = [],
+                                     baselines: GitReadBaselines? = nil) -> Bool {
+        ownRepository(cwd: cwd, writableRoots: writableRoots, unsafe: unsafe, liveMounts: liveMounts, baselines: baselines) != nil
     }
 
     /// The git a restricted `PATH` would run.

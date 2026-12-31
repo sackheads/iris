@@ -6374,7 +6374,8 @@ class AppState {
                 switch ReadOnlyCommand.vibecopGate(toolName: toolName, details: details, inSandbox: inSandbox,
                                                    homeWritable: homeWritable(conversationId, workspace: workspace),
                                                    outsideInput: outsideInputAsks(conversationId, isOwner: isOwner),
-                                                   isOwner: isOwner, cwd: workspace, workspace: workspace, lookup: hostLookup()) {
+                                                   isOwner: isOwner, cwd: workspace, workspace: workspace,
+                                                   lookup: hostLookup(boxed: conversationId.map(runsInRoleBox) ?? false)) {
                 case .run: return .vibecop(reason: decision.reason)
                 case .runRestricted(let path):
                     // #616: a damaged record may have lost a root, so a silent restricted read can't
@@ -6398,13 +6399,32 @@ class AppState {
         let reason = ApprovalAskReason(gate: askGate, yoloGap: yoloGap)
         if loopUnattended { recordUnattendedLoopDenial(toolName: toolName, details: details, args: args, workspace: workspace,
                                                        conversationId: conversationId, personOnly: false, askReason: reason); return nil }
-        return await enqueueUserApproval(toolName: toolName, details: details, workspace: workspace,
+        let approved = await enqueueUserApproval(toolName: toolName, details: details, workspace: workspace,
                                          conversationId: conversationId, origin: origin,
                                          offersAlwaysAllow: offersAlwaysAllow,
                                          guestAskNote: guestMiss.map { miss in
                                              OwnerCardText([miss.cardNote, guestSandboxFix(miss, workspace: workspace, conversationId: conversationId,
                                                                              isOwner: isOwner)].compactMap { $0 }.joined(separator: " "))
-                                         }, askReason: reason) ? .person(reason) : nil
+                                         }, askReason: reason)
+        guard approved else { return nil }
+        if toolName == "run_command", !inSandbox, isOwner {
+            recordGitReadBaseline(details: details, cwd: workspace, boxed: conversationId.map(runsInRoleBox) ?? false)
+        }
+        return .person(reason)
+    }
+
+    /// The owner approved a host git read (planner's ruling (a)): what it runs on becomes the baseline a later read there is
+    /// checked against (`GitReadBaselines`), so it can run without asking until that repository's git dir changes. Only
+    /// here, on the person's own yes: never from a silent run, a rule or /yolo. Only a repository the silent path could
+    /// ever take: `.git` paths, outside the role box's own folders for a read outside it, with no live container on it.
+    func recordGitReadBaseline(details: String, cwd: String?, boxed: Bool) {
+        guard GitRead.argv(details) != nil,
+              let repo = GitRead.repository(from: IrisEngine.expandTilde(cwd ?? FileManager.default.currentDirectoryPath)),
+              GitRead.isDotGit(repo.gitDir), GitRead.isDotGit(repo.commonDir) else { return }
+        let lookup = hostLookup(boxed: boxed)
+        let levels = [repo.gitDir, repo.commonDir, repo.workTree].compactMap { $0 }
+        guard !levels.contains(where: { GitRead.within($0, lookup.unsafeRoots) || GitRead.within($0, lookup.liveMounts) }) else { return }
+        (lookup.gitBaselines ?? gitReadBaselines).record(repo)
     }
 
     /// #1425: the calls an unattended loop's turns couldn't run, once each, per conversation and for the loop's life
@@ -7336,8 +7356,19 @@ class AppState {
     /// setting (Invariant 7). nil follows `ConfigManager.shared`.
     @ObservationIgnored var vibecopEnabledOverride: Bool?
 
-    func hostLookup() -> ReadOnlyCommand.HostLookup {
-        hostLookupOverride?() ?? .live(writableRoots: sandboxWritableRoots())
+    /// `boxed`: the command runs in the role box (`ToolExecutor.roleBox`, a role conversation's). Outside it, the box's own
+    /// writable folders aren't the person's (`GitRead.ownRepository`'s `unsafe`); inside it, a read there stays as today.
+    func hostLookup(boxed: Bool = false) -> ReadOnlyCommand.HostLookup {
+        hostLookupOverride?() ?? .live(writableRoots: sandboxWritableRoots(), unsafeRoots: boxed ? [] : [NSTemporaryDirectory()],
+                                       liveMounts: GitConfigGuard.shared.liveSources(), gitBaselines: gitReadBaselines)
+    }
+
+    /// Where the owner's approved git reads are fingerprinted (`GitReadBaselines`); a test injects its own.
+    @ObservationIgnored var gitReadBaselines = GitReadBaselines.shared
+
+    /// A role conversation, or a delegate of one: its host commands run in the role box (#1534 S4).
+    func runsInRoleBox(_ id: UUID) -> Bool {
+        conversations.first { $0.id == id }?.role != nil || conversations.first { $0.id == delegationRoot(of: id) }?.role != nil
     }
 
     /// Every folder a sandbox mount can write (#612): each conversation's workspace, whether or

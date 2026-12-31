@@ -953,8 +953,13 @@ struct ToolExecutor {
             // doesn't run (the gate's check could be stale by now).
             var gitRepository: GitRead.Repository?
             if restrictedPath != nil, GitRead.argv(command) != nil {
+                // As the gate judged it: outside the role box, the box's own folders are never the person's; a live
+                // container's mount asks; and a repository a sandbox can reach runs only as the owner last approved it.
+                let baselines = GitReadBaselines(file: GitReadBaselines.file(in: irisPaths ?? .default))
                 guard case .roots(let roots) = WritableRootsRecord(paths: irisPaths ?? .default).contents(),
-                      let repo = GitRead.ownRepository(cwd: directory ?? FileManager.default.currentDirectoryPath, writableRoots: roots) else {
+                      let repo = GitRead.ownRepository(cwd: directory ?? FileManager.default.currentDirectoryPath, writableRoots: roots,
+                                                       unsafe: roleConversation ? [] : [NSTemporaryDirectory()],
+                                                       liveMounts: gitGuard.liveSources(), baselines: baselines) else {
                     return GitConfigGuard.withNotices(GitRead.notRunHere, before: gitBefore, after: nil)
                 }
                 gitRepository = repo
