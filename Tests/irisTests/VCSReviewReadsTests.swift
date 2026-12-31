@@ -33,6 +33,8 @@ struct VCSReviewReadsTests {
         var defaultBranch = "trunk"
         var refs: [String: String] = [:]
         var contentsAt: [String: (Int, Any)] = [:]
+        /// A ref whose answer has a sha but no `commit` object, as a sub-route's would.
+        var shaOnly: [String: String] = [:]
 
         static func file(_ text: String) -> (Int, Any) {
             (200, ["type": "file", "encoding": "base64", "size": text.utf8.count, "content": Data(text.utf8).base64EncodedString()])
@@ -45,8 +47,18 @@ struct VCSReviewReadsTests {
             let (status, reply): (Int, Any)
             if path.hasSuffix("/repos/sackheads/iris") { (status, reply) = (200, ["default_branch": defaultBranch, "full_name": "sackheads/iris"]) }
             else if let range = url.range(of: "/commits/") {
-                let ref = String(url[range.upperBound...].prefix { $0 != "?" }).removingPercentEncoding ?? ""
-                (status, reply) = refs[ref].map { (200, ["sha": $0] as Any) } ?? (422, ["message": "No commit found for SHA: \(ref)"])
+                // As GitHub routes it: an unencoded `/` splits off a sub-route (`<ref>/status`, the combined status, which
+                // answers with the ref's sha and no `commit`); one %2F-encoded segment is the whole ref.
+                let raw = String(url[range.upperBound...].prefix { $0 != "?" })
+                if raw.hasSuffix("/status"), let sha = refs[String(raw.dropLast("/status".count))] {
+                    (status, reply) = (200, ["sha": sha, "state": "pending", "statuses": [Any]()])
+                } else if let sha = shaOnly[raw.removingPercentEncoding ?? ""] {
+                    (status, reply) = (200, ["sha": sha])
+                } else {
+                    let ref = raw.removingPercentEncoding ?? ""
+                    (status, reply) = refs[ref].map { (200, ["sha": $0, "commit": ["message": "x"]] as Any) }
+                        ?? (422, ["message": "No commit found for SHA: \(ref)"])
+                }
             }
             else if path.hasSuffix("/pulls/9/reviews") { (status, reply) = (200, reviews) }
             else if path.hasSuffix("/pulls/9/comments") { (status, reply) = (200, inline) }
@@ -312,6 +324,21 @@ struct VCSReviewReadsTests {
         #expect(text.hasPrefix("sackheads/iris \(row.0) at \(row.1): a.txt (lines 1-1 of 1)\n1\tx"), "\(text)")
         #expect(!stub.sent.contains { $0.hasSuffix("/repos/sackheads/iris") }, "no default-branch lookup")
         #expect(stub.sent.last?.hasSuffix("contents/a.txt?ref=\(row.1)") == true, "\(stub.sent)")
+        let encoded = row.0.replacingOccurrences(of: "/", with: "%2F")
+        #expect(stub.sent.contains { $0.hasSuffix("/commits/\(encoded)") }, "the ref is one segment, / as %2F: \(stub.sent)")
+    }
+
+    @Test("a ref ending in a commits sub-route is the whole ref, never <ref>/status read at <ref> (Iris's dogfood review)")
+    func repoFileRefIsOneSegment() async {
+        let stub = Stub()
+        stub.refs["main"] = Self.baseSHA
+        stub.contents["a.txt"] = Stub.file("x\n")
+        #expect(await repoFile(["path": .string("a.txt"), "ref": .string("main/status")], stub)
+                == "Refused: main/status isn't a branch, tag or commit in sackheads/iris.")
+        #expect(!stub.sent.contains { $0.contains("/contents/") }, "nothing read at main: \(stub.sent)")
+        stub.shaOnly["odd"] = Self.baseSHA
+        #expect(await repoFile(["path": .string("a.txt"), "ref": .string("odd")], stub) == "Refused: GitHub did not report the commit odd names.",
+                "an answer with no commit object isn't a commit")
     }
 
     @Test("a file a PR deleted: pr_file says it doesn't exist at the head, and repo_file reads it at the base")
@@ -351,11 +378,12 @@ struct VCSReviewReadsTests {
 
     nonisolated static let token = "ghp_TestToken1234567890abcdef"
 
-    private func whoami(login: String?, check: GitHubProxyClient.IdentityCheck?, _ stub: Stub) async -> String {
+    private func whoami(login: String?, check: GitHubProxyClient.IdentityCheck?, _ stub: Stub,
+                        tokenRefusal: @escaping @Sendable (String) -> String? = { _ in nil }) async -> String {
         let keychain = KeychainManager(serviceSuffix: ".test-\(UUID().uuidString)")
         keychain.replaceSecrets(["token": Self.token], service: KeychainManager.githubService)
         let client = GitHubProxyClient(keychain: keychain, isRepoAllowed: { $0 == "sackheads/iris" }, transport: stub,
-                                       identity: { (login, check) })
+                                       tokenRefusal: tokenRefusal, identity: { (login, check) })
         return await VCSTool.$caller.withValue(.owner) { await VCSTool.execute(args: ["action": .string("whoami")], client: client) }
     }
 
@@ -370,6 +398,9 @@ struct VCSReviewReadsTests {
         #expect(unverified.hasPrefix("Unverified: the identity check didn't confirm the token is iris-main's"), "\(unverified)")
         #expect(!unverified.contains("401"), "the check's own words aren't echoed: one fixed sentence")
         #expect(await whoami(login: nil, check: nil, stub) == "No GitHub account is configured, so vcs acts as no one.")
+        let swapped = await whoami(login: "iris-main", check: .match, stub, tokenRefusal: { _ in GitHubProxyClient.tokenChangedRefusal })
+        #expect(swapped.hasPrefix("Not verified: GitHub's token changed since Iris checked iris-main's account"),
+                "a swapped token isn't claimed verified (#1914, Iris's dogfood review): \(swapped)")
         #expect(stub.sent.isEmpty, "whoami makes no request")
         #expect(!VCSTool.Action.whoami.returnsOthersWords && !VCSTool.Action.whoami.writes, "no taint, no ask")
     }

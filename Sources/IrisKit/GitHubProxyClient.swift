@@ -43,6 +43,9 @@ struct GitHubProxyClient {
         guard let login else { return "No GitHub account is configured, so vcs acts as no one." }
         let shownLogin = Self.shown(login)
         switch check {
+        case .match? where credentialRefusal() != nil:
+            // #1914: the stored token changed since the check (`iris --set-github-token`); the refusal starts the re-check.
+            return "Not verified: GitHub's token changed since Iris checked \(shownLogin)'s account; it's being re-checked, so vcs acts as no one until it is."
         case .match?:
             return "vcs acts on GitHub as \(shownLogin): verified, the token is that account's."
         case nil:
@@ -607,7 +610,7 @@ extension GitHubProxyClient {
             sha = head
         }
         return await file(repo: repo, sha: sha, at: "#\(pr)'s head", heading: "\(repo) #\(pr) at \(sha)", action: "pr_file",
-                          tooLarge: "fetch the PR and read_file it", path: path, range: range)
+                          tooLarge: "in a bound workspace, vcs fetch the PR and read it with git show origin/pr/\(pr):<path>; a session with no workspace can't read it", path: path, range: range)
     }
 
     /// #1908: one file at `ref`, a branch, tag or commit, or the repository's default branch (GitHub's `default_branch`,
@@ -630,18 +633,22 @@ extension GitHubProxyClient {
         if let refusal = Self.refRefusal(name) { return refusal }
         let shownRef = Self.shown(name)
         let sha: String
-        switch await perform(method: "GET", repo: repo, path: "commits/" + Self.pathEncoded(name)) {
+        // One segment, `/` as %2F: unencoded, `main/status` is `commits/main` + its `/status` sub-route, which answers with
+        // main's sha (Iris's dogfood review, checked on the API); a commit's answer always carries a `commit` object.
+        let unreserved = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        guard let segment = name.addingPercentEncoding(withAllowedCharacters: unreserved) else { return "Refused: the request could not be built." }
+        switch await perform(method: "GET", repo: repo, path: "commits/" + segment) {
         case .refused(let message):
             return message.hasPrefix("GitHub returned HTTP 404") || message.hasPrefix("GitHub returned HTTP 422")
                 ? "Refused: \(shownRef) isn't a branch, tag or commit in \(Self.shown(repo))." : message
         case .done(let json, _):
-            guard let resolved = json["sha"] as? String, Self.isFullSHA(resolved) else {
+            guard let resolved = json["sha"] as? String, Self.isFullSHA(resolved), json["commit"] is [String: Any] else {
                 return "Refused: GitHub did not report the commit \(shownRef) names."
             }
             sha = resolved
         }
         return await file(repo: repo, sha: sha, at: shownRef, heading: "\(repo) \(name) at \(sha)", action: "repo_file",
-                          tooLarge: "fetch it and read_file it", path: path, range: range)
+                          tooLarge: "in a bound workspace, vcs fetch its branch and read it with git show origin/<branch>:<path>; a session with no workspace can't read it", path: path, range: range)
     }
 
     /// #1908: why `ref` isn't a branch, tag or commit name `repo_file` reads at, or nil: git's own name rules, narrowed.

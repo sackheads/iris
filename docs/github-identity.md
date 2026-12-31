@@ -79,7 +79,8 @@ happens: a repo not on the list sends nothing.
     - `whoami` (#1908): which account `vcs` acts as, from what the identity check recorded, so a session can confirm
       it without posting something and reading its author. It names the configured login and whether the token is
       verified as that account's, unverified, or another account's (that account named), or says the check hasn't
-      finished yet. It makes no request, needs no `repo`, never shows the token or its fingerprint, and doesn't taint.
+      finished yet, or that the token changed since it ran
+      (another process set a new one, and the re-check starts then). It makes no request, needs no `repo`, never shows the token or its fingerprint, and doesn't taint.
     - `pr_list` (#1862): PRs by `state` (open by default, closed or all), newest first, one line each (number,
       title, draft, head and base), up to `limit` (1 to 50, default 50).
     - `issue_create` and `issue_comment` (#1862): open an issue, or comment on one. Like `pr_comment`, they post
