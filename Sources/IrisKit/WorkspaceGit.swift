@@ -317,51 +317,10 @@ enum WorkspaceGit {
                 refusals.append("Iris cannot read \(path); fix or remove it to end this.")
                 continue
             }
-            var last: [String: String?] = [:]
-            var order: [String] = []
-            for e in entries {
-                if last[e.key] == nil { order.append(e.key) }
-                last[e.key] = .some(e.value)
-            }
-            var filters: Set<String> = []
-            var unsafe: [String] = []
-            for key in order {
-                let value = (last[key] ?? nil) ?? ""
-                let parts = key.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
-                let section = parts[0], name = parts.count > 1 ? parts[parts.count - 1] : ""
-                if (section == "include" || section == "includeif") && name == "path" { unsafe.append(key); continue }
-                // Either can point git's worktree outside the folder, so clean, checkout and reset act
-                // there. A submodule's own `core.worktree`, its checkout inside the folder, is fine.
-                if key == "core.worktree", !worktreeInside(value, config: path, source: source) { unsafe.append(key); continue }
-                if key == "core.bare", isTrue(last[key] ?? nil) { unsafe.append(key); continue }
-                guard parts.count > 2 else {
-                    // Every alias, not only `!`: `-c <key>=<program>` in one is applied after these
-                    // overrides (probed). An empty alias fails to expand and runs nothing.
-                    if section == "alias", parts.count == 2 {
-                        result.overrides.append((key, "")); result.found.append(key)
-                    }
-                    continue
-                }
-                var replacement: String?
-                switch (section, name) {
-                case ("filter", "clean"), ("filter", "smudge"), ("filter", "process"):
-                    if lfsValues[key] != value { replacement = ""; filters.insert(String(key.dropLast(name.count + 1))) }
-                case ("diff", "textconv"): replacement = "cat"
-                case ("diff", "command"): replacement = externalDiff
-                case ("merge", "driver"): replacement = "false"
-                case ("submodule", "update") where value.hasPrefix("!"): replacement = "checkout"
-                case ("difftool", "cmd"), ("mergetool", "cmd"): replacement = "true"
-                // A built-in tool's program; empty falls back to the tool's own name on PATH.
-                case ("difftool", "path"), ("mergetool", "path"): replacement = ""
-                case ("tar", "command"): replacement = "cat"
-                case ("remote", "uploadpack"), ("remote", "receivepack"), ("remote", "vcs"):
-                    unsafe.append(key); continue
-                default: break
-                }
-                if let replacement { result.overrides.append((key, replacement)); result.found.append(key) }
-            }
-            // A required filter whose program is emptied would fail every checkout.
-            for filter in filters.sorted() { result.overrides.append((filter + ".required", "false")) }
+            let classified = classify(entries, config: path, source: source)
+            result.overrides += classified.overrides
+            result.found += classified.found
+            let unsafe = classified.unsafe
             if !unsafe.isEmpty {
                 refusals.append("\(path) sets \(unsafe.joined(separator: ", ")), which Iris cannot override; remove "
                                 + (unsafe.count == 1 ? "it" : "them") + " from \(path) to end this.")
@@ -369,6 +328,61 @@ enum WorkspaceGit {
         }
         result.refusal = refusals.isEmpty ? nil : refusals.joined(separator: " ")
         return result
+    }
+
+    /// One config's keys that run a program with a name of the repository's choosing (`found`, each with the override
+    /// that stops it) and those no override can stop (`unsafe`): `adopted`'s reading, and `GitReadBaselines`', which
+    /// fingerprints no repository holding either (dev-3's #1960 review). git-lfs's exact values are neither.
+    static func classify(_ entries: [GitConfigFile.Entry], config path: String, source: String)
+        -> (overrides: [(key: String, value: String)], found: [String], unsafe: [String]) {
+        var overrides: [(key: String, value: String)] = []
+        var found: [String] = []
+        var last: [String: String?] = [:]
+        var order: [String] = []
+        for e in entries {
+            if last[e.key] == nil { order.append(e.key) }
+            last[e.key] = .some(e.value)
+        }
+        var filters: Set<String> = []
+        var unsafe: [String] = []
+        for key in order {
+            let value = (last[key] ?? nil) ?? ""
+            let parts = key.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+            let section = parts[0], name = parts.count > 1 ? parts[parts.count - 1] : ""
+            if (section == "include" || section == "includeif") && name == "path" { unsafe.append(key); continue }
+            // Either can point git's worktree outside the folder, so clean, checkout and reset act
+            // there. A submodule's own `core.worktree`, its checkout inside the folder, is fine.
+            if key == "core.worktree", !worktreeInside(value, config: path, source: source) { unsafe.append(key); continue }
+            if key == "core.bare", isTrue(last[key] ?? nil) { unsafe.append(key); continue }
+            guard parts.count > 2 else {
+                // Every alias, not only `!`: `-c <key>=<program>` in one is applied after these
+                // overrides (probed). An empty alias fails to expand and runs nothing.
+                if section == "alias", parts.count == 2 {
+                    overrides.append((key, "")); found.append(key)
+                }
+                continue
+            }
+            var replacement: String?
+            switch (section, name) {
+            case ("filter", "clean"), ("filter", "smudge"), ("filter", "process"):
+                if lfsValues[key] != value { replacement = ""; filters.insert(String(key.dropLast(name.count + 1))) }
+            case ("diff", "textconv"): replacement = "cat"
+            case ("diff", "command"): replacement = externalDiff
+            case ("merge", "driver"): replacement = "false"
+            case ("submodule", "update") where value.hasPrefix("!"): replacement = "checkout"
+            case ("difftool", "cmd"), ("mergetool", "cmd"): replacement = "true"
+            // A built-in tool's program; empty falls back to the tool's own name on PATH.
+            case ("difftool", "path"), ("mergetool", "path"): replacement = ""
+            case ("tar", "command"): replacement = "cat"
+            case ("remote", "uploadpack"), ("remote", "receivepack"), ("remote", "vcs"):
+                unsafe.append(key); continue
+            default: break
+            }
+            if let replacement { overrides.append((key, replacement)); found.append(key) }
+        }
+        // A required filter whose program is emptied would fail every checkout.
+        for filter in filters.sorted() { overrides.append((filter + ".required", "false")) }
+        return (overrides, found, unsafe)
     }
 
     /// The environment additions for a host command: each override, except that a key the person

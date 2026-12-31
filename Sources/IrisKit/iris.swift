@@ -234,10 +234,7 @@ actor IrisEngine {
         }
         executor.isRoleConversation = { [weak state] id in
             guard let state else { return true }
-            return await MainActor.run {
-                state.conversations.first { $0.id == id }?.role != nil
-                    || state.conversations.first { $0.id == state.delegationRoot(of: id) }?.role != nil
-            }
+            return await MainActor.run { state.runsInRoleBox(id) }
         }
         // #1837: the network or GitHub switch of the conversation's agent profile, or of the conversation that delegated
         // to it, as resolved this turn; the wider of the two. No state: off.

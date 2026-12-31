@@ -23,8 +23,8 @@ final class GitReadBaselines: @unchecked Sendable {
     static let folders = ["info", "hooks"]
 
     /// `repo`'s fingerprint, or nil when there's nothing safe to fingerprint: a file that can't be read, a symlink anywhere
-    /// in what's covered (it could point at a folder a sandbox writes), or a config git would extend with another file
-    /// (`include.path`, `includeIf.*.path`) or that `GitConfigFile` can't parse. Nil means the read asks.
+    /// in what's covered (it could point at a folder a sandbox writes), or a config `GitConfigFile` can't parse or that isn't
+    /// `trustable`. Nil means the read asks, each time.
     static func fingerprint(_ repo: GitRead.Repository) -> String? {
         var hasher = SHA256()
         let fm = FileManager.default
@@ -54,8 +54,7 @@ final class GitReadBaselines: @unchecked Sendable {
                 case S_IFREG:
                     guard let data = fm.contents(atPath: path) else { return nil }
                     if relative == "config" || relative == "config.worktree" {
-                        guard let entries = GitConfigFile.parse(data),
-                              !entries.contains(where: { $0.key.hasPrefix("include.") || $0.key.hasPrefix("includeif.") }) else { return nil }
+                        guard let entries = GitConfigFile.parse(data), trustable(entries, config: path, repo: repo) else { return nil }
                     }
                     add("file \(relative) \(info.st_mode & 0o7777)")
                     hasher.update(data: data)
@@ -64,6 +63,16 @@ final class GitReadBaselines: @unchecked Sendable {
             }
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Whether a config can be vouched for by one approved read: it names no program of the repository's choosing that a
+    /// silent read could run (a filter driver, which `git status` and `git diff` run even with GitRead's flags: dev-3's
+    /// #1960 review, probed on git 2.54; a textconv, a diff or merge driver, a tool) and nothing Iris can't override (an
+    /// include, a worktree outside, `core.bare`), as `WorkspaceGit.classify` reads them, git-lfs's exact values allowed.
+    /// An alias is let through: GitRead runs built-in subcommands only, which no alias can replace.
+    private static func trustable(_ entries: [GitConfigFile.Entry], config: String, repo: GitRead.Repository) -> Bool {
+        let classified = WorkspaceGit.classify(entries, config: config, source: repo.workTree ?? repo.gitDir)
+        return classified.unsafe.isEmpty && classified.found.allSatisfy { $0.hasPrefix("alias.") }
     }
 
     /// Records `repo` as it is now, on the owner's approval of a read in it. False when it can't be fingerprinted.

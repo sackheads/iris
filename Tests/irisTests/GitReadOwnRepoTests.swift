@@ -104,6 +104,33 @@ struct GitReadOwnRepoTests {
         #expect(GitReadBaselines.fingerprint(f.repo()) == nil && !own(f))
     }
 
+    /// dev-3's #1960 review: a filter driver the repository names runs on `git status` and `git diff` even under GitRead's
+    /// prefix, environment and forced flags (probed on git 2.54), so one approved read mustn't vouch for it.
+    @Test("a config naming a program of the repository's choosing is never fingerprinted, so every read there asks", arguments: [
+        "[filter \"x\"]\n\tclean = /usr/bin/touch RAN\n",
+        "[filter \"x\"]\n\tprocess = /usr/bin/true\n",
+        "[diff \"x\"]\n\ttextconv = /usr/bin/true\n",
+        "[merge \"x\"]\n\tdriver = /usr/bin/true\n",
+        "[core]\n\tbare = true\n",
+        "[filter \"lfs\"]\n\tclean = git-lfs clean -- %f --evil\n",
+    ])
+    func programKeysAsk(_ config: String) throws {
+        let f = try fixture(); defer { f.remove() }
+        try config.write(toFile: f.gitDir + "/config", atomically: true, encoding: .utf8)
+        #expect(GitReadBaselines.fingerprint(f.repo()) == nil, "\(config)")
+        #expect(!f.baselines.record(f.repo()) && !own(f))
+    }
+
+    @Test("the controls: git-lfs's own values and an alias are fingerprinted, since a silent read runs neither")
+    func lfsAndAliasFingerprint() throws {
+        let f = try fixture(); defer { f.remove() }
+        let lfs = WorkspaceGit.lfsValues.sorted { $0.key < $1.key }.map { "\t\($0.key.split(separator: ".").last!) = \($0.value)" }
+        try ("[core]\n\tbare = false\n[filter \"lfs\"]\n" + lfs.joined(separator: "\n") + "\n[alias]\n\tst = status\n")
+            .write(toFile: f.gitDir + "/config", atomically: true, encoding: .utf8)
+        #expect(GitReadBaselines.fingerprint(f.repo()) != nil)
+        #expect(f.baselines.record(f.repo()) && own(f))
+    }
+
     @Test("outside the role box, a repository in the box's own folders asks; inside the box it reads as today")
     func boxFoldersUnboxedAsk() throws {
         let f = try fixture(); defer { f.remove() }
