@@ -181,6 +181,9 @@ struct InboxView: View {
 
                 Text(item.situation).font(.body)
 
+                // #1921 part 2: a job run's proposals, each declinable on its own before the one approve.
+                JobProposalsSection(state: state, itemId: item.id, open: item.state == .open)
+
                 // #943 review finding 3: awaitingDeliveryItems() surfaces an item Brian already
                 // answered (no live recipient yet) so it doesn't vanish — but it is read-only
                 // here: re-offering the response area would invite submitting a second answer,
@@ -189,7 +192,9 @@ struct InboxView: View {
                     switch item.responseMode.inboxAffordance {
                     case .optionsAndFreeform:
                         optionsSection(item)
-                        freeTextSection(item, required: false)
+                        // #1921 part 2: a job's proposals take only their options, so no written answer; Submit stays.
+                        freeTextSection(item, required: false,
+                                        area: InboxAnswerArea(proposals: ((try? state.store.proposals.binding(itemId: item.id)) ?? nil) != nil))
                     case .freeformOnly:
                         freeTextSection(item, required: true)
                     case .timedVetoCountdown:
@@ -332,16 +337,19 @@ struct InboxView: View {
         }
     }
 
-    private func freeTextSection(_ item: InboxItem, required: Bool) -> some View {
+    private func freeTextSection(_ item: InboxItem, required: Bool, area: InboxAnswerArea = InboxAnswerArea(proposals: false)) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(required ? "Your answer" : "Or write your own").font(.caption).foregroundColor(.secondary)
-            TextEditor(text: $freeText)
-                .frame(minHeight: 60, maxHeight: 120)
-                .font(.body)
-                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
+            if area.writtenAnswer {
+                Text(required ? "Your answer" : "Or write your own").font(.caption).foregroundColor(.secondary)
+                TextEditor(text: $freeText)
+                    .frame(minHeight: 60, maxHeight: 120)
+                    .font(.body)
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
+            }
             routingDisclosure(item)
-            Button(submitting ? "Submitting…" : "Submit") { submit(item) }
-                .disabled(submitting || (chosenOptionId == nil && freeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+            // With no box, `freeText` stays empty, so Submit waits for an option.
+            if area.submit { Button(submitting ? "Submitting…" : "Submit") { submit(item) }
+                .disabled(submitting || (chosenOptionId == nil && freeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)) }
         }
     }
 
@@ -356,8 +364,10 @@ struct InboxView: View {
     private func routingDisclosure(_ item: InboxItem) -> some View {
         let targets = IrisEngine.inboxHumanRouteTargets(item: item).map { routeDescription($0, item: item) }
         let notify = IrisEngine.inboxNotifyTargets(item: item).map { routeDescription($0, item: item) }
+        // #1921 part 2: a job's proposals go to no session; Iris runs the approved calls itself.
+        let proposals = ((try? state.store.proposals.binding(itemId: item.id)) ?? nil) != nil
         return VStack(alignment: .leading, spacing: 2) {
-            Label("Your answer, with your authority, goes to: \(targets.joined(separator: ", "))",
+            Label(proposals ? JobProposals.answerDisclosure : "Your answer, with your authority, goes to: \(targets.joined(separator: ", "))",
                   systemImage: "arrow.turn.up.right")
                 .font(.caption.weight(.semibold))
             if !notify.isEmpty {

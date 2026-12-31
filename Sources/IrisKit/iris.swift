@@ -1888,7 +1888,7 @@ actor IrisEngine {
             await MainActor.run { localState?.bumpInboxRevision() }
             return "Closed inbox item \(threadId)."
         case .failure(.notOwner): return "Not closed: that item belongs to a different chain."
-        case .failure(.loopApproval): return "Not closed: Iris raised that item to ask Brian about this loop (a call it was refused, or its spend cap), and only his answer closes it."
+        case .failure(.loopApproval): return "Not closed: Iris raised that item to ask Brian about a loop (a call it was refused, or its spend cap) or about a job run's proposals, and only his answer closes it."
         case .failure(.itemClosed): return "That item is already closed."
         case .failure(.awaitingDelivery): return "Not closed: Brian's answer to it is still being delivered. Close it once you have it."
         case .failure: return "Not closed: no inbox item has that thread_id."
@@ -2038,7 +2038,7 @@ actor IrisEngine {
                     return "Not raised: Brian has answered thread \(threadId), but his answer has not reached its recipients yet. Follow up once it has."
                 case .failure(.loopApproval):
                     await MainActor.run { localState?.refundInboxEmit(from: conversationId) }
-                    return "Not raised: Iris raised thread \(threadId) to ask Brian about this loop (a call it was refused, or its spend cap), and it can't be followed up or changed."
+                    return "Not raised: Iris raised thread \(threadId) to ask Brian about a loop (a call it was refused, or its spend cap) or about a job run's proposals, and it can't be followed up or changed."
                 case .failure(.unknownThread):
                     await MainActor.run { localState?.refundInboxEmit(from: conversationId) }
                     return "Not raised: no thread \(threadId) exists."
@@ -2485,8 +2485,22 @@ actor IrisEngine {
         }
         if let choice, !item.options.contains(where: { $0.id == choice }) { return .refused("That option is not on this item.") }
 
+        // #1921 part 2 (the minder's review): a job run's proposals item is settled by Iris itself, running or declining the
+        // calls, so its answer goes to no session (not the job's next run, not the pinned Iris), and only its two options
+        // decide it: a written answer alone neither runs nor declines anything.
+        let proposalsItem = (try? store.proposals.binding(itemId: item.id)) ?? nil != nil
+        if proposalsItem, choice == nil { return .refused(JobProposals.pickAnOptionRefusal) }
+        // Iris's dogfood review: an approve that can't run (the job deleted, the set changed) is refused before it's
+        // recorded, so the item stays open and says why instead of closing on nothing.
+        if proposalsItem, choice == JobProposals.approveAllOption, let runner = await jobRunner(),
+           case .failure(let refusal) = await runner.proposalsPrecheck(itemId: item.id) {
+            return .refused("Not run: \(refusal.reason).")
+        }
         let answer = InboxAnswer(chosenOptionId: choice, freeText: freeText, at: Date())
-        let outcome = await recordAndDeliverInboxAnswer(item: item, answer: answer, store: store, deliver: deliver)
+        let outcome = await recordAndDeliverInboxAnswer(item: item, answer: answer, store: store, deliver: deliver,
+                                                        targets: proposalsItem ? [] : nil)
+        // A refused answer (another one won, or the item closed) runs and declines nothing.
+        if proposalsItem, case .refused = outcome { return outcome }
         // #1425 A2: Brian chose to run a call an unattended loop held. His answer is delivered above as his words;
         // the call runs after it, in a task of its own (a command can take minutes), and its result arrives as an event.
         if let choice, choice == UnattendedLoop.runOnceOption || choice == UnattendedLoop.alwaysOption {
@@ -2510,11 +2524,22 @@ actor IrisEngine {
         // #1425 B: an answer to a loop's spend-cap warning changes that loop's cap, and only such an answer does.
         let localState = state
         await MainActor.run { localState?.applyLoopCapAnswer(itemId: item.id, choice: choice) }
+        // #1921 part 2: a job run's proposals. Approve runs those still pending, each once, after the answer is recorded;
+        // any other answer declines them, so nothing can run them later.
+        if (try? store.proposals.binding(itemId: item.id)) ?? nil != nil, let runner = await jobRunner() {
+            if choice == JobProposals.approveAllOption {
+                proposalRunForTesting = Task { _ = await runner.runProposals(itemId: item.id) }
+            } else {
+                await runner.declineProposals(itemId: item.id)
+            }
+        }
         return outcome
     }
 
     /// The last approved loop call's run, so a test can wait for it.
     private(set) var loopApprovalRunForTesting: Task<Void, Never>?
+    /// The last approved proposals' run (#1921 part 2), so a test can wait for it.
+    private(set) var proposalRunForTesting: Task<Void, Never>?
 
     /// #1425 A2: runs the one call bound to `itemId` (`InboxStore.bindLoopCall`), exactly as it was held: its stored
     /// arguments and directory, never anything read from the item's text. Only Brian's answer in the Inbox reaches
@@ -2606,11 +2631,12 @@ actor IrisEngine {
     /// The shared tail of a submitted answer and a veto's automatic one: store the answer with every
     /// target it still has to reach (the store refuses unless the item is open, so exactly one caller
     /// wins), then deliver and keep what did not arrive pending.
+    /// `targets`: where the answer goes, when the caller decides it (a proposals item: nowhere); nil routes as the item says.
     private func recordAndDeliverInboxAnswer(item: InboxItem, answer: InboxAnswer, store: ConversationStore,
-                                             deliver: InboxDeliver) async -> InboxSubmitOutcome {
+                                             deliver: InboxDeliver, targets given: [String]? = nil) async -> InboxSubmitOutcome {
         let localState0 = state
         let itemId = item.id
-        let targets = Self.inboxRouteTargets(item: item, answer: answer)
+        let targets = given ?? Self.inboxRouteTargets(item: item, answer: answer)
         do {
             switch try store.inbox.submitAnswer(itemId: itemId, answer: answer, pendingTargets: targets) {
             case .success: break
@@ -4883,7 +4909,7 @@ actor IrisEngine {
         if !isUnattended && principal == .main {
         toolsList.append(FunctionDeclaration(
             name: "schedule_job",
-            description: "Create a recurring job. Give a cron expression (five fields: minute hour day-of-month month day-of-week, 0 = Sunday) with an optional IANA timezone, or intervalSeconds, or hour/minute/weekdays (1 = Sunday … 7 = Saturday). The job persists across restarts; by default a job that was due while the app was asleep runs once on wake rather than replaying every tick it missed, which `catch_up` changes, and by default a fire that finds the previous run still going is dropped, which `overlap` changes. Each prompt job's fire runs in the background, in a hidden conversation of its own, and reports one card into the pinned 'Iris' conversation (your main conversation) — it does not interrupt this one, and nobody is there to approve a gated tool, so a job whose work needs approval stops and says so, unless the job was created with a grant that covers it (mounts and network, below). A job with profile 'mutating' asks the user to approve it first, showing its mounts and network; so does any job created from Iris itself, or from a conversation that has received a message from another session or a background subagent's report. If the user declines, the job is not created: say so, and do not create a narrower one (such as read-only) unless they ask. A job is read-only unless you say otherwise, and a read-only fire is offered only tools that read: files, memory, the web, and commands run inside the sandbox VM. Every tool that changes anything is refused — writing files, saving or editing facts, memory, soul or profile, creating skills, scheduling work, setting a workspace, messaging a session, delegating, sending mail, creating calendar or task items, and any command outside the VM. Once a run has read untrusted content (mail, a web page, a file it didn't write, an MCP result), sending mail, creating calendar events or tasks, searching the web (the query leaves the Mac), and any MCP tool not marked read-only are refused in it unless the job carries that tool in outbound_exemptions, which the user approves when the job is created. A read-only job may carry the search_web exemption, and no other, so give it one when a read-only job needs to search the web after reading untrusted content. Pass profile 'mutating' when the job must change something; it is accepted only when the container runtime is installed and sandboxing is switched on, and a fire that finds the VM gone is refused rather than run on the host. A job can also carry a gate, checked on its cadence, so it only runs when something actually changed: gate_url (a HEAD request whose ETag, Last-Modified or Content-Length moved), gate_path (a file's mtime, size or contents, or the newest change under a directory), or gate_script (a shell script run inside the sandbox VM with the directories in gate_mounts attached read-only, with no internet unless gate_network is true). A gate script's verdict is the LAST LINE of its standard output, which must be exactly CHANGED or UNCHANGED — never the exit code, which means different things to diff and grep; anything else, a non-zero exit or a timeout counts as a gate failure, and three in a row pause the job. Whatever the script printed before that line is given to the run as untrusted context. A gate script is always reviewed by the user before the job is created, Vibecop or not — shown the script, the directories it may read, whether it has the network and its timeout together, so mount only what the check actually needs. A gate that finds nothing changed costs no model turn at all. For a check or digest that needs no thinking, give script instead of prompt: a shell script run inside the sandbox VM on every fire with no model turn at all (script_mounts read-only, script_network off by default, script_timeout_seconds 5-3600). Its last line of output becomes the card, which posts only on the first run, a failure, or a change; the user reviews the script before the job is created; and a stored script that has changed since then never runs. Use this whenever the user asks to be reminded of something or to have something done on a schedule. Never use shell cron for this; calling this tool is the whole job. Example: every weekday at 9 → cron '0 9 * * 1-5'.",
+            description: "Create a recurring job. Give a cron expression (five fields: minute hour day-of-month month day-of-week, 0 = Sunday) with an optional IANA timezone, or intervalSeconds, or hour/minute/weekdays (1 = Sunday … 7 = Saturday). The job persists across restarts; by default a job that was due while the app was asleep runs once on wake rather than replaying every tick it missed, which `catch_up` changes, and by default a fire that finds the previous run still going is dropped, which `overlap` changes. Each prompt job's fire runs in the background, in a hidden conversation of its own, and reports one card into the pinned 'Iris' conversation (your main conversation) — it does not interrupt this one, and nobody is there to approve a gated tool, so a job whose work needs approval stops and says so, unless the job was created with a grant that covers it (mounts and network, below). A job with profile 'mutating' asks the user to approve it first, showing its mounts and network; so does any job created from Iris itself, or from a conversation that has received a message from another session or a background subagent's report. If the user declines, the job is not created: say so, and do not create a narrower one (such as read-only) unless they ask. A job is read-only unless you say otherwise, and a read-only fire is offered only tools that read: files, memory, the web, and commands run inside the sandbox VM. Every tool that changes anything on this Mac is refused — writing files, saving or editing facts, memory, soul or profile, creating skills, scheduling work, setting a workspace, messaging a session, delegating, and any command outside the VM. Sending mail, creating calendar or task items, any MCP tool not marked read-only, and ask_peer (a message to an A2A peer) are proposed instead of run: each call waits in the user's Inbox, shown in full, and runs only if they approve it after the run, so a read-only job can still prepare them. In any job, once a run has read untrusted content (mail, a web page, a file it didn't write, an MCP result), those outbound calls are proposed the same way unless the job carries that tool in outbound_exemptions, which the user approves when the job is created, and searching the web (the query leaves the Mac) is refused without one; ask_peer is always proposed. A read-only job may carry the search_web exemption, and no other, so give it one when a read-only job needs to search the web after reading untrusted content. Pass profile 'mutating' when the job must change something on this Mac, or must send without the user's yes on each call; it is accepted only when the container runtime is installed and sandboxing is switched on, and a fire that finds the VM gone is refused rather than run on the host. A job can also carry a gate, checked on its cadence, so it only runs when something actually changed: gate_url (a HEAD request whose ETag, Last-Modified or Content-Length moved), gate_path (a file's mtime, size or contents, or the newest change under a directory), or gate_script (a shell script run inside the sandbox VM with the directories in gate_mounts attached read-only, with no internet unless gate_network is true). A gate script's verdict is the LAST LINE of its standard output, which must be exactly CHANGED or UNCHANGED — never the exit code, which means different things to diff and grep; anything else, a non-zero exit or a timeout counts as a gate failure, and three in a row pause the job. Whatever the script printed before that line is given to the run as untrusted context. A gate script is always reviewed by the user before the job is created, Vibecop or not — shown the script, the directories it may read, whether it has the network and its timeout together, so mount only what the check actually needs. A gate that finds nothing changed costs no model turn at all. For a check or digest that needs no thinking, give script instead of prompt: a shell script run inside the sandbox VM on every fire with no model turn at all (script_mounts read-only, script_network off by default, script_timeout_seconds 5-3600). Its last line of output becomes the card, which posts only on the first run, a failure, or a change; the user reviews the script before the job is created; and a stored script that has changed since then never runs. Use this whenever the user asks to be reminded of something or to have something done on a schedule. Never use shell cron for this; calling this tool is the whole job. Example: every weekday at 9 → cron '0 9 * * 1-5'.",
             parameters: Schema(
                 type: "OBJECT",
                 properties: [
@@ -4902,7 +4928,7 @@ actor IrisEngine {
                     "weekday": Schema(type: "INTEGER", description: "Cron weekday (1=Sunday, 2=Monday, ..., 7=Saturday)"),
                     "weekdays": Schema(type: "ARRAY", description: "Cron weekdays, 1=Sunday … 7=Saturday; e.g. [2,3,4,5,6] for Monday–Friday. Prefer this over five separate jobs.", items: Schema(type: "INTEGER")),
                     "intervalSeconds": Schema(type: "INTEGER", description: "Simple recurring interval in seconds (e.g. 3600 for every hour)"),
-                    "profile": Schema(type: "STRING", description: "'readOnly' (default) or 'mutating'. Use 'mutating' only when the job's work must change something: its commands always run in the container VM, so it needs the runtime installed and sandboxing switched on, and that is re-checked at every fire."),
+                    "profile": Schema(type: "STRING", description: "'readOnly' (default) or 'mutating'. A read-only job that only reads and proposes outbound calls for the user's yes needs nothing more. Use 'mutating' only when the job's work must change something on this Mac, or send without proposing (with outbound_exemptions): its commands always run in the container VM, so it needs the runtime installed and sandboxing switched on, and that is re-checked at every fire."),
                     "gate_url": Schema(type: "STRING", description: "Only run the job when a HEAD request to this http(s) URL shows a new ETag, Last-Modified or Content-Length. Needs no sandbox."),
                     "gate_path": Schema(type: "STRING", description: "Only run the job when this absolute path changes: a file's mtime, size or contents, or the newest modification anywhere under a directory. The path must already exist, and a directory must hold fewer than 20,000 entries — checking a whole home folder on a cadence is refused, so name a narrower path or use gate_script. Needs no sandbox."),
                     "gate_script": Schema(type: "STRING", description: "Only run the job when this shell script says so. It runs inside the sandbox VM on every tick, and its LAST line of stdout must be exactly CHANGED or UNCHANGED (the exit code is not the verdict; a non-zero exit is a gate failure). Everything it printed before that line is handed to the run as untrusted context. Requires the container runtime and sandboxing. The user always reviews it before the job is created, whether or not Vibecop is on. It has no internet unless gate_network is true, but it can still reach services on this Mac."),
@@ -5085,9 +5111,12 @@ actor IrisEngine {
         // 5a's tool-list experiment declares them with no peers (perf pins the count to 0), still
         // `.main` and attended only; the Active Sessions line above stays absent at count 0.
         // #1888: the owner's A2A peers, on an attended main turn only; `hardStrip` below holds the same line.
-        let a2aPeers = principal == .main && !isUnattended ? await MainActor.run { localState?.a2aPeersForTools() ?? [] } : []
-        if AskPeerTool.isDeclared(principal: principal, isUnattended: isUnattended, configured: !a2aPeers.isEmpty) {
-            toolsList.append(AskPeerTool.declaration(peers: a2aPeers))
+        // #1921 part 2: and on a job's run, propose-only (`outboundGate` holds every ask for the owner's yes).
+        let askingJobRun = isUnattended && jobProfile != nil
+        let a2aPeers = principal == .main && (!isUnattended || askingJobRun) ? await MainActor.run { localState?.a2aPeersForTools() ?? [] } : []
+        if AskPeerTool.isDeclared(principal: principal, isUnattended: isUnattended, configured: !a2aPeers.isEmpty,
+                                  jobRun: askingJobRun) {
+            toolsList.append(AskPeerTool.declaration(peers: a2aPeers, proposeOnly: askingJobRun))
         }
         // #1851: the CLIs switched on and found, on an attended main turn outside a role session and the container
         // sandbox; `delegateExternal` refuses the same cases for a forged call, and `hardStrip` holds the first line.
@@ -5295,7 +5324,8 @@ actor IrisEngine {
         let nonOwnerTurn = stripBinding.map { !$0.isOwner } ?? false
         toolsList = Self.hardStrip(toolsList, isUnattended: isUnattended, principal: principal, guestOrigin: guestOrigin,
                                    nonOwner: nonOwnerTurn, binding: nonOwnerTurn ? stripBinding : nil,
-                                   keepUnattended: isEmittingJobRun ? Self.jobRunInboxTools : [])
+                                   keepUnattended: (isEmittingJobRun ? Self.jobRunInboxTools : [])
+                                       .union(askingJobRun ? [AskPeerTool.name] : []))
         // #1425: an unattended loop's turn isn't offered what a job run isn't, bar the session and inbox tools, and,
         // being stripped, a call to one is refused as not offered (#811). Beside the hard strip, so no sticky set brings one back.
         if UnattendedLoop.turn { toolsList.removeAll { UnattendedLoop.strippedTools.contains($0.name) } }
@@ -5314,9 +5344,10 @@ actor IrisEngine {
             // Only pay the hop when there is an MCP tool in the list to judge.
             let readOnlyMCP = toolsList.contains { JobProfile.isMCPTool($0.name) }
                 ? await MCPManager.shared.readOnlyToolNames() : []
+            // #1921 part 2: an outbound tool stays, propose-only (`outboundGate` holds every call to it for the owner).
             toolsList.removeAll {
-                JobProfile.readOnlyDenies($0.name, sandboxedRunCommand: sandboxed,
-                                          readOnlyMCPTools: readOnlyMCP)
+                JobProfile.readOnlyDenies($0.name, sandboxedRunCommand: sandboxed, readOnlyMCPTools: readOnlyMCP)
+                    && !JobProposals.isProposable($0.name, readOnlyMCPTools: readOnlyMCP)
             }
         }
 
@@ -6819,6 +6850,18 @@ actor IrisEngine {
         let localState = state
         guard let localState else { return isUnattended ? .refused(OutboundTools.unattendedRefusal(tool: call.name)) : .refused(Self.deniedToolResult) }
         let (tainted, exemption) = await MainActor.run { localState.outboundGateState(conversationId, tool: call.name) }
+        // #1921 part 2: a job run proposes instead of sending, held for the owner's yes in the Inbox. Always for `ask_peer`
+        // (no job sends to a peer itself) and in a read-only job (which writes nothing itself), and after outside input
+        // unless the job's own exemption lets that tool through.
+        let (jobRun, readOnlyJob) = await MainActor.run {
+            (localState.registeredRun(for: conversationId) != nil,
+             localState.conversations.first(where: { $0.id == conversationId })?.jobProfile == .readOnly)
+        }
+        if jobRun, JobProposals.isProposable(call.name, readOnlyMCPTools: readOnlyMCP),
+           call.name == AskPeerTool.name || readOnlyJob || (tainted && exemption == nil) {
+            let proposed = BlockedCall(toolName: call.name, args: call.args, cwd: workspacePath, reason: .approval)
+            return .refused(await MainActor.run { localState.recordJobProposal(call: proposed, in: conversationId) })
+        }
         guard tainted else { return .notGated }
         if let exemption {
             let isOwner = await callIsOwner(conversationId)
@@ -6852,7 +6895,9 @@ actor IrisEngine {
     /// the delegation chain, a bound session), and for a peer that isn't configured, all before any request. The
     /// answer goes back through `executeToolWithHooks`' guard as tool output.
     func askPeer(args: [String: JSONValue], conversationId: UUID?, isUnattended: Bool) async -> String {
-        guard principal == .main, !isUnattended, !UnattendedLoop.turn, let conversationId, let localState = state else {
+        // #1921 part 2: or as the owner's yes to a job run's proposal (`JobRunner.runProposal`), in that call's own run.
+        let ownerApproved = AskPeerTool.ownerApprovedProposal
+        guard principal == .main, ownerApproved || (!isUnattended && !UnattendedLoop.turn), let conversationId, let localState = state else {
             return "Not sent: ask_peer runs only in a conversation the user is in."
         }
         let (refusal, peers) = await MainActor.run {
@@ -7237,6 +7282,8 @@ actor IrisEngine {
 
     /// The two inbox tools a scheduled or polled job's run keeps through the unattended strip (#920 slice 1b).
     nonisolated static let jobRunInboxTools: Set<String> = ["inbox_item", resolveInboxItemTool]
+    /// What a job's run may keep through the unattended strip: the inbox tools, and `ask_peer`, propose-only (#1921 part 2).
+    nonisolated static let jobRunKeptTools: Set<String> = jobRunInboxTools.union([AskPeerTool.name])
 
     nonisolated static func hardStrip(_ tools: [FunctionDeclaration], isUnattended: Bool,
                                       principal: Principal, guestOrigin: Bool = false, nonOwner: Bool = false,
@@ -7246,8 +7293,8 @@ actor IrisEngine {
         // #966: approving as Iris never on a guest-steered turn (#1088 F6). `vcs` is left to the turn's binding below:
         // a guest's grant may let the role it steers spend Iris's account (#1088 S2).
         if guestOrigin { denied.formUnion(ToolExecutor.githubProxyTools) }
-        // `keepUnattended` only ever names the job-run inbox tools; it cannot lift any other unattended strip.
-        if isUnattended { denied.formUnion(unattendedNeverDeclared.subtracting(keepUnattended.intersection(jobRunInboxTools))) }
+        // `keepUnattended` only ever names the job-run tools (`jobRunKeptTools`); it cannot lift any other unattended strip.
+        if isUnattended { denied.formUnion(unattendedNeverDeclared.subtracting(keepUnattended.intersection(jobRunKeptTools))) }
         if principal != .main { denied.formUnion(mainOnlyDeclared) }
         // #974 gap A: a binding that is not the owner's is not offered the owner-only tools, or any tool
         // the table has no row for (an MCP server's or a plugin's). #1088 S1: nor a tool that spends an account
@@ -7769,6 +7816,12 @@ actor IrisEngine {
     /// approval this answer cannot change later in the turn. `profileDeniedThisTurn` carries that
     /// last fact out to the model-round loop, which ends the turn instead of letting the model
     /// spend its whole budget asking again.
+    /// Whether the conversation is a job's run, or a subagent working for one (`AppState.registeredRun`).
+    func isJobRun(_ conversationId: UUID) async -> Bool {
+        let localState = state
+        return await MainActor.run { localState?.registeredRun(for: conversationId) != nil }
+    }
+
     private func profileRefusal(for functionCall: FunctionCall, conversationId: UUID,
                                 workspacePath: String?, profile: JobProfile?) async -> String? {
         guard profile == .readOnly else { return nil }
@@ -7781,6 +7834,12 @@ actor IrisEngine {
             ? await MCPManager.shared.readOnlyToolNames() : []
         let denied = JobProfile.readOnlyDenies(functionCall.name, sandboxedRunCommand: sandboxed,
                                                readOnlyMCPTools: readOnlyMCP)
+        // #1921 part 2 (planner): an outbound call goes on to `outboundGate`, which makes it a proposal: no click widens
+        // what a read-only job's run can do, and the owner's yes runs one outbound call it proposed, as his own act.
+        if denied, JobProposals.isProposable(functionCall.name, readOnlyMCPTools: readOnlyMCP),
+           await isJobRun(conversationId) {
+            return nil
+        }
         switch Self.readOnlyVerdict(functionCall.name, denied: denied) {
         case .allowed: return nil
         case .unknownTool: return Self.unknownToolResult(functionCall.name)
@@ -9779,7 +9838,7 @@ actor IrisEngine {
     /// `readOnlyVerdict`. `JobProfileTests` pins this against a mutating job turn's declarations.
     nonisolated static let jobRunToolNames: Set<String> =
         pathWritingTools.union(toolsThatWriteNoPath).union(inlineDeclaredToolNames)
-            .subtracting(unattendedNeverDeclared.subtracting(jobRunInboxTools))   // #920 slice 1b: a job run keeps these
+            .subtracting(unattendedNeverDeclared.subtracting(jobRunKeptTools))   // #920 slice 1b, #1921 part 2: a job run keeps these
             .subtracting(jobToolDeclarations(isPinned: true).map(\.name))
             .subtracting(["rename_conversation", "propose_goal_contract", "goal_complete",
                           "amend_goal_contract", "reach_checkpoint", "waive_criterion", "delegate_milestone",

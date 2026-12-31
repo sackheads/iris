@@ -1490,6 +1490,14 @@ actor JobRunner {
             do { try ledger.setBlockedCall(runId: run.id, blockedCall) }
             catch { print("[JobRunner] could not store the blocked call for \(job.name): \(error)") }
         }
+        // #1921 part 2: what the run proposed goes to the Inbox, one item for the run, whatever ended it: a proposal made
+        // before a deadline or a stop is still the owner's to answer.
+        let proposals = turn.proposals
+        let proposingState = state
+        await MainActor.run {
+            _ = proposingState?.raiseJobProposalsItem(runConversationId: conversationId, runId: run.id, jobId: job.id,
+                                             jobName: job.name, proposals: proposals)
+        }
 
         // Decided before the card is built, because what happens to the schedule next is part of
         // what the card has to say: "failed" and "failed, trying again in a minute" are different
@@ -1613,6 +1621,12 @@ actor JobRunner {
         case refused(String)
     }
 
+    /// Why a set of proposals wasn't run (#1921 part 2).
+    struct ApprovalRefusal: Error, Equatable, Sendable {
+        let reason: String
+        init(_ reason: String) { self.reason = reason }
+    }
+
     /// The `triggerKind` an approved call's row records. Queried, so it is spelled once.
     static let approvalTriggerKind = "approval"
 
@@ -1678,54 +1692,7 @@ actor JobRunner {
     /// `runApproved(runId:)` once the run and its job are known. Split out only so the running
     /// count brackets every exit below.
     private func runApproved(job: Job, blocked: JobRun, call: BlockedCall, runId: UUID) async -> ApprovalOutcome {
-        guard call.reason != .profile else {
-            return await refuse(Self.profileNotApprovableRefusal, for: job)
-        }
-        guard let state, let engine else {
-            return await refuse(Self.runnerUnavailableRefusal, for: job)
-        }
-        // R10, again — the card does not offer this one, and a stale card in an old transcript
-        // still has a button that would try.
-        let protectedTarget = await MainActor.run { state.permissions.isProtectedWrite(call) }
-        if protectedTarget { return await refuse(Self.protectedWriteRefusal, for: job) }
-        // Outside the grant (#282 §0.13), the same shape as R10: the card does not offer it, and
-        // the claim below must not be spent on a call the executor can only refuse.
-        if call.grantNearest != nil { return await refuse(Self.outsideGrantRefusal, for: job) }
-        // R20: the profile is re-asked HERE, at click time, not inherited from the fire. Between
-        // the run that was blocked and this click the user can have uninstalled the runtime or
-        // turned sandboxing off, and the answer to "may this job do this?" changes with it. The
-        // click authorises the command; it does not authorise dropping the isolation, and nothing
-        // on the card would say the isolation had gone.
-        let sandboxed = sandboxAvailable()
-        // A `run_command` that came out of a background run is the container's or nobody's,
-        // whatever the profile. `readOnly` says so because the host is where its containment ends;
-        // `mutating` says so because the VM is what pays for its wider surface (R12).
-        if call.toolName == "run_command", !sandboxed {
-            return await refuse(Self.sandboxUnavailableReason, for: job)
-        }
-        if job.profile == .mutating, !sandboxed {
-            return await refuse(Self.sandboxUnavailableReason, for: job)
-        }
-        if job.profile == .readOnly {
-            // The same predicate the fire's dispatcher uses, asked again with today's answers: a
-            // tool this build has since taken off the allowlist, or an MCP server that no longer
-            // claims a tool is read-only, is refused now even though it was only an approval
-            // denial then.
-            let readOnlyMCP = JobProfile.isMCPTool(call.toolName)
-                ? await MCPManager.shared.readOnlyToolNames() : []
-            if JobProfile.readOnlyDenies(call.toolName, sandboxedRunCommand: sandboxed,
-                                         readOnlyMCPTools: readOnlyMCP) {
-                return await refuse(Self.profileNotApprovableRefusal, for: job)
-            }
-        }
-        // §0.8 again, at click time: the grant is re-checked before the approval is spent.
-        let grant = job.effectiveGrant
-        if let grant {
-            if let drift = JobGrant.drift(grant) { return await refuse(drift, for: job) }
-            if !grant.network, let detail = await checkIsolatedNetwork() {
-                return await refuse(Self.isolatedNetworkUnavailableReason(detail), for: job)
-            }
-        }
+        if let refusal = await approvalRefusal(job: job, call: call, proposal: false) { return await refuse(refusal, for: job) }
         // The claim, before anything runs. Every refusal above is a decision about the call rather
         // than a dispatch of it, so none of them burns it.
         do {
@@ -1739,7 +1706,143 @@ actor JobRunner {
         // after a call that can take an hour, and not never on a refusal below (D6 decision 16).
         await refreshAttention()
         await withdrawCardBanner(runId)
+        return await dispatchApproved(job: job, call: call, parentRunId: blocked.id).outcome
+    }
 
+    static let proposalsChangedRefusal = "the proposals changed after the item was shown, so this approval covers none of them"
+    static let notProposalsItemRefusal = "that item holds no job's proposals"
+
+    /// #1921 part 2: the owner approved a run's proposals in the Inbox. Each still pending runs, in the order proposed,
+    /// as its own child run of the run that proposed it, with its frozen call: never anything read from the item's text,
+    /// and never a model. A proposal declined before the tap stays unrun; one the checks refuse now is recorded as not
+    /// run. Refused whole when the set differs from the one the item showed (`JobProposals.version`).
+    func runProposals(itemId: String) async -> Result<[JobProposal], ApprovalRefusal> {
+        guard let state else { return .failure(ApprovalRefusal(Self.runnerUnavailableRefusal)) }
+        let store = await MainActor.run { state.store }
+        let job: Job, all: [JobProposal], runId: UUID
+        switch await proposalsPrecheck(itemId: itemId) {
+        case .failure(let refusal):
+            // Iris's dogfood review: a refusal found after the answer was recorded leaves no row "waiting for you" under
+            // an answered item; each says why it didn't run.
+            if let binding = (try? store.proposals.binding(itemId: itemId)) ?? nil {
+                for p in (try? store.proposals.proposals(runId: binding.runId)) ?? [] where p.state == .pending
+                    && (try? store.proposals.claim(id: p.id, at: now())) == true {
+                    try? store.proposals.finish(id: p.id, ran: false, outcome: "Not run: \(refusal.reason).")
+                }
+                await MainActor.run { state.bumpInboxRevision() }
+            }
+            return .failure(refusal)
+        case .success(let checked): (job, all, runId) = checked
+        }
+        await reportRunning(job, +1)
+        for proposal in all where proposal.state == .pending {
+            if let refusal = await approvalRefusal(job: job, call: proposal.call, proposal: true) {
+                if (try? store.proposals.claim(id: proposal.id, at: now())) == true {
+                    try? store.proposals.finish(id: proposal.id, ran: false, outcome: "Not run: \(refusal).")
+                }
+                continue
+            }
+            guard (try? store.proposals.claim(id: proposal.id, at: now())) == true else { continue }
+            await MainActor.run { state.recordProposalDecision(proposal, approved: true) }
+            // The owner's act: an `ask_peer` sends from this child run only (`IrisEngine.askPeer`).
+            let result = await AskPeerTool.$ownerApprovedProposal.withValue(true) {
+                await dispatchApproved(job: job, call: proposal.call, parentRunId: proposal.runId)
+            }
+            let ran: Bool
+            if case .dispatched = result.outcome { ran = !result.failed } else { ran = false }
+            try? store.proposals.finish(id: proposal.id, ran: ran, outcome: result.line ?? (ran ? "Done." : "Not run."))
+        }
+        await reportRunning(job, -1)
+        await MainActor.run { state.bumpInboxRevision() }
+        return .success((try? store.proposals.proposals(runId: runId)) ?? [])
+    }
+
+    /// Why a tap on `itemId`'s approve can't run its proposals, before anything is recorded, or its job, its set and its
+    /// run when it can: the item holds a run's set, the set is the one it showed, and the job still exists (Iris's
+    /// dogfood review: an approve on a deleted job's item said nothing and closed the item).
+    func proposalsPrecheck(itemId: String) async -> Result<(Job, [JobProposal], UUID), ApprovalRefusal> {
+        guard let state else { return .failure(ApprovalRefusal(Self.runnerUnavailableRefusal)) }
+        let store = await MainActor.run { state.store }
+        guard let binding = (try? store.proposals.binding(itemId: itemId)) ?? nil else {
+            return .failure(ApprovalRefusal(Self.notProposalsItemRefusal))
+        }
+        let all = (try? store.proposals.proposals(runId: binding.runId)) ?? []
+        guard !all.isEmpty, JobProposals.version(all) == binding.version else {
+            return .failure(ApprovalRefusal(Self.proposalsChangedRefusal))
+        }
+        guard let job = (try? ledger.job(id: all[0].jobId)) ?? nil else {
+            return .failure(ApprovalRefusal(Self.missingJobRefusal))
+        }
+        return .success((job, all, binding.runId))
+    }
+
+    /// #1921 part 2: declines every proposal still pending on the item, for "Decline all" or any answer but approve.
+    func declineProposals(itemId: String) async {
+        guard let state else { return }
+        let store = await MainActor.run { state.store }
+        guard let binding = (try? store.proposals.binding(itemId: itemId)) ?? nil else { return }
+        for proposal in (try? store.proposals.proposals(runId: binding.runId)) ?? [] where proposal.state == .pending {
+            if (try? store.proposals.decline(id: proposal.id, at: now())) == true {
+                await MainActor.run { state.recordProposalDecision(proposal, approved: false) }
+            }
+        }
+        await MainActor.run { state.bumpInboxRevision() }
+    }
+
+    /// Why an approved call may not run now, decided before its claim is spent, or nil when it may. A card's
+    /// click and a proposal's approval (#1921 part 2) ask the same questions; only a proposal's outbound call is
+    /// let through a read-only job's profile: no click widens what a read-only job's run can do, and the owner's
+    /// yes runs one outbound call it proposed, as his own act.
+    private func approvalRefusal(job: Job, call: BlockedCall, proposal: Bool) async -> String? {
+        guard call.reason != .profile else { return Self.profileNotApprovableRefusal }
+        guard let state, engine != nil else { return Self.runnerUnavailableRefusal }
+        // R10, again — the card does not offer this one, and a stale card in an old transcript
+        // still has a button that would try.
+        let protectedTarget = await MainActor.run { state.permissions.isProtectedWrite(call) }
+        if protectedTarget { return Self.protectedWriteRefusal }
+        // Outside the grant (#282 §0.13), the same shape as R10: the card does not offer it, and
+        // the claim below must not be spent on a call the executor can only refuse.
+        if call.grantNearest != nil { return Self.outsideGrantRefusal }
+        // R20: the profile is re-asked HERE, at click time, not inherited from the fire. Between
+        // the run that was blocked and this click the user can have uninstalled the runtime or
+        // turned sandboxing off, and the answer to "may this job do this?" changes with it. The
+        // click authorises the command; it does not authorise dropping the isolation, and nothing
+        // on the card would say the isolation had gone.
+        let sandboxed = sandboxAvailable()
+        // A `run_command` that came out of a background run is the container's or nobody's,
+        // whatever the profile. `readOnly` says so because the host is where its containment ends;
+        // `mutating` says so because the VM is what pays for its wider surface (R12).
+        if call.toolName == "run_command", !sandboxed { return Self.sandboxUnavailableReason }
+        if job.profile == .mutating, !sandboxed { return Self.sandboxUnavailableReason }
+        if job.profile == .readOnly {
+            // The same predicate the fire's dispatcher uses, asked again with today's answers: a
+            // tool this build has since taken off the allowlist, or an MCP server that no longer
+            // claims a tool is read-only, is refused now even though it was only an approval
+            // denial then.
+            let readOnlyMCP = JobProfile.isMCPTool(call.toolName)
+                ? await MCPManager.shared.readOnlyToolNames() : []
+            if JobProfile.readOnlyDenies(call.toolName, sandboxedRunCommand: sandboxed,
+                                         readOnlyMCPTools: readOnlyMCP),
+               !(proposal && JobProposals.isProposable(call.toolName, readOnlyMCPTools: readOnlyMCP)) {
+                return Self.profileNotApprovableRefusal
+            }
+        }
+        // §0.8 again, at click time: the grant is re-checked before the approval is spent.
+        if let grant = job.effectiveGrant {
+            if let drift = JobGrant.drift(grant) { return drift }
+            if !grant.network, let detail = await checkIsolatedNetwork() {
+                return Self.isolatedNetworkUnavailableReason(detail)
+            }
+        }
+        return nil
+    }
+
+    /// Runs an approved call, its claim already won, as a child run of `parentRunId`: its own conversation and row,
+    /// and a follow-up card. Returns the outcome, the result's first line, and whether it failed.
+    private func dispatchApproved(job: Job, call: BlockedCall, parentRunId: UUID) async
+        -> (outcome: ApprovalOutcome, line: String?, failed: Bool) {
+        guard let state, let engine else { return (await refuse(Self.runnerUnavailableRefusal, for: job), nil, true) }
+        let grant = job.effectiveGrant
         let startedAt = now()
         // Pinned to the container whenever the call could run a command: `openConversation`'s
         // profile rule alone would leave a `readOnly` job's approved `run_command` to fall through
@@ -1748,18 +1851,18 @@ actor JobRunner {
             for: job, titled: "\(job.name) · approved \(call.toolName)",
             sandboxed: job.profile == .mutating || call.toolName == "run_command",
             grant: grant)
-        else { return await refuse(Self.runnerUnavailableRefusal, for: job) }
+        else { return (await refuse(Self.runnerUnavailableRefusal, for: job), nil, true) }
 
         var approved = JobRun(jobId: job.id, jobName: job.name,
                               triggerKind: Self.approvalTriggerKind, startedAt: startedAt,
                               transcriptConversationId: conversationId)
-        approved.parentRunId = blocked.id
+        approved.parentRunId = parentRunId
         do {
             try ledger.begin(run: approved)
         } catch {
             print("[JobRunner] could not record the approved run for \(job.name): \(error)")
             await closeSession(conversationId, status: "not recorded")
-            return await refuse(Self.ledgerRefusal(error), for: job)
+            return (await refuse(Self.ledgerRefusal(error), for: job), nil, true)
         }
         await reportRowWritten()
 
@@ -1800,7 +1903,7 @@ actor JobRunner {
                              totalTokens: 0, weightedTokens: 0, transcriptConversationId: conversationId,
                              network: grant?.network == true)
         await deliverThenClose(card, for: job, conversationId: conversationId, forStop: false)
-        return .dispatched(runId: approved.id)
+        return (.dispatched(runId: approved.id), outcome, failed)
     }
 
     /// Says why a click did nothing, where the card the person clicked actually is — the job's
@@ -1991,6 +2094,8 @@ actor JobRunner {
         let messages: [ChatMessage]
         let denials: [BlockedCall]
         let tokens: TokenUsage
+        /// What the run proposed instead of sending (#1921 part 2): taken before the denials' drain, which drops it.
+        var proposals = RunProposals()
     }
 
     private func readTurn(conversationId: UUID) async -> TurnResult? {
@@ -2003,9 +2108,10 @@ actor JobRunner {
             // Taken, not read: the denials belong to this run, and leaving them behind would mark
             // the next run in the same conversation blocked too (there is no next run in the same
             // conversation today, but the drain is what guarantees that).
+            let proposals = state.takeBackgroundProposals(for: conversationId)
             return TurnResult(messages: conversation?.messages ?? [],
                               denials: state.takeBackgroundDenials(for: conversationId),
-                              tokens: tokens)
+                              tokens: tokens, proposals: proposals)
         }
     }
 

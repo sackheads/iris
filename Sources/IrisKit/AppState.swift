@@ -1266,6 +1266,8 @@ class AppState {
     /// call is kept, not just its name: a card cannot ask anyone to approve a name, and "Approve
     /// and run" re-dispatches these arguments (spec §6).
     private(set) var backgroundDenials: [UUID: [BlockedCall]] = [:]
+    /// What each job run proposed instead of sending (#1921 part 2), keyed like `backgroundDenials`.
+    @ObservationIgnored private(set) var backgroundProposals: [UUID: RunProposals] = [:]
     /// Which background run a spawned conversation belongs to. A subagent or an evaluator
     /// descended from an unattended run is unattended too, and what it was refused is the RUN's
     /// denial: the ledger row and the event card belong to the job, not to the scratch
@@ -7044,12 +7046,37 @@ class AppState {
         backgroundDenials[backgroundRunRoot(of: conversationId)]?.first
     }
 
+    /// #1921 part 2: keeps an outbound call a job run proposed instead of making, attributed to the run as a denial is,
+    /// and says so in the transcript. Returns what the model is told: proposed, or refused past `JobProposals.perRunCap`.
+    func recordJobProposal(call: BlockedCall, in conversationId: UUID) -> String {
+        let run = backgroundRunRoot(of: conversationId)
+        var proposals = backgroundProposals[run] ?? RunProposals()
+        guard proposals.calls.count < JobProposals.perRunCap else {
+            proposals.refusedPastCap += 1
+            backgroundProposals[run] = proposals
+            appendMessage(role: .system, content: JobProposals.capReachedResult, to: conversationId)
+            return JobProposals.capReachedResult
+        }
+        proposals.calls.append(call)
+        backgroundProposals[run] = proposals
+        let result = JobProposals.proposedResult(tool: call.toolName)
+        appendMessage(role: .system, content: result, to: conversationId)
+        return result
+    }
+
+    /// Returns and clears what a run proposed. `JobRunner` takes it at the run's end, before the denials' drain, which
+    /// drops anything left: a run's proposals are raised once, by the run that made them.
+    func takeBackgroundProposals(for conversationId: UUID) -> RunProposals {
+        backgroundProposals.removeValue(forKey: conversationId) ?? RunProposals()
+    }
+
     /// Returns and clears the recorded fail-closed denials for a background conversation (#187).
     /// The ledger drains this per run to mark it `blockedOnApproval`.
     @discardableResult
     func takeBackgroundDenials(for conversationId: UUID) -> [BlockedCall] {
         let denials = backgroundDenials[conversationId] ?? []
         backgroundDenials.removeValue(forKey: conversationId)
+        backgroundProposals.removeValue(forKey: conversationId)
         // Its subagents' pricing goes with it (#705 review): a subagent outlives no run's accounting.
         for (child, run) in backgroundRunAncestor where run == conversationId { delegatedPricing.removeValue(forKey: child) }
         // The run is over, so nothing it spawned can be refused anything more.

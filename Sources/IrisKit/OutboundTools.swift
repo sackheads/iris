@@ -78,7 +78,7 @@ enum OutboundTools {
     /// the creation approval card, which always asks when it is given and states each one.
     static let exemptionsArgument = "outbound_exemptions"
 
-    static let exemptionsParameterDescription = "Mutating jobs only, except that a read-only job may carry search_web. Outbound tools this job's runs may call without asking even after reading untrusted content (gmail_send_email, google_calendar_create_event, google_tasks_create_task, search_web, or an MCP tool by its full name). Give only what the task needs: the user is shown each one, e.g. that the job may send email to anyone, and the job is created only if they approve. Without one, such a call is refused once the run has read untrusted content."
+    static let exemptionsParameterDescription = "Mutating jobs only, except that a read-only job may carry search_web. Outbound tools this job's runs may call without asking even after reading untrusted content (gmail_send_email, google_calendar_create_event, google_tasks_create_task, search_web, or an MCP tool by its full name). Give only what the task needs: the user is shown each one, e.g. that the job may send email to anyone, and the job is created only if they approve. Without one, once the run has read untrusted content, such a call is proposed to the user in the Inbox and runs only on their yes (search_web is refused). ask_peer is always proposed and can't be exempted."
 
     static let exemptionsShape: ToolMessage = "outbound_exemptions must be a list of tool names, e.g. [\"gmail_send_email\"]."
 
@@ -90,21 +90,21 @@ enum OutboundTools {
         }
     }
 
-    /// Why these exemptions can't be granted, or nil. A read-only job sends nothing, so an
-    /// exemption there is refused rather than stored: it would suggest the job can send. A tool that
+    /// Why these exemptions can't be granted, or nil. A read-only job sends nothing itself (it proposes, #1921 part 2), so an
+    /// exemption there is refused rather than stored: it would suggest the job can send unasked. A tool that
     /// isn't outbound is refused too: exempting it would suggest protection that isn't there.
     static func exemptionRefusal(_ names: [String], profile: JobProfile, readOnlyMCPTools: Set<String>) -> ToolMessage? {
         guard !names.isEmpty else { return nil }
-        // A job's run is unattended, and `ask_peer` is never declared there (#1888), so exempting it would promise a reach it hasn't.
+        // #1921 part 2: a job's run only proposes an `ask_peer`, for the owner's yes, so exempting it would promise a send it never makes.
         if names.contains(AskPeerTool.name) {
-            return "Not created: `ask_peer` never runs in a job (only in a conversation you're in), so it can't be exempted."
+            return "Not created: a job never sends to an A2A peer itself (each ask_peer it makes is proposed to you in the Inbox), so it can't be exempted."
         }
         // #1862: nor `vcs`, which a job's run is never offered (it has no role and nobody attending it).
         if names.contains(VCSTool.name) {
             return "Not created: `vcs` never runs in a job (only in a session with a role, or your own turn), so it can't be exempted."
         }
         if profile == .readOnly, names.contains(where: { $0 != searchWeb }) {
-            return "Not created: a read-only job can't send or change anything outside this Mac, so it can't carry outbound_exemptions. Ask for a mutating job, or leave them out."
+            return "Not created: a read-only job sends nothing outside this Mac without your yes (its outbound calls are proposed to you in the Inbox), so it can't carry outbound_exemptions. Leave them out to have its calls proposed, or ask for a mutating job to send without asking."
         }
         if let bad = names.first(where: { !isOutbound($0, readOnlyMCPTools: readOnlyMCPTools) }) {
             return ToolMessage("Not created: `\(shownName(bad))` isn't an outbound tool, so it can't be exempted. Exemptions are for: \(builtIn.sorted().joined(separator: ", ")), and MCP tools their server didn't mark read-only.")

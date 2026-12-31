@@ -41,7 +41,9 @@ extension JobProfile {
     /// the dispatcher's answer must not depend on how the declaration list happened to be built.
     ///
     /// Two tools are judged dynamically rather than listed: `run_command` (allowed only in the
-    /// container) and MCP tools (allowed only where the server annotated them read-only). Notably
+    /// container) and MCP tools (allowed only where the server annotated them read-only). Outbound
+    /// tools denied here are still offered propose-only (#1921 part 2, `JobProposals.isProposable`):
+    /// the run proposes each call and the owner's yes runs it, so they widen nothing the run does. Notably
     /// absent: `set_workspace`, because a workspace is what gives a sandboxed `run_command` a
     /// read-write bind mount — a read-only run that could set one could write to the host through
     /// the sandbox it is confined to. Since #282 §0.10 no unattended run of either profile may

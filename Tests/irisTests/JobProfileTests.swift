@@ -495,6 +495,8 @@ struct JobProfileTests {
     @Test("jobRunToolNames is exactly what a mutating job's turn is offered, every gate on")
     func jobRunToolNamesMatchAMutatingRun() async throws {
         let (store, app) = try state()
+        // An A2A peer, so `ask_peer` is offered propose-only to the run (#1921 part 2): every gate on.
+        app.a2aPeersOverride = { ["clomp"] }
         let client = CapturingLLMClient(reply: "done")
         try await fire(job(profile: .mutating), client: client, sandboxAvailable: true, store: store, state: app)
 

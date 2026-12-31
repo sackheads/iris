@@ -212,6 +212,8 @@ final class ConversationStore: Sendable {
     /// Pending human-decision items and their threads (#920): independent of any conversation, so
     /// a reply outlives a dead emitter.
     let inbox: InboxStore
+    /// What job runs proposed instead of sending, and the Inbox items that show them (#1921 part 2).
+    let proposals: JobProposalStore
     /// The replay seen-set `PeerSignatureVerifier` checks every inbound A2A frame against (#974
     /// H4 Task 5). `isOnDisk` matters here: see `A2ASeenLedger`'s own doc comment.
     let a2aSeen: A2ASeenLedger
@@ -226,6 +228,7 @@ final class ConversationStore: Sendable {
         self.peers = PeerLedger(writer: writer)
         self.artifacts = ArtifactLedger(writer: writer)
         self.inbox = InboxStore(writer: writer)
+        self.proposals = JobProposalStore(writer: writer)
         self.a2aSeen = A2ASeenLedger(writer: writer, isOnDisk: path != nil)
     }
 
@@ -950,6 +953,28 @@ final class ConversationStore: Sendable {
         // load as true when tainted: a taint of unknown source isn't a guest's.
         m.registerMigration("v54_taint_has_non_guest_input") { db in
             try db.alter(table: "conversations") { t in t.add(column: "taintHasNonGuestInput", .boolean) }
+        }
+        // #1921 part 2: the outbound calls a job run proposed, frozen as asked, and the Inbox item each run's set is
+        // bound to, with the version it showed. No foreign key to `job_runs`: a proposal outlives its run's retention.
+        m.registerMigration("v55_job_run_proposals") { db in
+            try db.create(table: "job_run_proposals") { t in
+                t.column("id", .text).primaryKey()
+                t.column("runId", .text).notNull().indexed()
+                t.column("jobId", .text).notNull()
+                t.column("jobName", .text).notNull()
+                t.column("seq", .integer).notNull()
+                t.column("callJSON", .text).notNull()
+                t.column("state", .text).notNull()
+                t.column("outcome", .text)
+                t.column("decidedAt", .datetime)
+                t.uniqueKey(["runId", "seq"])
+            }
+            try db.create(table: "inbox_job_proposals") { t in
+                t.column("itemId", .text).primaryKey().references("inbox_items", onDelete: .cascade)
+                t.column("runId", .text).notNull()
+                t.column("version", .text).notNull()
+                t.column("refusedPastCap", .integer).notNull().defaults(to: 0)
+            }
         }
         return m
     }

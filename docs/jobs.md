@@ -161,7 +161,9 @@ conversation builds, and the two job-reading tools are declared only in a pinned
 today is `read_file`, `search_web`, `search_memory` and `reflect`, plus a sandboxed `run_command`,
 whatever read-only MCP tools are connected, and, for a scheduled or polled job (not a watch), the
 two inbox tools. Those are the one write a read-only run makes: raising or resolving an item in your
-Inbox, judged by the guard and limited per job. Your answer reaches the job's next run, framed as
+Inbox, judged by the guard and limited per job. Outbound tools (the Google writes, MCP tools not marked
+read-only, and `ask_peer`) are offered too, but propose-only: each call waits in your Inbox and runs
+only on your yes, never from the run ("Proposals", #1921). Your answer reaches the job's next run, framed as
 your decision, and does not widen that run's tools; if the job is deleted, paused, or not due within
 24 hours of the answer, it goes to the pinned Iris instead. A read-only run cannot read its own job records, and nothing
 here offers to widen that. That direction is deliberate: a
@@ -174,7 +176,7 @@ Two tools are judged per run rather than listed. `run_command` is available only
 to the container; on the host it is refused. An MCP tool is available only when its server
 annotated it `readOnlyHint` — that is the server's own claim, not something Iris verifies, but it
 is the only signal the protocol offers, and a tool that says nothing about itself is denied rather
-than assumed harmless. `set_workspace` is deliberately *not* on the list: a workspace is what gives
+than assumed harmless, except that, being outbound, it can be proposed for your yes ("Proposals"). `set_workspace` is deliberately *not* on the list: a workspace is what gives
 a sandboxed `run_command` a read-write bind mount of that directory, so a read-only run that could
 set one could write to the host through the very sandbox that is meant to contain it — and since
 deliverable 4½ no unattended run of either profile may call it. Which is also the honest statement
@@ -892,7 +894,7 @@ A run ends in one of five statuses, one of which reads two ways:
 | `completed` | the turn finished and said something — or the job's gate found nothing to do, in which case the outcome says `gate: no change` and there was no turn — or a built-in job ran, which never has a turn — or a script job's script exited 0 |
 | `failed` | the model call errored, the loop was cut short, the run's final reply was cut off at the output limit or context window (on any provider: Anthropic `max_tokens` or `model_context_window_exceeded`, Gemini `MAX_TOKENS`, OpenAI `length`), or the turn ended having said nothing at all. A cut in an earlier round or turn that the run went on to finish is a warning, not a failure. A script job's run fails when its script exits non-zero, times out, can't be started, or prints more than 128 KB on standard output |
 | `blocked on approval` | the run wanted a tool it is not allowed to use unattended, and stopped (see below) |
-| `refused by profile` | a read-only job called a tool its profile does not allow, and stopped. No approval can run it; recreate the job as `mutating` if it should. Stored as `blockedOnApproval`, so it waits to be acknowledged like a block. The Run Log's status filter lists it under its own `refused by profile`, apart from `blocked on approval` |
+| `refused by profile` | a read-only job called a tool its profile does not allow, and stopped. No approval can run it; recreate the job as `mutating` if it should. An outbound call isn't refused this way: a read-only job proposes it ("Proposals"). Stored as `blockedOnApproval`, so it waits to be acknowledged like a block. The Run Log's status filter lists it under its own `refused by profile`, apart from `blocked on approval` |
 | `interrupted` | nothing finished it: the app (or a `--run-job`) quit mid-run and the next launch closed the row out, a `--run-job` was stopped by a signal, a cadence came round while the previous run of the same job was still going so this trigger was dropped rather than started twice, a gate could not answer, or a limit refused the fire before it started (the breaker, a budget, or a ledger that could not say what the job has sent) |
 
 A run that says nothing is a failure, not a success: "it worked and had nothing to report" and "it
@@ -1024,7 +1026,7 @@ outside its mounts, and the `~/.iris` read carve-out does not apply to a granted
 outside its mounts either (see "Grants").
 
 One kind of call is never approved by the grant or the allowlist: an outbound send once the run has
-read untrusted content (next section). It is refused unless the job exempts that tool.
+read untrusted content (next section). The run proposes it to you instead, unless the job exempts that tool.
 
 A background run cannot message other sessions either. `list_sessions`, `describe_session`,
 `send_to_session`, `set_session_card` and `close_request` are not offered to it, and all five are
@@ -1054,8 +1056,11 @@ as having read what its parent read, and asks for itself even where its parent w
 card shows every argument in full. Headless and scenario runs (`autoApproveTools`) approve it as
 they approve everything.
 
-**Jobs.** A run never asks. A tainted send is refused, recorded on the run's card ("Approve and
-run" sends it once), and the model is told which tool, and that the job can be exempted. A job's
+**Jobs.** A run never asks and never sends. A tainted send becomes a proposal, held for your yes in the
+Inbox ("Proposals", below), and the model is told it was proposed, not sent. So does every `ask_peer`
+a run makes, tainted or not, and every outbound call a read-only job makes. `search_web` is the
+exception: after untrusted content it's refused, recorded on the run's card ("Approve and run" sends
+it once), since its answer would reach nobody once the run has ended. A job's
 exemptions are your list too: `schedule_job` and `register_directory_watcher` may propose them in
 `outbound_exemptions`, but a job that carries any always asks before it is created, and the card
 states each one plainly: "This job may send email to anyone without asking, even after reading
@@ -1067,6 +1072,34 @@ re-schedule or re-registration stores exactly the exemptions it names, as with a
 Not covered: a send in the same batch of
 calls as the read that taints the conversation is not gated by that read, since the model wrote it
 before seeing the result.
+
+## Proposals
+
+A job's run that has read untrusted content (a mail, a web page, an MCP result) never sends anything
+itself (#1921): each `ask_peer`, MCP write and Google write it makes is kept, exactly as the model asked
+it, and the model is told "Proposed, not sent". A run never sends to an A2A peer itself, so its
+`ask_peer` is always a proposal, and a read-only job proposes its outbound calls whether or not it read
+anything. A read-only job's other calls (`run_command` on the host, `write_file`) are still refused by its
+profile: no click widens what a read-only job's run can do, and your yes runs one outbound call it
+proposed, as your own act. A job's own exemptions (above) still let their tools through.
+
+When the run ends, its proposals go to one Inbox item: each shown in full (the tool, or the peer and the
+message, and every argument), with **Decline** on each; declining the last one closes the item. **Approve
+the rest** (**Approve it** for one) then runs those still pending, and **Decline all** declines them; the
+item takes no written answer. Your answer goes to no session, not the job's next run or the pinned Iris:
+Iris runs the calls itself. An approve that can't run (the job was deleted, or the proposals changed
+after the item was shown) is refused and leaves the item open, saying why. Each approved call runs once, in the order
+proposed, as its own run of the job (an "approval" row, like Approve and run's), with the arguments the
+item showed: never a model, and never anything read from the item's text. The checks Approve and run
+makes are made again first (a protected path, the sandbox, the grant); one they refuse is recorded as not
+run. A declined proposal never runs. An item whose proposals changed after it was shown runs none of
+them. Each answer is written to `logs/approvals.jsonl` (layer `inbox-proposal`), and the item shows each
+call's result. The job doesn't resume: its next fire goes on as usual.
+
+A run keeps at most 20 proposals; past that a call is refused ("proposal limit reached for this run")
+and the item says how many were. A proposal whose arguments are too long to show in full is declined at
+once, and the item lists it as not offered. Proposals don't expire: they wait until you answer, whatever
+happens to the run's row.
 
 ## Approve and run
 
