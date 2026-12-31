@@ -109,7 +109,7 @@ struct WorkCandidates606Tests {
         Row(command: "ls x(e:ls:)", readOnly: false, old: false, zsh: "-"),
         Row(command: "echo ~=ls", readOnly: true, old: true, zsh: "literal"),
         Row(command: "echo a~b", readOnly: true, old: true, zsh: "literal"),
-        Row(command: "ls -- -x", readOnly: true, old: true, zsh: "not run"),
+        Row(command: "ls -- -x", readOnly: false, old: true, zsh: "not run"),   // an option-shaped operand after -- asks (OperandPathCheckTests)
         Row(command: "echo -e x", readOnly: true, old: true, zsh: "not run (builtin)"),
         Row(command: "echo '$(ls)'", readOnly: true, old: true, zsh: "literal $(ls)"),
         Row(command: "echo \"x\"y", readOnly: true, old: true, zsh: "xy"),

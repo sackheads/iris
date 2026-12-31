@@ -158,10 +158,12 @@ struct ReadOnlyCommandTests {
         #expect(ReadOnlyCommand.flagsAllowed(["--glob", "*.swift", "x"], rg))
         #expect(!ReadOnlyCommand.flagsAllowed(["--files=x"], rg), "a flag with no value given one")
         #expect(!ReadOnlyCommand.flagsAllowed(["--hidd"], rg), "abbreviations are not the option")
-        #expect(ReadOnlyCommand.flagsAllowed(["--", "--hostname-bin", "x"], rg), "after --, patterns and paths")
+        // After `--`, an operand that looks like an option asks (OperandPathCheckTests): fail-closed, even for a pattern.
+        #expect(!ReadOnlyCommand.flagsAllowed(["--", "--hostname-bin", "x"], rg))
+        #expect(ReadOnlyCommand.flagsAllowed(["--", "hostname", "x"], rg), "after --, patterns and paths")
         #expect(!ReadOnlyCommand.flagsAllowed(["x", "--search-zip"], rg), "an option after an operand is still checked")
         #expect(ReadOnlyCommand.isReadOnly("head -n20 a"))
-        #expect(ReadOnlyCommand.isReadOnly("rg -- --hostname-bin x"))
+        #expect(!ReadOnlyCommand.isReadOnly("rg -- --hostname-bin x"))
         #expect(ReadOnlyCommand.isReadOnly("find . -maxdepth 2 -type f -name '*.md' -print"))
         #expect(ReadOnlyCommand.isReadOnly("ls a''=b"), "= after a real character is literal")
     }

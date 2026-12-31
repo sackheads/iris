@@ -31,20 +31,21 @@ enum SecretReadShape {
         guard let words = ReadOnlyCommand.words(command) else { return true }
         if recursiveAsks(words, cwd: cwd, workspace: workspace, home: home) { return true }
         return words.dropFirst().contains { word in
-            let candidate: String
+            let candidates: [String]
             if word.hasPrefix("-") {
                 if let eq = word.firstIndex(of: "=") {
-                    candidate = String(word[word.index(after: eq)...])
-                } else if !word.hasPrefix("--"), word.count > 2, let slash = word.firstIndex(where: { $0 == "/" || $0 == "~" || $0 == "." }) {
-                    // A short option's attached value (`-f/path`, dev-2's #1451 review): the rest of the word from its path.
-                    candidate = String(word[slash...])
+                    candidates = [String(word[word.index(after: eq)...])]
+                } else if !word.hasPrefix("--"), word.count > 2 {
+                    // A short option's attached value (`-f/path`, dev-2's #1451 review). Where the flag letters end and the
+                    // value starts depends on the program, so every split of the word is judged.
+                    candidates = (2..<word.count).map { String(word.dropFirst($0)) }
                 } else {
                     return false
                 }
             } else {
-                candidate = word
+                candidates = [word]
             }
-            return !candidate.isEmpty && asks(path: candidate, cwd: cwd, workspace: workspace, home: home)
+            return candidates.contains { !$0.isEmpty && asks(path: $0, cwd: cwd, workspace: workspace, home: home) }
         }
     }
 
