@@ -46,7 +46,7 @@ struct OperandPathCheckTests {
         // A recursive root after `--` that is the home folder itself (dev-1's review).
         "grep -r k -- -x/../..",
         // A `--` that is an option's value doesn't end the options (dev-3's review).
-        "grep -e -- -rn -e k ~", "grep -e -- -fx/../../.hidden/n plain", "grep -e -- -fid_rsa plain",
+        "grep -e -- -rn -e k ~", "grep -e -- -r k ..", "grep -e -- -fx/../../.hidden/n plain", "grep -e -- -fid_rsa plain",
         // Through a link, judged where the link goes, as the plain spelling is (`cat l/f`, `cat l/../n`).
         "cat -- -l/f", "cat -- -l/../n", "cat l/f", "cat l/../n",
     ]
