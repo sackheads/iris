@@ -137,6 +137,32 @@ struct ReadChainsTests {
         #expect(Self.gate("cd /nonexistent-\(UUID().uuidString) && ls", lookup: host) == .ask)
     }
 
+    @Test("a cd into a credential folder asks, as naming it does: a bare ls there lists it (dev-3's review)")
+    func cdIntoSecretFolder() throws {
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory.appendingPathComponent("iris-chains-ssh-\(UUID().uuidString)").resolvingSymlinksInPath()
+        defer { try? fm.removeItem(at: home) }
+        for dir in [".ssh", "proj", "Library"] { try fm.createDirectory(at: home.appendingPathComponent(dir), withIntermediateDirectories: true) }
+        let host = Self.lookup(cwd: home.appendingPathComponent("proj").path, home: home.path)
+        #expect(Self.gate("ls ~/.ssh", lookup: host) == .ask, "control: naming it asks")
+        #expect(Self.gate("cd ~/.ssh && ls", lookup: host) == .ask)
+        #expect(Self.gate("cd ~/.ssh && ls -la", lookup: host) == .ask)
+        #expect(Self.gate("cd ~/Library && ls", lookup: host) == .ask)
+        #expect(Self.gate("cd ~/proj && ls -la", lookup: host) != .ask, "control: an ordinary folder under home")
+    }
+
+    @Test("a git part with a redirection between its words asks: it couldn't run as judged (dev-3's review)")
+    func gitRedirectBetweenWordsAsks() throws {
+        let fm = FileManager.default
+        let repo = fm.temporaryDirectory.appendingPathComponent("iris-chains-gr-\(UUID().uuidString)").resolvingSymlinksInPath()
+        defer { try? fm.removeItem(at: repo) }
+        try fm.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        let host = Self.lookup(cwd: repo.path)
+        #expect(Self.gate("git status --short 2>&1", cwd: repo.path, lookup: host) != .ask, "control: at the end it renders")
+        #expect(Self.gate("git status 2>&1 --short", cwd: repo.path, lookup: host) == .ask)
+        #expect(ToolExecutor.renderedChain("git status 2>&1 --short", git: "/usr/bin/git") == nil)
+    }
+
     // MARK: The run
 
     @Test("the run drops the cd and rewrites each git part to GitRead's argv; every other byte is the judged one")

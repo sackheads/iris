@@ -322,7 +322,13 @@ enum ReadOnlyCommand {
                 dir = resolvedDirectory(operand, cwd: dir, home: host.home)
                 var isDir: ObjCBool = false
                 guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { return .ask }
+                // The directory is read too: a part with no operand (`ls`, `ls -la`) lists it (dev-3's review), so
+                // `cd ~/.ssh && ls` asks as `ls ~/.ssh` does.
+                if SecretReadShape.asks(path: dir, cwd: dir, workspace: workspace ?? cwd, home: host.home) { return .ask }
             }
+            // A git part with a redirection between its words can't be rewritten to `GitRead`'s argv
+            // (`ToolExecutor.renderedChain`), so it would run nothing: it asks instead (dev-3's review).
+            if chain.parts.contains(where: { $0.words.first == "git" && $0.redirectBetweenWords }) { return .ask }
             guard let path = restrictedPath(program: chain.parts[0].words[0], cwd: dir, lookup: host) else { return .ask }
             for part in chain.parts {
                 // Every program on the one `PATH` the run gets.
