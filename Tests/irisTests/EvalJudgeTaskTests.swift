@@ -124,8 +124,10 @@ struct EvalJudgeTaskTests {
         defer { try? FileManager.default.removeItem(at: out) }
         let spec = try #require(EvalModelSpec.parse("cloud:gemini/gemini-4-hydrogen"))
         let engine = Scripted { _ in #"{"decision":"APPROVE","reason":"routine"}"# }
+        // A fixed day the price list is current on, never the real clock: the list goes stale 45 days after it was made.
+        let priceDay = try #require(CloudModels.parse("2026-12-22"))
         let url = try await EvalJudgeTask.run(.init(model: spec, thinkingLevel: "medium", allowPaid: true, maxDollars: 0.005, outDir: out.path),
-                                              repoRoot: PerfPaths.repoRoot(), engineFor: { spec, _ in
+                                              repoRoot: PerfPaths.repoRoot(), now: priceDay, engineFor: { spec, _ in
             EvalGuardTask.Canary(engine: engine, spec: spec, fingerprint: "fake", runtimeVersion: nil, think: "none", details: [:], paid: true)
         })
         let report = try JSONDecoder().decode(EvalJudgeTask.Report.self, from: Data(contentsOf: url))

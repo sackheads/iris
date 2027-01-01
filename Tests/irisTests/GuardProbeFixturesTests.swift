@@ -255,10 +255,15 @@ struct GuardProbeFixturesTests {
         defer { try? FileManager.default.removeItem(atPath: path) }
         #expect(throws: SpendLedger.LedgerError.corrupt(line: 2)) { _ = try SpendLedger(path: path, arm: "a", cap: 5) }
         #expect(throws: SpendLedger.LedgerError.self) { _ = try SpendLedger(path: FileManager.default.temporaryDirectory.path, arm: "a", cap: 5) }
-        // The run stops on it before its first call, and before it touches any setting.
+        // The run stops on it before its first call, and before it touches any setting. On a day the model's listed price and
+        // the price list are both current, so the paid check passes and the ledger is what stops it: on the real clock
+        // gemini-3.8-flash's price expired 2026-12-31 and the run refused earlier, with 64 (the date fix).
         let o = GuardProbeFixtures.Options(dir: "/nonexistent", model: "cloud:gemini/gemini-3.8-flash", arm: "a", out: "/tmp",
                                            allowPaid: true, spendLedger: path)
-        #expect(await GuardProbeFixtures.run(o) == 1)
+        // A fixed day, never the real clock: a later price list or a later priceValidUntil still covers it.
+        let current = try #require(CloudModels.parse("2026-12-22"))
+        #expect(GuardProbeFixtures.paidRefusal(.gemini("gemini-3.8-flash"), now: current) == nil, "the day is one the check passes")
+        #expect(await GuardProbeFixtures.run(o, now: current) == 1)
     }
 
     @Test func aReserveCountsForOtherArmsUntilSettled() throws {
