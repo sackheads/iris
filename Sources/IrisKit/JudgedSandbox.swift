@@ -43,9 +43,10 @@ enum JudgedSandbox {
     /// recorded resolutions git applies as content, never runs.
     static let gitComponent = #"/\.[Gg][Ii][Tt](/|$)"#
     static let commitWritableDirectories = ["objects", "refs", "logs", "rebase-merge", "rebase-apply", "sequencer", "rr-cache"]
-    /// Each is writable with its `.lock` (git writes the lock, then renames it into place).
+    /// Each is writable with its `.lock` (git writes the lock, then renames it into place). `MERGE_LABELS` (git 2.98) holds
+    /// a conflict's three marker labels, one per line, for `git checkout -m` to restore; git runs nothing from it.
     static let commitWritableFiles = ["index", "HEAD", "ORIG_HEAD", "COMMIT_EDITMSG", "packed-refs", "AUTO_MERGE",
-                                      "REBASE_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_AUTOSTASH",
+                                      "REBASE_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_AUTOSTASH", "MERGE_LABELS",
                                       "CHERRY_PICK_HEAD", "REVERT_HEAD", "FETCH_HEAD", "shallow"]
 
     /// The profile. Parameters, all real paths: `WS` the workspace, `TMP` the user-wide temporary directory, `HOME`, `IRISHOME`, and

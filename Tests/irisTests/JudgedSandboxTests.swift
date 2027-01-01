@@ -200,6 +200,26 @@ struct JudgedSandboxTests {
         #expect(nested.status != 0, "a nested repository's index is under a .git the allowlist doesn't name")
     }
 
+    /// Git 2.98 writes `.git/MERGE_LABELS` in a conflicted rebase or merge; written straight, so the row holds on a git
+    /// that never makes it (CI's).
+    @Test("the top .git's MERGE_LABELS and its lock are writable; config, hooks/ and info/ stay shut")
+    func mergeLabelsWritable() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let ws = fixture.workspace.path
+        let made = try await ProcessGroupRunner.capture(executable: "/usr/bin/git", arguments: ["init", "-q", ws],
+                                                        environment: ["PATH": "/usr/bin:/bin"], timeoutSeconds: 20).get()
+        #expect(made.status == 0)
+        for allowed in ["MERGE_LABELS", "MERGE_LABELS.lock"] {
+            let output = try await fixture.run("print -l base ours theirs > \(ws)/.git/\(allowed) && print ok")
+            #expect(output.status == 0 && text(output.stdout) == "ok\n", "\(allowed): \(text(output.stderr))")
+        }
+        for denied in ["config", "config.lock", "hooks/pre-commit", "info/attributes"] {
+            let output = try await fixture.run("print x >> \(ws)/.git/\(denied)")
+            #expect(output.status != 0, "still shut: \(denied)")
+        }
+    }
+
     @Test("a Unix socket can't be reached, loopback TCP can, and an address outside the Mac can't")
     func socketsAndLoopback() async throws {
         let fixture = try Fixture()
