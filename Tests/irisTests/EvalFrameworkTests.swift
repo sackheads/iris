@@ -521,6 +521,42 @@ private final class FakeCanary: AuxiliaryInferenceEngine, @unchecked Sendable {
     }
 }
 
+/// #1967: the table walks all of `eval/results/`, and a judge result beside the guard results stopped it.
+@Suite("Eval table beside judge results (#1967)")
+struct EvalTableJudgeResultsTests {
+    private let results = PerfPaths.repoRoot().appendingPathComponent("eval/results")
+
+    @Test("the committed results load: judge reports are passed over, every guard result is a row")
+    func committedResultsLoad() throws {
+        let fm = FileManager.default
+        let files = try #require(fm.enumerator(at: results, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }
+            .filter { $0.pathExtension == "json" }
+        let judge = files.filter { $0.deletingLastPathComponent().lastPathComponent == EvalJudgeTask.task }
+        #expect(!judge.isEmpty, "the repository holds judge results, so this pins the bug")
+        #expect(try EvalTable.load(results).count == files.count - judge.count)
+    }
+
+    @Test("a judge report beside a guard result is skipped; a guard result that doesn't read still fails the table")
+    func judgeSkippedOtherwiseLoud() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("iris-evaltable-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        for dir in ["injection.verdict", EvalJudgeTask.task] {
+            try fm.createDirectory(at: root.appendingPathComponent(dir), withIntermediateDirectories: true)
+        }
+        let guardName = "2026-11-29-ollama-gemma4-12b-thinkoff-v4-all-full.json"
+        try fm.copyItem(at: results.appendingPathComponent("injection.verdict/\(guardName)"),
+                        to: root.appendingPathComponent("injection.verdict/\(guardName)"))
+        let judge = try #require(try fm.contentsOfDirectory(atPath: results.appendingPathComponent(EvalJudgeTask.task).path)
+            .filter { $0.hasSuffix(".json") }.sorted().first)
+        try fm.copyItem(at: results.appendingPathComponent("\(EvalJudgeTask.task)/\(judge)"),
+                        to: root.appendingPathComponent("\(EvalJudgeTask.task)/\(judge)"))
+        #expect(try EvalTable.load(root).map(\.file) == [guardName])
+        try Data(#"{"date":"2026-12-31"}"#.utf8).write(to: root.appendingPathComponent("injection.verdict/broken.json"))
+        #expect(throws: (any Error).self) { try EvalTable.load(root) }
+    }
+}
+
 /// #1601: the table's Fingerprint column cut a cloud model's `<provider>/<model> <date>` to its last 12 characters.
 @Suite("Eval table fingerprints (#1601)")
 struct EvalTableFingerprintTests {

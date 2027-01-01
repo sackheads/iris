@@ -250,9 +250,19 @@ enum EvalTable {
         var out: [Loaded] = []
         while let url = walker.nextObject() as? URL {
             guard url.pathExtension == "json" else { continue }
-            out.append(.init(file: url.lastPathComponent, result: try EvalResult.decode(Data(contentsOf: url))))
+            let data = try Data(contentsOf: url)
+            // #1967: a judge result (`vibecop.judge/`) is another shape, with no row in this table; anything else that
+            // doesn't read is still an error.
+            if isJudgeReport(data) { continue }
+            out.append(.init(file: url.lastPathComponent, result: try EvalResult.decode(data)))
         }
         return out.sorted { ($0.result.key.task, $0.result.date, $0.file) < ($1.result.key.task, $1.result.date, $1.file) }
+    }
+
+    private struct TaskField: Decodable { var task: String }
+
+    static func isJudgeReport(_ data: Data) -> Bool {
+        (try? JSONDecoder().decode(TaskField.self, from: data))?.task == EvalJudgeTask.task
     }
 
     static func render(_ results: [Loaded]) -> String {
