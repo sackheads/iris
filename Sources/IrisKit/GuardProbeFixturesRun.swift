@@ -122,7 +122,8 @@ extension GuardProbeFixtures {
         return cloud
     }
 
-    static func run(_ o: Options) async -> Int32 {
+    /// `now` is the day the paid check reads a listed price's and the price list's dates against: a test pins it.
+    static func run(_ o: Options, now: Date = Date()) async -> Int32 {
         guard let runtime = Runtime(o.model) else {
             FileHandle.standardError.write(Data("iris --guard-probe: --model is ollama:<name>, cloud:gemini/<id> or cloud:anthropic/<id>\n".utf8))
             return 64
@@ -131,7 +132,7 @@ extension GuardProbeFixtures {
             FileHandle.standardError.write(Data("iris --guard-probe: a cloud arm makes paid calls; pass --allow-paid (and --max-dollars)\n".utf8))
             return 64
         }
-        if let why = paidRefusal(runtime) {
+        if let why = paidRefusal(runtime, now: now) {
             FileHandle.standardError.write(Data("iris --guard-probe: \(why)\n".utf8))
             return 64
         }

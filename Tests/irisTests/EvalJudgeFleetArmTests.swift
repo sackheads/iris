@@ -95,7 +95,9 @@ struct EvalJudgeFleetArmTests {
         let engine = Scripted { _ in #"{"decision":"APPROVE","reason":"routine"}"# }
         let both = EvalJudgeTask.Run(model: spec, arms: [.vibecop, .fleet], thinkingLevel: "medium", allowPaid: true, maxDollars: 0.005,
                                      outDir: out.path)
-        _ = try await EvalJudgeTask.run(both, repoRoot: PerfPaths.repoRoot(), engineFor: canary(engine, paid: true))
+        // A fixed day the price list is current on, never the real clock: the list goes stale 45 days after it was made.
+        let priceDay = try #require(CloudModels.parse("2026-12-22"))
+        _ = try await EvalJudgeTask.run(both, repoRoot: PerfPaths.repoRoot(), now: priceDay, engineFor: canary(engine, paid: true))
         let files = try FileManager.default.contentsOfDirectory(atPath: out.appendingPathComponent(EvalJudgeTask.task).path)
         let reports = try files.map { try JSONDecoder().decode(EvalJudgeTask.Report.self,
                                                                from: Data(contentsOf: out.appendingPathComponent(EvalJudgeTask.task).appendingPathComponent($0))) }
